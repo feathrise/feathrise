@@ -2,6 +2,7 @@
 
 use crate::authoring::{
     EditorAuthoringSession, EditorSceneDraft, GlobalEnvironmentAuthoringState,
+    source_glbs::{SourceGlbEdits, SourceGlbVersion},
     terrain_documents::TerrainCanvas,
 };
 use bevy::prelude::*;
@@ -9,18 +10,27 @@ use feathrise_scene_content::*;
 use std::{
     collections::BTreeMap,
     ops::Bound::{Excluded, Unbounded},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 const RECORDS_PER_FRAME: usize = 64;
 const CANVASES_PER_FRAME: usize = 4;
 const HEIGHT_SOURCES_PER_FRAME: usize = 16;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(super) struct SourceIdentity {
     pub scene_id: SceneId,
     pub active: Option<TerrainId>,
     revisions: [u64; 15],
+    // 保存回基线或重开同名场景可换掉来源集合。只比较原集合身份，不逐帧扫描或持有全部历史。
+    glbs: Weak<BTreeMap<String, SourceGlbVersion>>,
+}
+
+impl PartialEq for SourceIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.scene_id == other.scene_id && self.active == other.active
+            && self.revisions == other.revisions && Weak::ptr_eq(&self.glbs, &other.glbs)
+    }
 }
 
 pub(super) fn source_identity(world: &World) -> Option<SourceIdentity> {
@@ -28,6 +38,7 @@ pub(super) fn source_identity(world: &World) -> Option<SourceIdentity> {
     let draft = session.draft.as_ref()?;
     Some(SourceIdentity {
         scene_id: draft.scene_id.clone(),
+        glbs: Arc::downgrade(&draft.source_glb_edits.0),
         active: draft
             .terrain_documents
             .active
@@ -62,6 +73,7 @@ pub(super) struct Capture {
     pub entry: SceneCatalogEntry,
     pub manifest: SceneManifestAsset,
     pub placements: ScenePlacementsAsset,
+    pub source_glbs: SourceGlbEdits,
     pub portals: ScenePortalsAsset,
     pub boundaries: Option<SceneBoundariesAsset>,
     pub active: CanvasCapture,
@@ -103,7 +115,7 @@ impl Capture {
             display_name: draft.manifest.display_name.clone(),
             folder: draft.folder.clone(),
             published: true,
-            placements_glb: false, // 跨进程快照是内存覆盖，正式 GLB 网格继续按原资产路径加载。
+            placements_glb: false, // 摆放仍由内存 JSON 提供，已编辑的 GLB 按原路径同批覆盖。
             surface_path: (!container && draft.surface.is_some())
                 .then(|| format!("{}/{}", draft.folder, SCENE_SURFACE_FILE_NAME)),
             vegetation_path: root_vegetation.as_ref().is_some_and(|source| source.vegetation.is_some())
@@ -142,6 +154,7 @@ impl Capture {
             source,
             entry,
             manifest,
+            source_glbs: draft.source_glb_edits.clone(),
             placements: ScenePlacementsAsset {
                 schema_version: draft.placements.schema_version,
                 scene_id: draft.scene_id.clone(),

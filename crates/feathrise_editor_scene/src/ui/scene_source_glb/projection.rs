@@ -1032,7 +1032,7 @@ fn verify_visible(world: &mut World) {
     let requested = requested_candidate(world);
     world.resource_scope(|world, mut projection: Mut<SceneProjection>| {
         let Some(job) = projection.job.as_mut() else { return; };
-        if job.primitive_count.is_some_and(|count| count > 1) { group_watch::flush(world); }
+        group_watch::flush(world);
         let presented = job.presented.as_ref().is_some_and(|edits| edits.verify_current(&job.entry.edits).is_ok())
             && !matches!(job.phase, Phase::Failed(_));
         let assets_ready = matches!(asset_proof_current(world, job), Ok(true));
@@ -1276,11 +1276,14 @@ fn retire_candidates(world: &mut World, job: &mut Job) -> bool {
         return false;
     }
     if job.candidates.visible().is_some() {
-        let Some(wrapped) = job.wrapped.front() else { return false; };
-        let Some(primitive) = wrapped.proof.instance.node.primitives.values().next() else { return false; };
-        let node = wrapped.proof.instance.node.entity;
-        if restore_owned_candidate(world, &mut job.candidates, &wrapped.surfaces, node, primitive.entity).is_err() { return false; }
-        job.candidates.retire_visible();
+        // 退出不再等已失去归属的图元重现。仍由候选槽分帧回收自己能证明的实体。
+        let restored = job.wrapped.front().is_some_and(|wrapped| {
+            let node = &wrapped.proof.instance.node;
+            node.primitives.values().next().is_some_and(|primitive|
+                restore_owned_candidate(world, &mut job.candidates, &wrapped.surfaces, node.entity, primitive.entity).is_ok())
+        });
+        if restored { job.candidates.retire_visible(); }
+        else { job.candidates.abandon_visible(world); }
         return false;
     }
     true
@@ -1376,7 +1379,7 @@ fn restore_one(world: &mut World, job: &mut Job) {
     let owned = if let Some((primitive, _)) = direct {
         let node = surface.proof.instance.node.entity;
         let group = surface.surfaces.group;
-        owns_direct_surface(world, node, group, primitive)
+        owns_direct_surface(world, node, group, primitive) || surface.surfaces.empty_wrapper(world)
     } else { true };
     let restored = if owned { Ok(surface.surfaces.unwrap_step_with(world, |world, child, parent| {
         with_owned_primitive_reparent(world, child, true, |world| {

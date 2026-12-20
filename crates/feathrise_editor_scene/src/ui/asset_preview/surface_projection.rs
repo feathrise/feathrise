@@ -23,6 +23,7 @@ pub(crate) mod candidate_asset;
 pub(crate) mod mesh_equivalence;
 pub(crate) use feathrise_scene_core::mesh_asset_versions;
 mod history;
+mod builtin_source;
 
 use std::{collections::{BTreeMap, LinkedList}, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
@@ -86,6 +87,7 @@ pub(crate) struct NodeSurfaces {
     node: Entity,
     // 主场景直接图元没有 EmbeddedPrimitive；来源适配器须先证明其真实实体与图元索引。
     direct: Option<(Entity, usize)>,
+    builtin: Option<builtin_source::BuiltinSource>,
     pub(crate) group: Entity,
     group_index: usize,
     group_search: usize,
@@ -163,6 +165,30 @@ fn candidate_parent_for_source(world: &mut World, node: Entity, group: Entity,
         || !paired_visibility_matches(world, group, Visibility::Hidden)
     { return Err("候选表面组已被其他操作接管".into()); }
     Ok(forced_group.unwrap())
+}
+
+/// 文件历史与手势候选必须按同一个节点和配对关系取得显隐、回收权限。
+fn owns_candidate_group(world: &World, group: Entity, forced: Option<Entity>, node: Entity) -> bool {
+    world.get::<NodeSurfaceCandidate>(group).is_some_and(|marker| marker.node == node)
+        && world.get::<ChildOf>(group).map(ChildOf::parent) == Some(node)
+        && world.get::<Transform>(group) == Some(&Transform::IDENTITY)
+        && world.get::<VisibilityPair>(group).map(|pair| pair.forced) == forced
+        && paired_group_owned(world, group)
+}
+
+/// 交接前和交接后的显示检查由历史、草稿和手势共用。归属与可显示性分开，失效时仍能回收自己创建的组。
+fn candidate_current(world: &World, group: Entity, forced: Option<Entity>, node: Entity,
+    visibility: Visibility, count: usize) -> bool {
+    owns_candidate_group(world, group, forced, node)
+        && paired_visibility_matches(world, group, visibility)
+        && group_watch::current(world, group, count)
+}
+
+/// 原组失去归属时，撤下仍由当前事务持有的候选。外部接管的组由退休流程托管。
+fn hide_owned_candidate(world: &mut World, group: Entity, forced: Option<Entity>, node: Entity, showing: Visibility) {
+    if owns_candidate_group(world, group, forced, node) && paired_visibility_matches(world, group, showing) {
+        set_paired_visibility(world, group, Visibility::Hidden);
+    }
 }
 
 impl NodeSurfaces {
@@ -251,7 +277,7 @@ impl NodeSurfaces {
         world.get_entity(node).ok()?;
         let group = world.spawn((Name::new("网格编辑原始表面"), NodeSurfaceGroup { node }, Transform::IDENTITY,
             Visibility::Inherited, ChildOf(node))).id();
-        Some(Self { node, direct, group, group_index: cursor, group_search: 0, cursor,
+        Some(Self { node, direct, builtin: None, group, group_index: cursor, group_search: 0, cursor,
             restore: LinkedList::new(), restore_invalid: false, single_visibility: None,
             forced_group: None, forced_visibility: BTreeMap::new(),
             originals: BTreeMap::new(), requires_unskinned: false })
@@ -321,6 +347,7 @@ impl NodeSurfaces {
                     || world.get::<Transform>(child) != Some(&Transform::IDENTITY) || world.get::<NodeSurfaceGroup>(child).is_some() {
                     return Err("内置网格的原始表面已变化".into());
                 }
+                self.builtin = Some(builtin_source::BuiltinSource::claim(world, self.node, child)?);
                 world.despawn(self.group);
                 self.group = child;
                 world.entity_mut(child).insert(NodeSurfaceGroup { node: self.node });
@@ -414,11 +441,19 @@ impl NodeSurfaces {
 
     /// 退出时只移动原始实体并保持可见；候选已先整体隐藏。
     fn in_place(&self) -> bool {
-        self.direct.is_some_and(|(entity, _)| entity == self.group)
+        self.builtin.is_some()
+    }
+
+    /// 外部移走了唯一子图元时，只释放本次创建且仍为空的包装，不夺回或删除该图元。
+    pub(crate) fn empty_wrapper(&self, world: &World) -> bool {
+        !self.in_place() && self.restore.len() == 1 && self.forced_group.is_none()
+            && self.owns_group(world) && world.get::<Transform>(self.group) == Some(&Transform::IDENTITY)
+            && world.get::<Children>(self.group).is_none_or(|children| children.is_empty())
     }
 
     pub(crate) fn unwrap_step(&mut self, world: &mut World) -> bool {
-        if self.in_place() {
+        if let Some(source) = &self.builtin {
+            source.unwatch(world);
             if self.owns_group(world) { world.entity_mut(self.group).remove::<NodeSurfaceGroup>(); }
             return true;
         }
@@ -437,8 +472,9 @@ impl NodeSurfaces {
             return true;
         }
         if !self.owns_group(world) { self.restore_invalid = true; return true; }
+        let missing = self.empty_wrapper(world);
         for _ in 0..BUDGET {
-            let Some((index, displaced, child)) = self.restore.back().copied() else {
+            let Some((index, displaced, child)) = self.restore.back().copied().filter(|_| !missing) else {
                 if world.get::<Children>(self.group).is_some_and(|children| !children.is_empty())
                     || self.forced_group.as_ref().is_some_and(|forced| world.get::<Children>(forced.entity)
                         .is_some_and(|children| !children.is_empty()))
@@ -479,6 +515,7 @@ impl NodeSurfaces {
                 children.swap(self.group_index, last);
                 drop(children);
                 world.despawn(self.group);
+                self.restore_invalid |= missing; // 空组已释放，但丢失的实体未按原顺序还原。
                 return true;
             };
             // 只能恢复本次按倒序收集的图元；外来子实体连同组一起保留。
@@ -555,11 +592,7 @@ impl CandidateSurface {
     pub(crate) fn ready(&self) -> bool { self.prepared }
 
     fn owns_group(&self, world: &World) -> bool {
-        world.get::<NodeSurfaceCandidate>(self.group).is_some_and(|marker| marker.node == self.node)
-            && world.get::<ChildOf>(self.group).map(ChildOf::parent) == Some(self.node)
-            && world.get::<Transform>(self.group) == Some(&Transform::IDENTITY)
-            && world.get::<VisibilityPair>(self.group).map(|pair| pair.forced) == self.forced_group
-            && paired_group_owned(world, self.group)
+        owns_candidate_group(world, self.group, self.forced_group, self.node)
     }
 
     fn owns_hidden_group(&self, world: &World) -> bool {
@@ -643,15 +676,11 @@ impl CandidateSurface {
                 return Err("候选或原表面组在准备期间被接管".into());
             }
             let parent = self.group_for_source(world, base, source)?;
-            let child = self.primitive.take().expect("已准备图元").spawn(world, parent)?;
+            let child = self.primitive.take().expect("已准备图元").spawn(world, self.group, parent)?;
             self.proof.items.get_mut(&index).unwrap().child = Some(child);
-            if base.originals.len() > 1 { group_watch::track(world, self.group, child); }
             // 创建回调也可能重挂组或图元；失败时交给有界退休流程保留外部对象。
             if !self.owns_hidden_group(world) || !base.owns_group(world)
                 || base.primitive_group(world, source).is_none()
-                || world.get::<ChildOf>(child).map(ChildOf::parent) != Some(parent)
-                || world.get::<primitive_copy::CandidatePrimitive>(child).is_none_or(|marker| marker.group != parent)
-                || world.get::<CandidateSource>(child).is_none_or(|marker| marker.group != parent || marker.original != source)
             { return Err("候选图元在创建期间被其他操作接管".into()); }
             self.cursor += 1;
         }
@@ -790,6 +819,13 @@ fn identify(world: &World, document: &Arc<AnimationDocument>, node: usize,
 
 /// 输入前只采集本帧仍成立的来源证明。收回、重验和确认共用候选槽。
 fn verify_visible(world: &mut World) {
+    // 手势尚无候选时，输入也不能沿用上一帧的原件证明。
+    if world.resource::<SurfaceProjection>().base.as_ref().is_some_and(|base|
+        base.builtin.as_ref().is_some_and(|source| !base.owns_group(world) || !source.ready(world, base.group))) {
+        world.resource_mut::<SurfaceProjection>().slot.invalidate_gesture();
+        if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() { preview.modeling_surface = None; }
+        return;
+    }
     let Some(candidate) = world.get_resource::<MeshEditState>().and_then(MeshEditState::native_surface_candidate) else { return; };
     let requested = identify(world, &candidate.document, candidate.node, candidate.entity, candidate.world, candidate.ticket);
     group_watch::flush(world);
@@ -1099,10 +1135,12 @@ pub(super) fn prepare(world: &mut World) {
             retire_loading(world, surface);
             return;
         }
-        let ready = surface.base.as_ref().is_some_and(|base| base.in_place())
-            || world.get_resource::<AssetPreviewState>().is_some_and(|preview|
-            preview.modeling_base_mesh_ready(&base_identity.document, base_identity.node,
-                base_identity.entity, base_identity.world));
+        let ready = match surface.base.as_ref().and_then(|base| base.builtin.as_ref().map(|source| (base, source))) {
+            Some((base, source)) => source.ready(world, base.group),
+            None => world.get_resource::<AssetPreviewState>().is_some_and(|preview|
+                preview.modeling_base_mesh_ready(&base_identity.document, base_identity.node,
+                    base_identity.entity, base_identity.world)),
+        };
         if !ready { return; }
         let Some(identity) = wanted else { return; };
         let Some(candidate) = candidate else { return; };
@@ -1126,7 +1164,7 @@ fn default_morph_matches(expected: Option<&[f32]>, actual: Option<&MorphWeights>
 /// Transform 已传播后再核对冻结姿态；同一帧只翻转两个父级的显隐。
 pub(super) fn adopt(world: &mut World) {
     world.resource_scope(|world, mut surface: Mut<SurfaceProjection>| {
-        if surface.base.as_ref().is_some_and(|base| base.originals.len() > 1) { group_watch::flush(world); }
+        if surface.base.is_some() { group_watch::flush(world); }
         history::adopt(world, &mut surface);
         if surface.history.is_some() { return; }
         let Some(request) = world.get_resource::<MeshEditState>().and_then(MeshEditState::projection_base) else { return; };
@@ -1145,6 +1183,22 @@ pub(super) fn adopt(world: &mut World) {
             // 静置值可由节点或网格指定，不能将动画停止误当作所有形态都归零。
             base_failure(world, &mut surface, "形态姿态与文件静置权重不一致，请重新进入网格编辑".into());
             return;
+        }
+        if let Some(base) = surface.base.as_mut() && let Some(source) = base.builtin.as_mut() {
+            match source.verify(world, base.group) {
+                Ok(true) => {}
+                Ok(false) => {
+                    surface.slot.invalidate_gesture();
+                    if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() { preview.modeling_surface = None; }
+                    return;
+                }
+                Err(error) => {
+                    surface.slot.cancel_loading();
+                    show_original(world, &mut surface);
+                    base_failure(world, &mut surface, error);
+                    return;
+                }
+            }
         }
         let already_ready = world.get_resource::<AssetPreviewState>().is_some_and(|preview|
             matches!(preview.modeling_surface_result(&base_identity.document, base_identity.node,
@@ -1335,7 +1389,7 @@ mod tests {
         });
         running.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
         let mut surface = SurfaceProjection { identity: Some(identity.clone()),
-            base: Some(NodeSurfaces { node, direct: None, group: original, group_index: 0, group_search: 0,
+            base: Some(NodeSurfaces { node, direct: None, builtin: None, group: original, group_index: 0, group_search: 0,
                 cursor: 0, restore: LinkedList::new(), restore_invalid: false, single_visibility: None,
                 forced_group: None, forced_visibility: BTreeMap::new(), originals: BTreeMap::new(),
                 requires_unskinned: true }),
@@ -1624,7 +1678,8 @@ mod tests {
             } else { Some(world.spawn(ChildOf(surface.group)).id()) };
             assert!(surface.unwrap_step(&mut world));
             assert!(!surface.restore_valid());
-            assert!(world.get_entity(surface.group).is_ok());
+            // 外来子节点仍在时保留整组，原图元被移走后只需释放空包装。
+            assert_eq!(world.get_entity(surface.group).is_err(), reparent_original);
             assert_eq!(world.get::<ChildOf>(primitive).unwrap().parent(),
                 if reparent_original { other } else { surface.group });
             if let Some(foreign) = foreign {
@@ -1706,7 +1761,7 @@ mod tests {
         let base = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Inherited, ChildOf(node))).id();
         let candidate = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Hidden, ChildOf(node))).id();
         let mut projection = SurfaceProjection {
-            base: Some(NodeSurfaces { node, direct: None, group: original, group_index: 0, group_search: 0,
+            base: Some(NodeSurfaces { node, direct: None, builtin: None, group: original, group_index: 0, group_search: 0,
                 cursor: 0, restore: LinkedList::new(), restore_invalid: false, single_visibility: None,
                 forced_group: None, forced_visibility: BTreeMap::new(),
                 originals: BTreeMap::new(), requires_unskinned: true }),
@@ -1737,7 +1792,7 @@ mod tests {
                 let base = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Inherited, ChildOf(node))).id();
                 let candidate = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Hidden, ChildOf(node))).id();
                 let mut projection = SurfaceProjection {
-                    base: Some(NodeSurfaces { node, direct: None, group: original, group_index: 0, group_search: 0,
+                    base: Some(NodeSurfaces { node, direct: None, builtin: None, group: original, group_index: 0, group_search: 0,
                         cursor: 0, restore: LinkedList::new(), restore_invalid: false, single_visibility: None,
                         forced_group: None, forced_visibility: BTreeMap::new(),
                         originals: BTreeMap::new(), requires_unskinned: true }),

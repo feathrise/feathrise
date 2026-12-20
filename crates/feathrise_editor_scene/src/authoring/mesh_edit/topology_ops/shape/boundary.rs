@@ -1,10 +1,10 @@
 //! 从有向边界提取闭环。填面与桥接沿既有边的反向缝合，保留每个边界点。
 
-use super::{MeshElementKind, MeshSelection, MeshWork, edge};
+use super::{AtomicBool, check_cancel, MeshElementKind, MeshSelection, MeshWork, edge};
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-pub(super) fn patch(work: &MeshWork, kind: MeshElementKind, selected: &MeshSelection, bridge: bool)
+pub(super) fn patch(work: &MeshWork, kind: MeshElementKind, selected: &MeshSelection, bridge: bool, cancel: &AtomicBool)
     -> Result<Vec<Vec<usize>>, String> {
     let edges = match kind {
         MeshElementKind::Face => return Err("请选择边界上的边或顶点".into()),
@@ -13,6 +13,7 @@ pub(super) fn patch(work: &MeshWork, kind: MeshElementKind, selected: &MeshSelec
     };
     let mut owners = HashMap::new();
     for face in &work.faces {
+        check_cancel(cancel)?;
         for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
             let pair = edge(a, b);
             if edges.contains(&pair) || kind == MeshElementKind::Vertex && selected.contains(a) && selected.contains(b) {
@@ -22,6 +23,7 @@ pub(super) fn patch(work: &MeshWork, kind: MeshElementKind, selected: &MeshSelec
     }
     let mut next = BTreeMap::new();
     for (a, b) in owners.into_values().flatten() {
+        check_cancel(cancel)?;
         if next.insert(a, b).is_some() { return Err("所选边界含分叉，不能唯一确定边环".into()); }
     }
     if next.len() != selected.len() { return Err("请只选择完整的开口边界环".into()); }
@@ -30,6 +32,7 @@ pub(super) fn patch(work: &MeshWork, kind: MeshElementKind, selected: &MeshSelec
         let mut ring = Vec::new();
         let mut v = start;
         loop {
+            check_cancel(cancel)?;
             ring.push(v);
             v = next.remove(&v).ok_or("边界未闭合，请补选缺失的边")?;
             if v == start { break; }
@@ -51,6 +54,7 @@ pub(super) fn patch(work: &MeshWork, kind: MeshElementKind, selected: &MeshSelec
     let (mut i, mut j) = (0, 0);
     let mut caps = Vec::new();
     while i < n || j < m {
+        check_cancel(cancel)?;
         let (u, v) = (a[i % n], b[j % m]);
         let (advance_a, advance_b) = ((i + 1) * m, (j + 1) * n);
         let mut face = vec![u];

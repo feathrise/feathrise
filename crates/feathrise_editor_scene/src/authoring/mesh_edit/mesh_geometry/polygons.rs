@@ -168,10 +168,11 @@ impl WorldMesh {
         Self::new(self.vertices.clone(), t.grouped(editing, cancel)?, cancel)
     }
 
-    pub fn write_face_groups(&self, output: &mut [NativePrimitiveTopology]) -> Result<(),String> {
+    pub fn write_face_groups(&self, output: &mut [NativePrimitiveTopology], cancel: &AtomicBool) -> Result<(),String> {
         let t = &self.topology;
         for part in &mut *output { part.faces.clear(); }
         for face in &t.editing.faces {
+            check_cancel(cancel)?;
             output.get_mut(face.primitive).ok_or("面来源图元已变化")?.faces.push(face.clone());
         }
         Ok(())

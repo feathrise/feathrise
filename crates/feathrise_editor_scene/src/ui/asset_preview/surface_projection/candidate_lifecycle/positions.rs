@@ -4,7 +4,49 @@ use super::{CandidateLifecycle, CandidateProgress, CandidateSlot, MeshCandidateA
 use super::super::group_watch;
 use crate::authoring::source_glbs::SourcePrimitivePositionEdit;
 use bevy::{camera::primitives::Aabb, mesh::VertexAttributeValues, prelude::*};
-use std::{collections::BTreeMap, sync::Arc};
+use bevy::ecs::message::MessageCursor;
+use std::{collections::{BTreeMap, HashSet}, sync::{Arc, OnceLock}};
+use super::{MeshAssetVersions, MeshGroupVersion, MeshWatchGroup};
+
+/// 私有位置副本也能通过句柄被改写。每批只认本次独占写入产生的事件，收口后按组常数时间检查。
+pub(super) struct PositionWatch {
+    pub(super) group: MeshWatchGroup,
+    ids: HashSet<AssetId<Mesh>>,
+    cursor: MessageCursor<AssetEvent<Mesh>>,
+    settled: OnceLock<MeshGroupVersion>,
+}
+
+impl PositionWatch {
+    fn begin<'a>(world: &mut World, watch: &'a mut Option<Self>) -> &'a mut Self {
+        let cursor = world.resource::<Messages<AssetEvent<Mesh>>>().get_cursor_current();
+        let watch = watch.get_or_insert_with(|| Self {
+            group: world.resource_mut::<MeshAssetVersions>().new_group(), ids: default(),
+            cursor: default(), settled: default(),
+        });
+        watch.cursor = cursor;
+        watch.settled.take();
+        watch
+    }
+
+    pub(super) fn verify(&self, world: &World, versions: &MeshAssetVersions) -> Result<(), String> {
+        let version = versions.group_version(self.group).ok_or("拖动预览监听已失效")?;
+        if let Some(expected) = self.settled.get() {
+            if *expected != version { return Err("拖动预览网格已被修改".into()); }
+            return Ok(());
+        }
+        // 共享资产屏障已收口。新副本一次 Added，复用时一次 Modified，同帧追加写也会多出事件。
+        let events = world.resource::<Messages<AssetEvent<Mesh>>>();
+        let mut cursor = self.cursor.clone();
+        if cursor.missed_messages(events) != 0 || cursor.read(events).filter(|event| match event {
+            AssetEvent::Added { id } | AssetEvent::Modified { id } | AssetEvent::Removed { id } => self.ids.contains(id),
+            _ => false,
+        }).count() != self.ids.len() {
+            return Err("拖动预览写入期间网格已变化".into());
+        }
+        let _ = self.settled.set(version);
+        Ok(())
+    }
+}
 
 struct Positions {
     values: Vec<[f32; 3]>,
@@ -134,20 +176,27 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
                     || world.get::<Mesh3d>(child).is_none_or(|mesh| mesh.0 != *item.displayed_mesh()))
         }) { return Err("移动预览的图元已被接管".into()); }
 
+        let watch = PositionWatch::begin(world, &mut surface.proof.positions);
         for (index, positions) in frame.primitives {
             let item = items.get_mut(&index).unwrap();
             let child = item.child.unwrap();
             let mut meshes = world.resource_mut::<Assets<Mesh>>();
-            let handle = item.preview.get_or_insert_with(|| {
-                let copy = meshes.get(&item.source_mesh).unwrap().clone();
-                meshes.add(copy)
-            });
-            {
-                let mut mesh = meshes.get_mut(handle.id()).unwrap();
+            let update = |mesh: &mut Mesh| {
                 mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, positions.values);
                 mesh.final_aabb = None;
                 if positions.flat { mesh.compute_flat_normals(); }
-            }
+            };
+            let handle = if let Some(handle) = &item.preview {
+                update(&mut meshes.get_mut(handle.id()).unwrap());
+                handle
+            } else {
+                let mut copy = meshes.get(&item.source_mesh).unwrap().clone();
+                update(&mut copy);
+                let handle = item.preview.insert(meshes.add(copy));
+                watch.ids.insert(handle.id());
+                world.resource_mut::<MeshAssetVersions>().watch_group(watch.group, handle.id());
+                handle
+            };
             item.bounds = frame.bounds[index];
             world.get_mut::<Mesh3d>(child).unwrap().0 = handle.clone();
             *world.get_mut::<Aabb>(child).unwrap() = item.bounds;
@@ -188,6 +237,11 @@ mod tests {
 
     #[test]
     fn drag_mesh_is_private_bounded_and_not_authoritative_geometry() {
+        check_private_mesh(false);
+        check_private_mesh(true);
+    }
+
+    fn check_private_mesh(same_frame: bool) {
         let (mut app, base, mut candidate, source, child) = super::super::tests::single_fixture(());
         let world = app.world_mut();
         let original = world.get::<Mesh3d>(source).unwrap().0.clone();
@@ -218,5 +272,21 @@ mod tests {
         slot.verify_gesture(world, Some((&base, &()))).unwrap();
         assert!(matches!(slot.gesture(|_| true), Gesture::Displayed),
             "临时位置能显示但不能成为确认回执");
+
+        // 连续更新仍用同一副本，收口后不接受外部通过原句柄的写入。
+        let frame = PositionFrame::prepare(world, &base, edits, 1, 256 * 1024).unwrap();
+        assert!(slot.visible.as_mut().unwrap().update_positions(world, &base, (), frame, true).unwrap());
+        assert_eq!(world.get::<Mesh3d>(child).unwrap().0, preview);
+        if !same_frame {
+            app.update();
+            slot.verify_gesture(app.world(), Some((&base, &()))).unwrap();
+        }
+        app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&preview).unwrap()
+            .insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[4.0_f32; 3]; 3]);
+        app.update();
+        assert!(slot.verify_gesture(app.world(), Some((&base, &()))).is_err());
+        assert!(!matches!(slot.gesture(|_| true), Gesture::Displayed));
+        assert!(slot.visible.as_mut().unwrap().body.as_mut().unwrap().surface.proof.retire(app.world_mut(), 1));
+        assert!(app.world().resource::<MeshAssetVersions>().pair(preview.id(), preview.id()).is_none());
     }
 }

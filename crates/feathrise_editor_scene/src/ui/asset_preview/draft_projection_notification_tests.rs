@@ -47,8 +47,24 @@ fn source_late_dependency_notification_does_not_adopt_the_old_candidate() {
     app.update();
     let projection = app.world().resource::<DraftProjection>();
     assert!(projection.candidate.is_none());
+    assert!(projection.failed.is_none() && projection.failed_watch.is_none(), "依赖就绪不能把首载冻结为失败");
     let preview = app.world().resource::<AssetPreviewState>();
     assert_eq!(preview.scene_root(), Some(old_root));
     assert!(Arc::ptr_eq(&preview.displayed_document.as_ref().unwrap().document, &document));
     assert_eq!(app.world().get::<Visibility>(next_root), Some(&Visibility::Hidden));
+    app.update();
+    assert!(app.world().resource::<DraftProjection>().task.is_some(), "应从已收口的源代次重新准备");
+}
+
+#[test]
+fn source_dependency_notification_cannot_hide_a_real_candidate_write() {
+    let (mut app, _, old_root, _, source, candidate, _) = ready_candidate_app(false);
+    app.add_systems(Update, (prepare, adopt).chain());
+    app.world_mut().write_message(AssetEvent::<WorldAsset>::LoadedWithDependencies { id: source.id() });
+    app.world_mut().resource_mut::<Assets<WorldAsset>>().get_mut(&candidate).unwrap().world.spawn_empty();
+    app.update();
+    app.update();
+    let projection = app.world().resource::<DraftProjection>();
+    assert!(projection.failed.is_some() && projection.failed_watch.is_some(), "真实改动必须阻止重试");
+    assert_eq!(app.world().resource::<AssetPreviewState>().scene_root(), Some(old_root));
 }

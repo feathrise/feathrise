@@ -1,4 +1,4 @@
-//! 只订阅正在交接的多图元表面。结构删除走观察器，原位写入用 Bevy 的变更检测补齐。
+//! 订阅正在交接的候选表面和多图元来源。结构删除走观察器，原位写入用 Bevy 的变更检测补齐。
 
 use super::{CandidateSource, VisibilityPair, primitive_copy::CandidatePrimitive};
 use bevy::{
@@ -53,6 +53,8 @@ pub(super) fn track(world: &mut World, group: Entity, entity: Entity) {
         guard.count += 1;
         guard.invalid.clone()
     };
+    // 先被禁用、后加入监听时，下一次冲刷不一定还能看到 Added<Disabled>。
+    if world.get::<Disabled>(entity).is_some() { invalid.store(true, Ordering::Relaxed); }
     let bounds = world.get::<Aabb>(entity).copied();
     let since = world.increment_change_tick();
     world.entity_mut(entity).insert(Member { invalid, since, mesh, bounds });
@@ -110,9 +112,22 @@ pub(crate) fn flush(world: &mut World) {
     }
 }
 
-pub(crate) fn current(world: &World, group: Entity, count: usize) -> bool {
+/// 换代每批写入前也核对直接子实体数量，不能把其他操作追加的图元一起隐藏或显示。
+pub(super) fn membership_matches(world: &World, group: Entity, count: usize) -> bool {
+    if world.get::<Disabled>(group).is_some()
+        || world.get::<VisibilityPair>(group).is_some_and(|pair| world.get::<Disabled>(pair.forced).is_some()) {
+        return false;
+    }
     let children = |entity| world.get::<Children>(entity).map_or(0, |children| children.len());
-    let actual = children(group) + world.get::<VisibilityPair>(group).map_or(0, |pair| children(pair.forced));
-    actual == count && (count == 1 || world.get::<Group>(group)
-        .is_some_and(|guard| guard.count == count && !guard.invalid.load(Ordering::Relaxed)))
+    children(group) + world.get::<VisibilityPair>(group).map_or(0, |pair| children(pair.forced)) == count
+}
+
+pub(crate) fn current(world: &World, group: Entity, count: usize) -> bool {
+    if !membership_matches(world, group, count) { return false; }
+    // 原始单图元由来源适配器直接核对。所有候选都必须持有完整监听，不能只看子实体数量。
+    if let Some(guard) = world.get::<Group>(group) {
+        guard.count == count && !guard.invalid.load(Ordering::Relaxed)
+    } else {
+        count == 0 || count == 1 && world.get::<super::NodeSurfaceCandidate>(group).is_none()
+    }
 }

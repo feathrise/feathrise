@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet, LinkedList};
 use std::ops::{Deref, DerefMut};
-use bevy::{asset::AssetId, camera::{primitives::Aabb, visibility::{DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers}},
+use bevy::{asset::LoadContext, camera::{primitives::Aabb, visibility::{DynamicSkinnedMeshBounds, NoFrustumCulling, RenderLayers}},
     ecs::{change_detection::{DetectChanges, Tick}, component::ComponentId},
+    ecs::storage::SparseSetIndex,
+    gltf::{extensions::{ErasedGltfExtensionHandler, GltfExtensionHandler, GltfExtensionHandlers}, gltf},
     mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh}, prelude::*,
     world_serialization::{InstanceId, WorldAsset, WorldInstanceSpawner}};
 use bevy::ecs::entity_disabling::Disabled;
@@ -12,25 +14,65 @@ use feathrise_scene::ScenePlacementPrimitiveVisual;
 use feathrise_scene_content::SceneMeshMaterials;
 use crate::ui::asset_preview::surface_projection::NodeSurfaces;
 
-pub(crate) const HAS_WORLD_INSTANCE_MAPPING: bool = cfg!(feathrise_world_instance_mapping);
+use super::components::SceneMember;
 
-/// 只取 SDK 加载源场景时登记的唯一节点。
-pub(crate) fn authored_scene_node(asset: &WorldAsset, node: usize) -> Option<Entity> {
-    #[cfg(feathrise_world_instance_mapping)]
-    {
-        feathrise_scene_content::gltf_source::EmbeddedSceneRestPose::from_asset(asset)?.source_node(node)
+/// 标准 Bevy 只公开实例成员迭代器。在加载线程登记源实体，实例化时由 WorldAsset 的真实映射填写目标。
+struct RecordSceneMembers;
+
+impl GltfExtensionHandler for RecordSceneMembers {
+    fn dyn_clone(&self) -> Box<dyn ErasedGltfExtensionHandler> { Box::new(Self) }
+
+    fn on_scene_completed(&mut self, _: &mut LoadContext<'_>, scene: &gltf::Scene, root: Entity, world: &mut World) {
+        if scene.index() != 0 { return; }
+        let source_world = world.id().sparse_set_index();
+        let entities = world.query::<Entity>().iter(world).collect::<Vec<_>>();
+        world.insert_batch(entities.into_iter().map(|source| (source, SceneMember {
+            source_world, source, root, mapped: None,
+        })));
     }
-    #[cfg(not(feathrise_world_instance_mapping))]
-    { let _ = (asset, node); None }
 }
 
-/// 向 Bevy 的原实例目录查询源实体归属。没有映射接口的构建不使用节点标签猜测。
-pub(crate) fn mapped_instance_entity(spawner: &WorldInstanceSpawner, asset: AssetId<WorldAsset>,
-    instance: InstanceId, source: Entity) -> Option<Entity> {
-    #[cfg(feathrise_world_instance_mapping)]
-    { spawner.world_instance_entity(asset, instance, source) }
-    #[cfg(not(feathrise_world_instance_mapping))]
-    { let _ = (spawner, asset, instance, source); None }
+impl Plugin for RecordSceneMembers {
+    fn build(&self, app: &mut App) {
+        app.init_resource::<GltfExtensionHandlers>().register_type::<SceneMember>();
+        app.world().resource::<GltfExtensionHandlers>().0.try_write()
+            .expect("加载前登记 GLB 实例来源").push(Box::new(RecordSceneMembers));
+    }
+}
+
+pub(crate) fn install_instance_origins(app: &mut App) {
+    if !app.is_plugin_added::<RecordSceneMembers>() { app.add_plugins(RecordSceneMembers); }
+}
+
+/// 节点地址沿用 SDK 登记的唯一索引，不能用普通节点标签或树中位置推断。
+pub(crate) fn authored_scene_node(asset: &WorldAsset, node: usize) -> Option<Entity> {
+    feathrise_scene_content::gltf_source::EmbeddedSceneRestPose::from_asset(asset)?.source_node(node)
+}
+
+/// 同源多个摆放共享源 World，但实例化后的 Scene0 根一定不同。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct SceneInstance {
+    source_world: usize,
+    root: Entity,
+}
+
+impl SceneInstance {
+    pub(crate) fn current(world: &World, source: &WorldAsset, id: InstanceId, parent: Entity) -> Option<Self> {
+        let spawner = world.get_resource::<WorldInstanceSpawner>()?;
+        // 实例目录给出一个真实成员即可确定该次映射的场景根，无须每帧遍历整棵实例树。
+        let first = spawner.iter_instance_entities(id).next()?;
+        let root = world.get::<SceneMember>(first)?.root;
+        let identity = Self { source_world: source.world.id().sparse_set_index(), root };
+        identity.source(world, first)?;
+        identity.source(world, root)?;
+        (world.get::<ChildOf>(root)?.parent() == parent).then_some(identity)
+    }
+
+    pub(crate) fn source(&self, world: &World, entity: Entity) -> Option<Entity> {
+        let member = world.get::<SceneMember>(entity)?;
+        (member.source_world == self.source_world && member.root == self.root
+            && member.mapped == Some(entity)).then_some(member.source)
+    }
 }
 
 /// 场景前台、同源后台和权重预览各持有自己的来源票据；写权不能替其他槽豁免。
@@ -1090,7 +1132,7 @@ mod tests {
 
         assert!(with_owned_primitive_write(&mut world, primitive, |world|
             transition.apply(world, 1)).unwrap());
-        transition.verify_applied_single(&world).unwrap();
+        transition.verify(&world, true).unwrap();
         assert!(!world.resource::<HierarchyWatch>().invalidated());
         assert_eq!(world.get::<Mesh3d>(primitive).unwrap().0, next);
         assert_eq!(*world.get::<Aabb>(primitive).unwrap(), new_bounds);

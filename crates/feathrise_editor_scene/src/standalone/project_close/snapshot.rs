@@ -111,8 +111,8 @@ fn scene_pending(world: &World, snapshot: &mut ProjectCloseSnapshot) {
         state.save_requested
             || state.scene_transition_in_progress
             || state.pending_scene_transition.is_some()
-    }) || any::<authoring::EditorAuthoringSession>(world, |state| state.saving || state.source_glb_busy)
-        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.confirming())
+    }) || any::<authoring::EditorAuthoringSession>(world, |state| state.saving)
+        || ui::scene_documents::SceneMeshGate::pending_in_world(world)
         || any::<authoring::DraftSaveTask>(world, |state| state.task.is_some())
         || any::<authoring::GlobalEnvironmentSaveTask>(world, |state| state.task.is_some())
         || any::<resources::SceneCreationTask>(world, resources::SceneCreationTask::busy)

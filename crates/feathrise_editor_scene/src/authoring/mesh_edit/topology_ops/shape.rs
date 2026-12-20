@@ -29,6 +29,7 @@ fn changes(work: &MeshWork, action: ShapeEdit, kind: MeshElementKind, selected: 
     distance: f32, world_vector: impl Fn(DVec3) -> DVec3, cancel: &AtomicBool) -> Result<Changes, String> {
     use MeshElementKind::*;
     let count = match kind { Vertex => work.points.len(), Edge => work.edges.len(), Face => work.faces.len() };
+    check_cancel(cancel)?;
     let ids = chosen(selected, count)?;
     if let Some(reason) = action.unavailable(kind, ids.len()) { return Err(reason.into()); }
     let mut edits = Changes::default();
@@ -41,6 +42,7 @@ fn changes(work: &MeshWork, action: ShapeEdit, kind: MeshElementKind, selected: 
                 ids.iter().map(|&i| work.edges[i]).map(|[a, b]| edge(a, b)).collect()
             } else { HashSet::new() };
             for (i, face) in work.faces.iter().enumerate() {
+                check_cancel(cancel)?;
                 let remove = match kind {
                     Vertex => face.iter().any(|&v| selected.contains(v)),
                     Edge => face.iter().zip(face.iter().cycle().skip(1)).any(|(&a, &b)| edges.contains(&edge(a, b))),
@@ -72,10 +74,10 @@ fn changes(work: &MeshWork, action: ShapeEdit, kind: MeshElementKind, selected: 
         }
         ShapeEdit::Merge | ShapeEdit::MergeByDistance => {
             edits.groups = if action == ShapeEdit::Merge { vec![ids] }
-                else { weld::nearby(&ids, &work.points, distance, world_vector)? };
+                else { weld::nearby(&ids, &work.points, distance, world_vector, cancel)? };
         }
         ShapeEdit::Fill | ShapeEdit::Bridge => {
-            edits.caps = boundary::patch(work, kind, selected, action == ShapeEdit::Bridge)?;
+            edits.caps = boundary::patch(work, kind, selected, action == ShapeEdit::Bridge, cancel)?;
         }
     }
     Ok(edits)

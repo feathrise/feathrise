@@ -72,7 +72,6 @@ impl InstanceTransition {
     pub(crate) fn conflicted(&self) -> bool {
         self.asset_conflicted || self.swap.as_ref().is_some_and(GeometrySwap::conflicted)
     }
-    pub(crate) fn abandon_missing_node(&mut self) { self.revealed = false; }
 
     /// 所有已登记图元共享一份资产代次；未收口是等待，真正的来源改动才撤销交接。
     pub(crate) fn assets_ready(&mut self, world: &World) -> Result<bool, String> {
@@ -157,11 +156,7 @@ impl InstanceTransition {
     }
 
     fn owns_candidate(&self, world: &World, group: Entity) -> bool {
-        world.get::<NodeSurfaceCandidate>(group).is_some_and(|marker| marker.node == self.entity)
-            && world.get::<ChildOf>(group).map(ChildOf::parent) == Some(self.entity)
-            && world.get::<Transform>(group) == Some(&Transform::IDENTITY)
-            && world.get::<VisibilityPair>(group).map(|pair| pair.forced) == self.forced_group
-            && paired_group_owned(world, group)
+        super::owns_candidate_group(world, group, self.forced_group, self.entity)
     }
 
     /// 相同候选可供多个场景实例复用；每帧按预算只复制少量绑定和图元。
@@ -202,7 +197,10 @@ impl InstanceTransition {
                         if static_count != count { return Err("基础姿态候选图元数量不一致".into()); }
                         mesh
                     } else { full_mesh.clone() };
-                    let mesh = world.entity(source).get_ref::<Mesh3d>().ok_or("原图元缺少网格")?;
+                    let Some(mesh) = world.get_entity(source).ok().and_then(|entity| entity.get_ref::<Mesh3d>()) else {
+                        self.asset_conflicted = true;
+                        return Err("原图元或其网格已移除".into());
+                    };
                     let (old, source_tick) = (mesh.0.clone(), mesh.last_changed());
                     if !self.watch_primitive(world, old.id(), full_mesh.id(), display_mesh.id(), Some(baseline.id()))? { return Ok(()); }
                     let versions = world.resource::<MeshAssetVersions>().pair(old.id(), baseline.id())
@@ -252,16 +250,12 @@ impl InstanceTransition {
             }
             if !self.primitive.as_mut().unwrap().advance(world, &mut remaining)? { return Ok(()); }
             let parent = candidate_parent_for_source(world, self.entity, group, &mut self.forced_group, base, source)?;
-            let child = self.primitive.take().unwrap().spawn(world, parent)?;
+            let child = self.primitive.take().unwrap().spawn(world, group, parent)?;
             // 创建回调可能改写原组或候选图元，不能把被接管的结果纳入换代。
             if !self.owns_original(world, base.group) || !self.owns_candidate(world, group)
                 || base.primitive_group(world, source).is_none()
-                || world.get::<ChildOf>(child).map(ChildOf::parent) != Some(parent)
-                || world.get::<super::primitive_copy::CandidatePrimitive>(child).is_none_or(|marker| marker.group != parent)
-                || world.get::<super::CandidateSource>(child).is_none_or(|marker| marker.group != parent || marker.original != source)
             { return Err("候选图元在创建期间被其他操作接管".into()); }
             if static_view { self.static_proof.items.get_mut(&index).unwrap().child = Some(child); }
-            if base.originals.len() > 1 { super::group_watch::track(world, group, child); }
             self.cursor += 1;
         }
         self.ready = self.cursor == base.originals.len();
@@ -272,16 +266,15 @@ impl InstanceTransition {
     pub(crate) fn reveal(&mut self, world: &mut World, original: Entity) -> Result<(), String> {
         if !self.assets_ready(world)? { return Err("网格资产正在等待事件收口".into()); }
         let group = self.group.ok_or("候选表面已失效")?;
-        if !self.ready || !self.owns_original(world, original) || !self.owns_candidate(world, group)
+        if !self.ready || !self.owns_original(world, original)
             || world.get::<Visibility>(original).is_none_or(|visibility|
-                !paired_visibility_matches(world, original, *visibility))
-            || !paired_visibility_matches(world, group, Visibility::Hidden) {
+                !paired_visibility_matches(world, original, *visibility)) {
             return Err("原表面或候选表面尚未就绪".into());
         }
         super::group_watch::flush(world);
         let swap = self.swap.as_mut().ok_or("缺少原图元换代事务")?;
         swap.verify(world, false)?;
-        if !super::group_watch::current(world, group, swap.count()) {
+        if !super::candidate_current(world, group, self.forced_group, self.entity, Visibility::Hidden, swap.count()) {
             return Err("候选图元在交接前已变化".into());
         }
         set_paired_visibility(world, original, Visibility::Hidden);
@@ -293,21 +286,31 @@ impl InstanceTransition {
     pub(crate) fn apply(&mut self, world: &mut World, budget: usize) -> Result<(), String> {
         if !self.assets_ready(world)? { return Ok(()); }
         let group = self.group.ok_or("候选表面已失效")?;
-        if !self.owns_candidate(world, group) || !paired_visibility_matches(world, group, self.display_visibility) {
+        super::group_watch::flush(world);
+        let swap = self.swap.as_mut().ok_or("换代事务已失效")?;
+        if !super::candidate_current(world, group, self.forced_group, self.entity, self.display_visibility, swap.count()) {
             return Err("候选表面在换代期间已被接管".into());
         }
-        self.patched = self.swap.as_mut().ok_or("换代事务已失效")?.apply(world, budget)?;
+        self.patched = swap.apply(world, budget)?;
         Ok(())
     }
 
     pub(crate) fn rollback(&mut self, world: &mut World, budget: usize) -> Result<(), String> {
-        self.rolled_back = self.swap.as_mut().ok_or("换代事务已失效")?.rollback(world, budget)?;
-        Ok(())
+        match self.swap.as_mut().ok_or("换代事务已失效").map_err(String::from)
+            .and_then(|swap| swap.rollback(world, budget)) {
+            Ok(done) => { self.rolled_back = done; Ok(()) }
+            Err(error) => {
+                // 原组消失或被接管后无法继续回滚，撤销自己的画面并转入回收。
+                self.asset_conflicted = true;
+                self.hide_candidate(world);
+                Err(error)
+            }
+        }
     }
 
     pub(crate) fn hide_candidate(&mut self, world: &mut World) {
-        if let Some(group) = self.group && self.owns_candidate(world, group) {
-            set_paired_visibility(world, group, Visibility::Hidden);
+        if let Some(group) = self.group {
+            super::hide_owned_candidate(world, group, self.forced_group, self.entity, self.display_visibility);
         }
         self.revealed = false;
     }
@@ -316,15 +319,14 @@ impl InstanceTransition {
     pub(crate) fn finish(&mut self, world: &mut World, original: Entity, static_view: bool) -> Result<(), String> {
         if !self.assets_ready(world)? { return Err("网格资产正在等待事件收口".into()); }
         let group = self.group.ok_or("候选表面已失效")?;
-        if !self.patched || !self.owns_original(world, original) || !self.owns_candidate(world, group)
-            || !paired_visibility_matches(world, original, Visibility::Hidden)
-            || !paired_visibility_matches(world, group, self.display_visibility) {
+        if !self.patched || !self.owns_original(world, original)
+            || !paired_visibility_matches(world, original, Visibility::Hidden) {
             return Err("换代尚未完成或表面已失效".into());
         }
         super::group_watch::flush(world);
         let swap = self.swap.as_mut().ok_or("缺少原图元换代事务")?;
         swap.verify(world, true)?;
-        if !super::group_watch::current(world, group, swap.count()) {
+        if !super::candidate_current(world, group, self.forced_group, self.entity, self.display_visibility, swap.count()) {
             return Err("候选图元在换代期间已变化".into());
         }
         if static_view {
@@ -539,8 +541,7 @@ mod tests {
         for (index, &source) in sources.iter().enumerate() {
             let mesh = meshes.reserve_handle();
             swap.record(&world, source, mesh.clone(), bounds).unwrap();
-            candidates.push(PrimitiveCopy::new(&world, source, mesh, bounds, false).unwrap().spawn(&mut world, group).unwrap());
-            super::super::group_watch::track(&mut world, group, candidates[index]);
+            candidates.push(PrimitiveCopy::new(&world, source, mesh, bounds, false).unwrap().spawn(&mut world, group, group).unwrap());
             if index == 0 {
                 // 第一项准备后、第二项尚未处理时，真实 ECS 系统仍可原位修改原实体。
                 world.increment_change_tick();

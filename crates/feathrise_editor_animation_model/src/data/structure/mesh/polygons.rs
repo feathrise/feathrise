@@ -34,26 +34,37 @@ pub struct MeshEditingData {
 }
 
 pub(super) fn digest(parts: &[Primitive]) -> String {
+    digest_checked(parts, None).expect("未传入取消标记")
+}
+
+fn digest_checked(parts: &[Primitive], cancel: Option<&AtomicBool>) -> Result<String, String> {
     let mut sha = Sha256::new();
     sha.update((parts.len() as u32).to_le_bytes());
     for (positions, indices) in parts {
         sha.update((positions.len() as u32).to_le_bytes());
-        for point in positions {
-            for value in point.to_array() { sha.update(value.to_le_bytes()); }
+        for block in positions.chunks(4096) {
+            check_cancel(cancel)?;
+            for point in block {
+                for value in point.to_array() { sha.update(value.to_le_bytes()); }
+            }
         }
         sha.update((indices.len() as u32).to_le_bytes());
-        for index in indices { sha.update(index.to_le_bytes()); }
+        for block in indices.chunks(4096) {
+            check_cancel(cancel)?;
+            for index in block { sha.update(index.to_le_bytes()); }
+        }
     }
-    digest_hex(sha)
+    Ok(digest_hex(sha))
 }
 
 pub(super) fn digest_hex(sha: Sha256) -> String {
     sha.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-fn validate(faces: &[EditFace], parts: &[Primitive]) -> Result<(), String> {
+fn validate(faces: &[EditFace], parts: &[Primitive], cancel: Option<&AtomicBool>) -> Result<(), String> {
     let mut claimed = HashSet::new();
     for face in faces {
+        check_cancel(cancel)?;
         let (positions, indices) = parts.get(face.primitive).ok_or("编辑面图元已变化")?;
         let n = face.boundary.len();
         if !(4..=MAX_EDITABLE_MESH_FACE_VERTICES).contains(&n) || face.triangles.len() != n - 2 {
@@ -103,7 +114,7 @@ pub(super) fn decode(data: &Value, parts: &[Primitive], hash: &str) -> Result<Ve
         faces.push(EditFace { primitive: index_value(&value["primitive"])?,
             triangles: read("triangles")?, boundary: read("boundary")? });
     }
-    validate(&faces, parts)?;
+    validate(&faces, parts, None)?;
     Ok(faces)
 }
 
@@ -159,7 +170,7 @@ impl GlbStructure {
         if !extras.contains_key(KEY) && !extras.contains_key(super::seams::KEY) { return Ok(()); }
         let mut parts = (0..self.primitive_count_for_mesh(index)?)
             .map(|p| self.primitive_geometry_for_mesh_inner(index, p, cancel)).collect::<Result<Vec<_>, _>>()?;
-        let old = digest(&parts);
+        let old = digest_checked(&parts, cancel)?;
         let faces = extras.get(KEY).and_then(|data| decode(data, &parts, &old).ok());
         if faces.is_none() { extras.remove(KEY); }
         if extras.get(super::seams::KEY).is_some_and(|s| super::seams::decode(s, &parts, &old).is_err()) {
@@ -169,8 +180,8 @@ impl GlbStructure {
             check_cancel(cancel)?;
             parts[edit.primitive].0.copy_from_slice(edit.positions);
         }
-        if let Some(faces) = faces { validate(&faces, &parts)?; }
-        let hash = digest(&parts);
+        if let Some(faces) = faces { validate(&faces, &parts, cancel)?; }
+        let hash = digest_checked(&parts, cancel)?;
         for key in [KEY, super::seams::KEY] {
             if let Some(data) = extras.get_mut(key) { data["hash"] = json!(hash); }
         }
@@ -244,15 +255,27 @@ impl GlbStructure {
 
     /// 一次操作即使没有改变顶点和三角，也可能改变编辑面；共享 mesh 此时同样写时复制。
     pub fn set_edit_faces(&mut self, node: usize, faces: &[EditFace]) -> Result<bool, String> {
+        self.set_edit_faces_checked(node, faces, None)
+    }
+
+    pub(super) fn set_edit_faces_checked(&mut self, node: usize, faces: &[EditFace], cancel: Option<&AtomicBool>)
+        -> Result<bool, String> {
         let index = self.node(node)?.mesh.ok_or("节点没有可编辑网格")?;
         let data = if faces.is_empty() {
             None
         } else {
-            let parts = self.polygon_parts(index)?;
-            validate(faces, &parts)?;
-            let encoded = json!({"version":1, "hash":digest(&parts), "faces":faces.iter().map(|f|
-                json!({"primitive":f.primitive, "triangles":f.triangles, "boundary":f.boundary})).collect::<Vec<_>>()});
-            Some(encoded)
+            let parts = (0..self.primitive_count_for_mesh(index)?)
+                .map(|p| self.primitive_geometry_for_mesh_inner(index, p, cancel)).collect::<Result<Vec<_>, _>>()?;
+            validate(faces, &parts, cancel)?;
+            let hash = digest_checked(&parts, cancel)?;
+            let mut encoded = Vec::with_capacity(faces.len());
+            for f in faces {
+                check_cancel(cancel)?;
+                encoded.push(json!({"primitive":f.primitive, "triangles":f.triangles, "boundary":f.boundary}));
+            }
+            let mut data = json!({"version":1, "hash":hash});
+            data["faces"] = Value::Array(encoded);
+            Some(data)
         };
         self.publish_mesh_extra(node, index, KEY, data)
     }

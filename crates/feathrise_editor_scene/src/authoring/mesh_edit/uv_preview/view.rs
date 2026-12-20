@@ -34,7 +34,7 @@ pub(in crate::authoring::mesh_edit) struct UvViewport {
     pub(super) problem: Option<String>,
     fitted: Option<Projection>,
     islands: usize,
-    ticket: u64,
+    pub(super) ticket: u64,
 }
 
 impl UvViewport {
@@ -43,6 +43,9 @@ impl UvViewport {
     pub fn cancel_pick(&mut self) { self.pending = None; }
     pub fn picking(&self) -> bool { self.pending.is_some() }
     pub fn island_count(&self) -> usize { self.islands }
+
+    // 即使两次拖动的起点、工具和选区相同，也不能接收已结束手势的画面。
+    pub fn begin_drag(&mut self) { self.ticket = self.ticket.wrapping_add(1); }
 
     pub fn pick(&mut self, start: Vec2, end: Vec2, extend: bool) {
         if !self.ready() || !start.is_finite() || !end.is_finite() { return; }

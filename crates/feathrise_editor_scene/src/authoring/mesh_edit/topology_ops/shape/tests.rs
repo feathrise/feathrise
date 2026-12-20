@@ -210,6 +210,28 @@ fn subdivision_reclaims_only_replaced_corners_and_keeps_morphed_loose_points() {
 #[test]
 fn distance_welding_uses_world_scale_and_transitive_neighbors() {
     let points = [DVec3::ZERO, DVec3::X, DVec3::X * 2.0, DVec3::X * 6.0];
-    assert!(weld::nearby(&[0, 1], &points, 1.0, |p| p * 2.0).is_err());
-    assert_eq!(weld::nearby(&[0, 1, 2, 3], &points, 2.0, |p| p * 2.0).unwrap(), vec![vec![0, 1, 2]]);
+    assert!(weld::nearby(&[0, 1], &points, 1.0, |p| p * 2.0, &AtomicBool::new(false)).is_err());
+    assert_eq!(weld::nearby(&[0, 1, 2, 3], &points, 2.0, |p| p * 2.0, &AtomicBool::new(false)).unwrap(), vec![vec![0, 1, 2]]);
+}
+
+#[test]
+fn weld_interrupts_a_dense_bucket_during_pair_comparisons() {
+    use std::{cell::Cell, sync::atomic::Ordering};
+    let count = 1024;
+    let work = MeshWork {
+        points: (0..count).map(|i| DVec3::X * (i as f64 / count as f64)).collect(),
+        faces: vec![], edges: vec![],
+    };
+    for stop in [1, 1000] {
+        let cancel = AtomicBool::new(false);
+        let calls = Cell::new(0);
+        let result = changes(&work, ShapeEdit::MergeByDistance, MeshElementKind::Vertex,
+            &MeshSelection::all(count), 1., |v| {
+                calls.set(calls.get() + 1);
+                if calls.get() == stop { cancel.store(true, Ordering::Release); }
+                v
+            }, &cancel);
+        assert!(result.is_err());
+        assert_eq!(calls.get(), stop, "取消后不应再换算下一次点对距离");
+    }
 }

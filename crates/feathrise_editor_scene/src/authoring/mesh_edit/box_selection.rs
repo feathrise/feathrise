@@ -1,6 +1,6 @@
 //! 框选只改变当前选区。冻结起点和加减选模式，取消、视图变化或画布外释放均保留原选区。
 use super::{
-    jobs::{IMMEDIATE_VERTICES, JobKind, Prepared},
+    jobs::{JobKind, Prepared},
     resources::MeshEditState,
     types::{BoxSelection, MeshEditAction},
 };
@@ -61,7 +61,7 @@ impl MeshEditState {
         };
         let source = Arc::clone(self.world_mesh.as_ref().expect("框选开始前已准备网格"));
         let kind = self.kind;
-        let background = source.count(kind) > IMMEDIATE_VERTICES;
+        let background = !source.immediate_pick(kind);
         let work = move |cancel: &AtomicBool| {
             let selected = source.in_box(kind, camera, start, end, cancel)?;
             if !selection.subtract && !selection.add { return Ok(selected); }

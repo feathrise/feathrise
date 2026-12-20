@@ -424,6 +424,39 @@ fn initial_modified_events_are_drained_before_hot_reload_is_armed() {
 }
 
 #[test]
+fn reloaded_gltf_without_scene0_cannot_reuse_the_still_live_world() {
+    use bevy::world_serialization::WorldAssetRoot;
+    let (mut app, asset, _) = super::super::surface_projection::test_glb::loaded();
+    let gltf = asset.gltf().unwrap().clone();
+    let original = asset.scene(app.world()).unwrap().unwrap();
+    let root = app.world_mut().spawn((AssetPreviewModelRoot, Visibility::Hidden)).id();
+    app.init_resource::<AssetPreviewNavigation>()
+        .insert_resource(AssetPreviewState {
+            selected_path: Some(gltf.path().unwrap().to_string()),
+            content: AssetPreviewContent::Model { root, handle: default(), phase: AssetPreviewPhase::Loading },
+            model: Some(AssetPreviewModelSession::new(1, gltf.clone())), ..default()
+        })
+        .add_systems(Update, (invalidate_model_hot_reload, advance_model_catalog,
+            super::super::loading::poll_asset_preview_loading).chain());
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !app.world().resource::<AssetPreviewState>().model.as_ref().unwrap().hot_reload_armed {
+        app.update();
+        assert!(Instant::now() < deadline, "初载目录未完成");
+    }
+    assert_eq!(app.world().get::<WorldAssetRoot>(root).unwrap().0, original);
+    // 真实修改目录，保留原 World 的强句柄，重现文件不再列出 Scene0 时的旧实例风险。
+    app.world_mut().resource_mut::<Assets<Gltf>>().get_mut(&gltf).unwrap().scenes.clear();
+    app.update();
+    app.update();
+    let preview = app.world().resource::<AssetPreviewState>();
+    assert_ne!(preview.scene_root(), Some(root));
+    assert!(app.world().resource::<Assets<WorldAsset>>().contains(original.id()));
+    assert!(app.world().get::<WorldAssetRoot>(preview.scene_root().unwrap()).is_none());
+    assert!(matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Failed, .. }));
+    assert!(preview.status.contains("没有 Scene0"), "{}", preview.status);
+}
+
+#[test]
 fn late_gltf_metadata_event_gets_a_fresh_scene_ready_without_a_world_asset_change() {
     use bevy::world_serialization::{WorldAssetRoot, WorldSerializationPlugin};
 

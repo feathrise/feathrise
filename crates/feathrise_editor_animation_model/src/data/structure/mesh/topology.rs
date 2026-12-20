@@ -7,7 +7,8 @@ mod foreign;
 mod smooth;
 
 use super::super::{GlbStructure, index_field, index_value, list, object_at, publish_node_mesh, push};
-use super::{accessor::{AttributeData, check_cancel}, append_indices, position::same_positions};
+use super::{accessor::{AttributeData, check_cancel}, append_indices, append_indices_checked,
+    position::{flatten_vec3, same_indices_checked, same_positions_checked}};
 use bevy::prelude::Vec3;
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::atomic::AtomicBool};
@@ -79,11 +80,26 @@ impl GlbStructure {
         &mut self, node: usize, mesh: usize, edits: &[PrimitiveTopologyEdit<'_>],
         faces: impl Iterator<Item = &'a super::EditFace>,
     ) -> Result<bool, String> {
+        self.replace_editable_topology_cancellable(node, mesh, edits, faces, &AtomicBool::new(false))
+    }
+
+    /// 修改器与直接编辑共用同一事务。即使是在最后一批编辑面上取消，也不能发布部分 BIN。
+    pub fn replace_editable_topology_cancellable<'a>(
+        &mut self, node: usize, mesh: usize, edits: &[PrimitiveTopologyEdit<'_>],
+        faces: impl Iterator<Item = &'a super::EditFace>, cancel: &AtomicBool,
+    ) -> Result<bool, String> {
+        check_cancel(Some(cancel))?;
         // 组成三角和编辑面是一笔事务。即使后者校验失败，也不能只采用前者。
         let mut next = self.clone();
-        let changed = next.replace_mesh_topology(node, mesh, edits)?;
-        let polygons = faces.cloned().collect::<Vec<_>>();
-        if !next.set_edit_faces(node, &polygons)? && !changed { return Ok(false); }
+        let changed = next.replace_mesh_topology_checked(node, mesh, edits, cancel)?;
+        let mut polygons = Vec::new();
+        for face in faces {
+            check_cancel(Some(cancel))?;
+            polygons.push(face.clone());
+        }
+        let regrouped = next.set_edit_faces_checked(node, &polygons, Some(cancel))?;
+        check_cancel(Some(cancel))?;
+        if !regrouped && !changed { return Ok(false); }
         *self = next;
         Ok(true)
     }
@@ -95,6 +111,12 @@ impl GlbStructure {
         expected_mesh: usize,
         edits: &[PrimitiveTopologyEdit<'_>],
     ) -> Result<bool, String> {
+        self.replace_mesh_topology_checked(node, expected_mesh, edits, &AtomicBool::new(false))
+    }
+
+    fn replace_mesh_topology_checked(&mut self, node: usize, expected_mesh: usize,
+        edits: &[PrimitiveTopologyEdit<'_>], cancel: &AtomicBool) -> Result<bool, String> {
+        check_cancel(Some(cancel))?;
         let mesh_index = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
         if mesh_index != expected_mesh {
             return Err("所选节点的网格已改变，请重新开始编辑".into());
@@ -106,13 +128,14 @@ impl GlbStructure {
         let mut seen = HashSet::new();
         let mut changed = Vec::new();
         for edit in edits {
+            check_cancel(Some(cancel))?;
             if !seen.insert(edit.primitive) {
                 return Err("同一图元不能重复提交".into());
             }
             let primitive = primitives.get(edit.primitive).ok_or("所选图元已改变")?;
-            let (old, old_indices) = self.primitive_geometry(node, edit.primitive)?;
-            if !same_positions(&old, edit.expected_positions)
-                || old_indices != edit.expected_indices
+            let (old, old_indices) = self.primitive_geometry_cancellable(node, edit.primitive, cancel)?;
+            if !same_positions_checked(&old, edit.expected_positions, Some(cancel))?
+                || !same_indices_checked(&old_indices, edit.expected_indices, Some(cancel))?
             {
                 return Err("所选图元的顶点或拓扑已改变，请重新开始编辑".into());
             }
@@ -131,17 +154,21 @@ impl GlbStructure {
             // 方向写入由 smooth::prepare 检查来源和绕序，逐角一一对应，无须为每个顶点分配插值表。
             if directions { continue; }
             // 仅改编辑分组时不为每个原顶点分配一份插值权重，也不重算属性。
-            if same_positions(&old, edit.positions) && old_indices == edit.indices
+            if same_positions_checked(&old, edit.positions, Some(cancel))?
+                && same_indices_checked(&old_indices, edit.indices, Some(cancel))?
                 && edit.vertices.iter().enumerate().all(|(i, source)|
                     matches!(source, VertexSource::Original(index) if *index == i)) {
                 continue;
             }
             let bevel = bevel::Bevel::validate(self, primitives, edit, edits)?;
-            let foreign = edit.vertices.iter().any(|source| matches!(source, VertexSource::Beveled(_) | VertexSource::Welded(_) | VertexSource::Refined { .. }))
-                .then(|| foreign::Foreign::new(edit, edits)).transpose()?;
+            let mut foreign = edit.vertices.iter().any(|source| matches!(source, VertexSource::Beveled(_) | VertexSource::Welded(_) | VertexSource::Refined { .. }))
+                .then(|| foreign::Foreign::new(edit, edits, cancel)).transpose()?;
             if let Some(foreign) = &foreign { foreign.check_schema(primitives, primitive)?; }
-            let weights = if let Some(foreign) = &foreign { foreign.weights.clone() } else {
-                edit.vertices.iter().map(|source| source.weights(old.len())).collect::<Result<Vec<_>, _>>()?
+            let weights = if let Some(foreign) = &mut foreign { std::mem::take(&mut foreign.weights) } else {
+                edit.vertices.iter().map(|source| {
+                    check_cancel(Some(cancel))?;
+                    source.weights(old.len())
+                }).collect::<Result<Vec<_>, _>>()?
             };
             let positions = foreign.as_ref().map_or(old.as_slice(), |foreign| foreign.positions.as_slice());
             let extrusion = extrusion::Extrusion::validate(edit, positions, &weights, edits)?;
@@ -170,6 +197,7 @@ impl GlbStructure {
         if directions {
             if !smooth::write(self, primitives, edits, &mut mesh, &mut draft, binary)? { return Ok(false); }
             if edits.iter().any(|edit| edit.indices != edit.expected_indices) {
+                check_cancel(Some(cancel))?;
                 self.stage_topology_seams(mesh_index, &mut mesh, edits)?;
             }
             publish_node_mesh(&mut draft, node, mesh_index, mesh, shared)?;
@@ -177,16 +205,19 @@ impl GlbStructure {
             return Ok(true);
         }
         for (edit, primitive, weights, extrusion, bevel, foreign) in changed {
+            check_cancel(Some(cancel))?;
             let mirrored = edit.vertices.iter().enumerate().filter_map(|(i, source)|
                 matches!(source, VertexSource::MirroredX(_)).then_some(i)).collect::<Vec<_>>();
             let refined = edit.vertices.iter().any(|v| matches!(v, VertexSource::Refined { .. }));
             let direction_weights = foreign.as_ref().map(|_| -> Result<_, String> {
-                let mut result = weights.clone();
+                let mut result = Vec::with_capacity(weights.len());
                 for (index, vertex) in edit.vertices.iter().enumerate() {
-                    if matches!(vertex, VertexSource::Beveled(_)) { result[index] = vec![(0, 1.0)]; }
-                    if let VertexSource::Refined { corner, .. } = vertex {
-                        result[index] = corner.weights(edit.expected_positions.len())?;
-                    }
+                    check_cancel(Some(cancel))?;
+                    result.push(match vertex {
+                        VertexSource::Beveled(_) => vec![(0, 1.0)],
+                        VertexSource::Refined { corner, .. } => corner.weights(edit.expected_positions.len())?,
+                        _ => weights[index].clone(),
+                    });
                 }
                 Ok(result)
             }).transpose()?;
@@ -201,18 +232,10 @@ impl GlbStructure {
                 primitive.get("attributes").ok_or("图元缺少顶点属性")?,
                 "POSITION",
             )?;
-            let position = self.append_float_attribute(
-                &mut draft,
-                &mut binary,
-                old_position,
-                &edit
-                    .positions
-                    .iter()
-                    .flat_map(|point| point.to_array())
-                    .collect::<Vec<_>>(),
-                3,
-                true,
-            )?;
+            let positions = flatten_vec3(edit.positions, Some(cancel))?;
+            let position = self.append_edited_position(&mut draft, &mut binary, old_position,
+                &positions, true, Some(cancel))?;
+            drop(positions);
             attributes.insert("POSITION".into(), json!(position));
             let mut attribute_accessors = original.iter().map(|(name, accessor)| Ok((name.clone(), index_value(accessor)?)))
                 .collect::<Result<std::collections::BTreeMap<_, _>, String>>()?;
@@ -222,14 +245,15 @@ impl GlbStructure {
                 }
             }
             for (name, source_index) in attribute_accessors {
+                check_cancel(Some(cancel))?;
                 if name == "POSITION" || name.starts_with("JOINTS_") || name.starts_with("WEIGHTS_")
                 {
                     continue;
                 }
                 let source = if original.contains_key(&name) {
-                    self.read_vertex_accessor(source_index)?
+                    self.read_vertex_accessor_cancellable(source_index, cancel)?
                 } else {
-                    let template = self.read_vertex_accessor(source_index)?;
+                    let template = self.read_vertex_accessor_cancellable(source_index, cancel)?;
                     white_color(edit.expected_positions.len(), template.dimensions)?
                 };
                 if source.count != edit.expected_positions.len() {
@@ -245,12 +269,12 @@ impl GlbStructure {
                     direction_weights.as_deref().unwrap_or(&weights)
                 } else { &weights };
                 let (component_type, normalized, mut bytes) =
-                    interpolate_attribute_with_float(&name, &source, attribute_weights, false, force_float)?;
+                    interpolate_attribute(&name, &source, attribute_weights, false, force_float, cancel)?;
                 extrusion.write_attribute(self, primitive, &name, &source, &weights,
                     edit.positions, &mut bytes)?;
                 bevel.write_attribute(&name, source.dimensions, edit.positions, &mut bytes)?;
-                if reflect { reflect_vectors(&mirrored, source.dimensions, &mut bytes)?; }
-                let index = self.append_attribute(
+                if reflect { reflect_vectors(&mirrored, source.dimensions, &mut bytes, cancel)?; }
+                let index = self.append_attribute_cancellable(
                     &mut draft,
                     &mut binary,
                     source_index,
@@ -259,7 +283,7 @@ impl GlbStructure {
                     normalized,
                     source.dimensions,
                     edit.positions.len(),
-                    false,
+                    false, cancel,
                 )?;
                 if !original.contains_key(&name) {
                     let accessor = draft["accessors"][index].as_object_mut().expect("新访问器是对象");
@@ -282,12 +306,13 @@ impl GlbStructure {
                 &weights,
                 foreign.as_ref().map_or(edit.expected_positions.len(), |foreign| foreign.positions.len()),
                 edit.expected_positions.len(),
-                foreign.as_ref(), primitives,
+                foreign.as_ref(), primitives, cancel,
             )?;
 
             if let Some(targets) = primitive.get("targets") {
                 let targets = targets.as_array().ok_or("形态目标无效")?;
                 for (target_index, target) in targets.iter().enumerate() {
+                    check_cancel(Some(cancel))?;
                     let target = target.as_object().ok_or("形态目标无效")?;
                     let mut names = target.iter().map(|(name, accessor)| Ok((name.clone(), index_value(accessor)?)))
                         .collect::<Result<std::collections::BTreeMap<_, _>, String>>()?;
@@ -305,8 +330,9 @@ impl GlbStructure {
                         }
                     }
                     for (name, source_index) in names {
+                        check_cancel(Some(cancel))?;
                         let source = if let Some(accessor) = target.get(&name) {
-                            self.read_vertex_accessor(index_value(accessor)?)?
+                            self.read_vertex_accessor_cancellable(index_value(accessor)?, cancel)?
                         } else {
                             if !matches!(name.as_str(), "POSITION" | "NORMAL" | "TANGENT") {
                                 return Err(format!("倒角目标缺少自定义形态属性 {name}"));
@@ -328,14 +354,14 @@ impl GlbStructure {
                             direction_weights.as_deref().unwrap_or(&weights)
                         } else { &weights };
                         let (component_type, normalized, mut bytes) =
-                            interpolate_attribute_with_float(&name, &source, attribute_weights, true, force_float)?;
+                            interpolate_attribute(&name, &source, attribute_weights, true, force_float, cancel)?;
                         if matches!(name.as_str(), "NORMAL" | "TANGENT") {
                             rescale_morph_directions(self, original, &name, attribute_weights, &mut bytes,
-                                primitives, foreign.as_ref())?;
+                                primitives, foreign.as_ref(), cancel)?;
                             extrusion.write_morph_direction(self, primitive, target, &name,
                                 &weights, edit.positions, &mut bytes)?;
                             let position = if let Some(position) = target.get("POSITION") {
-                                Some(self.read_vertex_accessor(index_value(position)?)?)
+                                Some(self.read_vertex_accessor_cancellable(index_value(position)?, cancel)?)
                             } else if foreign.is_some() { Some(zero_morph(edit.expected_positions.len())?) } else { None };
                             let position = position.map(|position| {
                                 if let Some(foreign) = &foreign {
@@ -344,12 +370,12 @@ impl GlbStructure {
                             }).transpose()?;
                             bevel.write_morph(&name, position.as_ref(), &weights, edit.positions, &mut bytes)?;
                         }
-                        if reflect { reflect_vectors(&mirrored, source.dimensions, &mut bytes)?; }
+                        if reflect { reflect_vectors(&mirrored, source.dimensions, &mut bytes, cancel)?; }
                         let bounds = name == "POSITION"
                             && object_at(&self.json, "accessors", source_index)?
                                 .get("min")
                                 .is_some();
-                        let index = self.append_attribute(
+                        let index = self.append_attribute_cancellable(
                             &mut draft,
                             &mut binary,
                             source_index,
@@ -358,7 +384,7 @@ impl GlbStructure {
                             normalized,
                             source.dimensions,
                             edit.positions.len(),
-                            bounds,
+                            bounds, cancel,
                         )?;
                         if !target.contains_key(&name) {
                             // 新增通道仅借用访问器布局，不继承其他通道的名称或自定义元数据。
@@ -374,10 +400,11 @@ impl GlbStructure {
             // 条带/扇形图元展开后由同一公共建模器输出三角列表。
             let padding = (4 - binary.len() % 4) % 4;
             binary.resize(binary.len() + padding, 0);
-            let index = append_indices(&mut draft, &mut binary, edit.indices)?;
+            let index = append_indices_checked(&mut draft, &mut binary, edit.indices, Some(cancel))?;
             mesh["primitives"][edit.primitive]["indices"] = json!(index);
             mesh["primitives"][edit.primitive]["mode"] = json!(4);
         }
+        check_cancel(Some(cancel))?;
         self.stage_topology_seams(mesh_index, &mut mesh, edits)?;
         publish_node_mesh(&mut draft, node, mesh_index, mesh, shared)?;
         self.adopt_output(draft, output)?;
@@ -387,9 +414,10 @@ impl GlbStructure {
 }
 
 /// 方向及形态为浮点三维向量；基础切线附加手性，反射后必须反号才能保留法线贴图方向。
-fn reflect_vectors(mirrored: &[usize], dimensions: usize, bytes: &mut [u8]) -> Result<(), String> {
+fn reflect_vectors(mirrored: &[usize], dimensions: usize, bytes: &mut [u8], cancel: &AtomicBool) -> Result<(), String> {
     if !matches!(dimensions, 3 | 4) { return Err("镜像向量的维度不正确".into()); }
     for &i in mirrored {
+        check_cancel(Some(cancel))?;
         let vector = &mut bytes[i * dimensions * 4..(i + 1) * dimensions * 4];
         for component in [0, 3].into_iter().take(dimensions - 2) {
             let slice = &mut vector[component * 4..component * 4 + 4];
@@ -436,12 +464,13 @@ fn rescale_morph_directions(
     bytes: &mut [u8],
     primitives: &[Value],
     foreign: Option<&foreign::Foreign>,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     if weights.iter().all(|value| value.len() == 1 && value[0].1 == 1.0) {
         return Ok(());
     }
     let index = index_value(attributes.get(name).ok_or_else(|| format!("形态 {name} 缺少基础方向"))?)?;
-    let base = glb.read_vertex_accessor(index)?;
+    let base = glb.read_vertex_accessor_cancellable(index, cancel)?;
     // 跨材质焊接的权重引用扩展角表，基础方向也必须按相同的图元顺序展开。
     let base = if let Some(foreign) = foreign && weights.iter().flatten().any(|&(i, _)| i >= base.count) {
         foreign.attribute(glb, primitives, base, name, None, false)?
@@ -451,6 +480,7 @@ fn rescale_morph_directions(
         return Err(format!("基础 {name} 的维度无效"));
     }
     for (vertex, sources) in weights.iter().enumerate() {
+        check_cancel(Some(cancel))?;
         if sources.len() == 1 && sources[0].1 == 1.0 { continue; }
         let mut sum = [0.0_f64; 3];
         for &(index, weight) in sources {
@@ -510,16 +540,8 @@ fn interpolate_attribute(
     source: &AttributeData,
     weights: &[Vec<(usize, f64)>],
     morph: bool,
-) -> Result<(usize, bool, Vec<u8>), String> {
-    interpolate_attribute_with_float(name, source, weights, morph, false)
-}
-
-fn interpolate_attribute_with_float(
-    name: &str,
-    source: &AttributeData,
-    weights: &[Vec<(usize, f64)>],
-    morph: bool,
     force_float: bool,
+    cancel: &AtomicBool,
 ) -> Result<(usize, bool, Vec<u8>), String> {
     let standard = morph && matches!(name, "POSITION" | "NORMAL" | "TANGENT")
         || !morph
@@ -542,6 +564,7 @@ fn interpolate_attribute_with_float(
         .try_reserve_exact(weights.len().checked_mul(stride).ok_or("属性数量溢出")?)
         .map_err(|_| "无法分配属性缓冲")?;
     for values in weights {
+        check_cancel(Some(cancel))?;
         if !needs_float {
             let first = source.element(values[0].0)?;
             if !standard
@@ -558,6 +581,7 @@ fn interpolate_attribute_with_float(
         let mut result = vec![0.0_f64; dimensions];
         let mut handedness = None;
         for &(index, weight) in values {
+            check_cancel(Some(cancel))?;
             let element = source.element(index)?;
             for (component, output) in result.iter_mut().enumerate() {
                 let value = source.component(element, component)?;

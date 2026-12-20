@@ -162,7 +162,7 @@ fn exit(state: &mut MeshEditState, world: &mut EditWorld) {
     state.jobs.cancel();
     state.pivot = None;
     state.pending_selection = None;
-    state.movement = None;
+    if let Some(movement) = state.movement.take() { world.retire(movement); }
     state.waiting_pick = None;
     state.box_selection = None;
     state.hover = None;
@@ -174,7 +174,7 @@ fn exit(state: &mut MeshEditState, world: &mut EditWorld) {
 fn cancel_move(state: &mut MeshEditState, world: &mut EditWorld) {
     world.restore(state);
     state.jobs.cancel();
-    state.movement = None;
+    if let Some(movement) = state.movement.take() { world.retire(movement); }
     state.release_capture = true;
 }
 
@@ -240,8 +240,7 @@ impl MeshEditState {
         };
         if self.world_mesh.is_some() || self.reload_selection.is_some() || pending.is_some() {
             let old = (self.world_mesh.take(), self.reload_selection.take(), pending);
-            world.commands.queue(move |world: &mut World|
-                world.get_resource_or_init::<crate::authoring::AuthoringRetirement>().push(old));
+            world.retire(old);
         }
     }
 
@@ -360,6 +359,7 @@ pub(super) struct Controls<'w, 's> {
     batch: Option<Res<'w, crate::authoring::placement_batch::PlacementBatchState>>,
     selection: Option<Res<'w, crate::viewport::multi_select::PlacementSelectionSet>>,
     guard: Res<'w, crate::resources::SceneEditorNumericScrubMouseGuard>,
+    standalone: Option<Res<'w, crate::standalone::StandaloneEditorMode>>,
     writes: Option<Res<'w, FileWriteReservations>>,
 }
 
@@ -387,7 +387,7 @@ pub(super) fn handle_input(
 fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<MeshEditState>)>,
     editor: &mut SceneEditorState, mut session: ResMut<EditorAuthoringSession>, controls: Controls,
     owners: &mut ParamSet<(MeshEditExternalOwners, NativeContext)>, mut world: EditWorld) {
-    let Controls { mut keyboard, pointer, uv_pointer, viewport, mode, batch, selection, guard, writes } = controls;
+    let Controls { mut keyboard, pointer, uv_pointer, viewport, mode, batch, selection, guard, standalone, writes } = controls;
     // 公共对象上下文也只读编辑模式状态；先提取常量大小的身份/门，再取得状态写权，避免读写冲突。
     let mouse = &*pointer.buttons;
     let (external_owns_mouse, menu_or_navigation) = {
@@ -487,7 +487,9 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         || state.pending_selection.as_ref().is_some_and(|p| p.transform.is_some())
             && accepting(false, pointer_over_viewport && !release_was_captured)
     );
-    let close_key = window_focused && state.active() && keyboard.just_pressed(KeyCode::F12);
+    // 独立工作台的 F12 完整留给 toggle_scene_editor，只有一体模式需要随本笔确认收起编辑器。
+    let legacy_f12 = standalone.is_none() && window_focused && keyboard.just_pressed(KeyCode::F12);
+    let close_key = legacy_f12 && state.active();
     if close_key { keyboard.clear_just_pressed(KeyCode::F12); }
     // 松手即冻结后续命令。提交前继续推进原来的选区、落点和显示回执，不能跳进历史轮询。
     let save_key = frame.shortcuts.save;
@@ -553,7 +555,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         exit(&mut state, &mut world);
         return;
     }
-    if window_focused && state.pending_entry.is_some() && keyboard.just_pressed(KeyCode::F12) {
+    if legacy_f12 && state.pending_entry.is_some() {
         state.pending_entry = None; // 关闭键仍留给编辑器，不让稍后重开时自动进入旧目标。
         return;
     }

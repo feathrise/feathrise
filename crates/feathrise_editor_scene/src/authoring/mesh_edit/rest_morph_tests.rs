@@ -79,8 +79,8 @@ fn symmetric_rotation_preserves_the_independent_displaced_seam() {
     let source = fixture(Mat4::IDENTITY, &primitives, &offsets);
     let selected = MeshSelection::single(mesh.source_vertices()[3]);
     let rotation = ElementTransform::Rotate { origin: Vec3::ZERO, axis: Vec3::Z, radians: 0.5 };
-    let (mut positions, mut transforms) = source.transform(&mesh, &selected, rotation, &[]).unwrap();
-    super::symmetry::sync_native(&source, &mut positions, &mut transforms).unwrap();
+    let (mut positions, mut transforms) = source.transform(&mesh, &selected, rotation, &[], &Default::default()).unwrap();
+    super::symmetry::sync_native(&source, &mut positions, &mut transforms, &Default::default()).unwrap();
     assert_eq!(transforms[0].affected, [3]);
     assert_eq!(transforms[0].mirrored, [4]);
     assert_eq!(&positions[0][..3], &primitives[0].0[..3]);
@@ -104,7 +104,7 @@ fn world_gestures_transform_base_and_default_offset_once() {
     for transform in [ElementTransform::Move(delta),
         ElementTransform::Rotate { origin, axis: Vec3::Z, radians: 0.6 },
         ElementTransform::Scale { origin, axes: Vec3::new(1.0, 0.0, 1.0), factor: 1.4 }] {
-        let (positions, transforms) = native_positions(&primitives, &mesh, &selected, world, transform, &[]).unwrap();
+        let (positions, transforms) = native_positions(&primitives, &mesh, &selected, world, transform, &[], &Default::default()).unwrap();
         let preview = source.preview_mesh(Some(&source.position_change(positions.clone(), transforms.clone()).unwrap()), &Default::default()).unwrap();
         assert_eq!(transforms[0].affected.len(), 6);
         for index in 0..6 {
@@ -130,7 +130,7 @@ fn selecting_one_displaced_corner_does_not_move_the_other_seam_side() {
     let mesh = native_world_mesh_morphed(&primitives, Some(&offsets), Mat4::IDENTITY).unwrap();
     let selected = MeshSelection::single(mesh.source_vertices()[0]);
     let (positions, transforms) = native_positions(&primitives, &mesh, &selected, Mat4::IDENTITY,
-        ElementTransform::Move(Vec3::new(0.25, 0.5, 0.0)), &[]).unwrap();
+        ElementTransform::Move(Vec3::new(0.25, 0.5, 0.0)), &[], &Default::default()).unwrap();
     assert_eq!(transforms[0].affected, [0]);
     assert_eq!(positions[0][0], primitives[0].0[0] + Vec3::new(0.25, 0.5, 0.0));
     assert_eq!(&positions[0][1..], &primitives[0].0[1..]);

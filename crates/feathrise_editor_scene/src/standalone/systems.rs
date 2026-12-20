@@ -4,10 +4,12 @@ use super::{RunSavedProject, SavedPlayFeedback, StandaloneEditorMode};
 use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState};
 use bevy::prelude::*;
 
-pub(super) fn publish_saved_play(
+pub(crate) fn publish_saved_play(
     mut mode: ResMut<StandaloneEditorMode>,
     mut editor: ResMut<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
+    mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
+    animation: Option<Res<crate::ui::asset_preview::AnimationEditorState>>,
     launch: Option<Res<feathrise_editor_core::ProjectLaunchSettings>>,
     mut play: MessageWriter<RunSavedProject>,
 ) {
@@ -25,14 +27,8 @@ pub(super) fn publish_saved_play(
         });
         return;
     }
-    if editor.save_requested || session.saving {
-        mode.waiting_save_sequence
-            .get_or_insert(session.successful_save_sequence);
-        editor.status = if launch.as_ref().is_some_and(|settings| settings.preview) {
-            "正在等待显式保存完成，完成后预览当前工程；再次点击“预览”取消等待".into()
-        } else {
-            "正在等待保存完成，随后启动工程".into()
-        };
+    if mode.wait_for_save(&mut editor, Some(&session), animation.as_deref(), mesh.as_deref(),
+        launch.as_ref().is_some_and(|settings| settings.preview)) {
         return;
     }
     if editor.scene_transition_in_progress {
@@ -40,10 +36,13 @@ pub(super) fn publish_saved_play(
         return;
     }
     mode.pending = false;
+    let file_failed = mode.waiting_file_save.take()
+        .is_some_and(|wait| animation.as_ref().is_none_or(|state| !wait.adopted(state)));
     if mode
         .waiting_save_sequence
         .take()
         .is_some_and(|before| before == session.successful_save_sequence)
+        || file_failed
     {
         editor.status = "保存尚未成功，本次运行已取消；作者草稿及历史保留，请确认保存结果".into();
         return;

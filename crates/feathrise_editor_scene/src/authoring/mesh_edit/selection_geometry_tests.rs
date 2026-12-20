@@ -14,13 +14,13 @@ fn separated_triangles(count: usize) -> Arc<WorldMesh> {
     Arc::new(native_edit_mesh(&[(points, indices)], None, Mat4::IDENTITY, Default::default()).unwrap())
 }
 
-fn complete(state: &mut MeshEditState, mesh: &WorldMesh) -> Result<PendingSelection, String> {
+fn complete(state: &mut MeshEditState, mesh: &Arc<WorldMesh>) -> Result<PendingSelection, String> {
     assert!(state.jobs.waiting() == Some(JobKind::SelectionGeometry));
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         if let Some((kind, result)) = state.jobs.poll() {
             assert!(kind == JobKind::SelectionGeometry);
-            return state.finish_selection(mesh, result);
+            return state.finish_selection(mesh, result, false);
         }
         assert!(Instant::now() < deadline);
         std::thread::yield_now();

@@ -59,22 +59,24 @@ impl Interaction<'_, '_, '_> {
             state.waiting_pick = None; // 手柄使用已有变换等待事务，不能同时保留普通选择。
         }
         if drag_handle.is_none()
-            && pointer_over_viewport && hit_cursor.is_some()
+            && pointer_over_viewport && let Some(hit_cursor) = hit_cursor
             && !mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
         {
-            state.hover = hit_cursor.and_then(|cursor| mesh.pick(state.kind, camera, cursor));
-            if mouse.just_pressed(MouseButton::Left) && !release_was_captured {
-                let hover = state.hover;
+            let click = mouse.just_pressed(MouseButton::Left) && !release_was_captured;
+            let hit = state.jobs.hover(&mesh, state.kind, camera, hit_cursor, click);
+            state.hover = hit.flatten();
+            if click {
+                let Some(hover) = hit else {
+                    state.select_at(&mesh, camera, hit_cursor, shift);
+                    remember_transform(state, requested_transform, keyboard);
+                    editor.status = "正在拾取网格元素，Esc 取消".into();
+                    return;
+                };
                 if pointer_while_waiting {
                     // 连续 Shift 点选累积到同一份拟选区，第一笔按下时的选区仍用于检查是否换代。
                     let mut proposed = state.waiting_pick.take().map_or_else(|| state.selected.clone(), |pick| pick.proposed);
                     proposed.pick(hover, shift);
-                    state.waiting_pick = Some(WaitingSourcePick {
-                        mesh: Arc::clone(&mesh), original: state.selected.clone(), proposed,
-                        kind: state.kind, tool: state.tool, camera,
-                        #[cfg(feature = "validation")]
-                        serial: state.validation_pick_press_serial,
-                    });
+                    state.defer_pick(&mesh, camera, proposed);
                     if requested_transform.is_none() {
                         editor.status = "正在等待网格资源校验，再应用元素选择".into();
                         return;

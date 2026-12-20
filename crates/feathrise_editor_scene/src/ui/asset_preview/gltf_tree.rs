@@ -579,7 +579,7 @@ fn update(
             && super::workspace::idle_model_tab(&media, &preview).is_some_and(|tab| tab.path == source.path)
             && selection.as_ref().is_some_and(|pick| pick.path.as_ref() == Some(&source.absolute)
                 && state.selected_row.and_then(|raw| rows.as_ref().ok()?.get(raw)?.content_item()) == pick.item)));
-    directory.request_standalone_file(file);
+    directory.request_standalone_file(file, &preview);
     let loaded = wanted.and_then(|(_, path, _)| directory.file_index(path));
     let key = wanted.filter(|_| loaded.is_some());
     let index = loaded.and_then(Result::ok);

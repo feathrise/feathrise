@@ -18,8 +18,16 @@ pub(super) struct Fixture {
     pub(super) path: PathBuf,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(super) enum SceneLayout {
+    #[default]
+    Single,
+    OtherNode,
+    TwoPrimitives,
+}
+
 /// 给共享四顶点夹具提供真实法线，避免加载器按平面法线把两个三角面拆成六顶点。
-fn fixture_with_normals() -> Vec<u8> {
+fn fixture_with_normals(layout: SceneLayout) -> Vec<u8> {
     let glb = feathrise_editor_animation_model::data::tests::skin_partition_fixture::original();
     let read_len = |offset: usize| u32::from_le_bytes(glb[offset..offset + 4].try_into().unwrap()) as usize;
     let json_end = 20 + read_len(12);
@@ -38,6 +46,25 @@ fn fixture_with_normals() -> Vec<u8> {
     let normal = accessors.len();
     accessors.push(json!({"bufferView": view, "componentType": 5126, "count": 4, "type": "VEC3"}));
     json["meshes"][0]["primitives"][0]["attributes"]["NORMAL"] = json!(normal);
+    match layout {
+        SceneLayout::Single => {}
+        SceneLayout::OtherNode => {
+            // 另一个节点不受建模影响，也有索引为 0 的图元，不能按全场景计数或只凭图元号认领。
+            let mesh = json["meshes"].as_array().unwrap().len();
+            let node = json["nodes"].as_array().unwrap().len();
+            let mut other = json["meshes"][0].clone();
+            let attributes = other["primitives"][0]["attributes"].as_object_mut().unwrap();
+            attributes.remove("JOINTS_0");
+            attributes.remove("WEIGHTS_0");
+            json["meshes"].as_array_mut().unwrap().push(other);
+            json["nodes"].as_array_mut().unwrap().push(json!({"mesh": mesh, "name": "独立网格"}));
+            json["scenes"][0]["nodes"].as_array_mut().unwrap().push(json!(node));
+        }
+        SceneLayout::TwoPrimitives => {
+            let primitives = json["meshes"][0]["primitives"].as_array_mut().unwrap();
+            primitives.push(primitives[0].clone());
+        }
+    }
     json["buffers"][0]["byteLength"] = json!(binary.len());
     let mut metadata = serde_json::to_vec(&json).unwrap();
     metadata.resize(metadata.len().next_multiple_of(4), b' ');
@@ -55,13 +82,15 @@ fn fixture_with_normals() -> Vec<u8> {
 }
 
 impl Fixture {
-    pub(super) fn new(skinned: bool) -> Self {
+    pub(super) fn new(skinned: bool) -> Self { Self::with_layout(skinned, SceneLayout::Single) }
+
+    pub(super) fn with_layout(skinned: bool, layout: SceneLayout) -> Self {
         let folder = std::env::temp_dir().join(format!("feathrise-glb-history-before-{}-{}",
             std::process::id(), SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()));
         std::fs::create_dir(&folder).unwrap();
         let folder = folder.canonicalize().unwrap();
         let path = folder.join("fixture.glb");
-        let mut glb = GlbStructure::from_bytes(&fixture_with_normals()).unwrap();
+        let mut glb = GlbStructure::from_bytes(&fixture_with_normals(layout)).unwrap();
         if !skinned { glb.prepare_unskinned_preview(0).unwrap(); }
         std::fs::write(&path, glb.encode().unwrap()).unwrap();
         Self { folder, path }
@@ -749,4 +778,51 @@ fn undo_after_candidate_mesh_removal_restores_exact_visible_history_target() {
 #[test]
 fn real_mesh_conflict_keeps_author_undo_redo_and_external_disk() {
     run_history(true, false, false, false, 0, true);
+}
+
+#[test]
+fn disabled_original_after_reveal_releases_history_and_retires_only_the_candidate() {
+    use bevy::ecs::entity_disabling::Disabled;
+    use feathrise_editor_animation_model::resources::{MeshCommitKind, MeshGeometryTarget};
+    let fixture = Fixture::new(false);
+    let HistoryScene { mut app, before, root, primitive, source, _assets, .. } = history_scene(&fixture, false);
+    let project = app.world().resource::<AnimationHost>().project_identity.clone().unwrap();
+    let owner = MeshGeometryTarget { tab: 1, entity: root, root, generation: 1 };
+    let after = crate::ui::asset_preview::structure_edits::translated_candidate(&before);
+    app.world_mut().resource_mut::<AnimationEditorState>().queue_prepared_mesh_edit(
+        &fixture.path, &before, 0, MeshCommitKind::Geometry, owner, &project, after.clone(), || Ok(())).unwrap();
+    app.init_resource::<SurfaceProjection>()
+        .add_systems(Update, super::super::prepare)
+        .add_systems(PostUpdate, super::super::adopt.after(mesh_asset_versions::collect));
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let group = loop {
+        app.update();
+        let surface = app.world().resource::<SurfaceProjection>();
+        if let Some(history) = surface.history.as_ref().filter(|history| history.instance.revealed()) {
+            assert!(!history.instance.patched());
+            break history.instance.group().unwrap();
+        }
+        assert!(Instant::now() < deadline, "历史候选未显示");
+        std::thread::yield_now();
+    };
+    // 真实历史已经入栈。显示切换和隐藏原件写回之间，其他系统仍可能禁用原图元。
+    app.world_mut().entity_mut(primitive).insert(Disabled);
+    loop {
+        app.update();
+        let surface = app.world().resource::<SurfaceProjection>();
+        if surface.quiescent() && surface.retired.is_none() && !app.world().resource::<AnimationEditorState>().busy() { break; }
+        assert!(Instant::now() < deadline, "失效的候选仍占用历史或回收槽");
+        std::thread::yield_now();
+    }
+    let world = app.world();
+    let editor = world.resource::<AnimationEditorState>();
+    let session = &editor.sessions[&fixture.path];
+    assert!(editor.mesh_geometry_transition.is_none() && session.mesh_visual_conflict);
+    assert!(session.adopted_mesh_edit(&after) && session.cursor == 1);
+    assert!(!world.resource::<AssetPreviewState>().displayed_document.as_ref().unwrap().valid);
+    assert!(world.get_entity(group).is_err());
+    assert_eq!(world.get::<ChildOf>(primitive).unwrap().parent(), root);
+    assert!(world.get::<Disabled>(primitive).is_some());
+    assert_eq!(world.get::<Mesh3d>(primitive).unwrap().0, source);
+    assert!(world.resource::<mesh_asset_versions::MeshAssetVersions>().pair(source.id(), source.id()).is_none());
 }

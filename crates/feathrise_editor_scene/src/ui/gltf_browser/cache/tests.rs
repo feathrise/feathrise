@@ -14,6 +14,26 @@ fn cached_asset(handle: Handle<WorldAsset>, revision: u64) -> CachedGltfAsset {
 }
 
 #[test]
+fn standalone_tree_reuses_the_first_loaded_catalog_without_racing_the_scene_request() {
+    use feathrise_editor_animation_model::media::{AssetPreviewCatalogPhase, AssetPreviewModelSession, AssetPreviewState};
+    let path = "gltf/river.glb";
+    let mut state = EditorGltfBrowserState::default();
+    let mut preview = AssetPreviewState { selected_path: Some(path.into()),
+        model: Some(AssetPreviewModelSession::new(1, Handle::default())), ..default() };
+    state.request_standalone_file(Some(path), &preview);
+    assert!(state.asset_demand_changes.is_empty(), "根目录尚未就绪，不能另发 Scene0 加载");
+    preview.model.as_mut().unwrap().catalog.phase = AssetPreviewCatalogPhase::Collecting;
+    state.request_standalone_file(Some(path), &preview);
+    assert_eq!(state.asset_demand_changes.pop_first().as_deref(), Some(path));
+    preview.model.as_mut().unwrap().catalog.phase = AssetPreviewCatalogPhase::Loading;
+    state.request_standalone_file(Some(path), &preview);
+    assert!(state.asset_demand_changes.is_empty(), "重载期间保留原订阅");
+    state.request_standalone_file(Some("gltf/other.glb"), &preview);
+    assert_eq!(state.asset_demand_changes, BTreeSet::from([path.to_owned()]));
+    assert!(state.standalone_path.is_none());
+}
+
+#[test]
 fn stale_or_failed_file_results_preserve_the_previous_complete_index() {
     let path = "gltf/river.glb".to_owned();
     let handle = Handle::<WorldAsset>::default();

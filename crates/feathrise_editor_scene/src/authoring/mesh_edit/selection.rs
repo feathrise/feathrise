@@ -53,6 +53,20 @@ impl Words {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct MeshSelection(Arc<Words>, usize);
 
+/// 绘制缓存只核对快照身份，旧任务退出后不在绘制帧持有并释放整份选区页。
+#[derive(Clone)]
+pub(super) struct WeakSelection(std::sync::Weak<Words>, usize);
+
+impl WeakSelection {
+    pub(super) fn matches(&self, selected: &MeshSelection) -> bool {
+        std::ptr::eq(self.0.as_ptr(), selected.0.as_ref())
+    }
+
+    pub(super) fn upgrade(&self) -> Option<MeshSelection> {
+        Some(MeshSelection(self.0.upgrade()?, self.1))
+    }
+}
+
 /// 跨文档换代时，只在后台将原选区映射到已读回的实际编辑面。
 #[derive(Clone)]
 pub(super) enum SelectionTransfer {
@@ -79,6 +93,10 @@ impl SelectionTransfer {
 }
 
 impl MeshSelection {
+    pub(super) fn downgrade(&self) -> WeakSelection {
+        WeakSelection(Arc::downgrade(&self.0), self.1)
+    }
+
     /// 等待票据只需判断共享选区是否换代，不在交互帧逐位比较大选区。
     pub(super) fn same_snapshot(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.0, &other.0)
@@ -99,6 +117,7 @@ impl MeshSelection {
         selection
     }
 
+    #[cfg(any(test, feature = "validation"))]
     pub(super) fn all(count: usize) -> Self {
         Self::all_checked(count, &AtomicBool::new(false)).expect("即时全选没有取消来源")
     }

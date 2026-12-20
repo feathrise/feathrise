@@ -416,6 +416,11 @@ fn append_indices(
     binary: &mut Vec<u8>,
     indices: &[u32],
 ) -> Result<usize, String> {
+    append_indices_checked(json, binary, indices, None)
+}
+
+fn append_indices_checked(json: &mut Value, binary: &mut Vec<u8>, indices: &[u32],
+    cancel: Option<&AtomicBool>) -> Result<usize, String> {
     let start = binary.len(); // 位置先写入四字节对齐的 FLOAT 数据。
     let length = indices.len().checked_mul(4).ok_or("GLB 三角索引过大")?;
     start
@@ -425,8 +430,9 @@ fn append_indices(
     binary
         .try_reserve(length)
         .map_err(|_| "无法分配 GLB 三角索引缓冲")?;
-    for index in indices {
-        binary.extend(index.to_le_bytes());
+    for block in indices.chunks(4096) {
+        accessor::check_cancel(cancel)?;
+        for index in block { binary.extend(index.to_le_bytes()); }
     }
     let view = list(json, "bufferViews")?.len();
     push(

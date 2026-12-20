@@ -1,9 +1,9 @@
 //! 沿模型局部 X=0 同步选区。只匹配本次手势开始时已存在的对称点，不吸附附近的无关几何。
 
-use super::{geometry::{WorldMesh, point_key}, native_source::NativeSource, operation_preview::NativePositionTransform,
+use super::{jobs::check_cancel, geometry::{WorldMesh, point_key}, native_source::NativeSource, operation_preview::NativePositionTransform,
     selection::MeshSelection, types::{ElementMove, MeshElementKind}};
 use bevy::math::Vec3;
-use std::collections::{HashMap, HashSet};
+use std::{collections::{HashMap, HashSet}, sync::atomic::AtomicBool};
 
 fn mirror(v: Vec3) -> Vec3 { Vec3::new(-v.x, v.y, v.z) }
 
@@ -14,7 +14,7 @@ fn native_pair(source: &NativeSource, p: usize, i: usize) -> [Vec3; 2] {
     [point, point + offset]
 }
 
-pub(super) fn extrusion_selection(movement: &ElementMove, mesh: &WorldMesh) -> Result<MeshSelection, String> {
+pub(super) fn extrusion_selection(movement: &ElementMove, mesh: &WorldMesh, cancel: &AtomicBool) -> Result<MeshSelection, String> {
     let mut faces = movement.selected_elements.clone();
     if !movement.symmetry_x { return Ok(faces); }
     let source = &movement.before.source;
@@ -22,13 +22,19 @@ pub(super) fn extrusion_selection(movement: &ElementMove, mesh: &WorldMesh) -> R
     let mut ids = mesh.source_vertices().iter();
     for (p, (points, _)) in source.primitives.iter().enumerate() {
         for i in 0..points.len() {
+            check_cancel(cancel)?;
             positions[*ids.next().ok_or("图元来源已变化")?] = native_pair(source, p, i);
         }
     }
     // 对侧三角化可能选择另一条对角线，因此按完整面区的顶点集合查找。
-    let selected = mesh.selected_vertices(MeshElementKind::Face, &faces);
-    let reflected = selected.iter().map(|v| positions[v].map(|p| point_key(mirror(p)))).collect::<HashSet<_>>();
+    let selected = mesh.selected_vertices_checked(MeshElementKind::Face, &faces, cancel)?;
+    let mut reflected = HashSet::with_capacity(selected.len());
+    for v in selected.iter() {
+        check_cancel(cancel)?;
+        reflected.insert(positions[v].map(|p| point_key(mirror(p))));
+    }
     for (i, face) in mesh.faces().iter().enumerate() {
+        check_cancel(cancel)?;
         if face.indices().iter().all(|&v| reflected.contains(&positions[v as usize].map(point_key))) { faces.insert(i); }
     }
     Ok(faces)
@@ -41,7 +47,7 @@ fn takes_mirror(affected: bool, active: bool, other_active: bool, negative: bool
 }
 
 pub(super) fn sync_native(source: &NativeSource, positions: &mut [Vec<Vec3>],
-    transforms: &mut [NativePositionTransform]) -> Result<(), String> {
+    transforms: &mut [NativePositionTransform], cancel: &AtomicBool) -> Result<(), String> {
     use bevy::math::Mat3;
     let s = Mat3::from_diagonal(Vec3::new(-1.0, 1.0, 1.0));
     let mut targets = HashMap::new();
@@ -49,6 +55,7 @@ pub(super) fn sync_native(source: &NativeSource, positions: &mut [Vec<Vec3>],
         let vertices = transform.affected.iter().map(|&i| (i, None))
             .chain(transform.weighted.iter().map(|&(i, m)| (i, Some(s * m * s))));
         for (i, matrix) in vertices {
+            check_cancel(cancel)?;
             let i = i as usize;
             let pair = native_pair(source, p, i);
             if pair[0].x == 0.0 { positions[p][i].x = 0.0; }
@@ -60,6 +67,7 @@ pub(super) fn sync_native(source: &NativeSource, positions: &mut [Vec<Vec3>],
         let mut weighted = transform.weighted.drain(..).collect::<HashMap<_, _>>();
         let mut replaced = HashSet::new();
         for (i, &point) in source.primitives[p].0.iter().enumerate() {
+            check_cancel(cancel)?;
             let Some(&(target, matrix)) = targets.get(&native_pair(source, p, i).map(point_key)) else { continue; };
             let id = i as u32;
             let active = selected.contains(&id);

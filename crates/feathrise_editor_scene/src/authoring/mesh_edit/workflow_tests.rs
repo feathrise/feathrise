@@ -67,7 +67,7 @@ fn surface_tools_check_the_final_triangles_without_blocking_free_movement() {
         step_until_ready(&mut app, node, camera.project(target).unwrap());
         let result = preview_mesh(&app);
         assert!(result.vertices[corner].abs_diff_eq(target, 0.001));
-        assert_eq!(super::super::sculpt::validate_displacement(&original, &result).is_ok(), valid);
+        assert_eq!(super::super::sculpt::validate_displacement(&original, &result, &Default::default()).is_ok(), valid);
     }
 }
 

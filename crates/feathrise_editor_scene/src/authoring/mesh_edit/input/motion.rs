@@ -3,6 +3,17 @@ use super::*;
 use super::active::{Interaction, Intent, Ready};
 use crate::ui::asset_preview::surface_projection::Gesture;
 
+impl ElementMove {
+    /// 网格、变更和结果选区常由同一候选独占，换代时一起移出输入帧。
+    fn replace_preview(&mut self, world: &mut EditWorld, draft: MeshDraft, mesh: Option<Arc<WorldMesh>>) {
+        let old = std::mem::replace(&mut self.preview, draft);
+        let previous = std::mem::replace(&mut self.visual_mesh, mesh);
+        if previous.is_some() || old.change.is_some() {
+            world.retire((old, previous, self.result_selection.take()));
+        }
+    }
+}
+
 fn apply_preview(
     result: Result<Prepared, String>,
     movement: &mut ElementMove,
@@ -18,9 +29,8 @@ fn apply_preview(
                 if counts.quads == 0 {
                     // 降低夹角后可能没有可合并的面；还原原画面，保留参数面板，不能提交上一角度的结果。
                     world.restore(state);
-                    movement.preview = draft;
-                    movement.visual_mesh = None;
-                    movement.result_selection = None;
+                    movement.replace_preview(world, draft, None);
+                    world.retire((mesh, visual, selected));
                     movement.surface_ticket = 0;
                     return Ok(());
                 }
@@ -30,14 +40,15 @@ fn apply_preview(
         Prepared::Motion { draft, mesh, visual, origin, selected } => (draft, mesh, visual, selected, origin),
         Prepared::NativeSource { .. } | Prepared::AuthorSource { .. }
             | Prepared::Selection { .. } | Prepared::SelectionGeometry(_) | Prepared::Texture(_) | Prepared::PaintSample(..)
-            | Prepared::Checked(_) | Prepared::LoopSelection(..) | Prepared::Commit(..) | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
+            | Prepared::Hover(_) | Prepared::Markers(_) | Prepared::Checked(_) | Prepared::LoopSelection(..) | Prepared::Commit(..) | Prepared::MaterialNodes(..) => unreachable!("只有网格候选进入预览"),
     };
     if let Some(visual) = visual {
-        let record = draft.scene()?;
-        world.show_prepared(state, session, record, visual)?;
+        if let Err(error) = draft.scene().and_then(|record| world.show_prepared(state, session, record, visual)) {
+            world.retire((draft, mesh, selected));
+            return Err(error);
+        }
     }
-    movement.preview = draft;
-    movement.visual_mesh = Some(mesh);
+    movement.replace_preview(world, draft, Some(mesh));
     movement.visual_origin = origin;
     // 预览高亮、计数、本地确认和 GLB 重载必须按同一元素类型解释这份编号。
     movement.result_selection = selected.map(|selection| {
@@ -133,6 +144,7 @@ impl Interaction<'_, '_, '_> {
         let viewport_cursor = cursor.filter(|_| pointer_over_viewport);
         if escape || keyboard.just_pressed(KeyCode::Tab) {
             cancel_move(state, world);
+            if let Some(ready) = ready { world.retire(ready); }
             keyboard.clear_just_pressed(KeyCode::Escape);
             keyboard.clear_just_pressed(KeyCode::Tab);
             editor.status = "已取消元素变换，恢复原网格".into();
@@ -144,6 +156,7 @@ impl Interaction<'_, '_, '_> {
             world.restore(state);
             state.jobs.cancel();
             state.release_capture = true;
+            world.retire((movement, ready));
             editor.status = "视口或导航状态变化，已取消元素变换".into();
             return;
         }
@@ -154,6 +167,7 @@ impl Interaction<'_, '_, '_> {
             world.restore(state);
             state.jobs.cancel();
             state.release_capture = true;
+            world.retire((movement, ready));
             editor.status = "手柄在视口外释放，已取消元素变换".into();
             return;
         }
@@ -168,6 +182,7 @@ impl Interaction<'_, '_, '_> {
                 // 切换是新的用户请求：取消旧意图后仍沿用公共选区转换和工具能力。
                 if same_target { intent.apply(state, &mesh); }
                 state.release_capture = true;
+                world.retire((movement, ready));
                 editor.status = "来源、选区或工具已变化，已取消等待中的元素变换".into();
                 return;
             }
@@ -206,15 +221,14 @@ impl Interaction<'_, '_, '_> {
                     world.restore(state);
                     state.release_capture = true;
                     editor.status = format!("{}未执行，{error}", super::super::operation_preview::operation_label(&movement));
+                    world.retire(movement);
                     return;
                 }
                 Err(error) => {
                     if matches!(movement.topology, Some(TopologyOperation::Slide | TopologyOperation::Shape(ShapeEdit::MergeByDistance))) {
                         // 微调失败时旧结果已不对应当前参数，退回初态再允许作者继续调节。
                         world.restore(state);
-                        movement.preview = movement.before.clone();
-                        movement.visual_mesh = None;
-                        movement.result_selection = None;
+                        movement.replace_preview(world, movement.before.clone(), None);
                         movement.surface_ticket = 0;
                     }
                     editor.status = format!("{}预览无效：{error}", super::super::operation_preview::operation_label(&movement));
@@ -305,7 +319,7 @@ impl Interaction<'_, '_, '_> {
                         None => {
                             let mesh = Arc::new(draft.source.preview_mesh(draft.change.as_ref(), cancel)?);
                             if sculpting || sliding {
-                                super::super::sculpt::validate_displacement(&source, &mesh)?;
+                                super::super::sculpt::validate_displacement(&source, &mesh, cancel)?;
                             }
                             (mesh, None)
                         }
@@ -373,6 +387,7 @@ impl Interaction<'_, '_, '_> {
                     world.restore(state);
                     state.release_capture = true;
                     if !sculpting { editor.status = "没有有效的变换位置，网格未改变".into(); }
+                    world.retire(movement);
                     return;
                 }
                 if !parameter_preview {
@@ -385,8 +400,7 @@ impl Interaction<'_, '_, '_> {
             let after = match state.gesture_for(&movement, native.file_projection.as_deref(), native.scene_projection.as_deref()) {
                 Some(Gesture::Visible(document)) => Some(document),
                 Some(Gesture::Unchanged) => {
-                    movement.preview = movement.before.clone();
-                    movement.result_selection = None;
+                    movement.replace_preview(world, movement.before.clone(), None);
                     None
                 }
                 Some(Gesture::Failed(error)) => {
@@ -428,6 +442,7 @@ impl Interaction<'_, '_, '_> {
                 }
                 Err(error) => editor.status = format!("未采用元素变换：{error}"),
             }
+            world.retire(movement);
         } else {
             if sculpting && movement.valid {
                 editor.status = "雕刻中，松开确认整笔，Esc 取消".into();
@@ -455,5 +470,37 @@ impl Interaction<'_, '_, '_> {
             }
             state.movement = Some(movement);
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn replaced_cancelled_and_confirmed_candidates_retire_off_the_input_path() {
+    use crate::{authoring::{AuthoringRetirement, mesh_edit::tests}, viewport::placement_move::interaction_tests as fixture};
+
+    for end in [KeyCode::Escape, KeyCode::Enter] {
+        let (mut app, _, node) = tests::app();
+        tests::enter(&mut app, node);
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::KeyG);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        let preview = |app: &App| {
+            let state = app.world().resource::<MeshEditState>();
+            let mesh = state.movement.as_ref().unwrap().visual_mesh.as_ref().unwrap();
+            assert!(!Arc::ptr_eq(mesh, state.world_mesh.as_ref().unwrap()));
+            Arc::downgrade(mesh)
+        };
+        tests::step_until_ready(&mut app, node, Vec2::new(0.025, 0.));
+        let first = preview(&app);
+        let cursor = Vec2::new(0.04, 0.);
+        tests::step_until_ready(&mut app, node, cursor);
+        let last = preview(&app);
+        assert!(!first.ptr_eq(&last));
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(end);
+        tests::step_until_ready(&mut app, node, cursor);
+        assert!(!app.world().resource::<MeshEditState>().moving());
+        // 夹具不安装回收系统。移走唯一的后台队列才能释放两份预览，确认后的场景历史也不持有它们。
+        assert!(first.upgrade().is_some() && last.upgrade().is_some());
+        app.world_mut().remove_resource::<AuthoringRetirement>().unwrap();
+        assert!(first.upgrade().is_none() && last.upgrade().is_none());
     }
 }

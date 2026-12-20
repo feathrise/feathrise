@@ -101,6 +101,14 @@ struct SurfaceSync {
     complete: bool,
     task: Option<bevy::tasks::Task<Result<Vec<u8>, String>>>,
     pending: Option<(Arc<()>, String, Arc<MountedSurface>)>,
+    loading: Option<MeshCandidateAsset>,
+}
+
+impl SurfaceSync {
+    fn retire_pending(&mut self, world: &mut World) {
+        let asset = self.loading.take().map(|asset| asset.retire(world.resource::<EmbeddedAssetRegistry>()));
+        world.resource_mut::<AuthoringRetirement>().push((self.pending.take(), self.task.take(), asset));
+    }
 }
 
 fn sync_surfaces(world: &mut World, mut sync: Local<SurfaceSync>) {
@@ -111,8 +119,8 @@ fn sync_surfaces(world: &mut World, mut sync: Local<SurfaceSync>) {
     });
     let Some((draft, session)) = input else {
         if let Some(input) = sync.input.take() {
-            let pending = (input, sync.pending.take(), sync.task.take());
-            world.resource_mut::<AuthoringRetirement>().push(pending);
+            sync.retire_pending(world);
+            world.resource_mut::<AuthoringRetirement>().push(input);
         }
         return;
     };
@@ -125,32 +133,49 @@ fn sync_surfaces(world: &mut World, mut sync: Local<SurfaceSync>) {
         sync.cursor = None;
         sync.complete = false;
     }
-    if let Some(task) = sync.task.as_mut() {
-        let Some(result) = check_ready(task) else { return; };
-        sync.task = None;
-        let (id, path, expected) = sync.pending.take().unwrap();
-        if !Arc::ptr_eq(&session, &id) || edits.version(&path).and_then(|v| v.mounted_surface.as_ref())
-            .is_none_or(|s| !Arc::ptr_eq(s, &expected)) {
-            world.resource_mut::<AuthoringRetirement>().push((result, expected));
+    if let Some((id, path, expected)) = &sync.pending {
+        // 编码和 GLTF 依赖加载共用一个槽。等待期间换文档或撤销表面时同时撤销临时来源。
+        if !Arc::ptr_eq(&session, id) || edits.version(path).and_then(|v| v.mounted_surface.as_ref())
+            .is_none_or(|surface| !Arc::ptr_eq(surface, expected)) {
+            sync.retire_pending(world);
             return;
         }
-        let loaded = result.and_then(|bytes| {
-            let server = world.resource::<AssetServer>();
-            let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(), server, bytes);
-            let candidate = FrozenSceneCandidate::new(asset, server)?;
-            if let Err((failed, error)) = publish(world, &scene, &session, path.clone(), candidate) {
-                let retired = failed.retire(&mut world.resource_mut::<AuthoringRetirement>());
-                let mut state = world.resource_mut::<SceneFrozenSources>();
-                *state.pending.entry(scene.clone()).or_default() += 1;
-                state.retired.push_back((Arc::new(scene.clone()), retired));
-                return Err(error.into());
+        if let Some(task) = sync.task.as_mut() {
+            let Some(result) = check_ready(task) else { return; };
+            sync.task = None;
+            match result {
+                Ok(bytes) => sync.loading = Some(MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
+                    world.resource::<AssetServer>(), bytes)),
+                Err(error) => {
+                    sync.retire_pending(world);
+                    world.resource_mut::<SceneEditorState>().status = format!("网格表面显示失败，{error}");
+                    return;
+                }
             }
-            let old = world.resource_mut::<SceneFrozenSources>().active.get_mut(&scene).unwrap()
-                .surfaces.insert(path, expected);
-            if let Some(old) = old { world.resource_mut::<AuthoringRetirement>().push(old); }
-            Ok(())
-        });
-        if let Err(error) = loaded { world.resource_mut::<SceneEditorState>().status = format!("网格表面显示失败，{error}"); }
+        }
+        let candidate = match FrozenSceneCandidate::ready(sync.loading.as_ref().expect("已登记草稿 GLTF"), world) {
+            Ok(Some(candidate)) => candidate,
+            Ok(None) => return,
+            Err(error) => {
+                sync.retire_pending(world);
+                world.resource_mut::<SceneEditorState>().status = format!("网格表面显示失败，{error}");
+                return;
+            }
+        };
+        sync.loading = None;
+        let (_, path, expected) = sync.pending.take().unwrap();
+        if let Err((failed, error)) = publish(world, &scene, &session, path.clone(), candidate) {
+            let retired = failed.retire(&mut world.resource_mut::<AuthoringRetirement>());
+            let mut state = world.resource_mut::<SceneFrozenSources>();
+            *state.pending.entry(scene.clone()).or_default() += 1;
+            state.retired.push_back((Arc::new(scene.clone()), retired));
+            world.resource_mut::<SceneEditorState>().status = format!("网格表面显示失败，{error}");
+            world.resource_mut::<AuthoringRetirement>().push(expected);
+            return;
+        }
+        let old = world.resource_mut::<SceneFrozenSources>().active.get_mut(&scene).unwrap()
+            .surfaces.insert(path, expected);
+        if let Some(old) = old { world.resource_mut::<AuthoringRetirement>().push(old); }
     }
     if sync.complete { return; }
     for _ in 0..RETIRE_PER_FRAME {
@@ -352,7 +377,7 @@ mod tests {
     use crate::ui::asset_preview::surface_projection::candidate_asset::MeshCandidateAsset;
     use std::time::{Duration, Instant};
 
-    fn candidate(app: &App) -> FrozenSceneCandidate {
+    fn candidate(app: &mut App) -> FrozenSceneCandidate {
         let world = app.world();
         let mut json = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[]}]}"#.to_vec();
         json.resize(json.len().next_multiple_of(4), b' ');
@@ -364,7 +389,13 @@ mod tests {
         bytes.extend(json);
         let asset = MeshCandidateAsset::register(world.resource::<EmbeddedAssetRegistry>(),
             world.resource::<AssetServer>(), bytes);
-        FrozenSceneCandidate::new(asset, world.resource::<AssetServer>()).unwrap()
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(loaded) = FrozenSceneCandidate::ready(&asset, app.world()).unwrap() { return loaded; }
+            app.update();
+            assert!(Instant::now() < deadline, "冻结 GLB 仍未就绪");
+            std::thread::yield_now();
+        }
     }
 
     fn open_document() -> (App, SceneId, Arc<()>) {
@@ -426,7 +457,7 @@ mod tests {
                 WorldAssetRoot(Handle::default()))).id()
         };
         let first = spawn(app.world_mut(), "before");
-        let frozen = candidate(&app);
+        let frozen = candidate(&mut app);
         let id = frozen.scene().id();
         assert!(publish(app.world_mut(), &scene, &session, path.into(), frozen).is_ok());
         rebind_editor_roots(app.world_mut());
@@ -448,7 +479,7 @@ mod tests {
     #[test]
     fn old_close_cannot_forget_reopened_document_before_its_first_root_or_source() {
         let (mut app, scene, old_session) = open_document();
-        let first = candidate(&app);
+        let first = candidate(&mut app);
         assert!(publish(app.world_mut(), &scene, &old_session, "models/a.glb".into(), first).is_ok());
         app.world_mut().run_system_once(crate::ui::scene_documents::finish_scene_document_close).unwrap();
         assert!(!app.world().resource::<SceneDocuments>().contains(&scene));
@@ -473,7 +504,7 @@ mod tests {
         assert_eq!(app.world().resource::<SceneSourcePreviews>().revision(&scene), closing);
         assert!(app.world().get_resource::<feathrise_scene::ResidentScenes>().is_none());
 
-        let next = candidate(&app);
+        let next = candidate(&mut app);
         let next_id = next.scene().id();
         assert!(publish(app.world_mut(), &scene, &current, "models/a.glb".into(), next).is_ok());
         close(app.world_mut(), scene.clone(), old_session); // 迟到的旧关闭回执。
@@ -484,7 +515,7 @@ mod tests {
     #[test]
     fn closing_last_document_without_reopening_retires_its_frozen_source() {
         let (mut app, scene, session) = open_document();
-        let source = candidate(&app);
+        let source = candidate(&mut app);
         let path = source.scene().path().unwrap().path().to_path_buf();
         assert!(publish(app.world_mut(), &scene, &session, "models/a.glb".into(), source).is_ok());
         app.world_mut().run_system_once(crate::ui::scene_documents::finish_scene_document_close).unwrap();

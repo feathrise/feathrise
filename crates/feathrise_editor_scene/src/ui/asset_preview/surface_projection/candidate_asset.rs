@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}}}
 use bevy::{
     asset::io::{embedded::EmbeddedAssetRegistry, memory::Data},
     camera::primitives::Aabb,
-    gltf::{Gltf, GltfAssetLabel, GltfMesh, GltfNode},
+    gltf::{Gltf, GltfMesh, GltfNode},
     prelude::*,
     world_serialization::WorldAsset,
 };
@@ -85,19 +85,45 @@ mod tests {
 
     #[test]
     fn scene_handle_uses_the_same_frozen_source_as_the_mesh_candidate() {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_asset::<Gltf>().init_asset::<WorldAsset>();
+        let (app, asset, _) = super::super::test_glb::loaded();
         let world = app.world();
         let registry = world.resource::<EmbeddedAssetRegistry>();
-        let asset = MeshCandidateAsset::register(registry, world.resource::<AssetServer>(), b"shared".to_vec());
-        let scene = asset.scene(world.resource::<AssetServer>()).unwrap();
+        let scene = asset.scene(world).unwrap().expect("真实 GLB 已加载");
+        assert_eq!(world.resource::<Assets<Gltf>>().get(asset.gltf().unwrap()).unwrap().scenes.first(), Some(&scene));
         let source = asset.gltf().unwrap().path().unwrap();
         let target = scene.path().unwrap();
         assert_eq!(target.source(), source.source());
         assert_eq!(target.path(), source.path());
         assert_eq!(target.label(), Some("Scene0"));
         drop(asset.retire(registry));
+    }
+
+    #[test]
+    fn missing_scene0_reports_failure_without_requesting_a_second_load() {
+        use crate::ui::asset_preview::{loading, types::*};
+        use std::time::{Duration, Instant};
+        let (mut app, _, _) = super::super::test_glb::loaded();
+        let asset = MeshCandidateAsset::register(app.world().resource::<EmbeddedAssetRegistry>(),
+            app.world().resource::<AssetServer>(), glb(json!({"asset":{"version":"2.0"}})));
+        let root = app.world_mut().spawn((AssetPreviewModelRoot, Visibility::Hidden)).id();
+        app.insert_resource(AssetPreviewState {
+            content: AssetPreviewContent::Model { handle: default(), root, phase: AssetPreviewPhase::Loading },
+            model: Some(AssetPreviewModelSession::new(1, asset.gltf().unwrap().clone())), ..default()
+        }).add_systems(Update, loading::poll_asset_preview_loading);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.update();
+            let preview = app.world().resource::<AssetPreviewState>();
+            if matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Failed, .. }) {
+                assert!(preview.status.contains("没有 Scene0"), "{}", preview.status);
+                assert!(app.world().get::<bevy::world_serialization::WorldAssetRoot>(root).is_none());
+                assert!(asset.scene(app.world()).unwrap_err().contains("没有 Scene0"));
+                break;
+            }
+            assert!(Instant::now() < deadline, "无 Scene0 的真实 GLTF 未报告失败");
+            std::thread::yield_now();
+        }
+        drop(asset.retire(app.world().resource::<EmbeddedAssetRegistry>()));
     }
 
     #[test]
@@ -122,17 +148,17 @@ mod tests {
         let gltf_id = asset.gltf().unwrap().id();
         let gltf_path = asset.gltf().unwrap().path().unwrap().clone();
         let registry_path = asset.path().as_ref().clone();
-        let frozen = FrozenSceneCandidate::new(asset, app.world().resource::<AssetServer>()).unwrap();
-        let scene_id = frozen.scene().id();
-        let scene_path = frozen.scene().path().unwrap().clone();
-        let plan = frozen.scene().clone(); // 正式分帧计划在请求根之前已持有完整 Scene0。
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !app.world().resource::<AssetServer>().is_loaded_with_dependencies(gltf_id)
-            || !app.world().resource::<AssetServer>().is_loaded_with_dependencies(scene_id) {
+        let frozen = loop {
+            if let Some(frozen) = FrozenSceneCandidate::ready(&asset, app.world()).unwrap() { break frozen; }
             app.update();
             assert!(Instant::now() < deadline, "冻结 GLB 和 Scene0 真实加载超时");
             std::thread::yield_now();
-        }
+        };
+        drop(asset);
+        let scene_id = frozen.scene().id();
+        let scene_path = frozen.scene().path().unwrap().clone();
+        let plan = frozen.scene().clone(); // 正式分帧计划在请求根之前已持有完整 Scene0。
         let root = app.world_mut().spawn(WorldAssetRoot(plan.clone())).id();
         while !app.world().get::<WorldInstance>(root).is_some_and(|instance|
             app.world().resource::<WorldInstanceSpawner>().instance_is_ready(**instance)) {
@@ -224,9 +250,8 @@ pub(crate) struct RetiredSceneCandidate {
 }
 
 impl FrozenSceneCandidate {
-    pub(crate) fn new(asset: MeshCandidateAsset, server: &AssetServer) -> Result<Self, &'static str> {
-        let scene = asset.scene(server)?; // 来源表、正式计划和实例始终从同一候选加载 Scene0。
-        Ok(Self { asset, scene })
+    pub(crate) fn ready(asset: &MeshCandidateAsset, world: &World) -> Result<Option<Self>, String> {
+        Ok(asset.scene(world)?.map(|scene| Self { asset: asset.clone(), scene }))
     }
 
     pub(crate) fn scene(&self) -> &Handle<WorldAsset> { &self.scene }
@@ -311,9 +336,9 @@ impl MeshCandidateAsset {
     }
 
     /// 场景根与网格候选必须读取同一份已冻结来源，不能重新按磁盘路径加载。
-    pub(crate) fn scene(&self, server: &AssetServer) -> Result<Handle<WorldAsset>, &'static str> {
-        let source = self.gltf().ok_or("节点网格不含完整场景")?.path().ok_or("网格候选缺少可加载来源")?.without_label().into_owned();
-        Ok(server.load(GltfAssetLabel::Scene(0).from_asset(source)))
+    pub(crate) fn scene(&self, world: &World) -> Result<Option<Handle<WorldAsset>>, String> {
+        let source = self.gltf().ok_or("节点网格不含完整场景")?;
+        super::subassets::scene0(world.resource::<AssetServer>(), world.resource::<Assets<Gltf>>(), source)
     }
 
     /// 根资源就绪前返回 None；不存在的节点或图元返回明确错误。

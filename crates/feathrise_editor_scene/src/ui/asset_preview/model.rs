@@ -15,18 +15,19 @@ const MODEL_DESCENDANTS_PER_FRAME: usize = 128; // 大Scene0隔离与Aabb联合�
 pub(super) fn spawn_scene0(
     commands: &mut Commands,
     path: &str,
-    handle: Handle<WorldAsset>,
+    handle: Option<Handle<WorldAsset>>,
 ) -> Entity {
-    commands
+    let mut root = commands
         .spawn((
             Name::new(format!("资产预览_{path}")),
             AssetPreviewModelRoot,
             crate::components::SceneEditorOwnedEntity,
-            WorldAssetRoot(handle),
             Visibility::Hidden,
             RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER),
-        ))
-        .id()
+        ));
+    // 等待根目录期间只保存隐藏宿主；没有真实场景句柄时不请求实例。
+    if let Some(handle) = handle { root.insert(WorldAssetRoot(handle)); }
+    root.id()
 }
 
 #[derive(Default)]

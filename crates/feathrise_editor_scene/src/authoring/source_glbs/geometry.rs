@@ -55,7 +55,7 @@ pub(crate) fn apply_positions(document: &mut GlbStructure, node: usize, mesh: us
 }
 
 pub(crate) fn apply_topology(document: &mut GlbStructure, node: usize, mesh: usize,
-    edits: &[SourcePrimitiveTopologyEdit]) -> Result<bool, String> {
+    edits: &[SourcePrimitiveTopologyEdit], cancel: &AtomicBool) -> Result<bool, String> {
     let polygons = edits.iter().flat_map(|edit| edit.faces.iter());
     let edits: Vec<_> = edits.iter().map(|edit| PrimitiveTopologyEdit {
         primitive: edit.primitive,
@@ -65,5 +65,5 @@ pub(crate) fn apply_topology(document: &mut GlbStructure, node: usize, mesh: usi
         positions: &edit.positions,
         indices: &edit.indices,
     }).collect();
-    document.replace_editable_topology(node, mesh, &edits, polygons)
+    document.replace_editable_topology_cancellable(node, mesh, &edits, polygons, cancel)
 }

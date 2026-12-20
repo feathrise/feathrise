@@ -146,8 +146,13 @@ impl Interaction<'_, '_, '_> {
         let viewport_cursor = cursor.filter(|_| pointer_over_viewport);
         if state.jobs.waiting() == Some(JobKind::SelectionGeometry) || matches!(ready, Some((JobKind::SelectionGeometry, _))) {
             // 在等待期间换模式、换工具或重新点选，都以最后一次请求为准，旧任务结清前仍占原席位。
-            let new_pick = press_cursor.is_some() && !release_was_captured
+            let mut new_pick = press_cursor.is_some() && !release_was_captured
                 && state.pending_selection.as_ref().is_none_or(|pending| pending.transform.is_none());
+            if new_pick && keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
+                && let Some(pending) = state.pending_selection.as_mut().filter(|pending| pending.pick.is_some()) {
+                pending.next_shift = press_cursor;
+                new_pick = false;
+            }
             let cancel = escape || mouse.any_just_pressed([MouseButton::Middle, MouseButton::Right]);
             if cancel || intent.changes(state) || new_pick {
                 state.cancel_selection();
@@ -162,6 +167,11 @@ impl Interaction<'_, '_, '_> {
                 // 展开的 UV 画布也会发起全选。等待时按 G 仍然切到 UV 移动，不启动三维变换。
                 let uv = state.uv_expanded();
                 let Some(pending) = state.pending_selection.as_mut() else { state.jobs.cancel(); return; };
+                if pending.pick.is_some_and(|(view, tool)| view != camera || tool != state.tool) {
+                    state.cancel_selection();
+                    editor.status = "视口或工具已变化，已取消等待中的拾取".into();
+                    return;
+                }
                 if uv && intent.requested_transform == Some(ViewportMode::Move) {
                     *request = Some(MeshEditAction::Surface(MeshSurfaceAction::Uv(UvAction::Mode(UvMode::Move))));
                     keyboard.clear_just_pressed(KeyCode::KeyG);
@@ -182,8 +192,15 @@ impl Interaction<'_, '_, '_> {
                     pending.action = Some(next);
                 }
                 let Some((_, result)) = ready.take() else { return; };
-                match state.finish_selection(&self.mesh, result) {
+                match state.finish_selection(&self.mesh, result, self.starting_while_waiting) {
                     Ok(done) => {
+                        if let Some(cursor) = done.next_shift {
+                            state.select_at(&self.mesh, camera, cursor, true);
+                            let pending = state.pending_selection.as_mut().expect("已派发追加拾取");
+                            pending.action = done.action;
+                            pending.transform = done.transform;
+                            return;
+                        }
                         *request = done.action;
                         intent.resumed_transform = done.transform;
                         intent.requested_transform = intent.resumed_transform.map(|start| start.mode);

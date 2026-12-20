@@ -308,7 +308,7 @@ impl GlbStructure {
                             output_changed = true;
                             let values = flatten_vec3(&next, cancel)?;
                             let bounds = object_at(&self.json, "accessors", source)?.get("min").is_some();
-                            let index = self.append_edited_position_delta(&mut draft, &mut binary, source, &values, bounds, cancel)?;
+                            let index = self.append_edited_position(&mut draft, &mut binary, source, &values, bounds, cancel)?;
                             mesh["primitives"][primitive]["targets"][target_index]["POSITION"] = json!(index);
                         }
                     }
@@ -471,14 +471,14 @@ impl GlbStructure {
         Ok(index)
     }
 
-    fn append_edited_position_delta(&self, draft: &mut serde_json::Value, binary: &mut Vec<u8>,
+    pub(super) fn append_edited_position(&self, draft: &mut serde_json::Value, binary: &mut Vec<u8>,
         source: usize, values: &[f32], bounds: bool, cancel: Option<&AtomicBool>) -> Result<usize, String> {
         let Some(cancel) = cancel else {
             return self.append_float_attribute(draft, binary, source, values, 3, bounds);
         };
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(values.len().checked_mul(4).ok_or("属性数量溢出")?)
-            .map_err(|_| "无法为形态目标分配缓冲")?;
+            .map_err(|_| "无法为位置属性分配缓冲")?;
         for block in values.chunks(4096) {
             super::accessor::check_cancel(Some(cancel))?;
             for value in block { bytes.extend_from_slice(&value.to_le_bytes()); }
@@ -505,7 +505,7 @@ fn position_hash(points: &[Vec3], cancel: Option<&AtomicBool>) -> Result<u64, St
     Ok(hash.finish())
 }
 
-fn same_positions_checked(left: &[Vec3], right: &[Vec3], cancel: Option<&AtomicBool>) -> Result<bool, String> {
+pub(super) fn same_positions_checked(left: &[Vec3], right: &[Vec3], cancel: Option<&AtomicBool>) -> Result<bool, String> {
     if left.len() != right.len() { return Ok(false); }
     for (left, right) in left.chunks(4096).zip(right.chunks(4096)) {
         super::accessor::check_cancel(cancel)?;
@@ -514,7 +514,7 @@ fn same_positions_checked(left: &[Vec3], right: &[Vec3], cancel: Option<&AtomicB
     Ok(true)
 }
 
-fn same_indices_checked(left: &[u32], right: &[u32], cancel: Option<&AtomicBool>) -> Result<bool, String> {
+pub(super) fn same_indices_checked(left: &[u32], right: &[u32], cancel: Option<&AtomicBool>) -> Result<bool, String> {
     if left.len() != right.len() { return Ok(false); }
     for (left, right) in left.chunks(4096).zip(right.chunks(4096)) {
         super::accessor::check_cancel(cancel)?;
@@ -568,7 +568,7 @@ fn vec4_values(source: &[f32], cancel: Option<&AtomicBool>) -> Result<Vec<Vec4>,
     Ok(output)
 }
 
-fn flatten_vec3(source: &[Vec3], cancel: Option<&AtomicBool>) -> Result<Vec<f32>, String> {
+pub(super) fn flatten_vec3(source: &[Vec3], cancel: Option<&AtomicBool>) -> Result<Vec<f32>, String> {
     flatten_values(source, cancel, |value| value.to_array())
 }
 

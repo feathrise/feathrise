@@ -9,8 +9,16 @@ pub struct StandaloneEditorMode {
     pub(super) pending: bool,
     pub(super) pending_revision: u64,
     pub(super) waiting_save_sequence: Option<u64>,
+    pub(super) waiting_file_save: Option<WaitingFileSave>,
     pub(super) external_play_active: bool,
     pub(super) embedded_playing: bool,
+}
+
+/// 独立 GLB 不推进场景保存序号。同名文件重开后不能替原会话完成预约的启动。
+pub(super) struct WaitingFileSave {
+    pub source: std::path::PathBuf,
+    pub version: feathrise_editor_animation_model::resources::AnimationDocumentVersion,
+    pub previous: Option<u64>,
 }
 
 impl StandaloneEditorMode {
@@ -22,6 +30,7 @@ impl StandaloneEditorMode {
     pub(super) fn cancel_waiting(&mut self) {
         self.pending = false;
         self.waiting_save_sequence = None;
+        self.waiting_file_save = None;
     }
 
     /// 宿主只发布唯一工作槽是否占用，不把进程句柄或作者文档带进共享编辑器。
@@ -59,6 +68,8 @@ impl EmbeddedAuthorInput {
 pub struct StandalonePlayRequest<'w> {
     mode: Option<ResMut<'w, StandaloneEditorMode>>,
     launch: Option<Res<'w, feathrise_editor_core::ProjectLaunchSettings>>,
+    session: Option<Res<'w, crate::authoring::EditorAuthoringSession>>,
+    animation: Option<Res<'w, crate::ui::asset_preview::AnimationEditorState>>,
 }
 
 impl StandalonePlayRequest<'_> {
@@ -117,6 +128,12 @@ impl StandalonePlayRequest<'_> {
             editor.open = true;
         }
         let preview = self.launch.as_ref().is_some_and(|settings| settings.preview);
+        // 本帧的 Tasks 可能正好收完失败回执。按键或按钮受理时先记原写入身份，不能到发布时才猜。
+        if mode.pending && !mode.external_play_active
+            && mode.wait_for_save(editor, self.session.as_deref(), self.animation.as_deref(), None, preview)
+        {
+            return true;
+        }
         editor.status = if mode.pending {
             if preview {
                 "准备预览当前工程草稿；点击预览悬浮工具条的“返回”继续编辑，不会隐式保存".into()

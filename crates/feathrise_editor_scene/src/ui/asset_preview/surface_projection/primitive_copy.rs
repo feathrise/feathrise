@@ -108,7 +108,7 @@ impl PrimitiveCopy {
     }
 
     /// 只复制渲染所需的绑定；动画继续驱动原节点、骨骼和共享的形态权重。
-    pub(crate) fn spawn(mut self, world: &mut World, parent: Entity) -> Result<Entity, String> {
+    pub(crate) fn spawn(mut self, world: &mut World, group: Entity, parent: Entity) -> Result<Entity, String> {
         if !self.advance(world, &mut 0)? { return Err("图元尚未准备完成".into()); }
         let source = world.get_entity(self.source).map_err(|_| "原图元实体已失效")?;
         let material = source.get::<MeshMaterial3d<StandardMaterial>>().ok_or("原图元材质尚未就绪")?.0.clone();
@@ -143,12 +143,17 @@ impl PrimitiveCopy {
         if no_shadow { entity.insert(bevy::light::NotShadowCaster); }
         if no_receive { entity.insert(bevy::light::NotShadowReceiver); }
         // 创建回调早于组监听，必须在交出实体前核对实际写入结果。
-        if entity.get::<Mesh3d>().is_none_or(|mesh| mesh.0.id() != mesh_id)
+        if entity.contains::<bevy::ecs::entity_disabling::Disabled>()
+            || entity.get::<ChildOf>().map(ChildOf::parent) != Some(parent)
+            || entity.get::<CandidatePrimitive>().is_none_or(|marker| marker.group != parent)
+            || entity.get::<CandidateSource>().is_none_or(|marker| marker.group != parent || marker.original != self.source)
+            || entity.get::<Mesh3d>().is_none_or(|mesh| mesh.0.id() != mesh_id)
             || entity.get::<MeshMaterial3d<StandardMaterial>>().is_none_or(|material| material.0.id() != material_id)
             || entity.get::<Transform>() != Some(&transform) || entity.get::<Visibility>() != Some(&visibility)
             || entity.get::<Aabb>() != Some(&self.bounds)
         { return Err("候选图元在创建回调中已被修改".into()); }
         let entity = entity.id();
+        super::group_watch::track(world, group, entity);
         if let Some(mut changes) = world.get_resource_mut::<Messages<SurfaceChange>>() {
             changes.write(SurfaceChange::Candidate(entity));
         }
@@ -201,7 +206,7 @@ mod tests {
         assert!(!copy.advance(&world, &mut 64).unwrap());
         assert!(matches!(&copy.skin.as_ref().unwrap().joints, JointCopy::Gathering { copied: 64, .. }));
         while !copy.advance(&world, &mut 64).unwrap() { std::thread::yield_now(); }
-        let candidate = copy.spawn(&mut world, parent).unwrap();
+        let candidate = copy.spawn(&mut world, parent, parent).unwrap();
         assert_eq!(world.get::<SkinnedMesh>(candidate).unwrap().joints, joints);
         assert_eq!(world.get::<ChildOf>(candidate).unwrap().parent(), parent);
         let source = world.get::<CandidateSource>(candidate).unwrap();
@@ -226,7 +231,7 @@ mod tests {
             std::thread::yield_now();
         }
         assert!(passes >= 16_385 / 127, "每帧只能按预算捕获关节，不能整表分配或复制");
-        let candidate = copy.spawn(&mut world, parent).unwrap();
+        let candidate = copy.spawn(&mut world, parent, parent).unwrap();
         let joints = &world.get::<SkinnedMesh>(candidate).unwrap().joints;
         assert_eq!(joints.len(), 16_385);
         assert!(joints.iter().all(|entity| *entity == joint));

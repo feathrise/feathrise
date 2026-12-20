@@ -12,10 +12,10 @@ use feathrise_editor_animation_model::{
     types::EmbeddedNodeIndex,
 };
 use bevy::{asset::AssetEvent, ecs::{change_detection::Ref, entity_disabling::Disabled, message::Messages},
-    gltf::{Gltf, GltfAssetLabel}, mesh::morph::MorphWeights,
+    gltf::Gltf, mesh::morph::MorphWeights,
     world_serialization::{InstanceId, WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner}};
-use crate::ui::scene_source_glb::{HAS_WORLD_INSTANCE_MAPPING, HierarchyWatch, ModelHierarchyTicket,
-    authored_scene_node, begin_model_hierarchy_watch, end_model_hierarchy_watch, mapped_instance_entity};
+use crate::ui::scene_source_glb::{HierarchyWatch, ModelHierarchyTicket, SceneInstance,
+    authored_scene_node, begin_model_hierarchy_watch, end_model_hierarchy_watch};
 
 /// 普通历史只比较目标节点。热重载后的来源重验还要对照完整 Scene0 的实例父链。
 pub(super) enum PreparedBefore {
@@ -100,21 +100,27 @@ struct RecoveryWatch {
     source_node: Entity,
     mapped_node: Entity,
     source_child: usize,
-    source_primitive: Option<(Entity, Entity)>,
+    instance: SceneInstance,
+    primitives: BTreeMap<usize, RecoveryPrimitive>,
     source_complete: bool,
     before_scene: Option<RecoveryBeforeScene>,
+}
+
+/// 来源和独立基线分别按图元索引认领，加载器的子节点顺序不参与身份判断。
+struct RecoveryPrimitive {
+    source: Entity,
+    compared: bool,
 }
 
 /// 冻结作者 before 的 Scene0，逐级比较受影响节点及其来源父链。
 struct RecoveryBeforeScene {
     scene: Handle<WorldAsset>,
     version: Option<mesh_asset_versions::MeshVersions>,
-    cursor: Option<(Entity, Entity)>,
+    cursor: Option<(Entity, Entity, Entity)>,
     reference_node: Option<Entity>,
     reference_child: usize,
-    reference_primitive: Option<Entity>,
+    compared: usize,
     primitive_complete: bool,
-    primitive_compared: bool,
     morph_offset: usize,
     complete: bool,
 }
@@ -140,7 +146,9 @@ impl RecoveryWatch {
         })();
         let scene_status = (|| {
             let Some((assets, versions)) = settled_assets::<WorldAsset>(world) else { return Readiness::Waiting; };
-            if !assets.contains(source.scene.id()) || versions.pair(source.scene.id(), source.scene.id()) != Some(source.version) {
+            if !assets.get(&source.scene).is_some_and(|asset|
+                SceneInstance::current(world, asset, source.instance, root) == Some(self.instance))
+                || versions.pair(source.scene.id(), source.scene.id()) != Some(source.version) {
                 return Readiness::Changed;
             }
             if let Some(before) = &self.before_scene && let Some(version) = before.version
@@ -151,10 +159,7 @@ impl RecoveryWatch {
         })();
         if gltf_status == Readiness::Changed || scene_status == Readiness::Changed { return Readiness::Changed; }
         if gltf_status == Readiness::Waiting || scene_status == Readiness::Waiting { return Readiness::Waiting; }
-        let spawner = world.resource::<WorldInstanceSpawner>();
-        if mapped_instance_entity(spawner, source.scene.id(), source.instance, self.source_node) != Some(self.mapped_node)
-            || self.source_primitive.is_some_and(|(entity, actual)|
-                mapped_instance_entity(spawner, source.scene.id(), source.instance, entity) != Some(actual)) {
+        if self.instance.source(world, self.mapped_node) != Some(self.source_node) {
             return Readiness::Changed;
         }
         Readiness::Ready
@@ -184,40 +189,43 @@ impl RecoveryWatch {
         Ok(())
     }
 
-    /// 只沿源节点的真实 Children 按预算取图元，再用实例映射查实际实体。
+    /// 只扫描目标节点的源图元。场景里无关节点的网格数量不会影响这次重验。
     fn advance_source(&mut self, world: &World, budget: usize) -> Result<(), String> {
         if self.source_complete { return Ok(()); }
         let assets = world.resource::<Assets<WorldAsset>>();
         let source = &assets.get(&self.source.scene).expect("来源收口已核对 Scene0").world;
         let children = source.get::<Children>(self.source_node);
-        let spawner = world.get_resource::<WorldInstanceSpawner>().ok_or("模型实例目录已失效")?;
         for _ in 0..budget {
             let Some(child) = children.and_then(|children| children.get(self.source_child)).copied() else {
-                if self.source_primitive.is_none() { return Err("源节点没有可重验的单个图元".into()); }
+                if self.primitives.is_empty() { return Err("源节点没有可重验的图元".into()); }
                 self.source_complete = true;
                 return Ok(());
             };
             self.source_child += 1;
             let Some(primitive) = source.get::<EmbeddedPrimitive>(child) else { continue; };
-            if primitive.index != 0 || source.get::<Mesh3d>(child).is_none() || self.source_primitive.is_some() {
-                return Err("当前来源尚未取得多图元的完整重验证明".into());
+            if source.get::<Mesh3d>(child).is_none()
+                || source.get::<ChildOf>(child).map(ChildOf::parent) != Some(self.source_node)
+                || self.primitives.insert(primitive.index, RecoveryPrimitive { source: child, compared: false }).is_some() {
+                return Err("原节点图元身份不完整或重复".into());
             }
-            let actual = mapped_instance_entity(spawner, self.source.scene.id(), self.source.instance, child)
-                .ok_or("原图元不属于当前 GLB 实例")?;
-            self.source_primitive = Some((child, actual));
         }
         Ok(())
     }
 
+    fn owns_primitive(&self, world: &World, child: Entity) -> bool {
+        world.get::<EmbeddedPrimitive>(child).and_then(|marker| self.primitives.get(&marker.index))
+            .is_some_and(|primitive| self.instance.source(world, child) == Some(primitive.source))
+    }
+
     /// 事件收口只能证明之后未变；还须把实际来源与独立加载的作者 before 对照。
-    fn advance_before(&mut self, world: &mut World, asset: &MeshCandidateAsset,
+    fn advance_before(&mut self, world: &mut World, asset: &MeshCandidateAsset, base: &NodeSurfaces,
         node: usize, root: Entity, budget: usize) -> Result<bool, String> {
         if self.before_scene.is_none() {
-            let scene = asset.scene(world.resource::<AssetServer>()).map_err(str::to_owned)?;
+            let Some(scene) = asset.scene(world)? else { return Ok(false); };
             world.resource_mut::<mesh_asset_versions::WorldAssetVersions>().watch(scene.id());
             self.before_scene = Some(RecoveryBeforeScene {
                 scene, version: None, cursor: None, reference_node: None, reference_child: 0,
-                reference_primitive: None, primitive_complete: false, primitive_compared: false,
+                compared: 0, primitive_complete: false,
                 morph_offset: 0, complete: false,
             });
             return Ok(false);
@@ -236,35 +244,33 @@ impl RecoveryWatch {
             let reference_node = authored_scene_node(reference, node)
                 .ok_or("作者来源缺少唯一的原节点")?;
             before.version = Some(version);
-            before.cursor = Some((self.source_node, reference_node));
+            before.cursor = Some((self.source_node, reference_node, self.mapped_node));
             before.reference_node = Some(reference_node);
         }
         if before.complete { return Ok(true); }
         let reference = &reference.world;
-        let spawner = world.resource::<WorldInstanceSpawner>();
         let reference_node = before.reference_node.expect("已登记作者节点");
-        if !before.primitive_complete {
-            let children = reference.get::<Children>(reference_node);
-            for _ in 0..budget {
-                let Some(child) = children.and_then(|children| children.get(before.reference_child)).copied() else {
-                    if before.reference_primitive.is_none() { return Err("作者来源缺少单个原图元".into()); }
-                    before.primitive_complete = true;
-                    break;
-                };
-                before.reference_child += 1;
-                let Some(primitive) = reference.get::<EmbeddedPrimitive>(child) else { continue; };
-                if primitive.index != 0 || reference.get::<Mesh3d>(child).is_none() || before.reference_primitive.is_some() {
-                    return Err("作者来源尚未取得多图元的完整重验证明".into());
-                }
-                before.reference_primitive = Some(child);
+        let children = reference.get::<Children>(reference_node);
+        let mut remaining = budget;
+        while !before.primitive_complete && remaining > 0 {
+            let Some(expected) = children.and_then(|children| children.get(before.reference_child)).copied() else {
+                if before.compared != self.primitives.len() { return Err("实际来源与作者基线的图元数量不同".into()); }
+                before.primitive_complete = true;
+                break;
+            };
+            remaining -= 1;
+            before.reference_child += 1;
+            let Some(expected_marker) = reference.get::<EmbeddedPrimitive>(expected) else { continue; };
+            let index = expected_marker.index;
+            let primitive = self.primitives.get_mut(&index).filter(|item| !item.compared)
+                .ok_or("作者基线图元身份不完整或重复")?;
+            let actual = primitive.source;
+            let live = *base.originals.get(&index).ok_or("实例原图元已失效")?;
+            if self.instance.source(world, live) != Some(actual) || reference.get::<Mesh3d>(expected).is_none()
+                || reference.get::<ChildOf>(expected).map(ChildOf::parent) != Some(reference_node) {
+                return Err("原图元不属于当前 GLB 实例".into());
             }
-            return Ok(false);
-        }
-        if !before.primitive_compared {
-            let (actual, live) = self.source_primitive.expect("已登记实际来源图元");
-            let expected = before.reference_primitive.expect("已登记作者来源图元");
             let actual_marker = source.get::<EmbeddedPrimitive>(actual).ok_or("实际来源图元已失效")?;
-            let expected_marker = reference.get::<EmbeddedPrimitive>(expected).ok_or("作者来源图元已失效")?;
             if actual_marker.index != expected_marker.index || actual_marker.material != expected_marker.material
                 || actual_marker.inverted != expected_marker.inverted
                 || source.get::<Transform>(actual) != reference.get::<Transform>(expected)
@@ -277,6 +283,16 @@ impl RecoveryWatch {
                 || source.get::<Mesh3d>(actual).map(|mesh| mesh.0.id())
                     != world.get::<Mesh3d>(live).map(|mesh| mesh.0.id()) {
                 return Err("实际图元与实例来源不一致，已保留草稿".into());
+            }
+            // 源 World 的 Mesh3d 未必带 Visibility。实例化时 VisibilityPlugin 会补入默认继承值。
+            let original_visibility = source.get::<Visibility>(actual).copied().unwrap_or_default();
+            if source.get::<Transform>(actual) != world.get::<Transform>(live)
+                || base.source_visibility(world, live).and_then(|v| v.0) != Some(original_visibility) {
+                return Err("实例原图元姿态或显隐已被其他操作改变".into());
+            }
+            if source.get::<MeshMaterial3d<StandardMaterial>>(actual).map(|m| m.0.id())
+                != world.get::<MeshMaterial3d<StandardMaterial>>(live).map(|m| m.0.id()) {
+                return Err("实例原图元材质已被其他操作改变".into());
             }
             if source.get::<SkinnedMesh>(actual).is_some() || reference.get::<SkinnedMesh>(expected).is_some()
                 || world.get::<SkinnedMesh>(live).is_some() {
@@ -295,13 +311,11 @@ impl RecoveryWatch {
                     if *actual == self.source_node && *expected == reference_node && *live == self.mapped_node => {}
                 _ => return Err("实际图元形态绑定与作者基线不同，已保留草稿".into()),
             }
-            before.morph_offset = 0;
-            before.primitive_compared = true;
-            return Ok(false);
+            primitive.compared = true;
+            before.compared += 1;
         }
-        let mut remaining = budget;
         while remaining > 0 {
-            let Some((actual, expected)) = before.cursor else {
+            let Some((actual, expected, mapped)) = before.cursor else {
                 before.complete = true;
                 return Ok(true);
             };
@@ -330,19 +344,14 @@ impl RecoveryWatch {
             before.morph_offset = 0;
             let actual_parent = source.get::<ChildOf>(actual).map(ChildOf::parent);
             let expected_parent = reference.get::<ChildOf>(expected).map(ChildOf::parent);
-            let mapped = mapped_instance_entity(spawner, self.source.scene.id(), self.source.instance, actual)
-                .ok_or("原节点不属于当前 GLB 实例")?;
-            let mapped_parent = match actual_parent {
-                Some(parent) => mapped_instance_entity(spawner, self.source.scene.id(), self.source.instance, parent)
-                    .ok_or("原节点父级不属于当前 GLB 实例")?,
-                None => root,
-            };
-            if world.get::<ChildOf>(mapped).map(ChildOf::parent) != Some(mapped_parent) {
-                return Err("原节点父链与当前 GLB 实例不一致".into());
+            let mapped_parent = world.get::<ChildOf>(mapped).map(ChildOf::parent);
+            if self.instance.source(world, mapped) != Some(actual) {
+                return Err("原节点不属于当前 GLB 实例".into());
             }
-            before.cursor = match (actual_parent, expected_parent) {
-                (Some(actual), Some(expected)) => Some((actual, expected)),
-                (None, None) => None,
+            before.cursor = match (actual_parent, expected_parent, mapped_parent) {
+                (Some(actual), Some(expected), Some(mapped)) if self.instance.source(world, mapped) == Some(actual) =>
+                    Some((actual, expected, mapped)),
+                (None, None, Some(parent)) if parent == root => None,
                 _ => return Err("实际来源父链与作者基线不同，已保留草稿".into()),
             };
         }
@@ -378,14 +387,9 @@ fn begin_revalidation(world: &mut World, surface: &mut SurfaceProjection) -> Opt
         let preview = world.get_resource::<AssetPreviewState>()?;
         if preview.selected_tab != Some(tab) || preview.selected_path.as_deref() != Some(path)
             || preview.is_embedded() || preview.external_preview.is_some() { return None; }
-        if !HAS_WORLD_INSTANCE_MAPPING {
-            world.resource_mut::<AssetPreviewState>().status = "当前版本尚不能核验模型实例来源，已保留未保存草稿".into();
-            return None;
-        }
         if !preview.model_document_visible() { return None; }
         let (model, root) = preview.modeling_base()?;
-        if model.target != AssetPreviewModelTarget::Scene0 || !model.scene_ready || model.scene_mesh_count != 1
-            || preview.bounds_scan.is_some() { return None; }
+        if model.target != AssetPreviewModelTarget::Scene0 || !model.scene_ready || preview.bounds_scan.is_some() { return None; }
         let node = model.scene_nodes.get(&pending.node)?.entity;
         if world.get::<EmbeddedNodeIndex>(node).is_none_or(|index| index.0 != pending.node) { return None; }
         let scene = match &preview.content {
@@ -398,10 +402,8 @@ fn begin_revalidation(world: &mut World, surface: &mut SurfaceProjection) -> Opt
         // 同句柄 Scene0 可在原根上换树，预览代次与节点都会更新。认领以原根和已冻结 Scene0 为准，
         // 再用当前实例映射、父链和作者 before 比较确认新节点，旧代次只约束已开始的事务。
         let same_scene_root = root == pending.target.root && pending.scene.as_ref() == Some(&scene);
-        let reloaded_source = if pending.source_was_clean {
-            let source_scene: Handle<WorldAsset> = server.load(GltfAssetLabel::Scene(0).from_asset(path.to_owned()));
-            model.catalog.gltf == gltf && scene == source_scene
-        } else { false };
+        // 下方统一检查已加载 GLTF 的 scenes[0]，不能再另发一次标签加载。
+        let reloaded_source = pending.source_was_clean && scene_gltf == gltf;
         if !same_scene_root && !reloaded_source || !server.is_loaded_with_dependencies(scene.id())
             || !server.is_loaded_with_dependencies(gltf.id()) || !server.is_loaded_with_dependencies(scene_gltf.id()) { return None; }
         if world.get::<WorldAssetRoot>(root).is_none_or(|asset| asset.0 != scene) { return None; }
@@ -420,12 +422,13 @@ fn begin_revalidation(world: &mut World, surface: &mut SurfaceProjection) -> Opt
             node: pending.node, entity: Some(node), tab: Some(tab), root: Some(root), generation: Some(model.generation) },
             scene, instance, assets.last_changed(), gltf, scene_gltf, gltfs.last_changed(), source_node)
     };
-    if mapped_instance_entity(world.resource::<WorldInstanceSpawner>(), scene.id(), instance, source_node) != transition.entity {
+    let origin = SceneInstance::current(world, world.resource::<Assets<WorldAsset>>().get(&scene)?, instance, transition.root?);
+    let Some(origin) = origin.filter(|origin| transition.entity.and_then(|entity| origin.source(world, entity)) == Some(source_node)) else {
         if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
             preview.status = "原节点不属于当前 GLB 实例，已保留未保存草稿".into();
         }
         return None;
-    }
+    };
     let version = world.resource_mut::<mesh_asset_versions::WorldAssetVersions>().watch_caught_up(scene.id(), tick)?;
     let scene_content = world.resource::<mesh_asset_versions::WorldAssetVersions>().content_pair(scene.id(), scene.id())
         .expect("刚登记的 Scene0 必须有内容代次").original;
@@ -447,7 +450,7 @@ fn begin_revalidation(world: &mut World, surface: &mut SurfaceProjection) -> Opt
     };
     let watch = RecoveryWatch { source, hierarchy, next_ancestor: transition.entity,
         source_node, mapped_node: transition.entity.expect("已核对实例节点"), source_child: 0,
-        source_primitive: None, source_complete: false, before_scene: None };
+        instance: origin, primitives: BTreeMap::new(), source_complete: false, before_scene: None };
     clear_failure(world, surface);
     world.resource_mut::<AnimationEditorState>().mesh_geometry_transition = Some(transition.clone());
     Some((transition, watch))
@@ -502,7 +505,7 @@ fn readiness(world: &World, history: &History) -> Readiness {
             state => return state,
         }
         let Some(model) = preview.model.as_ref() else { return Readiness::Waiting; };
-        if model.target != AssetPreviewModelTarget::Scene0 || !model.scene_ready || model.scene_mesh_count != 1
+        if model.target != AssetPreviewModelTarget::Scene0 || !model.scene_ready
             || preview.bounds_scan.is_some() || !preview.model_document_visible()
             || !matches!(&preview.content, AssetPreviewContent::Model { handle, phase: AssetPreviewPhase::Ready, .. }
                 if handle == &recovery.source.scene) { return Readiness::Waiting; }
@@ -704,19 +707,13 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         }
     }
     if history.failed && history.instance.revealed() && !history.instance.rolled_back() {
-        match history.instance.rollback(world, BUDGET) {
-            Ok(()) => {},
-            Err(error) => {
-                if world.get_entity(history.node_entity).is_err() { history.instance.abandon_missing_node(); }
-                else if let Some(base) = surface.base.as_ref()
-                    && base.owns_group(world) && world.get::<Transform>(base.group) == Some(&Transform::IDENTITY)
-                    && world.get::<Visibility>(base.group).is_some() {
-                    // 只有原组仍归本事务且姿态未改时才能恢复隐藏，再继续有界回滚。
-                    set_paired_visibility(world, base.group, Visibility::Hidden);
-                } else if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
-                    preview.status = format!("原图元组已失效，保留完整候选画面：{error}");
-                }
-            }
+        if let Err(error) = history.instance.rollback(world, BUDGET)
+            && let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>()
+            && let Some(displayed) = preview.displayed_document.as_mut()
+            && Some(displayed.root) == history.transition.root
+            && Some(displayed.generation) == history.transition.generation {
+            displayed.valid = false;
+            preview.status = format!("原图元组已失效，已撤回历史预览：{error}");
         }
         surface.history = Some(history);
         return true;
@@ -754,9 +751,8 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         return true;
     }
     let wrapped = if let Some(recovery) = history.recovery.as_ref() {
-        let expected = recovery.source_primitive.expect("已完成源图元扫描").1;
         surface.base.as_mut().unwrap().wrap_step_with(world, |world, child, wrap| {
-            if child != expected { return Err("原图元不属于当前 GLB 实例".into()); }
+            if !recovery.owns_primitive(world, child) { return Err("原图元不属于当前 GLB 实例".into()); }
             wrap(world)
         })
     } else { surface.base.as_mut().unwrap().wrap_step(world) };
@@ -766,8 +762,8 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         Ok(true) => {}
     }
     let base = surface.base.as_ref().unwrap();
-    if history.recovery.is_some() && base.originals.len() != 1 {
-        fail(world, surface, &mut history, "当前来源尚未取得多图元的完整重验证明".into());
+    if history.recovery.as_ref().is_some_and(|recovery| base.originals.len() != recovery.primitives.len()) {
+        fail(world, surface, &mut history, "实际来源与实例的图元数量不同".into());
         surface.history = Some(history);
         return true;
     }
@@ -824,7 +820,8 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
     }
     if let Some(recovery) = history.recovery.as_mut() {
         let result = recovery.advance_before(world, history.before_asset.as_ref().expect("已加载作者来源"),
-            history.transition.node, history.transition.root.expect("已核对模型根"), BUDGET);
+            surface.base.as_ref().expect("已准备原表面"), history.transition.node,
+            history.transition.root.expect("已核对模型根"), BUDGET);
         match result {
             Ok(true) => {}
             Ok(false) => { surface.history = Some(history); return true; }
@@ -1025,6 +1022,7 @@ fn cleanup(world: &mut World, surface: &mut SurfaceProjection, history: &mut His
             recovery.source.unwatch(world);
         }
         end_model_hierarchy_watch(world, recovery.hierarchy);
+        world.resource_mut::<crate::authoring::AuthoringRetirement>().push(recovery.primitives);
     }
     if !history.instance.retire_assets(world, BUDGET) { return false; }
     if let Some(group) = history.instance.group() {
@@ -1061,56 +1059,13 @@ fn cleanup(world: &mut World, surface: &mut SurfaceProjection, history: &mut His
 #[path = "history_before_tests.rs"]
 mod before_tests;
 
-#[cfg(all(test, feathrise_world_instance_mapping))]
+#[cfg(test)]
 #[path = "history_revalidation_tests.rs"]
 mod revalidation_tests;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(not(feathrise_world_instance_mapping))]
-    #[test]
-    fn unavailable_instance_mapping_keeps_confirmed_draft_and_explains_wait() {
-        use feathrise_editor_animation_model::{host::AnimationProjectIdentity,
-            media::{AssetPreviewWorkspace, ExpandedAssetPreview},
-            resources::{MeshGeometryRevalidation, MeshGeometryTarget, Session}};
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_rig.glb");
-        let mut session = Session::new(AnimationDocument::load(&path).unwrap());
-        let document = session.document.clone();
-        let entity = Entity::PLACEHOLDER;
-        let project = AnimationProjectIdentity { asset_root: path.parent().unwrap().to_path_buf(), context: None };
-        session.mesh_visual_revalidation = Some(MeshGeometryRevalidation {
-            before: document.clone(), after: document.clone(),
-            project: project.clone(),
-            target: MeshGeometryTarget { tab: 1, entity, root: entity, generation: 1 },
-            scene: None, source_was_clean: true, node: 0, cursor: 0, prior_cursor: 0, result_cursor: 0,
-        });
-        let mut editor = AnimationEditorState { active: Some(path.clone()), ..default() };
-        editor.sessions.insert(path.clone(), session);
-        let mut world = World::new();
-        world.insert_resource(editor);
-        world.insert_resource(AssetPreviewState { selected_tab: Some(1), selected_path: Some("skinned_rig.glb".into()), ..default() });
-        world.insert_resource(feathrise_editor_animation_model::host::AnimationHost {
-            open: true, tab: feathrise_editor_core::PresetWorkspaceTab::AssetPreview,
-            asset_root: project.asset_root.clone(), project_identity: Some(project), ..default() });
-        world.insert_resource(AssetPreviewWorkspace { central_active: true,
-            expanded: Some(ExpandedAssetPreview { id: 1, path: "skinned_rig.glb".into(),
-                return_tab: feathrise_editor_core::PresetWorkspaceTab::Scene, view: default(), image: default(),
-                framed: false, target: default(), audio_position: 0.0 }), ..default() });
-
-        assert!(begin_revalidation(&mut world, &mut SurfaceProjection::default()).is_none());
-        let editor = world.resource::<AnimationEditorState>();
-        let session = &editor.sessions[&path];
-        assert!(Arc::ptr_eq(&session.document, &document));
-        assert!(session.mesh_visual_revalidation.is_some() && !session.mesh_visual_conflict);
-        assert!(world.resource::<AssetPreviewState>().status.contains("尚不能核验模型实例来源"));
-        world.resource_mut::<AssetPreviewState>().selected_tab = Some(2);
-        world.resource_mut::<AssetPreviewState>().status = "其他标签".into();
-        assert!(begin_revalidation(&mut world, &mut SurfaceProjection::default()).is_none());
-        assert_eq!(world.resource::<AssetPreviewState>().status, "其他标签");
-    }
 
     #[test]
     fn confirmed_history_waits_for_the_same_scene_without_hiding_the_old_model() {
@@ -1269,7 +1224,7 @@ mod tests {
             gltf: Handle::default(), scene: default(), valid: true, complete_root: true });
         world.insert_resource(preview);
         let mut surface = SurfaceProjection {
-            base: Some(NodeSurfaces { node, direct: None, group: original_group, group_index: 0, group_search: 0,
+            base: Some(NodeSurfaces { node, direct: None, builtin: None, group: original_group, group_index: 0, group_search: 0,
                 cursor: 0, restore: default(), restore_invalid: false, single_visibility: None,
                 forced_group: None, forced_visibility: default(),
                 originals: [(0, primitive)].into_iter().collect(), requires_unskinned: false }),

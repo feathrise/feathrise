@@ -114,17 +114,26 @@ impl GeometrySwap {
     pub(crate) fn recorded(&self) -> usize { self.items.len() }
     pub(crate) fn applied(&self) -> usize { self.applied }
 
-    /// 单图元直接比较；宽节点由公共组监听持续保护已检查的成员。
+    /// 显示候选和交还原组使用同一份证明。单图元没有成员监听，须额外核对实际绑定。
     pub(crate) fn verify(&mut self, world: &World, applied: bool) -> Result<(), String> {
-        if self.expected == 1 {
-            return if applied { self.verify_applied_single(world) } else { self.verify_original_single(world) };
-        }
         if applied { self.hidden(world)?; }
-        if self.expected == 0 || self.items.len() != self.expected
-            || self.applied != if applied { self.expected } else { 0 }
-            || !super::group_watch::current(world, self.group, self.expected) {
+        let written = if applied { self.expected } else { 0 };
+        if self.expected == 0 || self.items.len() != self.expected || self.applied != written {
+            return Err("原图元组尚未完成换代准备".into());
+        }
+        let intact = owns_group(world, self.group, self.forced_group, self.owner)
+            && super::group_watch::current(world, self.group, self.expected);
+        let bindings_match = match (self.expected, applied) {
+            (1, false) => original_unchanged(world, self.group, &self.items[&0]),
+            (1, true) => {
+                let item = &self.items[&0];
+                applied_unchanged(world, self.group, item, Some(item.new_bounds))
+            }
+            _ => true, // 多图元的显示绑定由组监听分帧跟踪。
+        };
+        if !intact || !bindings_match {
             self.conflicted = true;
-            return Err("原图元组尚未完成或已被其他操作修改".into());
+            return Err("原图元组已被其他操作修改".into());
         }
         Ok(())
     }
@@ -151,18 +160,6 @@ impl GeometrySwap {
         Ok(())
     }
 
-    /// 发布候选前复核原图元，原组此时仍可见，不能使用换代阶段的隐藏校验。
-    pub(crate) fn verify_original_single(&mut self, world: &World) -> Result<(), String> {
-        if self.items.len() != 1 || self.applied != 0 {
-            return Err("单图元尚未准备完成或已经换代".into());
-        }
-        if !original_unchanged(world, self.group, &self.items[&0]) {
-            self.conflicted = true;
-            return Err("原图元在候选显示前发生变化".into());
-        }
-        Ok(())
-    }
-
     fn hidden(&self, world: &World) -> Result<(), String> {
         (owns_group(world, self.group, self.forced_group, self.owner)
             && paired_visibility_matches(world, self.group, Visibility::Hidden))
@@ -176,7 +173,8 @@ impl GeometrySwap {
         let end = self.applied.saturating_add(budget).min(self.items.len());
         while self.applied < end {
             let item = self.items.get_mut(&self.applied).expect("原图元按连续索引登记");
-            if !original_unchanged(world, self.group, item) {
+            if !super::group_watch::membership_matches(world, self.group, self.expected)
+                || !original_unchanged(world, self.group, item) {
                 self.conflicted = true; // 连尚未写入的原图元发生外部改动也必须撤销旧画面凭据。
                 return Err("原图元在表面换代期间发生变化".into());
             }
@@ -215,23 +213,13 @@ impl GeometrySwap {
         Ok(self.applied == self.items.len())
     }
 
-    /// 单图元可以在发布帧完整复核；多图元需要独立的跨帧身份屏障。
-    pub(crate) fn verify_applied_single(&mut self, world: &World) -> Result<(), String> {
-        self.hidden(world)?;
-        if self.items.len() != 1 || self.applied != 1 {
-            return Err("单图元换代尚未完成或包含多个图元".into());
-        }
-        let item = &self.items[&0];
-        if !applied_unchanged(world, self.group, item, Some(item.new_bounds)) {
-            self.conflicted = true;
-            return Err("原图元在显示交接前发生变化".into());
-        }
-        Ok(())
-    }
-
     /// 只回滚仍指向本次候选的图元；外部已改动的实体不被静默覆盖。
     pub(crate) fn rollback(&mut self, world: &mut World, budget: usize) -> Result<bool, String> {
-        self.hidden(world)?;
+        // 仍拥有原组时允许重新隐藏并在下一帧重试。失去归属时必须终止。
+        if !restore_hidden(world, self.group, self.forced_group, self.owner) {
+            self.hidden(world)?;
+            return Ok(false);
+        }
         let end = self.applied.saturating_sub(budget);
         while self.applied > end {
             let item = &self.items[&(self.applied - 1)];
@@ -313,7 +301,8 @@ fn same_state(world: &World, group: Entity, item: &Item, expected_mesh: &Handle<
     (group == item.group || world.get::<VisibilityPair>(group).is_some_and(|pair| pair.forced == item.group))
         && world.get::<ChildOf>(item.entity).map(ChildOf::parent) == Some(item.group)
         && world.get_entity(item.entity).ok().is_some_and(|original|
-            original.get_ref::<Mesh3d>().is_some_and(|mesh|
+            !original.contains::<bevy::ecs::entity_disabling::Disabled>()
+            && original.get_ref::<Mesh3d>().is_some_and(|mesh|
                 mesh.0 == *expected_mesh && Some(mesh.last_changed()) == mesh_tick)
             && original.get_ref::<DynamicSkinnedMeshBounds>().map(|value| value.last_changed()) == item.dynamic_bounds_tick
             // 动态边界由 Bevy 更新，静态边界允许重算相同值。
@@ -564,9 +553,10 @@ mod tests {
         let node = world.spawn_empty().id();
         let bounds = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
         let skin = world.spawn((Mesh3d(old.clone()), SkinnedMesh::default(), ChildOf(group))).id();
-        let morph = world.spawn((Mesh3d(old.clone()), MeshMorphWeights::Reference(node), ChildOf(group))).id();
+        let morph_group = world.spawn(Visibility::Hidden).id();
+        let morph = world.spawn((Mesh3d(old.clone()), MeshMorphWeights::Reference(node), ChildOf(morph_group))).id();
         let mut skin_swap = GeometrySwap::new(group, 1);
-        let mut morph_swap = GeometrySwap::new(group, 1);
+        let mut morph_swap = GeometrySwap::new(morph_group, 1);
         skin_swap.record(&world, skin, next.clone(), bounds).unwrap();
         morph_swap.record(&world, morph, next, bounds).unwrap();
 
@@ -591,19 +581,19 @@ mod tests {
         let entity = world.spawn((Mesh3d(old), bounds, ChildOf(group))).id();
         let mut swap = GeometrySwap::new(group, 1);
         swap.record(&world, entity, next.clone(), bounds).unwrap();
-        assert!(swap.verify_applied_single(&world).is_err());
+        assert!(swap.verify(&world, true).is_err());
         assert!(swap.apply(&mut world, 1).unwrap());
-        assert!(swap.verify_applied_single(&world).is_ok());
+        assert!(swap.verify(&world, true).is_ok());
 
         // 换代完成后、组显现前仍可能被外部系统原位改写。
         world.increment_change_tick();
         world.entity_mut(entity).get_mut::<Mesh3d>().unwrap().0 = next;
-        assert!(swap.verify_applied_single(&world).is_err());
+        assert!(swap.verify(&world, true).is_err());
         assert!(swap.conflicted());
     }
 
     #[test]
-    fn single_swap_does_not_treat_a_partial_group_as_complete() {
+    fn swap_cannot_publish_a_partial_or_unwatched_wide_group() {
         let mut world = World::new();
         let meshes = Assets::<Mesh>::default();
         let old = meshes.reserve_handle();
@@ -616,9 +606,9 @@ mod tests {
             swap.record(&world, entity, next.clone(), bounds).unwrap();
         }
         assert!(!swap.apply(&mut world, 1).unwrap());
-        assert!(swap.verify_applied_single(&world).is_err());
+        assert!(swap.verify(&world, true).is_err());
         assert!(swap.apply(&mut world, 1).unwrap());
-        assert!(swap.verify_applied_single(&world).is_err());
+        assert!(swap.verify(&world, true).is_err());
     }
 
     #[test]
@@ -633,9 +623,9 @@ mod tests {
         let mut swap = GeometrySwap::new(group, 1);
         swap.record(&world, entity, next, bounds).unwrap();
         assert!(swap.apply(&mut world, 1).unwrap());
-        assert!(swap.verify_applied_single(&world).is_ok());
+        assert!(swap.verify(&world, true).is_ok());
         world.entity_mut(entity).remove::<NoFrustumCulling>();
-        assert!(swap.verify_applied_single(&world).is_err());
+        assert!(swap.verify(&world, true).is_err());
         assert!(swap.conflicted());
     }
 
@@ -654,7 +644,7 @@ mod tests {
         assert!(swap.apply(&mut world, 1).unwrap());
         world.increment_change_tick();
         world.entity_mut(entity).get_mut::<MeshMaterial3d<StandardMaterial>>().unwrap().0 = material;
-        assert!(swap.verify_applied_single(&world).is_err());
+        assert!(swap.verify(&world, true).is_err());
     }
 
     #[test]
@@ -699,7 +689,7 @@ mod tests {
                 bounds, ChildOf(group))).id();
             let mut swap = GeometrySwap::new(group, 1);
             swap.record(&world, entity, next.clone(), bounds).unwrap();
-            assert!(swap.verify_original_single(&world).is_ok());
+            assert!(swap.verify(&world, false).is_ok());
             if after_apply { assert!(swap.apply(&mut world, 1).unwrap()); }
 
             let tick = world.entity(entity).get_ref::<MeshMaterial3d<StandardMaterial>>().unwrap().last_changed();
@@ -709,11 +699,11 @@ mod tests {
             drop(material);
             assert_eq!(world.entity(entity).get_ref::<MeshMaterial3d<StandardMaterial>>().unwrap().last_changed(), tick);
             if after_apply {
-                assert!(swap.verify_applied_single(&world).is_err());
+                assert!(swap.verify(&world, true).is_err());
                 assert!(swap.rollback(&mut world, 1).unwrap());
                 assert_eq!(world.get::<Mesh3d>(entity).unwrap().0, next);
             } else {
-                assert!(swap.verify_original_single(&world).is_err());
+                assert!(swap.verify(&world, false).is_err());
                 assert!(swap.apply(&mut world, 1).is_err());
                 assert_eq!(world.get::<Mesh3d>(entity).unwrap().0, old);
             }
@@ -734,7 +724,7 @@ mod tests {
         let mut swap = GeometrySwap::new(group, 1);
         swap.record(&world, entity, meshes.reserve_handle(), bounds).unwrap();
         world.get_mut::<SkinnedMesh>(entity).unwrap().joints[0] = replacement;
-        assert!(swap.verify_original_single(&world).is_err());
+        assert!(swap.verify(&world, false).is_err());
         assert_eq!(world.get::<SkinnedMesh>(entity).unwrap().joints[0], replacement);
     }
 
@@ -865,7 +855,7 @@ mod tests {
             }
             skin.set_last_changed(tick);
             drop(skin);
-            assert!(swap.verify_original_single(&world).is_err());
+            assert!(swap.verify(&world, false).is_err());
             assert!(swap.conflicted());
         }
     }
@@ -894,7 +884,7 @@ mod tests {
                 *layers = RenderLayers::layer(15);
                 layers.set_last_changed(tick);
             }
-            assert!(swap.verify_original_single(&world).is_err());
+            assert!(swap.verify(&world, false).is_err());
             assert!(swap.conflicted());
         }
     }

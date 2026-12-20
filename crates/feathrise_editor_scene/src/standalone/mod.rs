@@ -31,6 +31,8 @@ mod saved_play;
 pub mod scene_format_validation;
 mod systems;
 #[cfg(test)]
+pub(crate) use systems::publish_saved_play;
+#[cfg(test)]
 mod tests;
 #[cfg(any(test, feature = "validation"))]
 pub mod validation_fixture;

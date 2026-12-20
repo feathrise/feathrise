@@ -24,26 +24,28 @@ pub(in super::super::super) fn shape_native_checked(
     }
     if action == ShapeEdit::ShadeSmooth {
         // 只指明跨 UV/材质缝的几何点，不把顶点合并成同一个属性角。显示和保存均按此映射重建方向。
-        let mut output = native::original_topology(primitives);
+        let mut output = native::original_topology(primitives, cancel)?;
         let ids = mesh.source_vertices();
         for (vertex, &point) in output.iter_mut().flat_map(|p| p.vertices.iter_mut()).zip(ids) {
+            check_cancel(cancel)?;
             let VertexSource::Original(index) = vertex else { unreachable!() };
             *vertex = VertexSource::Smooth { source: *index, point };
         }
-        mesh.write_face_groups(&mut output)?;
+        mesh.write_face_groups(&mut output, cancel)?;
         let mesh = Arc::new(native::output_mesh(&output, morph_offsets, world, cancel)?);
         return Ok(NativeSubdivision { primitives: Arc::new(output), mesh, selected: selected.clone() });
     }
     let transform = DMat4::from_cols_array(&world.to_cols_array().map(f64::from));
     let changes = changes(&work, action, kind, selected, distance, |v| transform.transform_vector3(v), cancel)?;
     let faces = mesh.source_faces();
-    let mut output = native::original_topology(primitives);
-    mesh.write_face_groups(&mut output)?;
+    let mut output = native::original_topology(primitives, cancel)?;
+    mesh.write_face_groups(&mut output, cancel)?;
     let mut offsets = morph_offsets.map(<[Option<Vec<Vec3>>]>::to_vec);
     if !changes.caps.is_empty() {
         let needed: HashSet<_> = changes.caps.iter().flatten().copied().collect();
         let mut boundary = HashMap::<usize, Vec<PrimitiveVertexSource>>::new();
         for (i, origin) in faces.iter().enumerate() {
+            check_cancel(cancel)?;
             let face = mesh.native_triangle(i).ok_or("新面缺少原始三角")?;
             for (&v, index) in face.iter().zip(origin.corners) {
                 if !needed.contains(&v) { continue; }
@@ -52,7 +54,7 @@ pub(in super::super::super) fn shape_native_checked(
                 if !entries.contains(&source) { entries.push(source); }
             }
         }
-        native::append_caps(&mut output, &mut offsets, changes.caps, &work, &boundary, primitives, morph_offsets)?;
+        native::append_caps(&mut output, &mut offsets, changes.caps, &work, &boundary, primitives, morph_offsets, cancel)?;
     }
     let mut copies = HashMap::new();
     for id in changes.mirrored {
@@ -90,6 +92,7 @@ pub(in super::super::super) fn shape_native_checked(
         let mapping = mesh.source_vertices();
         let mut removed = vec![MeshSelection::default(); primitives.len()];
         for id in changes.removed.iter() {
+            check_cancel(cancel)?;
             for face in mesh.face_sources(id).ok_or("删除面已失效")? { removed[face.primitive].insert(face.triangle); }
         }
         // 接缝有多个原角，合并中心按几何点计权。每个图元独立保存同一组来源，
@@ -98,6 +101,7 @@ pub(in super::super::super) fn shape_native_checked(
         let mut base = 0;
         for (p, (points, _)) in primitives.iter().enumerate() {
             for i in 0..points.len() {
+                check_cancel(cancel)?;
                 representatives[mapping[base + i]].get_or_insert((p, i));
             }
             base += points.len();
@@ -109,6 +113,7 @@ pub(in super::super::super) fn shape_native_checked(
             let mut center = DVec3::ZERO;
             let mut offset = DVec3::ZERO;
             for v in group {
+                check_cancel(cancel)?;
                 let (p, i) = representatives[v].ok_or("合并缺少原图元顶点")?;
                 group_at.insert(v, centers.len());
                 sources.push((p, i));
@@ -129,6 +134,7 @@ pub(in super::super::super) fn shape_native_checked(
             let mut welded = HashMap::new();
             let mut values = offsets.as_mut().and_then(|offsets| offsets[p].as_mut());
             for (i, source) in ids.iter().enumerate() {
+                check_cancel(cancel)?;
                 if let Some(&group) = group_at.get(source) {
                     let first = *welded.entry(group).or_insert(i);
                     if first == i {
@@ -144,6 +150,7 @@ pub(in super::super::super) fn shape_native_checked(
             let old = std::mem::take(&mut part.indices);
             let mut triangles = vec![None; old.len()/3];
             for (triangle, corners) in old.chunks_exact(3).enumerate() {
+                check_cancel(cancel)?;
                 if removed[p].contains(triangle) { continue; }
                 let [a, b, c] = [corners[0], corners[1], corners[2]];
                 let mapped = [a, b, c].map(|i| remap[i as usize]);
@@ -154,8 +161,8 @@ pub(in super::super::super) fn shape_native_checked(
             }
             part.remap_faces(&triangles);
             if part.indices.is_empty() { return Err("这会清空一个材质图元，请保留至少一个面".into()); }
-            part.compact(&primitives[p], values, None, |i| remap[i] != i as u32
-                || action == ShapeEdit::Delete && kind == MeshElementKind::Vertex && selected.contains(ids[i]));
+            part.compact(&primitives[p], values, None, cancel, |i| remap[i] != i as u32
+                || action == ShapeEdit::Delete && kind == MeshElementKind::Vertex && selected.contains(ids[i]))?;
         }
     }
     let mesh = Arc::new(native::output_mesh(&output, offsets.as_deref(), world, cancel)?);
@@ -174,8 +181,8 @@ fn orient(primitives: &[(Vec<Vec3>, Vec<u32>)], mesh: &WorldMesh, world: Mat4, m
         }
         selected.clone()
     } else { crate::authoring::mesh_edit::quality::corrections(mesh, Some(primitives), morph_offsets, cancel)? };
-    let mut output = native::original_topology(primitives);
-    mesh.write_face_groups(&mut output)?;
+    let mut output = native::original_topology(primitives, cancel)?;
+    mesh.write_face_groups(&mut output, cancel)?;
     let mut changed = vec![MeshSelection::default(); output.len()];
     for face in reverse.iter() {
         if cancel.load(Ordering::Relaxed) { return Err("法线操作已取消".into()); }

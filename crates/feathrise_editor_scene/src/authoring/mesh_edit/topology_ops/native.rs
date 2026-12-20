@@ -64,15 +64,19 @@ impl NativePrimitiveTopology {
     /// 删除和挤出后只回收本次失去引用的角；原始文件自带的孤点保留其原生属性。
     /// 新面身份指向候选角表，必须同步重排，原角属性来源则继续指向输入图元。
     pub(super) fn compact(&mut self, original: &(Vec<Vec3>, Vec<u32>), mut offsets: Option<&mut Vec<Vec3>>,
-        mut work_vertices: Option<&mut Vec<usize>>, drop_loose: impl Fn(usize) -> bool) {
+        mut work_vertices: Option<&mut Vec<usize>>, cancel: &AtomicBool, drop_loose: impl Fn(usize) -> bool) -> Result<(), String> {
         let mut used = vec![false; self.positions.len()];
-        for (i, slot) in used[..original.0.len()].iter_mut().enumerate() { *slot = !drop_loose(i); }
-        for &i in &original.1 { used[i as usize] = false; }
-        for &i in &self.indices { used[i as usize] = true; }
-        if used.iter().all(|&v| v) { return; }
+        for (i, slot) in used[..original.0.len()].iter_mut().enumerate() {
+            check_cancel(cancel)?;
+            *slot = !drop_loose(i);
+        }
+        for &i in &original.1 { check_cancel(cancel)?; used[i as usize] = false; }
+        for &i in &self.indices { check_cancel(cancel)?; used[i as usize] = true; }
+        if used.iter().all(|&v| v) { return Ok(()); }
         let mut remap = vec![0; used.len()];
         let mut next = 0;
         for (i, keep) in used.into_iter().enumerate() {
+            check_cancel(cancel)?;
             if !keep { continue; }
             remap[i] = next as u32;
             self.vertices.swap(next, i);
@@ -85,14 +89,16 @@ impl NativePrimitiveTopology {
         self.positions.truncate(next);
         if let Some(ids) = work_vertices { ids.truncate(next); }
         if let Some(values) = offsets { values.truncate(next); }
-        for index in &mut self.indices { *index = remap[*index as usize]; }
+        for index in &mut self.indices { check_cancel(cancel)?; *index = remap[*index as usize]; }
         for vertex in &mut self.vertices {
+            check_cancel(cancel)?;
             match vertex {
                 VertexSource::Extruded { side: Some(side), .. } => side.corners = side.corners.map(|i| remap[i as usize]),
                 VertexSource::Beveled(corner) => corner.triangle = corner.triangle.map(|i| remap[i as usize]),
                 _ => {}
             }
         }
+        Ok(())
     }
 }
 
@@ -102,11 +108,17 @@ pub(in super::super) struct NativeSubdivision {
     pub selected: MeshSelection,
 }
 
-pub(super) fn original_topology(primitives: &[(Vec<Vec3>, Vec<u32>)]) -> Vec<NativePrimitiveTopology> {
-    primitives.iter().map(|(positions, indices)| NativePrimitiveTopology {
-        faces: Vec::new(),
-        vertices: (0..positions.len()).map(VertexSource::Original).collect(),
-        positions: positions.clone(), indices: indices.clone(),
+pub(super) fn original_topology(primitives: &[(Vec<Vec3>, Vec<u32>)], cancel: &AtomicBool)
+    -> Result<Vec<NativePrimitiveTopology>, String> {
+    // 单个图元也可能占满整份网格。先按批次构建来源表，再复制连续的位置和索引。
+    primitives.iter().map(|(positions, indices)| {
+        let mut vertices = Vec::with_capacity(positions.len());
+        for block in positions.chunks(4096) {
+            check_cancel(cancel)?;
+            let first = vertices.len();
+            vertices.extend((first..first + block.len()).map(VertexSource::Original));
+        }
+        Ok(NativePrimitiveTopology { faces: Vec::new(), vertices, positions: positions.clone(), indices: indices.clone() })
     }).collect()
 }
 
@@ -160,7 +172,7 @@ pub(in super::super) fn knife_native(
     };
     let mut result = finish_native(primitives, mesh, world, work, parent_faces,
         MeshSelection::default(), MeshElementKind::Face, morph_offsets, cancel)?;
-    result.selected = result.mesh.all(MeshElementKind::Face);
+    result.selected = MeshSelection::all_checked(result.mesh.faces().len(), cancel)?;
     Ok(Some(result))
 }
 
@@ -225,9 +237,9 @@ pub(in super::super) fn bevel_native(
     }
     let parents = (0..original_count).collect::<Vec<_>>();
     let (mut output, _, mut output_offsets) = topology_from_work(primitives, mesh, &work, &parents, morph_offsets, cancel)?;
-    append_caps(&mut output, &mut output_offsets, caps, &work, &boundary, primitives, morph_offsets)?;
+    append_caps(&mut output, &mut output_offsets, caps, &work, &boundary, primitives, morph_offsets, cancel)?;
     let mesh = Arc::new(output_mesh(&output, output_offsets.as_deref(), world, cancel)?);
-    let selected = mesh.all(MeshElementKind::Face);
+    let selected = MeshSelection::all_checked(mesh.faces().len(), cancel)?;
     Ok(Some(NativeSubdivision { primitives: Arc::new(output), mesh, selected }))
 }
 
@@ -236,8 +248,10 @@ pub(super) fn append_caps(
     output: &mut [NativePrimitiveTopology], output_offsets: &mut Option<Vec<Option<Vec<Vec3>>>>,
     caps: Vec<Vec<usize>>, work: &MeshWork, boundary: &HashMap<usize, Vec<PrimitiveVertexSource>>,
     primitives: &[(Vec<Vec3>, Vec<u32>)], morph_offsets: Option<&[Option<Vec<Vec3>>]>,
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     for cap in caps {
+        check_cancel(cancel)?;
         let cap_triangles = triangulate_native(&cap, &work.points)?;
         let first = *cap_triangles.first().ok_or("新面为空")?;
         let material = cap.iter().find_map(|vertex| boundary.get(vertex).and_then(|sources| sources.first()))
@@ -254,6 +268,7 @@ pub(super) fn append_caps(
         let part = output.get_mut(material).ok_or("新面材质图元已变化")?;
         part.record_face(material, &cap, &cap_triangles)?;
         for triangle in cap_triangles {
+            check_cancel(cancel)?;
             let start = u32::try_from(part.positions.len()).map_err(|_| "顶点索引超出 GLB 范围")?;
             let indices = [start, start.checked_add(1).ok_or("顶点索引超出 GLB 范围")?,
                 start.checked_add(2).ok_or("顶点索引超出 GLB 范围")?];
@@ -459,7 +474,7 @@ fn topology_from_work(
         }
         // 多边面重建会让原对角线的重复面角失去引用。同步压实选区与形态来源，避免生成孤点。
         output[p].compact(&primitives[p], output_offsets.as_mut().and_then(|v| v[p].as_mut()),
-            Some(&mut work_vertex[p]), |_| false);
+            Some(&mut work_vertex[p]), cancel, |_| false)?;
     }
     Ok((output, work_vertex, output_offsets))
 }
@@ -714,7 +729,7 @@ mod tests {
         // GLB 可以为每个三角单独存角。细分后只有原本就孤立的点可以继续独立存在。
         let quad = vec![Vec3::ZERO, Vec3::X, Vec3::X + Vec3::Y, Vec3::ZERO, Vec3::X + Vec3::Y, Vec3::Y];
         let primitives = vec![(quad, vec![0, 1, 2, 3, 4, 5])];
-        let mut source = original_topology(&primitives);
+        let mut source = original_topology(&primitives, &Default::default()).unwrap();
         source[0].faces.push(feathrise_editor_animation_model::data::EditFace {
             primitive: 0, boundary: vec![0, 1, 2, 5], triangles: vec![0, 1],
         });

@@ -372,9 +372,15 @@ pub(crate) struct EditorGltfBrowserState {
 }
 
 impl EditorGltfBrowserState {
-    pub(crate) fn request_standalone_file(&mut self, path: Option<&str>) {
+    pub(crate) fn request_standalone_file(&mut self, path: Option<&str>, preview: &super::asset_preview::AssetPreviewState) {
+        use feathrise_editor_animation_model::media::AssetPreviewCatalogPhase;
         if self.standalone_path.as_deref() == path { return; }
         if let Some(old) = self.standalone_path.take() { self.asset_demand_changes.insert(old); }
+        // 文件树在画布之后更新。首载目录未返回前抢先请求 #Scene0 会让 Bevy 再次解析同一文件。
+        // 已展开的摆放可以直接共享已有缓存，同路径热更也不撤下上一份完整树。
+        let path = path.filter(|&path| self.assets.contains_key(path)
+            || preview.selected_path.as_deref() == Some(path)
+                && preview.model.as_ref().is_some_and(|model| model.catalog.phase != AssetPreviewCatalogPhase::Loading));
         self.standalone_path = path.map(str::to_owned);
         if let Some(path) = path { self.asset_demand_changes.insert(path.to_owned()); }
     }

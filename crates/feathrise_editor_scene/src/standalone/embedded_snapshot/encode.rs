@@ -66,6 +66,8 @@ pub(super) fn encode(mut capture: Capture) -> Result<Vec<u8>, String> {
     for (path, bytes) in capture.extra_files {
         insert(&mut files, &path, bytes)?;
     }
+    // 独立文件标签不属于场景草稿。仅编码本场景已确认的版本，沿用全批路径校验和传输预算。
+    capture.source_glbs.encode_scene_preview(&mut capture.placements, |path, bytes| insert(&mut files, path, bytes))?;
 
     let mut root_heights = Vec::new();
     let mut root_height_revision = None;

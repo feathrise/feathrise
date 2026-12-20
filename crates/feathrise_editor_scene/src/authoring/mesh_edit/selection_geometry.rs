@@ -30,6 +30,9 @@ pub(super) struct PendingSelection {
     before: MeshSelection,
     kind: MeshElementKind,
     pub action: Option<MeshEditAction>,
+    pub pick: Option<(MoveCamera, ViewportMode)>,
+    /// Shift 增减依赖前一笔的结果。先结清在途拾取，只冻结一个后续按下点。
+    pub next_shift: Option<Vec2>,
     pub transform: Option<SelectionTransform>,
 }
 
@@ -103,6 +106,31 @@ impl MeshEditState {
         self.pending_selection = None;
     }
 
+    pub(super) fn defer_pick(&mut self, mesh: &Arc<WorldMesh>, camera: MoveCamera, proposed: MeshSelection) {
+        self.waiting_pick = Some(super::types::WaitingSourcePick {
+            mesh: Arc::clone(mesh), original: self.selected.clone(), proposed,
+            kind: self.kind, tool: self.tool, camera,
+            #[cfg(feature = "validation")]
+            serial: self.validation_pick_press_serial,
+        });
+    }
+
+    /// 精确拾取和支点共用选区任务。点击后移动鼠标不改变按下点，后续变换沿用等待中的起点。
+    pub(super) fn select_at(&mut self, mesh: &Arc<WorldMesh>, camera: MoveCamera, cursor: Vec2, shift: bool) {
+        let kind = self.kind;
+        let mesh = mesh.clone();
+        let mut proposed = self.waiting_pick.as_ref().map_or(&self.selected, |pick| &pick.proposed).clone();
+        self.pending_selection = Some(PendingSelection {
+            kind, before: proposed.clone(), pick: Some((camera, self.tool)), next_shift: None, action: None, transform: None,
+        });
+        self.jobs.submit(JobKind::SelectionGeometry, move |cancel| {
+            let hit = mesh.pick_checked(kind, camera, cursor, Some(cancel));
+            super::jobs::check_cancel(cancel)?;
+            proposed.pick(hit, shift);
+            SelectionGeometry::build(&mesh, kind, proposed, false, cancel).map(Prepared::SelectionGeometry)
+        });
+    }
+
     /// 模式转换需要遍历目标元素，全选需要建立整个位集。两者都和支点一起在原单飞队列中处理。
     pub(super) fn change_selection(&mut self, mesh: &Arc<WorldMesh>, kind: MeshElementKind, all: bool) {
         if !all && self.kind == kind { return; }
@@ -144,7 +172,7 @@ impl MeshEditState {
             self.adopt_selection(geometry);
             return true;
         }
-        self.pending_selection = Some(PendingSelection { before, kind: old, action: None, transform: None });
+        self.pending_selection = Some(PendingSelection { before, kind: old, pick: None, next_shift: None, action: None, transform: None });
         self.jobs.submit(JobKind::SelectionGeometry, move |cancel| work(cancel).map(Prepared::SelectionGeometry));
         false
     }
@@ -161,7 +189,7 @@ impl MeshEditState {
         self.pivot = Some(geometry);
     }
 
-    pub(super) fn finish_selection(&mut self, mesh: &WorldMesh, result: Result<Prepared, String>)
+    pub(super) fn finish_selection(&mut self, mesh: &Arc<WorldMesh>, result: Result<Prepared, String>, waiting: bool)
         -> Result<PendingSelection, String> {
         let pending = self.pending_selection.take().ok_or("选区请求已取消")?;
         let Prepared::SelectionGeometry(geometry) = result? else { return Err("选区任务不匹配".into()); };
@@ -173,8 +201,17 @@ impl MeshEditState {
         } else {
             self.waiting_pick.as_ref().map_or(&self.selected, |pick| &pick.proposed)
         };
-        if !std::ptr::eq(geometry.mesh.as_ptr(), mesh) || pending.kind != self.kind || !current.same_snapshot(&pending.before) {
+        if !std::ptr::eq(geometry.mesh.as_ptr(), mesh.as_ref()) || pending.kind != self.kind || !current.same_snapshot(&pending.before) {
             return Err("网格或选择已变化，已忽略过期选区".into());
+        }
+        if let Some((camera, _)) = pending.pick {
+            if waiting {
+                self.defer_pick(mesh, camera, geometry.elements.clone());
+            }
+            #[cfg(feature = "validation")]
+            if !waiting && pending.next_shift.is_none() {
+                self.validation_pick_press_handled = self.validation_pick_press_serial;
+            }
         }
         self.adopt_selection(geometry);
         Ok(pending)

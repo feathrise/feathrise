@@ -415,3 +415,15 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     }
     assert!(!app.world().resource::<Assets<Mesh>>().contains(source_id), "退休后的最后一份来源强句柄必须释放");
 }
+
+impl SceneProjection {
+    /// 只读实际发布结果，测试不能代替正式流程创建表面。
+    pub(crate) fn projected_entities(&self) -> Option<(Entity, Entity, Entity, Entity)> {
+        let job = self.job.as_ref()?;
+        let wrapped = job.wrapped.front()?;
+        Some((wrapped.proof.instance.node.entity, wrapped.surfaces.group,
+            *wrapped.surfaces.originals.values().next()?, job.candidates.visible()?.group()?))
+    }
+
+    pub(crate) fn projection_retiring(&self) -> bool { self.retiring.is_some() }
+}

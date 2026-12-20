@@ -4,7 +4,7 @@ use bevy::{
     asset::{AssetId, io::{embedded::EmbeddedAssetRegistry, memory::Data}},
     camera::{primitives::Aabb, visibility::VisibilitySystems},
     ecs::{change_detection::DetectChanges, message::Messages},
-    gltf::{Gltf, GltfAssetLabel, gltf},
+    gltf::{Gltf, gltf},
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready},
     world_serialization::{InstanceId, WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceReady},
@@ -49,7 +49,6 @@ struct Candidate {
     version: Version,
     path: PathBuf,
     root: Option<Entity>,
-    world: Handle<WorldAsset>,
     model: AssetPreviewModelSession,
     scan: Option<AssetPreviewBoundsScan>,
     rescan: bool,
@@ -61,46 +60,57 @@ struct Candidate {
 struct WorldWatch {
     source: AssetId<WorldAsset>,
     source_version: MeshVersions,
+    source_content: MeshVersions,
     source_instance: InstanceId,
     candidate: Option<CandidateWatch>,
     stale: bool,
 }
 
 struct CandidateWatch {
-    id: AssetId<WorldAsset>,
-    version: Option<MeshVersions>,
-    content: Option<MeshVersions>,
-    // 已加载的同路径句柄可能在本次登记前发过首次依赖通知。
-    already_loaded: bool,
+    scene: Handle<WorldAsset>,
+    version: MeshVersions,
+    content: MeshVersions,
 }
 
 /// 失败只冻结该 Scene0 的当前代次；同句柄真正更新后允许重新准备。
-struct FailedWatch { scene: AssetId<WorldAsset>, version: MeshVersions }
+struct FailedWatch { scene: AssetId<WorldAsset>, content: MeshVersions }
 
-enum WorldWatchStatus { Waiting, Current, Changed, CandidateDependencies }
+enum WorldWatchStatus { Waiting, Current, Changed, SourceDependencies, CandidateDependencies }
 
 impl WorldWatch {
+    fn start(versions: &mut WorldAssetVersions, source: AssetId<WorldAsset>, source_instance: InstanceId,
+        tick: bevy::ecs::change_detection::Tick) -> Option<Self> {
+        let source_version = versions.watch_caught_up(source, tick)?;
+        let source_content = versions.content_pair(source, source).expect("已收口的源场景必须有内容代次");
+        Some(Self { source, source_version, source_content, source_instance, candidate: None, stale: false })
+    }
+
     fn status(&self, versions: &WorldAssetVersions, assets: &Assets<WorldAsset>,
         messages: &Messages<AssetEvent<WorldAsset>>, tick: bevy::ecs::change_detection::Tick)
         -> WorldWatchStatus {
         if !versions.caught_up_notified(tick, messages) { return WorldWatchStatus::Waiting; }
-        let same = |id, version| assets.contains(id) && versions.pair(id, id) == Some(version);
-        if self.stale || !same(self.source, self.source_version) { return WorldWatchStatus::Changed; }
-        if let Some(candidate) = &self.candidate && let Some(version) = candidate.version
-            && !same(candidate.id, version) {
-            // 依赖就绪只要求重扫该候选，真实内容写入仍必须丢弃旧实例。
-            if assets.contains(candidate.id) && candidate.content.is_some()
-                && versions.content_pair(candidate.id, candidate.id) == candidate.content {
-                return WorldWatchStatus::CandidateDependencies;
-            }
+        // 来源和候选任一真实写入均优先于同帧的依赖就绪，不能由自动重试覆盖冲突。
+        if self.stale || !assets.contains(self.source)
+            || versions.content_pair(self.source, self.source) != Some(self.source_content) {
             return WorldWatchStatus::Changed;
+        }
+        let candidate = self.candidate.as_ref();
+        if candidate.is_some_and(|candidate| !assets.contains(candidate.scene.id())
+            || versions.content_pair(candidate.scene.id(), candidate.scene.id()) != Some(candidate.content)) {
+            return WorldWatchStatus::Changed;
+        }
+        if versions.pair(self.source, self.source) != Some(self.source_version) {
+            return WorldWatchStatus::SourceDependencies;
+        }
+        if candidate.is_some_and(|candidate| versions.pair(candidate.scene.id(), candidate.scene.id()) != Some(candidate.version)) {
+            return WorldWatchStatus::CandidateDependencies;
         }
         WorldWatchStatus::Current
     }
 
     fn release(self, versions: &mut WorldAssetVersions) {
         versions.unwatch(self.source);
-        if let Some(candidate) = self.candidate { versions.unwatch(candidate.id); }
+        if let Some(candidate) = self.candidate { versions.unwatch(candidate.scene.id()); }
     }
 }
 
@@ -174,7 +184,7 @@ impl DraftProjection {
             && &failed.scene == scene)
             && self.failed_watch.as_ref().is_some_and(|watch| watch.scene == scene.id()
                 && versions.caught_up_notified(tick, messages)
-                && versions.pair(watch.scene, watch.scene) == Some(watch.version))
+                && versions.content_pair(watch.scene, watch.scene) == Some(watch.content))
     }
 
     /// 切标签同样把旧目录、扫描和文档移交后台，避免在输入帧析构规模相关数据。
@@ -337,9 +347,9 @@ fn hold_failed(projection: &mut DraftProjection, version: Version,
     versions: &mut WorldAssetVersions) -> Option<Version> {
     if let Some(old) = projection.failed_watch.take() { versions.unwatch(old.scene); }
     if let Some(watch) = projection.world_watch.take() {
-        if let Some(candidate) = watch.candidate { versions.unwatch(candidate.id); }
-        if let Some(current) = versions.pair(watch.source, watch.source) {
-            projection.failed_watch = Some(FailedWatch { scene: watch.source, version: current });
+        if let Some(candidate) = watch.candidate { versions.unwatch(candidate.scene.id()); }
+        if let Some(content) = versions.content_pair(watch.source, watch.source) {
+            projection.failed_watch = Some(FailedWatch { scene: watch.source, content });
         } else {
             versions.unwatch(watch.source);
         }
@@ -371,6 +381,7 @@ pub(super) fn prepare(
     editor: Res<AnimationEditorState>,
     host: Res<AnimationHost>,
     mesh: Option<Res<MeshEditState>>,
+    gltfs: Res<Assets<Gltf>>,
     weights: Option<Res<WeightEditor>>,
     surface: Res<super::surface_projection::SurfaceProjection>,
     worlds: Res<Assets<WorldAsset>>,
@@ -399,7 +410,7 @@ pub(super) fn prepare(
     let expired_failure = projection.failed.as_ref().is_some_and(|failed| {
         wanted.as_ref().is_none_or(|wanted| !failed.matches(wanted))
             || projection.failed_watch.as_ref().is_some_and(|watch| versions.caught_up_notified(tick, &world_events)
-                && versions.pair(watch.scene, watch.scene) != Some(watch.version))
+                && versions.content_pair(watch.scene, watch.scene) != Some(watch.content))
     });
     if expired_failure {
         let version = clear_failed(&mut projection, &mut versions);
@@ -417,7 +428,7 @@ pub(super) fn prepare(
             .or_else(|| projection.candidate.as_ref().map(|candidate| &candidate.version));
         let candidate_current = projection.candidate.as_ref().is_none_or(|candidate| {
             candidate.instance.is_none() || candidate.root.is_some_and(|root| instances.get(root).is_ok_and(|(asset, instance)|
-                asset.0 == candidate.world && Some(**instance) == candidate.instance))
+                watch.candidate.as_ref().is_some_and(|next| asset.0 == next.scene) && Some(**instance) == candidate.instance))
         });
         if version.is_none_or(|version| !instances.get(version.root).is_ok_and(|(asset, instance)|
             asset.0 == version.scene && **instance == watch.source_instance)) || !candidate_current {
@@ -426,8 +437,14 @@ pub(super) fn prepare(
             watch.status(&versions, &worlds, &world_events, tick)
         }
     });
+    // 首载 Scene0 可能先出现实例，再送达依赖就绪。旧结果撤回后按新代次重做，不冻结同一份草稿。
+    let retry = matches!(watch_status, Some(WorldWatchStatus::SourceDependencies));
     match watch_status {
         Some(WorldWatchStatus::Waiting) => return,
+        Some(WorldWatchStatus::SourceDependencies) if projection.candidate.is_some() => {
+            discard_candidate(&mut projection, &registry, &mut commands, &mut versions, false);
+            return;
+        }
         Some(WorldWatchStatus::Changed) if projection.candidate.is_some() => {
             preview.status = "场景资产在草稿准备期间变化，已保留当前画面和未保存草稿".into();
             discard_candidate(&mut projection, &registry, &mut commands, &mut versions, true);
@@ -438,7 +455,7 @@ pub(super) fn prepare(
         }
         Some(WorldWatchStatus::CandidateDependencies) => {
             let watch = projection.world_watch.as_mut().unwrap().candidate.as_mut().unwrap();
-            watch.version = versions.pair(watch.id, watch.id);
+            watch.version = versions.pair(watch.scene.id(), watch.scene.id()).expect("依赖事件已收口");
             let candidate = projection.candidate.as_mut().expect("依赖通知必须属于当前候选");
             candidate.reveal = false;
             if candidate.scan.is_some() { candidate.rescan = true; }
@@ -452,22 +469,17 @@ pub(super) fn prepare(
     if let Some(result) = projection.task.as_mut().and_then(|(_, task)| check_ready(task)) {
         let (version, _) = projection.task.take().expect("刚完成的草稿任务");
         let source_current = projection.world_watch.as_ref().is_some_and(|watch| !watch.stale);
-        if source_current && wanted.as_ref().is_some_and(|wanted| version.matches(wanted)) {
+        if source_current && !retry && wanted.as_ref().is_some_and(|wanted| version.matches(wanted)) {
             match result {
                 Ok(Some(bytes)) => {
                     projection.serial = projection.serial.wrapping_add(1).max(1);
                     let uri = format!("embedded://feathrise/glb-draft/{}/model.glb", projection.serial);
                     let path = PathBuf::from(format!("feathrise/glb-draft/{}/model.glb", projection.serial));
                     registry.insert_asset(path.clone(), &path, bytes);
-                    let gltf: Handle<Gltf> = server.load(uri.clone());
-                    let world: Handle<WorldAsset> = server.load(GltfAssetLabel::Scene(0).from_asset(uri.clone()));
-                    versions.watch(world.id()); // 先监听句柄，再等待加载和真实事件收口。
-                    projection.world_watch.as_mut().expect("候选必须持有源监听").candidate =
-                        Some(CandidateWatch { id: world.id(), version: None, content: None,
-                            already_loaded: server.is_loaded_with_dependencies(world.id()) });
+                    let gltf: Handle<Gltf> = server.load(uri);
                     projection.candidate = Some(Candidate {
                         model: AssetPreviewModelSession::new(version.generation, gltf),
-                        version, path, root: None, world, scan: None, rescan: false, reveal: false, instance: None,
+                        version, path, root: None, scan: None, rescan: false, reveal: false, instance: None,
                     });
                 }
                 Ok(None) => unreachable!("完整文档编码始终有字节"),
@@ -495,32 +507,23 @@ pub(super) fn prepare(
     if retire_obsolete_scan(&mut projection) { return; }
     if projection.candidate.as_ref().is_some_and(|candidate| candidate.root.is_none()) {
         let candidate = projection.candidate.as_ref().unwrap();
-        let ready = subassets::asset_ready(&server, candidate.model.catalog.gltf.id().untyped(), "GLB 草稿");
-        if let Err(error) = ready {
-            preview.status = format!("草稿预览未更新：{error}");
-            discard_candidate(&mut projection, &registry, &mut commands, &mut versions, true);
-            return;
-        }
-        let scene_ready = subassets::asset_ready(&server, candidate.world.id().untyped(), "GLB 草稿 Scene0");
-        if let Err(error) = scene_ready {
-            preview.status = format!("草稿预览未更新：{error}");
-            discard_candidate(&mut projection, &registry, &mut commands, &mut versions, true);
-            return;
-        }
-        let already_loaded = projection.world_watch.as_ref().and_then(|watch| watch.candidate.as_ref())
-            .is_some_and(|watch| watch.already_loaded);
-        if !ready.unwrap_or(false) || !worlds.contains(candidate.world.id())
-            || !versions.caught_up_notified(tick, &world_events)
-            || !scene_ready.unwrap_or(false)
-            || (!already_loaded && !versions.dependencies_loaded(candidate.world.id())) { return; }
-        let Some(world_version) = versions.pair(candidate.world.id(), candidate.world.id()) else { return; };
-        let Some(content_version) = versions.content_pair(candidate.world.id(), candidate.world.id()) else { return; };
+        let scene = match super::scene0(&server, &gltfs, &candidate.model.catalog.gltf) {
+            Ok(Some(scene)) => scene,
+            Ok(None) => return,
+            Err(error) => {
+                preview.status = format!("草稿预览未更新：{error}");
+                discard_candidate(&mut projection, &registry, &mut commands, &mut versions, true);
+                return;
+            }
+        };
+        // 只在根与 Scene0 的完整依赖就绪且本帧事件收口后登记，初载 Added 不属于后续改写。
+        if !worlds.contains(scene.id()) || !versions.caught_up_notified(tick, &world_events) { return; }
+        let Some(version) = versions.watch_caught_up(scene.id(), tick) else { return; };
+        let content = versions.content_pair(scene.id(), scene.id()).expect("刚登记的场景必须有内容代次");
         let uri = format!("embedded://{}", candidate.path.display());
-        let root = model::spawn_scene0(&mut commands, &uri, candidate.world.clone());
-        let watch = projection.world_watch.as_mut().expect("候选必须持有世界监听").candidate.as_mut()
-            .expect("候选句柄已登记");
-        watch.version = Some(world_version);
-        watch.content = Some(content_version);
+        let root = model::spawn_scene0(&mut commands, &uri, Some(scene.clone()));
+        projection.world_watch.as_mut().expect("候选必须持有源监听").candidate =
+            Some(CandidateWatch { scene, version, content });
         projection.candidate.as_mut().unwrap().root = Some(root);
         return;
     }
@@ -534,9 +537,8 @@ pub(super) fn prepare(
     if !versions.caught_up_notified(tick, &world_events) || !worlds.contains(version.scene.id()) { return; }
     let Ok((asset, instance)) = instances.get(version.root) else { return; };
     if asset.0 != version.scene { return; }
-    let Some(source_version) = versions.watch_caught_up(version.scene.id(), tick) else { return; };
-    projection.world_watch = Some(WorldWatch { source: version.scene.id(), source_version,
-        source_instance: **instance, candidate: None, stale: false });
+    let Some(watch) = WorldWatch::start(&mut versions, version.scene.id(), **instance, tick) else { return; };
+    projection.world_watch = Some(watch);
     let document = version.document.clone();
     projection.task = Some((version, AsyncComputeTaskPool::get().spawn(async move {
         encode_self_contained(&document).map(Some)
@@ -574,9 +576,11 @@ fn retire_obsolete_scan(projection: &mut DraftProjection) -> bool {
 
 fn world_ready(event: On<WorldInstanceReady>, instances: Query<(&WorldAssetRoot, &WorldInstance)>,
     mut projection: ResMut<DraftProjection>) {
+    let Some(scene) = projection.world_watch.as_ref().and_then(|watch| watch.candidate.as_ref())
+        .map(|candidate| candidate.scene.id()) else { return; };
     let Some(candidate) = projection.candidate.as_mut().filter(|candidate| candidate.root == Some(event.entity)) else { return; };
     if !instances.get(event.entity).is_ok_and(|(asset, instance)|
-        asset.0 == candidate.world && **instance == event.instance_id) { return; }
+        asset.0.id() == scene && **instance == event.instance_id) { return; }
     // 同一 InstanceId 的 WorldAsset 修改也会重新 Ready，旧扫描和可见票据立即失效。
     candidate.reveal = false;
     candidate.instance = Some(event.instance_id);
@@ -648,12 +652,13 @@ fn adopt(
         .is_none_or(|version| !candidate.version.matches(&version)) { return; }
     let Some(watch) = projection.world_watch.as_ref() else { return; };
     if !matches!(watch.status(&versions, &worlds, &world_events, worlds.last_changed()), WorldWatchStatus::Current)
-        || watch.candidate.as_ref().is_none_or(|candidate| candidate.version.is_none()) { return; }
+        { return; }
+    let Some(scene) = watch.candidate.as_ref().map(|candidate| candidate.scene.clone()) else { return; };
     if !instances.get(candidate.version.root).is_ok_and(|(asset, instance)|
         asset.0 == candidate.version.scene && **instance == watch.source_instance) { return; }
     let Some(candidate_root) = candidate.root else { return; };
     if !instances.get(candidate_root).is_ok_and(|(asset, instance)|
-        asset.0 == candidate.world && Some(**instance) == candidate.instance) { return; }
+        asset.0 == scene && Some(**instance) == candidate.instance) { return; }
     let Some(visible_root) = preview.scene_root() else { return; };
     let Ok([mut old, mut next]) = visibility.get_many_mut([visible_root, candidate_root]) else { return; };
     *old = Visibility::Hidden;
@@ -682,11 +687,11 @@ fn adopt(
     retired.scans.extend(preview.bounds_scan.take());
     retired.scans.extend(candidate.scan.take());
     retired.content = Some(std::mem::replace(&mut preview.content, AssetPreviewContent::Model {
-        handle: candidate.world.clone(), root: candidate_root, phase: AssetPreviewPhase::Ready,
+        handle: scene.clone(), root: candidate_root, phase: AssetPreviewPhase::Ready,
     }));
     retired.document = preview.displayed_document.replace(DisplayedModelDocument { document: candidate.version.document,
         root: candidate_root, generation: candidate.version.generation, gltf: candidate.model.catalog.gltf.clone(),
-        scene: candidate.world, valid: true, complete_root: true });
+        scene, valid: true, complete_root: true });
     retired.model = preview.model.replace(candidate.model);
     preview.status = "GLB 草稿完整预览已更新".into();
     retired.version = clear_failed(&mut projection, &mut versions);
@@ -878,9 +883,9 @@ mod tests {
         app.update(); // 先收口候选和无关资产的首次 Added。
         let source_instance = **app.world().get::<WorldInstance>(old_root).unwrap();
         let tick = app.world().get_resource_ref::<Assets<WorldAsset>>().unwrap().last_changed();
-        let (source_version, candidate_version) = {
+        let (mut watch, candidate_version) = {
             let mut versions = app.world_mut().resource_mut::<WorldAssetVersions>();
-            (versions.watch_caught_up(source.id(), tick).unwrap(),
+            (WorldWatch::start(&mut versions, source.id(), source_instance, tick).unwrap(),
                 versions.watch_caught_up(next_scene.id(), tick).unwrap())
         };
         let version = wanted(app.world().resource::<AssetPreviewState>(), app.world().resource::<AssetPreviewWorkspace>(),
@@ -890,12 +895,11 @@ mod tests {
         let content = app.world().resource::<WorldAssetVersions>().content_pair(next_scene.id(), next_scene.id()).unwrap();
         {
             let mut projection = app.world_mut().resource_mut::<DraftProjection>();
-            projection.world_watch = Some(WorldWatch { source: source.id(), source_version,
-                source_instance, candidate: Some(CandidateWatch { id: next_scene.id(),
-                    version: Some(candidate_version), content: Some(content), already_loaded: true }), stale: false });
+            watch.candidate = Some(CandidateWatch { scene: next_scene.clone(), version: candidate_version, content });
+            projection.world_watch = Some(watch);
             projection.candidate = Some(Candidate {
                 version, path: "test/complete.glb".into(), root: Some(next_root), instance: None,
-                world: next_scene.clone(), model, scan: None, rescan: false, reveal: false,
+                model, scan: None, rescan: false, reveal: false,
             });
         }
         if change_before_ready {
@@ -1078,6 +1082,10 @@ mod tests {
         };
         assert!(failed_for(&app, &source), "当前句柄和已收口失败代次必须能报告失败");
         assert!(!failed_for(&app, &other), "同根换句柄不能继承旧失败");
+        app.world_mut().write_message(AssetEvent::<WorldAsset>::LoadedWithDependencies { id: source.id() });
+        app.update();
+        app.update();
+        assert!(failed_for(&app, &source), "依赖到齐不能清除真实失败或触发重试");
         app.world_mut().resource_mut::<Assets<WorldAsset>>().get_mut(&source).unwrap().world.spawn_empty();
         assert!(!failed_for(&app, &source), "迟写未收口时不能授信旧失败");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);

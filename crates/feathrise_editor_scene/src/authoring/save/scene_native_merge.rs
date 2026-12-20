@@ -1,7 +1,27 @@
 //! 主场景原生网格候选与摆放草稿按稳定对象身份合并。
 
-use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementsAsset};
+use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementsAsset, read_scene_placements};
 use std::collections::HashMap;
+
+impl crate::authoring::source_glbs::SourceGlbEdits {
+    /// 后台生成工程 3D 的完整内存覆盖。主场景写时复制可能改变网格编号，
+    /// 按保存时的对象身份合并到这份摆放快照，不修改作者文档或磁盘。
+    pub(crate) fn encode_scene_preview(
+        &self, placements: &mut ScenePlacementsAsset,
+        mut insert: impl FnMut(&str, std::sync::Arc<Vec<u8>>) -> Result<(), String>,
+    ) -> Result<(), String> {
+        for (path, version) in self.0.iter() {
+            let bytes = version.preview_bytes().map_err(|error| format!("工程 3D 无法编码 {path}：{error}"))?;
+            if self.scene_version(path).is_some() {
+                let original = version.original_placements(path)?;
+                let staged = read_scene_placements(&bytes, path)?;
+                *placements = merge(&original, &staged, placements, Some(version))?;
+            }
+            insert(path, bytes)?;
+        }
+        Ok(())
+    }
+}
 
 /// 几何写时复制会改变目标 mesh 索引；其他摆放编辑继续以场景草稿为准。
 pub(super) fn merge(

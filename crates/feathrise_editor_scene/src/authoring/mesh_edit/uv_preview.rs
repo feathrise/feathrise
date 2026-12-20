@@ -31,6 +31,7 @@ struct Request {
     offset: Vec2,
     marquee: Option<Rect>,
     pick: Option<Pick>,
+    gesture: Option<u64>,
     size: usize,
     radius: f64,
     checking: bool,
@@ -46,7 +47,7 @@ impl Request {
         self.same_content(other) && self.selected.same_snapshot(&other.selected)
             && self.edges.same_snapshot(&other.edges)
             && self.size == other.size && self.radius == other.radius && self.mode == other.mode
-            && self.pick == other.pick
+            && self.pick == other.pick && self.gesture == other.gesture
     }
 
     fn same(&self, other: &Self) -> bool {
@@ -207,6 +208,7 @@ pub(super) fn sync(mut state: ResMut<MeshEditState>, mut images: Option<ResMut<A
         let size = pixels.min(limit).round().max(1.) as usize;
         let view = &state.surface.view;
         let mut input = Request { selected: state.selected.clone(), edges: view.edges.clone(), mode: view.mode,
+            gesture: state.uv_dragging().then_some(view.ticket),
             camera: view.camera, offset: view.offset, marquee: view.marquee, pick: view.pending,
             size, radius: 6. / f64::from((pixels * dpi).max(1.)), checking: state.checking_uv(), graph };
         if !cache.prepare_input(&input) {

@@ -20,6 +20,8 @@ pub(super) enum JobKind {
     Subdivide,
     Motion,
     BoxSelection,
+    Hover,
+    Markers,
     SelectionGeometry,
     Analyze,
 }
@@ -35,6 +37,8 @@ pub(super) enum DocumentCommit {
 
 pub(super) enum Prepared {
     Checked(super::modeling::Inspection),
+    Hover(Option<usize>),
+    Markers(super::render::Markers),
     LoopSelection(Arc<WorldMesh>, MeshSelection),
     Commit(Option<(DocumentCommit, super::selection::SelectionTransfer)>),
     PaintSample(Arc<NativeSource>, [u8; 3]),
@@ -88,8 +92,18 @@ pub(super) enum CommitGuard {
     SurfaceProjection,
 }
 
+/// 弱引用绑定实际采用的工作网格，不阻止旧邻接表后台回收。空白命中也缓存。
+struct Hover {
+    mesh: std::sync::Weak<WorldMesh>,
+    kind: super::types::MeshElementKind,
+    camera: MoveCamera,
+    cursor: Vec2,
+    hit: Option<Option<usize>>,
+}
+
 #[derive(Default)]
 pub(super) struct MeshEditJobs {
+    hover: Option<Hover>,
     ticket: u64,
     waiting: Option<JobKind>,
     guard: Option<CommitGuard>,
@@ -109,14 +123,40 @@ impl MeshEditJobs {
             JobKind::Enter => "进入", JobKind::Subdivide => "细分",
             JobKind::Commit => "确认网格修改", JobKind::Texture => "准备材质和贴图",
             JobKind::Motion => "手势", JobKind::BoxSelection => "框选", JobKind::Analyze => "网格分析",
-            JobKind::SelectionGeometry => "选区与支点",
+            JobKind::SelectionGeometry => "选区与支点", JobKind::Hover => "元素悬停", JobKind::Markers => "可见标记",
         });
         format!("票据 {}，等待 {:?}，排队 {}，运行 {}，退休 {}", self.ticket, waiting,
             self.next.is_some(), self.running.is_some(), self.retiring.is_some())
     }
 
     pub(super) fn waiting(&self) -> Option<JobKind> {
-        self.waiting
+        // 悬停只填充查询缓存。命令、点击、切换会话都可以随时抢占其工作槽。
+        self.waiting.filter(|kind| *kind != JobKind::Hover)
+    }
+
+    pub(super) fn hover(&mut self, mesh: &Arc<WorldMesh>, kind: super::types::MeshElementKind,
+        camera: MoveCamera, cursor: Vec2, click: bool) -> Option<Option<usize>> {
+        if let Some(last) = &self.hover
+            && std::ptr::eq(last.mesh.as_ptr(), mesh.as_ref()) && last.kind == kind
+            && last.camera == camera && last.cursor == cursor
+            && (last.hit.is_some() || self.waiting == Some(JobKind::Hover)) {
+            return last.hit;
+        }
+        // 候选和遮挡三角都要有界。超过即时预算的点击由同一选区任务冻结，悬停则只保留最新坐标。
+        let local = mesh.immediate_pick(kind);
+        let hit = local.then(|| mesh.pick(kind, camera, cursor));
+        if !local && !click && self.waiting().is_none() {
+            let mesh = mesh.clone();
+            self.submit(JobKind::Hover, move |cancel| {
+                let hit = mesh.pick_checked(kind, camera, cursor, Some(cancel));
+                check_cancel(cancel)?;
+                Ok(Prepared::Hover(hit))
+            });
+        } else if self.waiting == Some(JobKind::Hover) {
+            self.cancel();
+        }
+        self.hover = Some(Hover { mesh: Arc::downgrade(mesh), kind, camera, cursor, hit });
+        hit
     }
 
     pub(super) fn guard_commit(&mut self, guard: Option<CommitGuard>) {
@@ -175,6 +215,12 @@ impl MeshEditJobs {
             return None;
         }
         self.waiting = None;
+        if kind == JobKind::Hover {
+            if let (Some(query), Ok(Prepared::Hover(hit))) = (&mut self.hover, result) {
+                query.hit = Some(hit);
+            }
+            return None;
+        }
         Some((kind, result))
     }
 

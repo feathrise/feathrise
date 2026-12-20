@@ -19,7 +19,7 @@ impl Bounds {
         Self { min: self.min.min(point), max: self.max.max(point) }
     }
 
-    fn intersects_ray(self, origin: DVec3, direction: DVec3, mut far: f64) -> bool {
+    fn ray_near(self, origin: DVec3, direction: DVec3, mut far: f64) -> Option<f64> {
         let mut near: f64 = 0.0;
         for axis in 0..3 {
             // 顶点和包围盒来自相同的世界坐标，容忍投影往返产生的浮点舍入。
@@ -28,16 +28,16 @@ impl Bounds {
             let min = f64::from(self.min[axis]) - pad;
             let max = f64::from(self.max[axis]) + pad;
             if direction[axis] == 0.0 {
-                if origin[axis] < min || origin[axis] > max { return false; }
+                if origin[axis] < min || origin[axis] > max { return None; }
                 continue;
             }
             let a = (min - origin[axis]) / direction[axis];
             let b = (max - origin[axis]) / direction[axis];
             near = near.max(a.min(b));
             far = far.min(a.max(b));
-            if near > far { return false; }
+            if near > far { return None; }
         }
-        true
+        Some(near)
     }
 
     fn intersects(self, camera: MoveCamera, min: Vec2, max: Vec2) -> bool {
@@ -133,8 +133,27 @@ impl ScreenIndex {
     }
 
     /// 同一冻结包围盒同时服务屏幕候选和三角遮挡，不为 GLB 再维护一棵索引。
-    pub(super) fn visit_ray(&self, origin: DVec3, direction: DVec3, far: f64, mut found: impl FnMut(usize)) {
-        self.find(0, &|b| b.intersects_ray(origin, direction, far), &mut |i| { found(i); false });
+    pub(super) fn visit_ray(&self, origin: DVec3, direction: DVec3, far: f64,
+        found: &mut impl FnMut(usize) -> bool) {
+        let near = |index: usize| self.nodes[index].bounds.ray_near(origin, direction, far);
+        if near(0).is_some() { self.ray_branch(0, &near, found); }
+    }
+
+    /// 先访问沿射线较近的子树。遮挡只需一个真实交点，面拾取仍遍历全部候选确定最近面和同深度顺序。
+    fn ray_branch(&self, index: usize, near: &impl Fn(usize) -> Option<f64>,
+        found: &mut impl FnMut(usize) -> bool) -> bool {
+        match &self.nodes[index].kind {
+            NodeKind::Leaf(range) => self.order[range.clone()].iter().copied().any(found),
+            NodeKind::Branch([a, b]) => match (near(*a), near(*b)) {
+                (Some(left), Some(right)) => {
+                    let (first, next) = if left <= right { (*a, *b) } else { (*b, *a) };
+                    self.ray_branch(first, near, found) || self.ray_branch(next, near, found)
+                }
+                (Some(_), None) => self.ray_branch(*a, near, found),
+                (None, Some(_)) => self.ray_branch(*b, near, found),
+                (None, None) => false,
+            },
+        }
     }
 
     /// UV 包围盒只使用 XY。只需找到任一正面积重叠即可标记当前面，重合岛不枚举全部面配对。

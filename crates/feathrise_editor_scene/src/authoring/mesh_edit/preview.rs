@@ -20,6 +20,12 @@ pub(in crate::authoring) struct EditWorld<'w, 's> {
 }
 
 impl EditWorld<'_, '_> {
+    /// 预览、选区和草稿可能持有最后一份邻接表。沿用作者版本的后台批次统一析构。
+    pub(super) fn retire(&mut self, old: impl Send + Sync + 'static) {
+        self.commands.queue(move |world: &mut World|
+            world.get_resource_or_init::<crate::authoring::AuthoringRetirement>().push(old));
+    }
+
     /// 只有空气墙没有常驻模型。把当前候选交给边界绘制池，实体、材质、描边及回收仍由该池负责。
     pub(super) fn show_prepared(
         &mut self,

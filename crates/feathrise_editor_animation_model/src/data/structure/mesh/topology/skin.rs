@@ -1,6 +1,6 @@
 //! 新顶点按关节身份汇总影响，不能把离散关节编号当成普通数值插值。
 
-use super::{AttributeData, GlbStructure, Value, foreign::Foreign, index_value, interpolate_attribute};
+use super::{AtomicBool, check_cancel, AttributeData, GlbStructure, Value, foreign::Foreign, index_value, interpolate_attribute};
 use serde_json::{Map, json};
 use std::collections::BTreeMap;
 
@@ -15,6 +15,7 @@ pub(super) fn write_skin(
     own_count: usize,
     foreign: Option<&Foreign>,
     primitives: &[Value],
+    cancel: &AtomicBool,
 ) -> Result<(), String> {
     let other = foreign.map(|foreign| foreign.skin_accessors(primitives)).transpose()?.unwrap_or_default();
     let mut indices = original
@@ -52,9 +53,9 @@ pub(super) fn write_skin(
             .or_else(|| other.get(&joint_name).copied()).ok_or("缺少关节访问器")?;
         let weight_index = original.get(&weight_name).map(index_value).transpose()?
             .or_else(|| other.get(&weight_name).copied()).ok_or("缺少权重访问器")?;
-        let joints = if original.contains_key(&joint_name) { glb.read_vertex_accessor(joint_index)? }
+        let joints = if original.contains_key(&joint_name) { glb.read_vertex_accessor_cancellable(joint_index, cancel)? }
             else { zero_skin(own_count, true)? };
-        let values = if original.contains_key(&weight_name) { glb.read_vertex_accessor(weight_index)? }
+        let values = if original.contains_key(&weight_name) { glb.read_vertex_accessor_cancellable(weight_index, cancel)? }
             else { zero_skin(own_count, false)? };
         let (joints, values) = if let Some(foreign) = foreign {
             (foreign.attribute(glb, primitives, joints, &format!("JOINTS_{slot}"), None, false)?,
@@ -86,8 +87,8 @@ pub(super) fn write_skin(
                 (format!("WEIGHTS_{slot}"), *weight_index, values),
             ] {
                 let (component_type, normalized, bytes) =
-                    interpolate_attribute(&name, source, weights, false)?;
-                let index = glb.append_attribute(
+                    interpolate_attribute(&name, source, weights, false, false, cancel)?;
+                let index = glb.append_attribute_cancellable(
                     draft,
                     binary,
                     index,
@@ -96,7 +97,7 @@ pub(super) fn write_skin(
                     normalized,
                     4,
                     weights.len(),
-                    false,
+                    false, cancel,
                 )?;
                 if !original.contains_key(&name) { clear_metadata(draft, index); }
                 output.insert(name, json!(index));
@@ -111,6 +112,7 @@ pub(super) fn write_skin(
         .map_err(|_| "无法为蒙皮权重分配缓冲")?;
     let mut influence_count = sets.len() * 4;
     for source in weights {
+        check_cancel(Some(cancel))?;
         if source.len() == 1 && source[0].1 == 1.0 {
             let mut influences = Vec::with_capacity(sets.len() * 4);
             for (_, _, joints, values) in &sets {
@@ -128,6 +130,7 @@ pub(super) fn write_skin(
         }
         let mut merged = BTreeMap::<u16, f64>::new();
         for &(vertex, factor) in source {
+            check_cancel(Some(cancel))?;
             for (_, _, joints, values) in &sets {
                 let joint = joints.element(vertex)?;
                 let value = values.element(vertex)?;
@@ -175,6 +178,7 @@ pub(super) fn write_skin(
             .try_reserve_exact(weights.len().checked_mul(16).ok_or("权重数量溢出")?)
             .map_err(|_| "无法分配权重缓冲")?;
         for vertex in &vertices {
+            check_cancel(Some(cancel))?;
             for component in 0..4 {
                 let (joint, weight) = vertex.get(set * 4 + component).copied().unwrap_or((0, 0.0));
                 joint_bytes.extend_from_slice(&joint.to_le_bytes());
@@ -182,7 +186,7 @@ pub(super) fn write_skin(
             }
         }
         let template = sets.get(set).unwrap_or(&sets[0]);
-        let joint_index = glb.append_attribute(
+        let joint_index = glb.append_attribute_cancellable(
             draft,
             binary,
             template.0,
@@ -191,9 +195,9 @@ pub(super) fn write_skin(
             false,
             4,
             weights.len(),
-            false,
+            false, cancel,
         )?;
-        let weight_index = glb.append_attribute(
+        let weight_index = glb.append_attribute_cancellable(
             draft,
             binary,
             template.1,
@@ -202,7 +206,7 @@ pub(super) fn write_skin(
             false,
             4,
             weights.len(),
-            false,
+            false, cancel,
         )?;
         if !original.contains_key(&format!("JOINTS_{slot}")) { clear_metadata(draft, joint_index); }
         if !original.contains_key(&format!("WEIGHTS_{slot}")) { clear_metadata(draft, weight_index); }

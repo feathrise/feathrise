@@ -157,9 +157,14 @@ impl SourceGlbVersion {
             }
     }
 
-    #[cfg(test)]
+    /// 工程 3D 只读取本次已确认的文档和冻结外链，不能到磁盘取另一版缓冲或贴图。
     pub(crate) fn preview_bytes(&self) -> Result<Arc<Vec<u8>>, String> {
         self.preview_asset(self.encoded_bytes()?)
+    }
+
+    /// 工程内存快照必须从编辑开始时冻结的原件合并摆放，不能再读一次磁盘。
+    pub(super) fn original_placements(&self, path: &str) -> Result<feathrise_scene_content::ScenePlacementsAsset, String> {
+        feathrise_scene_content::read_scene_placements(&self.original.bytes, path)
     }
 
     /// 直接网格构建器和投影证明必须以同一表面版本为起点，后续移动单独从内存几何投影。
@@ -808,7 +813,7 @@ impl NativeChange {
             verify_native_mesh_partition(structure, node, cancel)?;
             match self {
                 Self::Positions(edits) => apply_positions(structure, node, mesh, edits, cancel),
-                Self::Topology(edits) => apply_topology(structure, node, mesh, edits),
+                Self::Topology(edits) => apply_topology(structure, node, mesh, edits, cancel),
             }
         })?;
         check_edit_cancel(cancel)?;

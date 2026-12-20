@@ -278,9 +278,9 @@ impl NativeSource {
         mesh: &WorldMesh,
         selected: &MeshSelection,
         transform: ElementTransform,
-        weights: &[f32],
+        weights: &[f32], cancel: &AtomicBool,
     ) -> Result<(Vec<Vec<Vec3>>, Vec<NativePositionTransform>), String> {
-        native_positions(&self.primitives, mesh, selected, self.world, transform, weights)
+        native_positions(&self.primitives, mesh, selected, self.world, transform, weights, cancel)
     }
 
 }
@@ -310,7 +310,7 @@ pub(super) fn apply_topology(structure: &mut GlbStructure, node: usize, mesh: us
     source_glbs::verify_native_mesh_partition(structure, node, cancel)?;
     let NativeChange::Topology(edits) = topology_change(primitives, Arc::unwrap_or_clone(output))? else { unreachable!() };
     source_glbs::check_edit_cancel(cancel)?;
-    source_glbs::apply_topology(structure, node, mesh, &edits)
+    source_glbs::apply_topology(structure, node, mesh, &edits, cancel)
 }
 
 /// 数量核对必须在后台先于 zip；否则缺少末尾图元会被静默截断。

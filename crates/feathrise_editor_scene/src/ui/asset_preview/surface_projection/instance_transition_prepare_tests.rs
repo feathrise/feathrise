@@ -177,3 +177,64 @@ fn real_glb_history_prepare_retries_the_first_watch_after_asset_flush() {
     assert!(transition.assets_ready(app.world()).unwrap());
     assert!(transition.retire_assets(app.world_mut(), 3));
 }
+
+#[test]
+fn history_rechecks_single_and_multi_primitive_groups_at_every_handoff() {
+    use bevy::ecs::entity_disabling::Disabled;
+    use Change::*;
+    enum Change { CandidateMaterial, MissingOriginal, DisabledSource, ExtraChild, LateMaterial, DisabledBeforeFinish }
+    for count in [1, 2] {
+        for change in [CandidateMaterial, MissingOriginal, DisabledSource, ExtraChild, LateMaterial, DisabledBeforeFinish] {
+            let (mut app, asset, base, node, bounds) = multi_fixture(count);
+            let world = app.world_mut();
+            let mut transition = InstanceTransition::new(0, node);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !transition.ready() {
+                assert!(Instant::now() < deadline);
+                transition.prepare(world, &base, &asset, &asset, None, &bounds, false, 16, COMPARISON_BYTES_PER_FRAME).unwrap();
+            }
+            let group = transition.group().unwrap();
+            let child = world.get::<Children>(group).unwrap()[0];
+            let source = base.originals[&0];
+            match change {
+                CandidateMaterial => {
+                    world.entity_mut(child).remove::<MeshMaterial3d<StandardMaterial>>();
+                    assert!(transition.reveal(world, base.group).is_err());
+                }
+                MissingOriginal => {
+                    transition.reveal(world, base.group).unwrap();
+                    world.despawn(base.group);
+                    assert!(transition.rollback(world, 1).is_err());
+                    assert!(transition.conflicted() && !transition.revealed());
+                }
+                DisabledSource | ExtraChild => {
+                    if matches!(change, DisabledSource) { world.entity_mut(source).insert(Disabled); }
+                    else { world.spawn(ChildOf(base.group)); }
+                    assert!(transition.reveal(world, base.group).is_err());
+                    assert!(transition.conflicted());
+                    assert!(paired_visibility_matches(world, base.group, Visibility::Inherited));
+                }
+                LateMaterial | DisabledBeforeFinish => {
+                    transition.reveal(world, base.group).unwrap();
+                    if matches!(change, LateMaterial) {
+                        let before = world.get::<Mesh3d>(source).unwrap().0.clone();
+                        world.entity_mut(child).remove::<MeshMaterial3d<StandardMaterial>>();
+                        assert!(transition.apply(world, 1).is_err());
+                        assert_eq!(world.get::<Mesh3d>(source).unwrap().0, before);
+                        assert!(!transition.conflicted(), "候选失败不应误报原件冲突");
+                    } else {
+                        while !transition.patched() { transition.apply(world, 1).unwrap(); }
+                        world.entity_mut(source).insert(Disabled);
+                        assert!(transition.finish(world, base.group, false).is_err());
+                        assert!(transition.conflicted());
+                    }
+                    while !transition.rolled_back() { transition.rollback(world, 1).unwrap(); }
+                    transition.hide_candidate(world);
+                }
+            }
+            assert_eq!(world.get::<Visibility>(group), Some(&Visibility::Hidden));
+            while !transition.retire_assets(world, 1) {}
+            assert!(transition.watched.is_empty());
+        }
+    }
+}

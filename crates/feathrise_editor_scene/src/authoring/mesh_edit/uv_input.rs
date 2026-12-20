@@ -148,6 +148,7 @@ impl MeshEditState {
                 view.zoom(position, 1.15_f32.powf(lines));
             }
             let Some(start) = start else { return true; };
+            view.begin_drag();
             canvas.drag = Some(Drag { entity, source: source.clone(), selection: self.selected.clone(), start,
                 last: start, pan, extend: keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]) });
         }

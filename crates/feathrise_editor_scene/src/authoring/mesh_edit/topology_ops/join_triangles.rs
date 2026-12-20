@@ -85,8 +85,8 @@ impl JoinPlan {
     pub fn native(self, mesh: &WorldMesh, primitives: &[(Vec<Vec3>, Vec<u32>)], cancel: &AtomicBool) -> Result<NativeSubdivision, String> {
         // 只改编辑拓扑，不重排三角索引，不重算原生顶点属性、法线或形态。
         let mesh = Arc::new(mesh.join_native_faces(&self.pairs, cancel)?);
-        let mut output = original_topology(primitives);
-        mesh.write_face_groups(&mut output)?;
+        let mut output = original_topology(primitives, cancel)?;
+        mesh.write_face_groups(&mut output, cancel)?;
         Ok(NativeSubdivision { primitives: Arc::new(output), mesh, selected: self.selected })
     }
 }

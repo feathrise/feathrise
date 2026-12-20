@@ -128,6 +128,19 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
         "打开 UV 和检查表面不能导致前序移动被编码");
     draft.motion.create("动作").unwrap();
     draft.placements.placements[0].translation[0] = 1.;
+    // 工程预览与保存走同一次合并规则，保留移动后的几何、分面材质及另外编辑的摆放。
+    let mut placements = draft.placements.clone();
+    let mut projected = Vec::new();
+    draft.source_glb_edits.encode_scene_preview(&mut placements, |name, content| {
+        assert_eq!(name, relative);
+        projected.push(content);
+        Ok(())
+    }).unwrap();
+    assert_eq!(projected.len(), 1);
+    let preview = GlbStructure::from_bytes(&projected[0]).unwrap();
+    assert_eq!(preview.primitive_geometry(node, 1).unwrap().0, changed[1].0);
+    assert!(preview.primitive_uv(node, 1).unwrap().is_some());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
     let mut writes = vec![];
     let (_, digest, _, _) = prepare_placements_write(root, draft, &mut writes).unwrap();
     assert_eq!(writes.len(), 1);
@@ -137,6 +150,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     assert_eq!(digest.unwrap(), bytes_hash(&saved));
     let reopened = read_scene_placements(&saved, &relative).unwrap();
     assert_eq!(reopened.placements, draft.placements.placements);
+    assert_eq!(reopened.placements, placements.placements);
     assert_eq!(reopened.placements[1].mesh_lod, new.mesh_lod);
     let actual = GlbStructure::from_bytes(&saved).unwrap();
     assert_eq!(actual.node_extra(1,"vendor").unwrap(), Some(&json!({"keep":true})));
@@ -232,11 +246,25 @@ fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
     assert!(Arc::ptr_eq(&displayed, &reopened.document));
     assert!(version.has_deferred_geometry() && updated.has_deferred_geometry());
 
-    let preview = GlbStructure::from_bytes(&updated.surface_preview_bytes().unwrap()).unwrap();
+    let surface_bytes = updated.surface_preview_bytes().unwrap();
+    let preview = GlbStructure::from_bytes(&surface_bytes).unwrap();
     assert!(!updated.has_deferred_geometry());
     assert!(Arc::ptr_eq(&updated.encoded_bytes().unwrap(), &updated.encoded_bytes().unwrap()));
     assert_eq!(preview.primitive_geometry(0, 0).unwrap().0, moved);
     assert_eq!(preview.primitive_uv(0, 0).unwrap().unwrap(), shifted);
+    // 场景引用的模型与图片来自同一次确认。磁盘外链已变时仍能预览冻结版本，保存仍须拒绝。
+    let image = path.with_file_name("albedo.png");
+    std::fs::write(&image, b"unrelated replacement").unwrap();
+    let mut placements = session.draft.as_ref().unwrap().placements.clone();
+    let mut files = Vec::new();
+    after.encode_scene_preview(&mut placements, |path, bytes| {
+        files.push((path.to_owned(), bytes));
+        Ok(())
+    }).unwrap();
+    assert_eq!(files, vec![(target.path.clone(), Arc::new(surface_bytes))]);
+    assert!(SourceGlbSave::prepare(root, &after).is_err());
+    assert_eq!(std::fs::read(&image).unwrap(), b"unrelated replacement");
+    std::fs::copy(fixture.join("albedo.png"), image).unwrap();
     session.push_bounded_history_retiring(EditorCommand::SourceGlbsChanged {
         before: geometry, after, bytes, coupled: None,
     }, &mut Vec::new());

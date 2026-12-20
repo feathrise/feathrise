@@ -50,6 +50,17 @@ impl MeshEditState {
         self.after_confirmation.get_or_insert_default().save = true;
     }
 
+    /// 保存请求移交文档前仍属显式提交，宿主不能在这段时间用旧磁盘内容启动试玩。
+    pub(crate) fn save_deferred(&self) -> bool {
+        self.after_confirmation.as_ref().is_some_and(|next| next.save)
+    }
+
+    pub(crate) fn deferred_file_save(&self) -> Option<&std::path::Path> {
+        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
+        let NativeOrigin::Asset { document, .. } = &target.origin else { return None; };
+        self.save_deferred().then(|| document.source_path())
+    }
+
     pub(crate) fn awaiting_file_history(&self) -> bool {
         matches!(&self.target, Some(EditTarget::Native(target)) if matches!(
             target.pending_commit.as_ref().map(|pending| &pending.receipt), Some(CommitReceipt::PendingFile(_))))
@@ -96,7 +107,10 @@ impl NativeContext<'_, '_> {
                 self.finish_confirmation(state, world, editor);
             }
             Err(reason) => {
-                if let Some(EditTarget::Native(target)) = &mut state.target { target.pending_commit = None; }
+                if let Some(EditTarget::Native(target)) = &mut state.target
+                    && let Some(pending) = target.pending_commit.take() {
+                    world.retire(pending);
+                }
                 world.restore(state);
                 // 原场景的保存已在输入阶段收进本次确认，失败时随队列丢弃。迟到失败不能取消新场景的操作。
                 if state.file_binding().is_some() || state.owns_scene_command(editor) {
@@ -152,7 +166,7 @@ impl NativeContext<'_, '_> {
                         let receipts = self.receipts.as_mut().ok_or("场景网格回执不可用")?;
                         let Some(receipt) = receipts.read().find(|receipt| receipt.id == id) else { return Ok(None); };
                         if !receipt.result.clone()? {
-                            target.pending_commit = None;
+                            if let Some(pending) = target.pending_commit.take() { world.retire(pending); }
                             return Ok(Some("网格未变化"));
                         }
                         *request = None;
@@ -251,7 +265,7 @@ impl NativeContext<'_, '_> {
                 state.selected = selected;
             }
             if let Some(mesh) = movement.visual_mesh.take() {
-                state.world_mesh = Some(mesh);
+                if let Some(previous) = state.world_mesh.replace(mesh) { world.retire(previous); }
                 state.pivot = None;
             }
             return Ok(true);
@@ -271,6 +285,7 @@ mod tests {
     use super::*;
     use crate::{
         authoring::{EditorCommand, mesh_edit::tests as mesh},
+        standalone::{RunSavedProject, StandaloneEditorMode, publish_saved_play, saved_play_blocker},
         ui::asset_preview::AnimationEditorState,
         viewport::placement_move::interaction_tests as fixture,
     };
@@ -290,6 +305,91 @@ mod tests {
             std::thread::yield_now();
         }
         cursor
+    }
+
+    fn install_standalone(app: &mut App, preview: bool) {
+        app.init_resource::<feathrise_editor_ui::ActiveNumericInput>()
+            .init_resource::<crate::authoring::WaterNetworkEditState>()
+            .init_resource::<feathrise_scene_core::input::InputGateState>()
+            .init_resource::<StandaloneEditorMode>()
+            .insert_resource(feathrise_editor_core::ProjectLaunchSettings { preview, ..default() })
+            .add_message::<RunSavedProject>();
+    }
+
+    #[test]
+    fn standalone_f12_keeps_the_same_route_in_object_and_mesh_mode() {
+        for editing in [false, true] {
+            for preview in [false, true] {
+                let (mut app, _, node) = mesh::app();
+                install_standalone(&mut app, preview);
+                app.add_systems(Update, (crate::ui::systems::toggle_scene_editor, publish_saved_play)
+                    .chain().after(crate::viewport::placement_move::handle_placement_move));
+                if editing { mesh::enter(&mut app, node); }
+                fixture::step(&mut app, node, Vec2::ZERO);
+                assert_eq!(app.world().resource::<MeshEditState>().active(), editing);
+                app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F12);
+                fixture::step(&mut app, node, Vec2::ZERO);
+                let editor = app.world().resource::<SceneEditorState>();
+                assert!(editor.open && !editor.close_requested && !editor.save_requested);
+                assert_eq!(app.world().resource::<MeshEditState>().active(), editing);
+                assert_eq!(app.world().resource::<Messages<RunSavedProject>>().len(), usize::from(!preview));
+            }
+        }
+    }
+
+    #[test]
+    fn project_preview_carries_confirmed_mesh_bytes_and_waits_for_source_history() {
+        use crate::standalone::embedded_snapshot::*;
+        use feathrise_scene_content::{SCENE_SCHEMA_VERSION, embedded_snapshot::SceneSnapshot};
+        let (mut app, _, node) = mesh::app();
+        {
+            // 保留真实的内置网格及原始 GLB，仅为内存快照补上夹具场景的有效地形配置。
+            let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+            let draft = session.draft.as_mut().unwrap();
+            let height = crate::authoring::test_heightfield_draft(Arc::new(vec![2; 121]));
+            assert_eq!(draft.scene_id, height.scene_id);
+            draft.manifest = height.manifest;
+            draft.portals.schema_version = SCENE_SCHEMA_VERSION;
+        }
+        app.add_plugins(SnapshotCapturePlugin);
+        app.world_mut().resource_mut::<EmbeddedSnapshotState>().enabled = true;
+        mesh::enter(&mut app, node);
+        let path = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements_path();
+        let disk = app.world().resource::<DocumentState>().asset_root().join(&path);
+        let original = std::fs::read(&disk).unwrap();
+        let mut previous = None;
+        for round in 1..=2 {
+            if round == 2 { mesh::run_mesh_action(&mut app, node, MeshEditAction::SelectAll); }
+            let cursor = confirm_translation(&mut app, node);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            if round == 2 {
+                while !app.world().resource::<EditorAuthoringSession>().source_glb_busy {
+                    fixture::step(&mut app, node, cursor);
+                    assert!(Instant::now() < deadline, "未进入来源事务");
+                }
+                assert!(!app.world().resource::<MeshEditState>().moving());
+                assert!(!ready_is_current(app.world()) && waiting_reason(app.world()).is_some());
+            }
+            mesh::step_until_ready(&mut app, node, cursor);
+            while !ready_is_current(app.world()) {
+                let state = app.world().resource::<EmbeddedSnapshotState>();
+                assert!(Instant::now() < deadline && state.error.is_none(), "{:?} {:?}", state.error, waiting_reason(app.world()));
+                fixture::step(&mut app, node, cursor);
+                std::thread::yield_now();
+            }
+            let session = app.world().resource::<EditorAuthoringSession>();
+            assert_eq!(session.undo.len(), round);
+            let draft = session.draft.as_ref().unwrap();
+            let version = draft.source_glb_edits.version(&path).unwrap();
+            let ready = app.world().resource::<EmbeddedSnapshotState>().ready.as_ref().unwrap();
+            let snapshot: SceneSnapshot = serde_json::from_slice(&ready.bytes).unwrap();
+            assert_eq!(snapshot.placements.placements[0].asset_path, path);
+            let bytes = &snapshot.asset_overrides[&path];
+            assert_eq!(*bytes, version.encoded_bytes().unwrap());
+            assert_ne!(previous.as_ref(), Some(bytes));
+            previous = Some(bytes.clone());
+            assert_eq!(std::fs::read(&disk).unwrap(), original);
+        }
     }
 
     #[test]
@@ -358,12 +458,71 @@ mod tests {
         assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
     }
 
-    #[test]
-    fn first_geometry_and_material_save_wait_for_conversion_from_button_or_shortcut() {
+    fn click_action(world: &mut World, action: crate::types::EditorAction, disabled: bool) {
         use bevy::ecs::system::RunSystemOnce;
-        use crate::{components::SceneEditorActionButton, types::EditorAction,
+        use crate::{components::SceneEditorActionButton,
             ui::actions::{handle_editor_action_buttons, sync_editor_action_button_styles}};
         use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
+        let button = world.spawn((SceneEditorActionButton(action), UiInteraction::Pressed,
+            BackgroundColor::default(), EditorButtonClick::triggered(), bevy::ui::InteractionDisabled)).id();
+        world.run_system_once(sync_editor_action_button_styles).unwrap();
+        assert_eq!(world.get::<bevy::ui::InteractionDisabled>(button).is_some(), disabled);
+        world.run_system_once(handle_editor_action_buttons).unwrap();
+        world.entity_mut(button).insert(EditorButtonClick::default());
+    }
+
+    fn request_play_during_save(app: &mut App, shortcut: bool) {
+        use bevy::ecs::system::RunSystemOnce;
+        install_standalone(app, false);
+        let world = app.world_mut();
+        assert!(world.resource::<MeshEditState>().save_deferred());
+        if shortcut {
+            world.run_system_once(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard).unwrap();
+            assert!(world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked());
+            world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F12);
+            world.run_system_once(crate::ui::systems::toggle_scene_editor).unwrap();
+            world.resource_mut::<ButtonInput<KeyCode>>().reset_all();
+        } else {
+            click_action(world, crate::types::EditorAction::Close, false);
+        }
+        assert!(world.resource::<StandaloneEditorMode>().pending_launch_revision().is_some(),
+            "未登记启动请求：{}", world.resource::<SceneEditorState>().status);
+    }
+
+    fn assert_play_waits_for_save(world: &mut World) {
+        use bevy::ecs::system::RunSystemOnce;
+        world.run_system_once(publish_saved_play).unwrap();
+        assert!(world.resource::<StandaloneEditorMode>().pending_launch_revision().is_some(),
+            "未等待保存：{}", world.resource::<SceneEditorState>().status);
+        assert!(world.resource::<Messages<RunSavedProject>>().is_empty());
+        assert!(saved_play_blocker(world).is_some());
+    }
+
+    #[test]
+    fn launch_waits_across_deferred_scene_save_and_cancels_on_rejected_confirmation() {
+        use bevy::ecs::system::RunSystemOnce;
+        for stale in [false, true] {
+            let (mut app, _, node) = mesh::app();
+            mesh::enter(&mut app, node);
+            start_first_change(&mut app, node, MeshEditAction::Move);
+            crate::ui::action_availability::install_test_commands(&mut app);
+            app.insert_resource(feathrise_editor_core::EditorHostOverlay { active: false });
+            click_action(app.world_mut(), crate::types::EditorAction::Save, false);
+            request_play_during_save(&mut app, stale);
+            assert_play_waits_for_save(app.world_mut());
+            if stale { app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1; }
+            wait_for_confirmation(&mut app, node);
+            let world = app.world_mut();
+            world.run_system_once(publish_saved_play).unwrap();
+            assert_eq!(world.resource::<SceneEditorState>().save_requested, !stale);
+            assert_eq!(world.resource::<StandaloneEditorMode>().pending_launch_revision().is_some(), !stale);
+            assert!(world.resource::<Messages<RunSavedProject>>().is_empty());
+        }
+    }
+
+    #[test]
+    fn first_geometry_and_material_save_wait_for_conversion_from_button_or_shortcut() {
+        use crate::types::EditorAction;
         for action in [MeshEditAction::Move, MeshEditAction::Surface(MeshSurfaceAction::NewMaterial)] {
             for (button, overlay) in [(false, false), (true, false), (false, true), (true, true)] {
                 let (mut app, _, node) = mesh::app();
@@ -374,12 +533,7 @@ mod tests {
                 if button {
                     // 首笔尚无脏位，按生产顺序核对按钮样式和分派，不能先把保存传给旧版场景。
                     let world = app.world_mut();
-                    let save = world.spawn((SceneEditorActionButton(EditorAction::Save), UiInteraction::Pressed,
-                        BackgroundColor::default(), EditorButtonClick::triggered(), bevy::ui::InteractionDisabled)).id();
-                    world.run_system_once(sync_editor_action_button_styles).unwrap();
-                    assert_eq!(world.get::<bevy::ui::InteractionDisabled>(save).is_some(), overlay);
-                    world.run_system_once(handle_editor_action_buttons).unwrap();
-                    world.entity_mut(save).insert(EditorButtonClick::default());
+                    click_action(world, EditorAction::Save, overlay);
                     assert_eq!(world.resource::<MeshEditState>().after_confirmation.as_ref().is_some_and(|next| next.save), !overlay);
                     assert!(!world.resource::<SceneEditorState>().save_requested);
                 } else {
@@ -530,8 +684,8 @@ mod tests {
         assert!(!app.world().resource::<SceneEditorState>().save_requested);
     }
 
-    #[test]
-    fn file_save_during_history_adoption_persists_the_confirmed_material() {
+    fn deferred_file_play(conflict: bool, during_write: bool) {
+        use bevy::ecs::system::RunSystemOnce;
         use feathrise_editor_animation_model::data::MeshSurfaceEdit;
         let (mut app, node, before) = file_commands_app();
         let original = before.clone();
@@ -551,8 +705,52 @@ mod tests {
         assert!(app.world().resource::<AnimationEditorState>().busy());
         assert!(app.world().resource::<SceneEditorState>().status.contains("正在提交"));
         request_file_save(app.world_mut());
-        assert!(app.world().resource::<MeshEditState>().after_confirmation.as_ref().unwrap().save);
+        if during_write {
+            install_standalone(&mut app, false);
+            app.add_systems(Update, crate::ui::systems::toggle_scene_editor
+                .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
+                .before(feathrise_editor_animation_model::assembly::AnimationSystems::Drive));
+        } else {
+            request_play_during_save(&mut app, false);
+            assert_play_waits_for_save(app.world_mut());
+        }
+        // 确认和保存分属不同任务。原文件在预约后被外部替换时，不能把旧盘或已失败的保存交给试玩。
+        if conflict { std::fs::write(before.source_path(), b"external replacement").unwrap(); }
         feathrise_editor_animation::test_support::install_document_drive(&mut app);
+        // 生产驱动属于 Tasks，实际按钮和鼠标收口均在它之前，宿主发布在它之后。
+        app.configure_sets(Update, feathrise_editor_animation_model::assembly::AnimationSystems::Drive
+            .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard));
+        let mut accepted = true;
+        if during_write {
+            use crate::resources::SceneEditorNumericScrubMouseGuard;
+            // 交接之后到达的点击仍须遵守上一帧的静默门，不能穿透或伪造启动成功。
+            while !app.world().resource::<AnimationEditorState>().work.as_ref().is_some_and(|work| work.saving) {
+                assert!(Instant::now() < deadline, "{}", app.world().resource::<AnimationEditorState>().status);
+                fixture::step(&mut app, node, Vec2::ZERO);
+                std::thread::yield_now();
+            }
+            let world = app.world_mut();
+            let mesh = world.resource::<MeshEditState>();
+            let blocked = world.resource::<SceneEditorNumericScrubMouseGuard>().blocked() && !mesh.moving() && !mesh.confirming();
+            click_action(world, crate::types::EditorAction::Close, false);
+            assert_eq!(world.resource::<StandaloneEditorMode>().pending_launch_revision().is_some(), !blocked,
+                "写入中点击：{}", world.resource::<SceneEditorState>().status);
+            if !blocked {
+                assert_play_waits_for_save(world);
+                click_action(world, crate::types::EditorAction::Close, false); // 再次点击只撤掉等待。
+            }
+            assert!(world.resource::<StandaloneEditorMode>().pending_launch_revision().is_none());
+            assert!(world.resource::<Messages<RunSavedProject>>().is_empty());
+            // 在下一帧真实输入阶段按 F12。即使写入在同帧 Tasks 结束，发布仍应等到原会话的成功回执。
+            world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::F12);
+            fixture::step(&mut app, node, Vec2::ZERO);
+            let world = app.world_mut();
+            accepted = world.resource::<StandaloneEditorMode>().pending_launch_revision().is_some();
+            assert_eq!(accepted, !world.resource::<SceneEditorNumericScrubMouseGuard>().blocked(),
+                "写入中 F12：{}", world.resource::<SceneEditorState>().status);
+            assert!(world.resource::<Messages<RunSavedProject>>().is_empty());
+            if accepted && world.resource::<AnimationEditorState>().saved_play_pending() { assert_play_waits_for_save(world); }
+        }
         while app.world().resource::<MeshEditState>().confirming() || app.world().resource::<AnimationEditorState>().busy() {
             assert!(Instant::now() < deadline, "{}", app.world().resource::<AnimationEditorState>().status);
             fixture::step(&mut app, node, Vec2::ZERO);
@@ -561,9 +759,33 @@ mod tests {
         let editor = app.world().resource::<AnimationEditorState>();
         let session = editor.current().unwrap();
         assert_eq!(session.cursor, 1, "{}", editor.status);
-        assert!(!session.dirty() && session.adopted_disk_save().is_some(), "{}", editor.status);
-        let saved = AnimationDocument::load(before.source_path()).unwrap();
-        assert_eq!(saved.material_count(), before.material_count() + 1);
+        if conflict {
+            assert!(session.dirty() && session.adopted_disk_save().is_none());
+            assert_eq!(std::fs::read(before.source_path()).unwrap(), b"external replacement");
+        } else {
+            assert!(!session.dirty() && session.adopted_disk_save().is_some(), "{}", editor.status);
+            let saved = AnimationDocument::load(before.source_path()).unwrap();
+            assert_eq!(saved.material_count(), before.material_count() + 1);
+        }
+        app.world_mut().run_system_once(publish_saved_play).unwrap();
+        assert!(app.world().resource::<StandaloneEditorMode>().pending_launch_revision().is_none());
+        assert_eq!(app.world().resource::<Messages<RunSavedProject>>().len(), usize::from(accepted && !conflict));
+    }
+
+    #[test]
+    fn file_save_during_history_adoption_persists_the_confirmed_material() {
+        deferred_file_play(false, false);
+    }
+
+    #[test]
+    fn launch_waits_for_the_original_glb_when_save_already_handed_off() {
+        deferred_file_play(false, true);
+        deferred_file_play(true, true);
+    }
+
+    #[test]
+    fn failed_file_save_during_history_adoption_cancels_launch() {
+        deferred_file_play(true, false);
     }
 
     #[test]

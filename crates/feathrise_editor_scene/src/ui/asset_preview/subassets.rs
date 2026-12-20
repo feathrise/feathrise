@@ -62,6 +62,15 @@ pub(super) fn asset_ready(
     }
 }
 
+/// 所有完整预览只请求一次 GLTF。根加载中再请求 #Scene0 会强制重读同一文件，产生伪热更。
+pub(crate) fn scene0(server: &AssetServer, gltfs: &Assets<Gltf>, gltf: &Handle<Gltf>)
+    -> Result<Option<Handle<bevy::world_serialization::WorldAsset>>, String> {
+    if !asset_ready(server, gltf.id().untyped(), "GLTF源文件")? { return Ok(None); }
+    let scene = gltfs.get(gltf).ok_or("已加载的 GLTF 根已失效")?.scenes.first()
+        .ok_or("该 GLTF 没有 Scene0")?;
+    Ok(asset_ready(server, scene.id().untyped(), "Scene0")?.then(|| scene.clone()))
+}
+
 /// 在一个固定预算内继续建立材质O(1)索引并枚举全部真实primitive。
 fn collect_catalog(
     catalog: &mut AssetPreviewModelCatalog, // 当前文件唯一未完成目录。
@@ -273,10 +282,12 @@ pub(super) fn invalidate_model_hot_reload(
     if rebuild_scene && scene_root.is_some() {
         let path = state.selected_path.clone().unwrap_or_default();
         if let AssetPreviewContent::Model { handle, root, .. } = &mut state.content {
-            // Gltf 根的 Modified 也可能只是元数据补载。旧 WorldAsset 实例这时不会再发送
-            // Ready；换成同一强句柄的新隐藏实例，保证后续只接受当前根的完整通知。
+            // 文件换代后旧强句柄仍可能存活，必须让加载系统从新目录重新认领 Scene0。
+            // 无文件路径的内存模型由调用方显式提供 World，仍用原句柄等待新实例 Ready。
+            if gltf.path().is_some() { *handle = Handle::default(); }
             commands.entity(*root).try_despawn();
-            *root = super::model::spawn_scene0(&mut commands, &path, handle.clone());
+            *root = super::model::spawn_scene0(&mut commands, &path,
+                (*handle != Handle::default()).then(|| handle.clone()));
         }
     }
     let generation = state.allocate_model_generation(); // 所有旧单体扫描立即成为迟到结果。

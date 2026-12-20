@@ -39,6 +39,7 @@ pub(super) fn native_positions(
     world: Mat4,
     transform: ElementTransform,
     weights: &[f32],
+    cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<(Vec<Vec<Vec3>>, Vec<NativePositionTransform>), String> {
     let source = mesh.source_vertices();
     let count = primitives.iter().try_fold(0_usize, |count, (points, _)| count.checked_add(points.len()))
@@ -87,6 +88,7 @@ pub(super) fn native_positions(
         let mut affected = Vec::new();
         let mut weighted = Vec::new();
         for (index, &point) in points.iter().enumerate() {
+            super::jobs::check_cancel(cancel)?;
             let vertex = source[offset + index];
             let after = if selected.contains(vertex) {
                 let id = u32::try_from(index).map_err(|_| "原顶点索引超出 GLB 范围")?;
@@ -226,10 +228,10 @@ pub(super) fn pointer_preview(
         if let TopologyOperation::Slide = operation {
             let factor = slide_factor(movement, cursor, control);
             let (affected, delta) = super::loops::slide(mesh, &movement.selected_elements, factor, cancel)?;
-            return super::sculpt::displaced_draft(movement, mesh, &affected, &delta).map(|draft| (draft, None));
+            return super::sculpt::displaced_draft(movement, mesh, &affected, &delta, cancel).map(|draft| (draft, None));
         }
         if let TopologyOperation::Sculpt(brush) = operation {
-            return super::sculpt::preview(movement, mesh, kind, brush, cursor).map(|draft| (draft, None));
+            return super::sculpt::preview(movement, mesh, kind, brush, cursor, cancel).map(|draft| (draft, None));
         }
         let source = &movement.before.source;
         let morph_offsets = source.morph_offsets.as_deref().map(Vec::as_slice);
@@ -238,11 +240,13 @@ pub(super) fn pointer_preview(
                 let distance = if edit == ShapeEdit::MergeByDistance { merge_distance(movement, cursor, control)? } else { 0.0 };
                 let mut result = topology_ops::shape_native_checked(&source.primitives, mesh, source.world, edit, kind,
                     &movement.selected_elements, distance, morph_offsets, cancel)?;
-                if edit == ShapeEdit::SubdivisionSurface { result.selected = result.mesh.all(kind); }
+                if edit == ShapeEdit::SubdivisionSurface {
+                    result.selected = MeshSelection::all_checked(result.mesh.count(kind), cancel)?;
+                }
                 Some(result)
             }
             TopologyOperation::Extrude { normal } => topology_ops::extrude_native(
-                &source.primitives, mesh, source.world, &super::symmetry::extrusion_selection(movement, mesh)?,
+                &source.primitives, mesh, source.world, &super::symmetry::extrusion_selection(movement, mesh, cancel)?,
                 extrusion_distance(movement, cursor, control, normal)?,
                 morph_offsets, cancel)?,
             TopologyOperation::Knife => {
@@ -267,20 +271,21 @@ pub(super) fn pointer_preview(
     let selected = &mask;
     let transform = pointer_transform(movement, cursor, control)?;
     let source = &movement.before.source;
-    let (positions, transforms) = source.transform(mesh, selected, transform, &weights)?;
-    native_draft(source, positions, transforms, movement.symmetry_x).map(|draft| (draft, None))
+    let (positions, transforms) = source.transform(mesh, selected, transform, &weights, cancel)?;
+    native_draft(source, positions, transforms, movement.symmetry_x, cancel).map(|draft| (draft, None))
 }
 
 pub(super) fn native_draft(
     source: &std::sync::Arc<super::native_source::NativeSource>, mut positions: Vec<Vec<Vec3>>,
-    mut transforms: Vec<NativePositionTransform>, symmetry_x: bool,
+    mut transforms: Vec<NativePositionTransform>, symmetry_x: bool, cancel: &std::sync::atomic::AtomicBool,
 ) -> Result<MeshDraft, String> {
     if symmetry_x {
-        super::symmetry::sync_native(source, &mut positions, &mut transforms)?;
+        super::symmetry::sync_native(source, &mut positions, &mut transforms, cancel)?;
     }
     // 在计算候选的后台任务中判断空操作，避免为没有变化的草稿增加一笔历史。
     let changed = positions.iter().zip(source.primitives.iter()).any(|(after, (before, _))| after != before)
         || transforms.iter().enumerate().any(|(p, part)| part.edit(p).changes_frames());
+    super::jobs::check_cancel(cancel)?;
     let change = changed.then(|| source.position_change(positions, transforms)).transpose()?;
     Ok(MeshDraft::new(source.clone(), change))
 }
@@ -355,7 +360,7 @@ mod native_tests {
         assert_eq!(vertex, mesh.source_vertices()[3]);
         let selected = MeshSelection::single(vertex);
         let delta = Vec3::new(0.25, -0.125, 0.5);
-        let result = native_positions(&primitives, &mesh, &selected, world, ElementTransform::Move(delta), &[]).unwrap();
+        let result = native_positions(&primitives, &mesh, &selected, world, ElementTransform::Move(delta), &[], &Default::default()).unwrap();
         let expected = Vec3::X + world.inverse().transform_vector3(delta);
         assert!(result.0[0][1].distance(expected) < 1e-6);
         assert_eq!(result.0[0][1], result.0[1][0], "接缝两侧必须一起移动");
@@ -370,10 +375,10 @@ mod native_tests {
         let mesh = native_world_mesh(std::slice::from_ref(&primitive), world).unwrap();
         let selected = MeshSelection::all(3);
         let result = native_positions(std::slice::from_ref(&primitive), &mesh, &selected, world,
-            ElementTransform::Move(Vec3::ZERO), &[]).unwrap();
+            ElementTransform::Move(Vec3::ZERO), &[], &Default::default()).unwrap();
         assert_eq!(result.0[0], primitive.0);
         assert!(native_positions(&[primitive], &mesh, &selected, Mat4::ZERO,
-            ElementTransform::Move(Vec3::X), &[]).is_err());
+            ElementTransform::Move(Vec3::X), &[], &Default::default()).is_err());
     }
 
     #[test]
@@ -383,7 +388,7 @@ mod native_tests {
         let (positions, transforms) = native_positions(std::slice::from_ref(&primitive), &mesh,
             &MeshSelection::all(3), Mat4::IDENTITY,
             ElementTransform::Rotate { origin: Vec3::ZERO, axis: Vec3::Z, radians: std::f32::consts::FRAC_PI_2 },
-            &[1.0, 0.5, 1.0]).unwrap();
+            &[1.0, 0.5, 1.0], &Default::default()).unwrap();
         let expected = Vec3::new(1.0, 1.0, 0.0).normalize();
         assert!(positions[0][1].distance(expected) < 1e-6);
         assert_eq!(transforms[0].affected, [0, 2]);
@@ -398,7 +403,7 @@ mod native_tests {
         let mesh = native_world_mesh(std::slice::from_ref(&primitive), Mat4::IDENTITY).unwrap();
         let (positions, transforms) = native_positions(std::slice::from_ref(&primitive), &mesh,
             &MeshSelection::all(3), Mat4::IDENTITY,
-            ElementTransform::Scale { origin: Vec3::ZERO, axes: Vec3::Z, factor: 2.0 }, &[]).unwrap();
+            ElementTransform::Scale { origin: Vec3::ZERO, axes: Vec3::Z, factor: 2.0 }, &[], &Default::default()).unwrap();
         assert_eq!(positions[0], primitive.0);
         assert_eq!(transforms[0].affected, [0, 1, 2]);
         assert_eq!(transforms[0].local_linear * Vec3::Z, Vec3::Z * 2.0);

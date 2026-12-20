@@ -1,21 +1,23 @@
 //! 按图元身份展开新面所需的少量跨图元角，不复制其他图元的整张顶点表。
 
-use super::{AttributeData, GlbStructure, PrimitiveTopologyEdit, Value, Vec3, VertexSource, index_value};
+use super::{AtomicBool, check_cancel, AttributeData, GlbStructure, PrimitiveTopologyEdit, Value, Vec3, VertexSource, index_value};
 use std::collections::{BTreeSet, HashMap};
 
-pub(super) struct Foreign {
+pub(super) struct Foreign<'a> {
+    cancel: &'a AtomicBool,
     pub positions: Vec<Vec3>,
     pub weights: Vec<Vec<(usize, f64)>>,
     extra: Vec<(usize, usize)>,
 }
 
-impl Foreign {
-    pub(super) fn new(edit: &PrimitiveTopologyEdit<'_>, edits: &[PrimitiveTopologyEdit<'_>]) -> Result<Self, String> {
+impl<'a> Foreign<'a> {
+    pub(super) fn new(edit: &PrimitiveTopologyEdit<'_>, edits: &[PrimitiveTopologyEdit<'_>], cancel: &'a AtomicBool) -> Result<Self, String> {
         let mut positions = edit.expected_positions.to_vec();
         let mut weights = Vec::with_capacity(edit.vertices.len());
         let mut extra = Vec::new();
         let mut mapped = HashMap::new();
         for vertex in edit.vertices {
+            check_cancel(Some(cancel))?;
             let sources = match vertex {
                 VertexSource::Beveled(corner) => {
                     let source = &corner.source;
@@ -43,6 +45,7 @@ impl Foreign {
             };
             let mut resolved = Vec::with_capacity(sources.len());
             for (primitive, index, weight) in sources {
+                check_cancel(Some(cancel))?;
                 let position = edits.iter().find(|input| input.primitive == primitive)
                     .and_then(|input| input.expected_positions.get(index)).ok_or("新顶点来源已失效")?;
                 let index = if primitive == edit.primitive { index } else {
@@ -59,7 +62,7 @@ impl Foreign {
             }
             weights.push(resolved);
         }
-        Ok(Self { positions, weights, extra })
+        Ok(Self { cancel, positions, weights, extra })
     }
 
     /// 不能在目标图元没有对应槽位时静默丢掉来源的离散属性或骨骼影响。
@@ -110,6 +113,7 @@ impl Foreign {
     pub(super) fn color_accessors(&self, primitives: &[Value]) -> Result<HashMap<String, usize>, String> {
         let mut result = HashMap::new();
         for &(primitive, _) in &self.extra {
+            check_cancel(Some(self.cancel))?;
             let attributes = primitives.get(primitive).and_then(|part| part.get("attributes"))
                 .and_then(Value::as_object).ok_or("倒角来源缺少属性")?;
             for (name, value) in attributes.iter().filter(|(name, _)| name.starts_with("COLOR_")) {
@@ -123,6 +127,7 @@ impl Foreign {
     pub(super) fn skin_accessors(&self, primitives: &[Value]) -> Result<HashMap<String, usize>, String> {
         let mut result = HashMap::new();
         for &(primitive, _) in &self.extra {
+            check_cancel(Some(self.cancel))?;
             let attributes = primitives.get(primitive).and_then(|part| part.get("attributes"))
                 .and_then(Value::as_object).ok_or("倒角来源缺少属性")?;
             for (name, value) in attributes.iter().filter(|(name, _)| name.starts_with("JOINTS_") || name.starts_with("WEIGHTS_")) {
@@ -135,6 +140,7 @@ impl Foreign {
     pub(super) fn target_accessors(&self, primitives: &[Value], target: usize) -> Result<HashMap<String, usize>, String> {
         let mut result = HashMap::new();
         for &(primitive, _) in &self.extra {
+            check_cancel(Some(self.cancel))?;
             let target = primitives.get(primitive).and_then(|primitive| primitive.get("targets"))
                 .and_then(Value::as_array).and_then(|targets| targets.get(target))
                 .and_then(Value::as_object).ok_or("倒角来源形态目标已变化")?;
@@ -160,13 +166,14 @@ impl Foreign {
         let mut dimensions = own.dimensions;
         if color && !matches!(dimensions, 3 | 4) { return Err("倒角颜色属性维度无效".into()); }
         for &(primitive, _) in &self.extra {
+            check_cancel(Some(self.cancel))?;
             if cache.contains_key(&primitive) { continue; }
             let part = primitives.get(primitive).ok_or("倒角来源图元已变化")?;
             let value = if let Some(target) = target {
                 part.get("targets").and_then(Value::as_array).and_then(|targets| targets.get(target))
                     .and_then(|target| target.get(name))
             } else { part.get("attributes").and_then(|attributes| attributes.get(name)) };
-            let data = value.map(|value| glb.read_vertex_accessor(index_value(value)?)).transpose()?;
+            let data = value.map(|value| glb.read_vertex_accessor_cancellable(index_value(value)?, self.cancel)).transpose()?;
             if let Some(data) = &data { validate_skin_format(data, joint, skin_weight)?; }
             if data.as_ref().is_some_and(|data| if color {
                 !matches!(data.dimensions, 3 | 4)
@@ -186,6 +193,7 @@ impl Foreign {
         }
         let mut bytes = Vec::new();
         let mut append = |source: Option<(&AttributeData, usize)>| -> Result<(), String> {
+            check_cancel(Some(self.cancel))?;
             if !numeric {
                 let (source, index) = source.ok_or("自定义属性缺少来源")?;
                 bytes.extend_from_slice(source.element(index)?);

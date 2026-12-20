@@ -184,8 +184,8 @@ pub(super) fn native(
             regions[origin.primitive].edges.insert(edge(a, b));
         }
     }
-    let mut output = glb::original_topology(primitives);
-    mesh.write_face_groups(&mut output)?;
+    let mut output = glb::original_topology(primitives, cancel)?;
+    mesh.write_face_groups(&mut output, cancel)?;
     let mut revised = offsets.map(<[Option<Vec<Vec3>>]>::to_vec);
     let mut expected = source.len();
     for (p, region) in regions.into_iter().enumerate() {

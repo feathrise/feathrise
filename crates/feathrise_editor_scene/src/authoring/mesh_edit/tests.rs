@@ -93,7 +93,7 @@ fn symmetry_toolbar_pairs_extrusion_faces_only_for_the_current_edit_session() {
     fixture::step(&mut app, node, Vec2::ZERO);
     let state = app.world().resource::<MeshEditState>();
     let movement = state.movement.as_ref().unwrap();
-    let paired = super::symmetry::extrusion_selection(movement, state.world_mesh.as_ref().unwrap()).unwrap();
+    let paired = super::symmetry::extrusion_selection(movement, state.world_mesh.as_ref().unwrap(), &Default::default()).unwrap();
     assert_eq!(paired.len(), 2);
     assert!(paired.contains(right));
     request(&mut app, MeshEditAction::Cancel);
@@ -392,7 +392,7 @@ fn world_delta_uses_inverse_root_transform_and_zero_delta_keeps_parametric_form(
     let source = state.target.as_ref().unwrap().draft().source;
     let move_by = |delta| {
         let (points, transforms) = source.transform(&mesh, &MeshSelection::single(7),
-            ElementTransform::Move(delta), &[]).unwrap();
+            ElementTransform::Move(delta), &[], &Default::default()).unwrap();
         source.position_change(points, transforms).unwrap().edit_document(
             &state.scene_document.as_ref().unwrap().document, source.node, source.mesh,
             &std::sync::atomic::AtomicBool::new(false)).unwrap()
@@ -1104,3 +1104,37 @@ mod face_pick_clip;
 
 #[path = "preview_ownership_tests.rs"]
 mod preview_ownership;
+
+#[test]
+fn first_move_checks_the_builtin_asset_before_the_first_candidate() {
+    for change in [false, true] {
+        let (mut app, root, node) = app();
+        enter(&mut app, node);
+        let before = current(&app).clone();
+        request(&mut app, MeshEditAction::Kind(MeshElementKind::Face));
+        fixture::step(&mut app, node, Vec2::ZERO);
+        app.world_mut().resource_mut::<MeshEditState>().selected = (1 << 1).into();
+        press(&mut app, KeyCode::KeyG);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        assert!(app.world().resource::<MeshEditState>().moving());
+        let primitive = app.world().get::<Children>(root).unwrap().iter().find(|&e|
+            app.world().get::<feathrise_scene::ScenePlacementPrimitiveVisual>(e).is_some()).unwrap();
+        let handle = app.world().get::<Mesh3d>(primitive).unwrap().0.clone();
+        {
+            let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+            let mut mesh = meshes.get_mut(&handle).unwrap();
+            let Some(bevy::mesh::VertexAttributeValues::Float32x3(points)) =
+                mesh.attribute_mut(Mesh::ATTRIBUTE_POSITION) else { panic!() };
+            points[0][0] += if change { 5.0 } else { 0.0 };
+        }
+        let cursor = Vec2::new(0.025, 0.0);
+        press(&mut app, KeyCode::KeyX);
+        fixture::step(&mut app, node, cursor);
+        assert_eq!(current(&app), &before);
+        press(&mut app, KeyCode::Enter);
+        step_until_ready(&mut app, node, cursor);
+        assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), usize::from(!change),
+            "原值重写应允许确认，真实改动必须拒收。{}", app.world().resource::<SceneEditorState>().status);
+        if change { assert_eq!(current(&app), &before); }
+    }
+}

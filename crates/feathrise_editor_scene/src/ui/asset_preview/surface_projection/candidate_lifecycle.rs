@@ -65,6 +65,7 @@ pub(super) struct PrimitiveEvidence {
 pub(super) struct SurfaceProof {
     pub items: BTreeMap<usize, PrimitiveEvidence>,
     group: Option<(MeshWatchGroup, MeshGroupVersion, Entity)>,
+    positions: Option<positions::PositionWatch>,
 }
 
 impl SurfaceProof {
@@ -97,6 +98,9 @@ impl SurfaceProof {
         let mut versions = world.resource_mut::<MeshAssetVersions>();
         for _ in 0..budget {
             let Some((_, item)) = self.items.pop_first() else { break; };
+            if let (Some(watch), Some(preview)) = (&self.positions, &item.preview) {
+                versions.unwatch_group(watch.group, preview.id());
+            }
             // 同一 AssetId 也有两份独立登记。
             for id in [item.source_mesh.id(), item.mesh.id()] {
                 if let Some((group, _, _)) = self.group { versions.unwatch_group(group, id); }
@@ -105,6 +109,7 @@ impl SurfaceProof {
         }
         if !self.items.is_empty() { return false; }
         if let Some((group, _, _)) = self.group.take() { versions.retire_group(group); }
+        if let Some(watch) = self.positions.take() { versions.retire_group(watch.group); }
         true
     }
 }
@@ -194,6 +199,16 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateSlot<I, M> {
         self.retiring = self.take_visible();
         self.visible = self.loading.take();
         Ok(())
+    }
+
+    /// 退出时已无法写回原组，仍须交还自己的候选及其资产监听。
+    pub(crate) fn abandon_visible(&mut self, world: &mut World) {
+        self.invalidate_gesture();
+        if let Some(body) = self.visible.as_ref().and_then(|visible| visible.body.as_ref()) {
+            let surface = &body.surface;
+            super::hide_owned_candidate(world, surface.group, surface.forced_group, surface.node, surface.display_visibility);
+        }
+        self.retire_visible();
     }
 
     /// 取消时恢复原表面；调用方先证明该表面仍归属于原实例。
@@ -294,10 +309,12 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
     pub(super) fn watched_assets_ready(&self, world: &World) -> Result<bool, String> {
         let Some(body) = &self.body else { return Ok(true); };
         let surface = &body.surface;
+        if surface.proof.items.is_empty() { return Ok(true); }
+        let Some(meshes) = world.get_resource_ref::<Assets<Mesh>>() else { return Ok(false); };
+        let Some(versions) = world.get_resource::<MeshAssetVersions>() else { return Ok(false); };
+        if !versions.caught_up(meshes.last_changed()) { return Ok(false); }
+        if let Some(watch) = &surface.proof.positions { watch.verify(world, versions)?; }
         if let Some((group, expected, source)) = surface.proof.group {
-            let Some(meshes) = world.get_resource_ref::<Assets<Mesh>>() else { return Ok(false); };
-            let Some(versions) = world.get_resource::<MeshAssetVersions>() else { return Ok(false); };
-            if !versions.caught_up(meshes.last_changed()) { return Ok(false); }
             if versions.group_version(group) != Some(expected)
                 || !super::group_watch::current(world, source, surface.bounds.len())
                 || !super::group_watch::current(world, surface.group, surface.cursor) {
@@ -311,13 +328,10 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
                 .is_none_or(|mesh| mesh.0 != *single.displayed_mesh())) {
             return Err("原图元或候选网格句柄已变化".into());
         }
-        let Some(meshes) = world.get_resource_ref::<Assets<Mesh>>() else { return Ok(false); };
-        let Some(versions) = world.get_resource::<MeshAssetVersions>() else { return Ok(false); };
         if meshes.get(&single.source_mesh).is_none() || meshes.get(&single.mesh).is_none()
             || meshes.get(single.displayed_mesh()).is_none() {
             return Err("原图元或候选网格资产已移除".into());
         }
-        if !versions.caught_up(meshes.last_changed()) { return Ok(false); }
         if versions.pair(single.source_mesh.id(), single.mesh.id()) != Some(single.versions) {
             return Err("原图元或候选网格资产已变化".into());
         }
@@ -332,11 +346,11 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
                 if visible { base.display_visibility() } else { Visibility::Hidden }).is_some()
         } else {
             let surface = &self.body.as_ref().expect("候选表面已完整准备").surface;
-            surface.node == base.node && surface.owns_group(world)
+            surface.node == base.node && super::candidate_current(world, surface.group, surface.forced_group, base.node,
+                if visible { base.display_visibility() } else { Visibility::Hidden }, base.originals.len())
                 && surface.proof.items.len() == base.originals.len()
                 && surface.proof.group.is_some_and(|(_, _, source)| source == base.group)
                 && surface.display_visibility == base.display_visibility()
-                && paired_visibility_matches(world, surface.group, if visible { surface.display_visibility } else { Visibility::Hidden })
                 && (!visible || paired_visibility_matches(world, base.group, Visibility::Hidden))
                 && base.intact(world)
         };
@@ -358,13 +372,12 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
         let child = evidence.child?;
         let source_group = base.primitive_group(world, evidence.source)?;
         let candidate_group = if source_group == base.group { surface.group } else { surface.forced_group? };
-        if surface.node != base.node || !surface.owns_group(world)
+        if surface.node != base.node || !super::candidate_current(world, surface.group, surface.forced_group,
+            base.node, candidate_visibility, 1)
             || !base.owns_group(world) || world.get::<Transform>(base.group) != Some(&Transform::IDENTITY)
             || world.get::<Visibility>(base.group).is_none_or(|visibility|
                 !paired_visibility_matches(world, base.group, *visibility)
                     || candidate_visibility != Visibility::Hidden && *visibility != Visibility::Hidden)
-            || world.get::<Transform>(surface.group) != Some(&Transform::IDENTITY)
-            || !paired_visibility_matches(world, surface.group, candidate_visibility)
             || surface.display_visibility != base.display_visibility()
             || surface.bounds.get(evidence.index) != Some(&evidence.bounds) || !base.accepts_primitive_count(surface.bounds.len())
             || base.originals.get(&evidence.index) != Some(&evidence.source)
@@ -397,7 +410,9 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
                 if *a == base.node && a == b => true,
             _ => return None,
         };
-        if candidate.get::<Aabb>() != Some(&evidence.bounds)
+        if source.contains::<bevy::ecs::entity_disabling::Disabled>()
+            || candidate.contains::<bevy::ecs::entity_disabling::Disabled>()
+            || candidate.get::<Aabb>() != Some(&evidence.bounds)
             || candidate_material.0 != source_material.0
             || source.get::<Transform>().is_none() || candidate.get::<Transform>() != source.get::<Transform>()
             || source.get::<Visibility>().is_none() || candidate.get::<Visibility>() != if base.in_place() { Some(&Visibility::Inherited) } else { source.get::<Visibility>() }
@@ -437,10 +452,10 @@ impl<I: Send + Sync + 'static, M: Send + Sync + 'static> CandidateLifecycle<I, M
     pub(crate) fn reveal(&mut self, world: &mut World, previous: Entity) -> Result<(), String> {
         let body = self.body.as_ref().ok_or("候选表面尚未就绪")?;
         let group = body.surface.group;
-        if body.surface.proof.group.is_some() { super::group_watch::flush(world); }
+        super::group_watch::flush(world);
         if !self.watched_assets_ready(world)? { return Err("候选网格尚未完成事件收口".into()); }
         if !body.surface.ready() || group == previous || !body.surface.owns_group(world)
-            || world.get::<Transform>(group) != Some(&Transform::IDENTITY)
+            || !body.surface.proof.items.is_empty() && !super::group_watch::current(world, group, body.surface.proof.items.len())
             || !paired_visibility_matches(world, group, Visibility::Hidden)
             || !paired_group_owned(world, previous) || world.get::<Visibility>(previous).is_none()
         { return Err("候选表面或原画面已变化".into()); }
@@ -639,7 +654,7 @@ mod tests {
                 let bounds = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
                 let group = CandidateSurface::new(app.world_mut(), node, vec![bounds]).group;
                 let child = super::super::PrimitiveCopy::new(app.world(), source, Handle::default(), bounds, false)
-                    .unwrap().spawn(app.world_mut(), group).unwrap();
+                    .unwrap().spawn(app.world_mut(), group, group).unwrap();
                 let candidate = CandidateLifecycle::from_visible_with((), MeshCandidateAsset::test_asset(),
                     group, node, base.display_visibility(), ());
                 let mut slot = CandidateSlot { loading: Some(candidate), ..default() };
@@ -694,7 +709,7 @@ mod tests {
             for source in &originals {
                 let group = surface.group_for_source(app.world_mut(), &base, *source).unwrap();
                 let copy = super::super::PrimitiveCopy::new(app.world(), *source, Handle::default(), bounds, false)
-                    .unwrap().spawn(app.world_mut(), group).unwrap();
+                    .unwrap().spawn(app.world_mut(), group, group).unwrap();
                 copies.push(copy);
             }
             let candidate = CandidateLifecycle::from_visible_pair((), MeshCandidateAsset::test_asset(),
@@ -760,6 +775,7 @@ mod tests {
             Transform::IDENTITY, Visibility::Inherited, bounds,
             CandidatePrimitive { group: surface.group }, CandidateSource { group: surface.group, original: source },
             ChildOf(surface.group))).id();
+        super::super::group_watch::track(world, surface.group, child);
         surface.prepared = true;
         surface.proof.items.insert(0, PrimitiveEvidence {
             source, source_mesh: mesh.clone(), child: Some(child), index: 0, mesh, preview: None, bounds, versions,
@@ -772,7 +788,7 @@ mod tests {
 
     #[test]
     fn single_candidate_rejects_changed_components_ownership_or_bounds() {
-        for change in 0..21 {
+        for change in 0..23 {
             let (mut app, base, candidate, source, child) = single_fixture(());
             let world = app.world_mut();
             let group = candidate.group().unwrap();
@@ -802,6 +818,8 @@ mod tests {
                 17 => { world.entity_mut(child).insert(bevy::light::NotShadowCaster); }
                 18 => { world.entity_mut(child).insert(CandidateSource { group: other, original: source }); }
                 19 => { world.entity_mut(child).insert(CandidateSource { group, original: other }); }
+                20 => { world.entity_mut(child).insert(bevy::ecs::entity_disabling::Disabled); }
+                21 => { world.entity_mut(source).insert(bevy::ecs::entity_disabling::Disabled); }
                 _ => { world.entity_mut(child).remove::<CandidateSource>(); }
             }
             assert!(candidate.readiness(world, &base, false).is_err(), "变化 {change} 必须撤销候选证明");

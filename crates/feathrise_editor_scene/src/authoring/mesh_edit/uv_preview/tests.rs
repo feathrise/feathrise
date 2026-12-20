@@ -15,7 +15,7 @@ fn fixture() -> (WorldMesh, Layout, Request) {
     let layout = Layout::build(&mesh, vec![Some(uv)], vec![vec![(0, 0)], vec![(0, 1), (0, 2), (0, 3)]],
         &AtomicBool::new(false)).unwrap();
     let input = Request { selected: default(), edges: default(), mode: UvMode::Island, camera: None,
-        offset: Vec2::ZERO, marquee: None, pick: None, size: 128, radius: 0.025, checking: false, graph: default() };
+        offset: Vec2::ZERO, marquee: None, pick: None, gesture: None, size: 128, radius: 0.025, checking: false, graph: default() };
     (mesh, layout, input)
 }
 
@@ -159,4 +159,27 @@ fn continuous_preview_advances_only_for_the_current_gesture_and_selection() {
     next.offset = input.offset;
     next.selected = MeshSelection::single(1);
     assert!(!input.can_display(&next));
+}
+
+#[test]
+fn restarted_drag_rejects_a_late_image_of_the_cancelled_gesture() {
+    let (mesh, layout, mut old) = fixture();
+    let mut state = MeshEditState::default();
+    let view = &mut state.surface.view;
+    view.bind(layout.fitted, layout.count);
+    view.begin_drag();
+    old.mode = UvMode::Move;
+    old.selected = MeshSelection::single(0);
+    old.offset = Vec2::X * 0.1;
+    old.gesture = Some(view.ticket);
+    let mut cache = Cache { request: Some(old.clone()), ..default() };
+    assert!(cache.prepare_input(&Request { offset: Vec2::ZERO, gesture: None, ..old.clone() }));
+    view.begin_drag();
+    let next = Request { gesture: Some(view.ticket), offset: -Vec2::X * 0.2, ..old.clone() };
+    assert!(cache.prepare_input(&next));
+    let image = draw::draw(&layout, &mesh, layout.fitted, &old, None, &AtomicBool::new(false)).unwrap();
+    let mut images = Assets::<Image>::default();
+    cache.adopt(&mut state, &mut images, &next, Ok(Frame { image, layout: None, report: None, rendered: old }));
+    assert_eq!(cache.image, Handle::default());
+    assert!(images.is_empty());
 }

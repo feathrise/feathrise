@@ -1,8 +1,8 @@
 //! 按世界米制搜索相邻顶点，跨网格桶的距离链也归入同一焊接组。
 
-use super::{DVec3, HashMap, key};
+use super::{AtomicBool, DVec3, HashMap, check_cancel, key};
 
-pub(super) fn nearby(ids: &[usize], points: &[DVec3], distance: f32, world_vector: impl Fn(DVec3) -> DVec3)
+pub(super) fn nearby(ids: &[usize], points: &[DVec3], distance: f32, world_vector: impl Fn(DVec3) -> DVec3, cancel: &AtomicBool)
     -> Result<Vec<Vec<usize>>, String> {
     if !distance.is_finite() || distance < 0.0 { return Err("合并距离必须是非负有限值".into()); }
     let radius = f64::from(distance);
@@ -10,6 +10,7 @@ pub(super) fn nearby(ids: &[usize], points: &[DVec3], distance: f32, world_vecto
     let mut exact = HashMap::new();
     let mut cells: HashMap<[i64; 3], Vec<usize>> = HashMap::new();
     for (i, &id) in ids.iter().enumerate() {
+        check_cancel(cancel)?;
         let point = points[id];
         if let Some(other) = exact.insert(key(point), i) {
             parent[i] = other;
@@ -22,7 +23,9 @@ pub(super) fn nearby(ids: &[usize], points: &[DVec3], distance: f32, world_vecto
                 for dz in -1..=1 {
                     let neighbor = [cell[0].saturating_add(dx), cell[1].saturating_add(dy), cell[2].saturating_add(dz)];
                     let Some(others) = cells.get(&neighbor) else { continue; };
+                    // 单个桶可能覆盖全部点。每对比较前都能响应取消，无须等下一个桶。
                     for &j in others {
+                        check_cancel(cancel)?;
                         if world_vector(point - points[ids[j]]).length_squared() <= radius * radius {
                             let (a, b) = (root(&mut parent, i), root(&mut parent, j));
                             parent[a.max(b)] = a.min(b);
@@ -34,7 +37,10 @@ pub(super) fn nearby(ids: &[usize], points: &[DVec3], distance: f32, world_vecto
         cells.entry(cell).or_default().push(i);
     }
     let mut groups = vec![Vec::new(); ids.len()];
-    for (i, &id) in ids.iter().enumerate() { groups[root(&mut parent, i)].push(id); }
+    for (i, &id) in ids.iter().enumerate() {
+        check_cancel(cancel)?;
+        groups[root(&mut parent, i)].push(id);
+    }
     groups.retain(|group| group.len() > 1);
     if groups.is_empty() { return Err(format!("{distance:.6} 米范围内没有可合并的顶点，向右移动增大距离")); }
     Ok(groups)

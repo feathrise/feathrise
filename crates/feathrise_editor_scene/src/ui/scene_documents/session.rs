@@ -23,8 +23,21 @@ pub(crate) struct SceneMeshGate<'w> {
 
 impl SceneMeshGate<'_> {
     pub(crate) fn pending(&self, session: &EditorAuthoringSession) -> bool {
-        session.source_glb_busy || self.mesh.as_ref().is_some_and(|mesh| mesh.confirming())
-            || self.animation.as_ref().is_some_and(|state| state.mesh_geometry_work.is_some() && state.work.is_some())
+        Self::awaiting_history(Some(session), self.mesh.as_deref(), self.animation.as_deref())
+    }
+
+    /// 工程关闭和工程 3D 在独占系统里读同一组条件，网格计算结束后仍须等待文档回执。
+    pub(crate) fn pending_in_world(world: &World) -> bool {
+        Self::awaiting_history(world.get_resource(), world.get_resource(), world.get_resource())
+    }
+
+    fn awaiting_history(
+        session: Option<&EditorAuthoringSession>,
+        mesh: Option<&crate::authoring::mesh_edit::MeshEditState>,
+        animation: Option<&feathrise_editor_animation_model::resources::AnimationEditorState>,
+    ) -> bool {
+        session.is_some_and(|session| session.source_glb_busy) || mesh.is_some_and(|mesh| mesh.confirming())
+            || animation.is_some_and(|state| state.mesh_geometry_work.is_some() && state.work.is_some())
     }
 }
 

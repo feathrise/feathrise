@@ -1,9 +1,9 @@
 //! 资产选择、异步加载和离屏视图生命周期。
 
 use bevy::asset::{DependencyLoadState, LoadState, RecursiveDependencyLoadState}; // Scene0完整依赖失败诊断。
-use bevy::gltf::{Gltf, GltfAssetLabel}; // GLB/GLTF同时加载Scene0和真实子资产根元数据。
+use bevy::gltf::Gltf;
 use bevy::prelude::*; // ECS、UI、相机、灯光与资产类型。
-use bevy::world_serialization::WorldAsset; // Scene0按需生成。
+use bevy::world_serialization::{WorldAsset, WorldAssetRoot}; // Scene0按需生成。
 
 use super::resources::AssetPreviewNavigation; // 换资产时清除前一个预览的缩放与视角。
 use super::compatible_texture::{CompatiblePreviewTexture, retry_capacity, sample_compatible};
@@ -265,15 +265,13 @@ pub(super) fn sync_asset_preview_selection(
                 AssetPreviewFileKind::Model => {
                     let generation = state.allocate_model_generation(); // Scene、目录和单体加载共享同一换代身份。
                     let gltf: Handle<Gltf> = asset_server.load(path.clone()); // 根元数据只异步加载一次并保活全部子资产。
-                    let handle: Handle<WorldAsset> =
-                        asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.clone()));
                     let root = if let Some(root) = external.root.filter(|_| preview_active) {
                         root // 应用只提交已冻结完整来源的展示根，生命周期、扫描与唯一RTT仍由本预览接管。
                     } else {
-                        super::model::spawn_scene0(&mut commands, &path, handle.clone())
+                        super::model::spawn_scene0(&mut commands, &path, None)
                     };
                     state.content = AssetPreviewContent::Model {
-                        handle,
+                        handle: Handle::default(), // 只在真实 GLTF 根目录中认领 Scene0 后设置。
                         root,
                         phase: AssetPreviewPhase::Loading,
                     };
@@ -355,7 +353,9 @@ pub(super) fn sync_asset_preview_selection(
 
 /// 每帧只轮询当前一个图片或Scene0句柄；加载失败不阻塞，文件热更后仍可恢复。
 pub(super) fn poll_asset_preview_loading(
+    mut commands: Commands,
     asset_server: Res<AssetServer>,
+    scene_roots: Query<&WorldAssetRoot>,
     images: Res<Assets<Image>>,
     previews: Option<Res<Assets<CompatiblePreviewTexture>>>,
     animation: Option<Res<super::animation::AnimationEditorState>>,
@@ -381,6 +381,24 @@ pub(super) fn poll_asset_preview_loading(
                 .and_then(|model| gltfs.as_ref().and_then(|gltfs| gltfs.get(&model.catalog.gltf)))
                 .is_some_and(|gltf| gltf.scenes.is_empty() || gltf.meshes.is_empty())
     });
+    // 初载只请求 GLTF 根。实际目录和依赖完整后才挂入 Scene0，来源无此场景时仍允许纯动画接管。
+    let mut scene_error = None;
+    if !state.is_embedded() && !state.external_constructed && !animation_only_ready
+        && let AssetPreviewContent::Model { handle, root, phase: AssetPreviewPhase::Loading | AssetPreviewPhase::Failed } = &state.content
+        && *handle == Handle::default()
+        && let Some((model, gltfs)) = state.model.as_ref().zip(gltfs.as_deref())
+        && model.catalog.gltf != Handle::default() {
+        match super::scene0(&asset_server, gltfs, &model.catalog.gltf) {
+            Ok(Some(scene)) => {
+                if scene_roots.get(*root).is_err() {
+                    commands.entity(*root).try_insert(WorldAssetRoot(scene.clone()));
+                }
+                if let AssetPreviewContent::Model { handle, .. } = &mut state.content { *handle = scene; }
+            }
+            Ok(None) => {}
+            Err(error) => scene_error = Some(error),
+        }
+    }
     // Ready仍须复验；主图只采用私有label，原图热更不会把整数纹理直接塞进UI绑定。
     let image_source = match &state.content {
         AssetPreviewContent::Image { handle, phase } => Some((handle.clone(), *phase)),
@@ -428,7 +446,7 @@ pub(super) fn poll_asset_preview_loading(
                 None // 骨架已采用；不在每帧把同一个合法纯动作重新置为Scene0失败。
             } else if let Some(error) = state.model.as_ref()
                 .and_then(|model| gltf_source_load_failure(&asset_server, &model.catalog.gltf))
-                .or_else(|| scene_load_failure(&asset_server, handle)) {
+                .or(scene_error).or_else(|| scene_load_failure(&asset_server, handle)) {
                 if let Ok(mut visibility) = model_roots.get_mut(*root) {
                     *visibility = Visibility::Hidden; // 热更失败也不留下与新文件不一致的旧画面。
                 }

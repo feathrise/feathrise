@@ -18,6 +18,11 @@ use feathrise_scene_content::{MeshFace, ScenePlacementRecord};
 use feathrise_scene_content::ScenePlacementAssetTarget;
 use std::{collections::HashMap, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
+#[cfg(test)]
+thread_local! {
+    pub(super) static TRIANGLE_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 pub(super) struct WorldMesh {
     pub vertices: Vec<Vec3>,
     topology: NativeTopology,
@@ -332,6 +337,13 @@ impl WorldMesh {
         let faces = self.topology.edge_faces.get(edge).map_or(&[][..], Vec::as_slice);
         faces.iter().copied().filter(|&face| face != usize::MAX)
     }
+    /// 点选和框选的每个候选都可能发出遮挡射线。同三个共享点可以被任意多个三角引用，
+    /// 同步预算须同时约束候选数及实际三角面角数，不能仅按去重后的顶点或边计费。
+    pub(super) fn immediate_pick(&self, kind: MeshElementKind) -> bool {
+        use super::jobs::IMMEDIATE_VERTICES;
+        self.count(kind) <= IMMEDIATE_VERTICES && self.topology.triangles.len() <= IMMEDIATE_VERTICES / 3
+    }
+
     pub fn count(&self, kind: MeshElementKind) -> usize {
         match kind {
             MeshElementKind::Vertex => self.vertices.len(),
@@ -339,6 +351,7 @@ impl WorldMesh {
             MeshElementKind::Face => self.faces().len(),
         }
     }
+    #[cfg(test)]
     pub fn all(&self, kind: MeshElementKind) -> MeshSelection {
         MeshSelection::all(self.count(kind))
     }
@@ -386,15 +399,22 @@ impl WorldMesh {
         Ok(result)
     }
     fn nearest_triangle_within(&self, origin: DVec3, direction: DVec3, max_distance: f64) -> Option<(usize, f64)> {
+        self.trace(origin, direction, max_distance, false, None)
+    }
+
+    fn trace(&self, origin: DVec3, direction: DVec3, max_distance: f64, occlusion: bool,
+        cancel: Option<&AtomicBool>) -> Option<(usize, f64)> {
         let native = &self.topology;
         let mut nearest: Option<(usize, f64)> = None;
         let mut triangle = |face: usize| {
+            #[cfg(test)]
+            TRIANGLE_TESTS.with(|count| count.set(count.get() + 1));
             let [a, b, c] = native.triangles[face].map(|vertex| self.vertices[vertex].as_dvec3());
             let ab = b - a;
             let ac = c - a;
             let cross = direction.cross(ac);
             let determinant = ab.dot(cross);
-            if determinant == 0.0 { return; }
+            if determinant == 0.0 { return false; }
             let offset = origin - a;
             let u = offset.dot(cross) / determinant;
             let normal = offset.cross(ab);
@@ -404,15 +424,19 @@ impl WorldMesh {
                 && distance >= 0.0 && distance <= max_distance
                 && nearest.is_none_or(|(best_face, best)| (distance, face) < (best, best_face)) {
                 nearest = Some((face, distance));
+                // 与可见性判定的开区间保持一致，贴着深度容差边界时继续寻找真正的前景。
+                if occlusion && distance < max_distance { return true; }
             }
+            false
         };
         let mut test = |face: usize| {
-            for t in native.face_offsets[face]..native.face_offsets[face+1] { triangle(t); }
+            cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+                || (native.face_offsets[face]..native.face_offsets[face+1]).any(&mut triangle)
         };
         if let Some(index) = &self.screen[2] {
             index.visit_ray(origin, direction, max_distance, &mut test);
         } else {
-            (0..native.faces.len()).for_each(test);
+            (0..native.faces.len()).any(test);
         }
         nearest
     }
@@ -429,9 +453,12 @@ impl WorldMesh {
             .map(|(face, distance)| (face, distance as f32))
     }
     pub fn visible(&self, camera: MoveCamera, point: Vec3) -> bool {
-        camera.project(point).is_some_and(|screen| self.visible_at(camera, point.as_dvec3(), screen))
+        self.visible_checked(camera, point, None)
     }
-    fn visible_at(&self, camera: MoveCamera, point: DVec3, screen: Vec2) -> bool {
+    pub(super) fn visible_checked(&self, camera: MoveCamera, point: Vec3, cancel: Option<&AtomicBool>) -> bool {
+        camera.project(point).is_some_and(|screen| self.visible_at(camera, point.as_dvec3(), screen, cancel))
+    }
+    fn visible_at(&self, camera: MoveCamera, point: DVec3, screen: Vec2, cancel: Option<&AtomicBool>) -> bool {
         let Some(ray) = camera.ray(screen) else {
             return false;
         };
@@ -440,7 +467,7 @@ impl WorldMesh {
         let direction = ray.direction.as_dvec3();
         // 保留观察方向和近面起点深度，由已知几何点锚定射线，避免投影往返将轮廓角移出前方包围盒。
         let origin = point - direction * distance;
-        limit <= 0.0 || self.nearest_face_within(origin, direction, limit).is_none_or(|(_, hit)| hit >= limit)
+        limit <= 0.0 || self.trace(origin, direction, limit, true, cancel).is_none_or(|(_, hit)| hit >= limit)
     }
     pub fn center(&self, kind: MeshElementKind, index: usize) -> Vec3 {
         let mut sum = DVec3::ZERO;
@@ -478,12 +505,18 @@ impl WorldMesh {
         }
     }
     pub fn pick(&self, kind: MeshElementKind, camera: MoveCamera, cursor: Vec2) -> Option<usize> {
+        self.pick_checked(kind, camera, cursor, None)
+    }
+    pub(super) fn pick_checked(&self, kind: MeshElementKind, camera: MoveCamera, cursor: Vec2,
+        cancel: Option<&AtomicBool>) -> Option<usize> {
         if !cursor.is_finite() {
             return None;
         }
         if kind == MeshElementKind::Face {
             let ray = camera.ray(cursor)?;
-            let (face, distance) = self.nearest_face(ray)?;
+            let (triangle, distance) = self.trace(ray.origin.as_dvec3(), ray.direction.as_dvec3(),
+                f64::INFINITY, false, cancel)?;
+            let (face, distance) = (self.triangle_face(triangle)?, distance as f32);
             // 只核对真实命中的远裁面，部分裁剪后仍可见的表面继续接受点击。
             return camera.project(ray.get_point(distance)).map(|_| face);
         }
@@ -491,7 +524,8 @@ impl WorldMesh {
         let pointer = cursor * logical;
         let radius = Vec2::splat(10.0) / logical;
         let mut nearest = None;
-        self.visit_candidates(kind, camera, cursor - radius, cursor + radius, |index| {
+        self.visit_while(kind, camera, cursor - radius, cursor + radius, |index| {
+            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) { return false; }
             let candidate = match kind {
                 MeshElementKind::Vertex => {
                     let point = self.vertices[index];
@@ -500,14 +534,15 @@ impl WorldMesh {
                 MeshElementKind::Edge => self.edge_pick_point(index, camera, logical, pointer),
                 MeshElementKind::Face => unreachable!(),
             };
-            let Some((point, screen)) = candidate else { return; };
+            let Some((point, screen)) = candidate else { return true; };
             let distance = pointer.distance(screen * logical);
             if distance <= 10.0
                 && nearest.is_none_or(|(best_index, best)| (distance, index) < (best, best_index))
-                && self.visible_at(camera, point, screen)
+                && self.visible_at(camera, point, screen, cancel)
             {
                 nearest = Some((index, distance));
             }
+            true
         });
         nearest.map(|(i, _)| i)
     }
@@ -588,7 +623,7 @@ impl WorldMesh {
             } else {
                 let point = self.center(kind, index);
                 camera.project(point).is_some_and(|screen| {
-                    in_box(screen) && self.visible_at(camera, point.as_dvec3(), screen)
+                    in_box(screen) && self.visible_at(camera, point.as_dvec3(), screen, Some(cancel))
                 })
             };
             if match_selection {
@@ -599,17 +634,6 @@ impl WorldMesh {
         check_cancel(cancel)?;
         Ok(selection)
     }
-    pub(super) fn visit_candidates(
-        &self,
-        kind: MeshElementKind,
-        camera: MoveCamera,
-        min: Vec2,
-        max: Vec2,
-        mut callback: impl FnMut(usize),
-    ) {
-        self.visit_while(kind, camera, min, max, |index| { callback(index); true });
-    }
-
     /// 框选或绘制取消时同时停止叶内测试和整棵树的遍历。
     pub(super) fn visit_while(&self, kind: MeshElementKind, camera: MoveCamera, min: Vec2, max: Vec2,
         callback: impl FnMut(usize) -> bool) {

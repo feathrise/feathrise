@@ -231,6 +231,8 @@ pub(crate) fn toggle_scene_editor(
     documents: Option<Res<super::scene_documents::SceneDocuments>>,
     recovery: Option<Res<crate::resources::SceneLoadingRecovery>>,
     mut standalone_play: crate::standalone::StandalonePlayRequest,
+    mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
+    shortcuts: super::input_ownership::ShortcutGate,
 ) {
     if editor_startup.is_some()
         && *scene.get() == ScenePhase::Idle
@@ -271,8 +273,13 @@ pub(crate) fn toggle_scene_editor(
     if !keyboard.just_pressed(KeyCode::F12) || !standalone_play.legacy_shortcut_allowed() {
         return;
     }
+    // 确认中的网格计算会占用公共鼠标门，但独立工作台的试玩请求仍可等待已预约的保存。
+    // 模态、输入框或其他拖动继续独占输入，真正的启动和停止只由宿主解释一次。
+    let mesh_confirmation = mesh.as_ref().is_some_and(|mesh| mesh.confirming() && mesh.guards_other_mouse())
+        && !numeric_scrub_mouse.floating_panel_hovered
+        && shortcuts.allowed(&editor, feathrise_editor_core::PresetWorkspaceTab::Scene).is_some();
     if active_numeric_input.entity.is_some()
-        || numeric_scrub_mouse.blocked()
+        || numeric_scrub_mouse.blocked() && !mesh_confirmation
         || water_edit.dragging()
     {
         return; // 字符输入和左右拖动都必须先明确收口，F12不能隐藏仍持有输入身份的控件。

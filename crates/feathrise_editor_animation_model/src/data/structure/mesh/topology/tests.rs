@@ -5,6 +5,29 @@ use crate::data::structure::mesh::position::tests::fixture;
 use std::sync::Arc;
 
 #[test]
+fn cancelled_topology_discards_staged_attributes_and_bin_before_publication() {
+    let mut glb = fixture();
+    let before = glb.encode().unwrap();
+    let (positions, indices) = glb.primitive_geometry(0, 0).unwrap();
+    let (vertices, output, faces) = interpolated_edit(&positions, &indices);
+    let edit = PrimitiveTopologyEdit { primitive: 0, expected_positions: &positions, expected_indices: &indices,
+        vertices: &vertices, positions: &output, indices: &faces };
+    let cancel = AtomicBool::new(false);
+    // 图元的插值和 BIN 均已在候选中完成。最后一个面批次到达时撤回，原文档必须逐字节不变。
+    let stop = std::iter::from_fn(|| {
+        cancel.store(true, std::sync::atomic::Ordering::Release);
+        None
+    });
+    let error = glb.replace_editable_topology_cancellable(0, 0, &[edit], stop, &cancel).unwrap_err();
+    assert!(error.contains("取消"), "{error}");
+    assert_eq!(glb.encode().unwrap(), before);
+
+    let source = zero_morph(1).unwrap();
+    let error = interpolate_attribute("POSITION", &source, &[vec![(0, 1.)]], true, false, &cancel).unwrap_err();
+    assert!(error.contains("取消"), "{error}");
+}
+
+#[test]
 fn mirror_copy_reflects_morph_tangent_and_handedness_but_preserves_uv_and_skin() {
     let mut glb = fixture();
     let (positions, indices) = glb.primitive_geometry(0, 0).unwrap();

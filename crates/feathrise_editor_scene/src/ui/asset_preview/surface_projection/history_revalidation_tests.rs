@@ -1,12 +1,12 @@
 //! 同字节重载使用真实 Scene0、资产事件和公共历史交接，不伪造节点实例。
 
 use super::*;
-use super::before_tests::{Fixture, positions};
+use super::before_tests::{Fixture, SceneLayout, positions};
 use bevy::{camera::visibility::VisibilitySystems, ecs::change_detection::DetectChanges};
 use feathrise_editor_animation_model::{
     assembly::AnimationSystems,
     host::{AnimationHost, AnimationProjectIdentity, SceneEditorNumericScrubMouseGuard},
-    media::{AssetPreviewModelRoot, AssetPreviewModelSession, AssetPreviewNavigation,
+    media::{AssetPreviewNavigation,
         AssetPreviewWorkspace, ExpandedAssetPreview},
     resources::{MeshGeometryTarget, Session},
 };
@@ -71,7 +71,7 @@ fn trace_revalidation(editor: Res<AnimationEditorState>, preview: Res<AssetPrevi
         has_full_asset: history.is_some_and(|history| history.full.is_some()),
         before_registered: before.is_some(), before_version: before.is_some_and(|before| before.version.is_some()),
         before_primitive: before.is_some_and(|before| before.primitive_complete),
-        before_compared: before.is_some_and(|before| before.primitive_compared),
+        before_compared: before.is_some_and(|before| before.compared != 0),
         before_complete: before.is_some_and(|before| before.complete),
         instance_ready: history.is_some_and(|history| history.instance.ready()),
         revealed: history.is_some_and(|history| history.instance.revealed()),
@@ -100,8 +100,9 @@ fn revalidation_diagnostic(app: &App, path: &std::path::Path) -> String {
     let source = scene.and_then(|scene| world.resource::<Assets<WorldAsset>>().get(scene))
         .and_then(EmbeddedSceneRestPose::from_asset)
         .and_then(|pose| pending.and_then(|pending| pose.source_node(pending.node)));
-    let mapped = scene.zip(instance).zip(source).and_then(|((scene, instance), source)|
-        world.resource::<WorldInstanceSpawner>().world_instance_entity(scene.id(), instance, source));
+    let mapped = scene.and_then(|scene| world.resource::<Assets<WorldAsset>>().get(scene))
+        .and_then(|asset| SceneInstance::current(world, asset, instance?, root?))
+        .and_then(|identity| identity.source(world, node?));
     let world_assets = world.get_resource_ref::<Assets<WorldAsset>>().unwrap();
     let world_versions = world.resource::<mesh_asset_versions::WorldAssetVersions>();
     let world_events = world.resource::<Messages<AssetEvent<WorldAsset>>>();
@@ -116,7 +117,7 @@ fn revalidation_diagnostic(app: &App, path: &std::path::Path) -> String {
         gltfs.get(gltf).is_some_and(|gltf| gltf.scenes.first() == Some(scene)));
     let host = world.resource::<AnimationHost>();
     let workspace = world.resource::<AssetPreviewWorkspace>();
-    format!("pending={} source_changed={} conflict={} local_recovery={} cursor={}/{} quiescent={} base={} visible={} baseline={} retiring={} failed={:?} root={root:?} node={node:?} source={source:?} mapped={mapped:?} instance={instance:?} scene={:?} scene_loaded={scene_ready} gltf={:?} gltf_loaded={gltf_ready} scene_belongs={scene_belongs} world_settled={} world_pair={:?} gltf_settled={} gltf_pair={:?} selected_tab={:?} selected_path={:?} host_open={} host_closing={} switching={} workspace_active={} expanded={:?} project_matches={} target={:?} source_was_clean={:?} pending_scene={:?} before_asset={} full_asset={} trace={:#?}",
+    format!("pending={} source_changed={} conflict={} local_recovery={} cursor={}/{} quiescent={} base={} visible={} baseline={} retiring={} failed={:?} root={root:?} node={node:?} source={source:?} mapped={mapped:?} instance={instance:?} scene={:?} scene_loaded={scene_ready} gltf={:?} gltf_loaded={gltf_ready} scene_belongs={scene_belongs} world_settled={} world_pair={:?} gltf_settled={} gltf_pair={:?} selected_tab={:?} selected_path={:?} host_open={} host_closing={} switching={} workspace_active={} expanded={:?} project_matches={:?} target={:?} source_was_clean={:?} pending_scene={:?} before_asset={} full_asset={} trace={:#?}",
         pending.is_some(), session.source_changed, session.mesh_visual_conflict, session.mesh_local_recovery,
         session.cursor, session.history.len(), surface.quiescent(), surface.base.is_some(), surface.slot.visible().is_some(),
         surface.baseline.is_some(), surface.slot.retiring(), surface.failed_document.as_ref().map(|failed| (failed.root, failed.generation)),
@@ -127,7 +128,7 @@ fn revalidation_diagnostic(app: &App, path: &std::path::Path) -> String {
         gltf.and_then(|gltf| gltf_versions.content_pair(gltf.id(), gltf.id())),
         preview.selected_tab, preview.selected_path, host.open, host.closing, host.switching_scene,
         workspace.active(host.tab), workspace.expanded.as_ref().map(|tab| (tab.id, &tab.path)),
-        pending.is_some_and(|pending| host.project_identity.as_ref() == Some(&pending.project)),
+        pending.map(|pending| host.project_identity.as_ref() == Some(&pending.project)),
         pending.map(|pending| (pending.target.tab, pending.target.root, pending.target.entity, pending.target.generation)),
         pending.map(|pending| pending.source_was_clean), pending.and_then(|pending| pending.scene.as_ref()).map(|scene| scene.id()),
         surface.history.as_ref().is_some_and(|history| history.before_asset.is_some()),
@@ -135,8 +136,8 @@ fn revalidation_diagnostic(app: &App, path: &std::path::Path) -> String {
         world.resource::<RevalidationTrace>().events)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LateGltfChange { None, BeforeFlush, AfterFlushTarget, AfterFlushUnrelated }
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum LateGltfChange { #[default] None, BeforeFlush, AfterFlushTarget, AfterFlushUnrelated }
 
 #[derive(Resource)]
 struct LateGltfWrite {
@@ -154,7 +155,8 @@ fn write_gltf_after_source_watch(mut assets: ResMut<Assets<Gltf>>, mut write: Re
         history.recovery.is_some() && history.instance.revealed() && history.instance.patched()) else { return; };
     if write.written { return; }
     let recovery = history.recovery.as_ref().unwrap();
-    let (source, original) = recovery.source_primitive.expect("换代前必须核对实际来源图元");
+    let source = recovery.primitives[&0].source;
+    let original = surface.base.as_ref().expect("换代前必须核对实际来源图元").originals[&0];
     let mesh = worlds.get(&recovery.source.scene).unwrap().world.get::<Mesh3d>(source).unwrap().0.clone();
     write.original = Some((original, mesh));
     write.candidate = history.instance.group();
@@ -164,7 +166,8 @@ fn write_gltf_after_source_watch(mut assets: ResMut<Assets<Gltf>>, mut write: Re
     write.written = true;
 }
 
-fn app_with_real_root(fixture: &Fixture) -> (App, Arc<AnimationDocument>, MeshCandidateAsset) {
+fn app_with_real_root(fixture: &Fixture, layout: SceneLayout, mut late_source_ready: bool)
+    -> (App, Arc<AnimationDocument>, MeshCandidateAsset) {
     let (mut app, unrelated, _) = super::super::test_glb::loaded_world_at(&fixture.folder);
     feathrise_editor_animation::test_support::install_document_drive(&mut app);
     crate::ui::scene_source_glb::install_hierarchy_watch(app.world_mut());
@@ -182,20 +185,12 @@ fn app_with_real_root(fixture: &Fixture) -> (App, Arc<AnimationDocument>, MeshCa
     app.world_mut().add_observer(super::super::super::model::observe_asset_preview_world_ready);
     super::super::super::draft_projection::install(&mut app);
 
-    let (gltf, scene): (Handle<Gltf>, Handle<WorldAsset>) = {
-        let server = app.world().resource::<AssetServer>();
-        (server.load("fixture.glb"), server.load(GltfAssetLabel::Scene(0).from_asset("fixture.glb")))
-    };
-    let root = app.world_mut().spawn((AssetPreviewModelRoot, WorldAssetRoot(scene.clone()),
-        Transform::IDENTITY, Visibility::Hidden)).id();
+    // 由正式选择与轮询加载根和 Scene0。单独请求 #Scene0 会让 Bevy 重读同一 GLTF。
     let session = Session::new(AnimationDocument::load(&fixture.path).unwrap());
-    let before = session.document.clone();
+    let mesh_count = if layout == SceneLayout::Single { 1 } else { 2 };
     let mut editor = AnimationEditorState { active: Some(fixture.path.clone()),
         model_generation: Some((fixture.path.clone(), 1)), ..default() };
     editor.sessions.insert(fixture.path.clone(), session);
-    let preview = AssetPreviewState { selected_path: Some("fixture.glb".into()), selected_tab: Some(1), render_visible: true,
-        content: AssetPreviewContent::Model { handle: scene, root, phase: AssetPreviewPhase::Loading },
-        model: Some(AssetPreviewModelSession::new(1, gltf)), ..default() };
     let workspace = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview { id: 1, path: "fixture.glb".into(),
         return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
         framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
@@ -203,40 +198,108 @@ fn app_with_real_root(fixture: &Fixture) -> (App, Arc<AnimationDocument>, MeshCa
         project_identity: Some(AnimationProjectIdentity { asset_root: fixture.folder.clone(), context: Some(1) }),
         open: true, selected_asset: Some("fixture.glb".into()), sidebar_assets_visible: true,
         tab: PresetWorkspaceTab::AssetPreview, ..default() })
-        .insert_resource(preview).insert_resource(workspace).insert_resource(editor);
+        .init_resource::<AssetPreviewState>().insert_resource(workspace).insert_resource(editor);
 
+    // Scene0 换代会先失去可见资格。由正式画布系统依据当前宿主和布局恢复，不直接写回收口结果。
+    app.insert_resource(crate::resources::SceneEditorState { open: true, ..default() })
+        .init_resource::<crate::ui::sidebars::SceneEditorSidebarState>()
+        .init_resource::<crate::game_authoring::ExternalAssetPreviewRequest>()
+        .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
+        .add_systems(Update, (super::super::super::loading::sync_asset_preview_selection,
+            super::super::super::loading::poll_asset_preview_loading).chain().before(super::super::prepare));
+    app.world_mut().resource_mut::<feathrise_editor_core::PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
+    let viewport = || (ComputedNode { size: Vec2::splat(300.0), ..default() }, UiGlobalTransform::default());
+    app.world_mut().spawn((feathrise_editor_animation_model::media::AssetPreviewCanvas, viewport()));
+    app.world_mut().spawn((crate::viewport::components::ViewportWorkspace, viewport()));
     let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
+    let mut roots = app.world().resource::<Messages<AssetEvent<Gltf>>>().get_cursor_current();
+    let mut scenes = app.world().resource::<Messages<AssetEvent<WorldAsset>>>().get_cursor_current();
+    let mut added = (0, 0);
+    let before = loop {
         app.update();
+        // 仅观察首载窗口。真实来源与作者草稿各自只能产生一次 Added，不应互相覆盖而触发 Modified。
+        for event in roots.read(app.world().resource::<Messages<AssetEvent<Gltf>>>()) {
+            match event {
+                AssetEvent::Added { .. } => added.0 += 1,
+                AssetEvent::Modified { id } => panic!("首载重复改写 GLTF：{id:?}"),
+                _ => {}
+            }
+        }
+        for event in scenes.read(app.world().resource::<Messages<AssetEvent<WorldAsset>>>()) {
+            match event {
+                AssetEvent::Added { .. } => added.1 += 1,
+                AssetEvent::Modified { id } => panic!("首载重复改写 Scene0：{id:?}"),
+                _ => {}
+            }
+        }
         let preview = app.world().resource::<AssetPreviewState>();
         let editor = app.world().resource::<AnimationEditorState>();
-        if preview.displayed_model_document(&before).is_some()
-            && preview.model.as_ref().is_some_and(|model| model.scene_mesh_count == 1 && model.scene_nodes.contains_key(&0))
-            && !editor.busy() && !editor.sessions[&fixture.path].source_changed { break; }
-        assert!(Instant::now() < deadline, "真实完整 Scene0 未就绪：{}", preview.status);
+        let current = &editor.sessions[&fixture.path].document;
+        if late_source_ready && app.world().resource::<super::super::super::draft_projection::DraftProjection>()
+            .preparing_document(current) {
+            // 首载真实根已被监听，编码尚未轮询。让源 Scene0 的依赖通知在下一帧才到达。
+            let root = preview.scene_root().unwrap();
+            let source = app.world().get::<WorldAssetRoot>(root).unwrap().0.id();
+            app.world_mut().write_message(AssetEvent::<WorldAsset>::LoadedWithDependencies { id: source });
+            late_source_ready = false;
+            continue;
+        }
+        if preview.displayed_model_document(current).is_some()
+            && preview.model.as_ref().is_some_and(|model| model.scene_mesh_count == mesh_count && model.scene_nodes.contains_key(&0))
+            && !editor.busy() && !editor.sessions[&fixture.path].source_changed { break current.clone(); }
+        assert!(Instant::now() < deadline, "真实完整 Scene0 未就绪：{}\n{}",
+            preview.status, revalidation_diagnostic(&app, &fixture.path));
         std::thread::yield_now();
-    }
+    };
+    assert!(!late_source_ready, "必须命中完整草稿准备窗口");
+    assert_eq!(added, (2, 2), "首次显示应各加载一份来源和一份完整草稿");
     (app, before, unrelated)
 }
 
-fn current_surface(app: &App) -> (Entity, Entity, Handle<Mesh>) {
+#[test]
+fn first_scene_retries_after_source_dependencies_arrive_during_encoding() {
+    let fixture = Fixture::with_layout(false, SceneLayout::OtherNode);
+    let (app, document, _) = app_with_real_root(&fixture, SceneLayout::OtherNode, true);
+    let preview = app.world().resource::<AssetPreviewState>();
+    assert!(preview.displayed_model_document(&document).is_some());
+    assert_eq!(preview.model.as_ref().unwrap().scene_mesh_count, 2);
+}
+
+fn current_surface(app: &App, node_index: usize, primitive_index: usize) -> (Entity, Entity, Handle<Mesh>) {
     let preview = app.world().resource::<AssetPreviewState>();
     let root = preview.scene_root().unwrap();
-    let node = preview.model.as_ref().unwrap().scene_nodes[&0].entity;
+    let node = preview.model.as_ref().unwrap().scene_nodes[&node_index].entity;
     let instance = **app.world().get::<WorldInstance>(root).expect("必须使用实际 WorldInstance");
     let spawner = app.world().resource::<WorldInstanceSpawner>();
     assert!(spawner.instance_is_ready(instance));
     let primitive = spawner.iter_instance_entities(instance).find(|&entity|
-        app.world().get::<EmbeddedPrimitive>(entity).is_some_and(|value| value.index == 0)
+        app.world().get::<EmbeddedPrimitive>(entity).is_some_and(|value| value.index == primitive_index)
+            && app.world().get::<ChildOf>(entity).is_some_and(|parent| parent.parent() == node
+                || app.world().get::<NodeSurfaceGroup>(parent.parent()).is_some_and(|group| group.node == node))
             && app.world().get::<Mesh3d>(entity).is_some()).expect("真实实例缺少图元");
     (node, primitive, app.world().get::<Mesh3d>(primitive).unwrap().0.clone())
 }
 
-fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfChange, reparent: bool,
-    replaced_tab: u8, spoof: u8, external_world_change: u8, use_candidate_root: bool) {
-    let fixture = Fixture::new(false);
+#[derive(Default)]
+struct Reload {
+    layout: SceneLayout,
+    external_change: Option<usize>,
+    late_gltf_write: LateGltfChange,
+    reparent: bool,
+    replaced_tab: u8,
+    spoof: u8,
+    external_world_change: u8,
+    use_candidate_root: bool,
+    save: bool,
+}
+
+fn real_same_byte_reload(case: Reload) {
+    let Reload { layout, external_change, late_gltf_write, reparent, replaced_tab, spoof,
+        external_world_change, use_candidate_root, save } = case;
+    let external_mesh_change = external_change.is_some();
+    let fixture = Fixture::with_layout(false, layout);
     let original_file = std::fs::read(&fixture.path).unwrap();
-    let (mut app, mut before, unrelated) = app_with_real_root(&fixture);
+    let (mut app, mut before, unrelated) = app_with_real_root(&fixture, layout, false);
     let unrelated_gltf = unrelated.gltf().expect("对照夹具来自完整 GLB");
     if use_candidate_root {
         // 通过现有文档事务触发完整草稿根，不伪造候选或实例票据。
@@ -274,7 +337,17 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
                 .after(mesh_asset_versions::collect).before(super::super::adopt));
         }
     }
-    let (mut node, primitive, source) = current_surface(&app);
+    let (mut node, primitive, source) = current_surface(&app, 0, 0);
+    let (_, changed_primitive, changed_mesh) = current_surface(&app, 0, external_change.unwrap_or(0));
+    let untouched = match layout {
+        SceneLayout::Single => None,
+        SceneLayout::OtherNode => Some((5, 0)),
+        SceneLayout::TwoPrimitives => Some((0, 1)),
+    }.map(|(node, index)| {
+        let (_, entity, mesh) = current_surface(&app, node, index);
+        assert_ne!(mesh.id(), source.id());
+        (node, index, entity, positions(app.world(), &mesh))
+    });
     let mut foreign = None;
     if spoof != 0 {
         // 外部实体可复制普通节点标记；实际 WorldInstance 不应把它当成自己的成员。
@@ -285,9 +358,16 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
             app.world_mut().entity_mut(primitive).insert(ChildOf(outside));
             node
         };
-        let fake_primitive = app.world_mut().spawn((Mesh3d(source.clone()), MeshMaterial3d::<StandardMaterial>::default(),
-            EmbeddedPrimitive { index: 0, material: None, inverted: false },
-            Transform::IDENTITY, Visibility::Inherited, ChildOf(fake))).id();
+        let fake_primitive = if spoof == 3 {
+            // 复制所有可反射组件也不得转移实例身份；原件仍在另一父级下。
+            let copy = app.world_mut().entity_mut(primitive).clone_and_spawn();
+            app.world_mut().entity_mut(copy).insert(ChildOf(fake));
+            copy
+        } else {
+            app.world_mut().spawn((Mesh3d(source.clone()), MeshMaterial3d::<StandardMaterial>::default(),
+                EmbeddedPrimitive { index: 0, material: None, inverted: false },
+                Transform::IDENTITY, Visibility::Inherited, ChildOf(fake))).id()
+        };
         foreign = Some((fake_primitive, fake));
         if spoof == 1 { app.world_mut().entity_mut(fake_primitive).insert(bevy::camera::visibility::NoAutoAabb); }
         let root = app.world().resource::<AssetPreviewState>().scene_root().unwrap();
@@ -336,11 +416,11 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
         std::thread::yield_now();
     }
     assert!(!app.world().resource::<AssetPreviewState>().displayed_document.as_ref().unwrap().valid);
-    let mut expected_source = positions(app.world(), &source);
+    let mut expected_source = positions(app.world(), &changed_mesh);
     if external_mesh_change {
         expected_source[0][0] += 5.0;
         app.world_mut().increment_change_tick();
-        app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&source).unwrap()
+        app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&changed_mesh).unwrap()
             .insert_attribute(Mesh::ATTRIBUTE_POSITION, expected_source.clone());
     }
     let mut restore_scene = None;
@@ -479,7 +559,7 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
             && app.world().resource::<AssetPreviewState>().status.contains(world_conflict) {
             assert!(session.mesh_visual_revalidation.is_some() && !session.mesh_local_recovery);
             assert_eq!((session.cursor, session.history.len()), (initial_cursor + 1, initial_cursor + 1));
-            let (_, _, current) = current_surface(&app);
+            let (_, _, current) = current_surface(&app, 0, 0);
             assert_eq!(positions(app.world(), &current), author_positions.iter().map(|point| point.to_array()).collect::<Vec<_>>());
             assert_eq!(std::fs::read(&fixture.path).unwrap(), original_file);
             if let Some((scene, original)) = restore_scene.take() {
@@ -558,7 +638,8 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
     if external_mesh_change {
         assert!(!session.mesh_local_recovery);
         assert_eq!(app.world().get::<Mesh3d>(primitive).unwrap().0, source);
-        assert_eq!(positions(app.world(), &source), expected_source, "真实外部网格不得被草稿覆盖");
+        assert_eq!(app.world().get::<Mesh3d>(changed_primitive).unwrap().0, changed_mesh);
+        assert_eq!(positions(app.world(), &changed_mesh), expected_source, "真实外部网格不得被草稿覆盖");
     } else {
         assert!(!session.mesh_visual_conflict && session.mesh_visual_revalidation.is_none());
         let preview = app.world().resource::<AssetPreviewState>();
@@ -569,93 +650,166 @@ fn real_same_byte_reload(external_mesh_change: bool, late_gltf_write: LateGltfCh
             assert_ne!(displayed.generation, generation, "同根来源恢复应认领换树后的预览代次");
         }
         let current_primitive = if matches!(external_world_change, 3 | 4) {
-            let (current_node, current_primitive, _) = current_surface(&app);
+            let (current_node, current_primitive, _) = current_surface(&app, 0, 0);
             assert_ne!(current_node, node, "必须通过实际实例映射认领换代后的节点");
             current_primitive
         } else { primitive };
         let updated = &app.world().get::<Mesh3d>(current_primitive).unwrap().0;
-        assert_eq!(positions(app.world(), updated), author_positions.iter()
-            .map(|point| (*point + Vec3::Y).to_array()).collect::<Vec<_>>());
+        let expected = author_positions.iter().map(|point| *point + Vec3::Y).collect::<Vec<_>>();
+        assert_eq!(positions(app.world(), updated), expected.iter().map(|point| point.to_array()).collect::<Vec<_>>());
+        if let Some((_, _, original, values)) = &untouched {
+            assert_eq!(positions(app.world(), &app.world().get::<Mesh3d>(*original).unwrap().0), *values);
+        }
+        if save {
+            // 同一文件的重验必须实际解除保存等待，并把这一笔写回真实工程。
+            app.world_mut().resource_mut::<AnimationEditorState>().pending =
+                Some(feathrise_editor_animation_model::resources::PendingAction::Save);
+            loop {
+                app.update();
+                let editor = app.world().resource::<AnimationEditorState>();
+                if !editor.busy() {
+                    assert!(!editor.sessions[&fixture.path].dirty(), "保存未完成：{}", editor.status);
+                    break;
+                }
+                assert!(Instant::now() < deadline, "保存等待超时：{}", editor.status);
+                std::thread::yield_now();
+            }
+            let reopened = AnimationDocument::load(&fixture.path).unwrap();
+            assert_eq!(reopened.inspect_structure(|s| s.primitive_geometry(0, 0)).unwrap().0, expected);
+            if let Some((node, index, _, values)) = untouched {
+                let (points, _) = reopened.inspect_structure(|s| s.primitive_geometry(node, index)).unwrap();
+                assert_eq!(points.iter().map(|p| p.to_array()).collect::<Vec<_>>(), values);
+            }
+        }
     }
 }
 
 #[test]
 fn same_byte_reload_revalidates_real_single_primitive_without_replacing_root() {
-    real_same_byte_reload(false, LateGltfChange::None, false, 0, 0, 0, false);
+    real_same_byte_reload(Reload { save: true, ..default() });
+}
+
+#[test]
+fn same_byte_reload_recovers_when_another_node_has_a_mesh() {
+    real_same_byte_reload(Reload { layout: SceneLayout::OtherNode, save: true, ..default() });
+}
+
+#[test]
+fn same_byte_reload_confirms_every_primitive_before_saving() {
+    real_same_byte_reload(Reload { layout: SceneLayout::TwoPrimitives, save: true, ..default() });
+}
+
+#[test]
+fn same_byte_reload_rejects_change_to_second_primitive() {
+    real_same_byte_reload(Reload { layout: SceneLayout::TwoPrimitives, external_change: Some(1), ..default() });
 }
 
 #[test]
 fn same_byte_reload_cannot_cover_real_external_mesh_change() {
-    real_same_byte_reload(true, LateGltfChange::None, false, 0, 0, 0, false);
+    real_same_byte_reload(Reload { external_change: Some(0), ..default() });
 }
 
 #[test]
 fn same_byte_reload_does_not_publish_after_same_frame_gltf_write() {
-    real_same_byte_reload(false, LateGltfChange::BeforeFlush, false, 0, 0, 0, false);
+    real_same_byte_reload(Reload { late_gltf_write: LateGltfChange::BeforeFlush, ..default() });
 }
 
 #[test]
 fn same_byte_reload_restores_original_when_target_gltf_changes_after_flush() {
-    real_same_byte_reload(false, LateGltfChange::AfterFlushTarget, false, 0, 0, 0, false);
+    real_same_byte_reload(Reload { late_gltf_write: LateGltfChange::AfterFlushTarget, ..default() });
 }
 
 #[test]
 fn same_byte_reload_recovers_after_unrelated_gltf_changes_after_flush() {
-    real_same_byte_reload(false, LateGltfChange::AfterFlushUnrelated, false, 0, 0, 0, false);
+    real_same_byte_reload(Reload { late_gltf_write: LateGltfChange::AfterFlushUnrelated, ..default() });
 }
 
 #[test]
 fn same_byte_reload_rejects_reparented_real_source_ancestor() {
-    real_same_byte_reload(false, LateGltfChange::None, true, 0, 0, 0, false);
+    real_same_byte_reload(Reload { reparent: true, ..default() });
 }
 
 #[test]
 fn same_byte_reload_keeps_old_draft_but_rejects_new_tab_and_session() {
-    real_same_byte_reload(false, LateGltfChange::None, false, 1, 0, 0, false);
-    real_same_byte_reload(false, LateGltfChange::None, false, 2, 0, 0, false);
+    real_same_byte_reload(Reload { replaced_tab: 1, ..default() });
+    real_same_byte_reload(Reload { replaced_tab: 2, ..default() });
 }
 
 #[test]
 fn same_byte_reload_rejects_fake_node_outside_real_world_instance() {
-    real_same_byte_reload(false, LateGltfChange::None, false, 0, 1, 0, false);
+    real_same_byte_reload(Reload { spoof: 1, ..default() });
 }
 
 #[test]
 fn same_byte_reload_rejects_fake_primitive_outside_real_world_instance() {
-    real_same_byte_reload(false, LateGltfChange::None, false, 0, 2, 0, false);
+    real_same_byte_reload(Reload { spoof: 2, ..default() });
+}
+
+#[test]
+fn same_byte_reload_rejects_a_clone_of_the_original_primitive() {
+    real_same_byte_reload(Reload { spoof: 3, ..default() });
+}
+
+#[test]
+fn same_scene_instances_do_not_share_recovery_ownership() {
+    let fixture = Fixture::new(false);
+    let (mut app, _, _) = app_with_real_root(&fixture, SceneLayout::Single, false);
+    let root = app.world().resource::<AssetPreviewState>().scene_root().unwrap();
+    let scene = app.world().get::<WorldAssetRoot>(root).unwrap().0.clone();
+    let other = app.world_mut().spawn(WorldAssetRoot(scene.clone())).id();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let second = loop {
+        app.update();
+        if let Some(instance) = app.world().get::<WorldInstance>(other)
+            && app.world().resource::<WorldInstanceSpawner>().instance_is_ready(**instance) { break **instance; }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    };
+    let world = app.world();
+    let asset = world.resource::<Assets<WorldAsset>>().get(&scene).unwrap();
+    let first = **world.get::<WorldInstance>(root).unwrap();
+    let identity = SceneInstance::current(world, asset, first, root).unwrap();
+    let other_identity = SceneInstance::current(world, asset, second, other).unwrap();
+    let (node, _, _) = current_surface(&app, 0, 0);
+    let other_node = world.resource::<WorldInstanceSpawner>().iter_instance_entities(second)
+        .find(|&entity| world.get::<EmbeddedNodeIndex>(entity).is_some_and(|index| index.0 == 0)).unwrap();
+    assert_eq!(identity.source(world, node), authored_scene_node(asset, 0));
+    assert_eq!(other_identity.source(world, other_node), authored_scene_node(asset, 0));
+    assert!(identity.source(world, other_node).is_none());
+    assert!(SceneInstance::current(world, asset, first, other).is_none());
 }
 
 #[test]
 fn same_byte_reload_rejects_real_scene_change_before_first_watch() {
-    real_same_byte_reload(false, LateGltfChange::None, false, 0, 0, 1, false);
+    real_same_byte_reload(Reload { external_world_change: 1, ..default() });
 }
 
 #[test]
 fn same_byte_reload_rejects_real_primitive_metadata_change_before_first_watch() {
-    real_same_byte_reload(false, LateGltfChange::None, false, 0, 0, 2, false);
+    real_same_byte_reload(Reload { external_world_change: 2, ..default() });
 }
 
 #[test]
 fn same_byte_reload_revalidates_a_previously_adopted_candidate_root() {
-    real_same_byte_reload(false, LateGltfChange::None, false, 0, 0, 0, true);
+    real_same_byte_reload(Reload { use_candidate_root: true, ..default() });
 }
 
 #[test]
 fn same_byte_candidate_scene_rebuild_revalidates_replaced_real_node() {
-    real_same_byte_reload(false, LateGltfChange::None, false, 0, 0, 3, true);
+    real_same_byte_reload(Reload { external_world_change: 3, use_candidate_root: true, ..default() });
 }
 
 #[test]
 fn changed_candidate_scene_rebuild_cannot_cover_source_node() {
-    real_same_byte_reload(false, LateGltfChange::None, false, 0, 0, 1, true);
+    real_same_byte_reload(Reload { external_world_change: 1, use_candidate_root: true, ..default() });
 }
 
 #[test]
 fn changed_candidate_scene_rebuild_cannot_cover_source_primitive() {
-    real_same_byte_reload(false, LateGltfChange::None, false, 0, 0, 2, true);
+    real_same_byte_reload(Reload { external_world_change: 2, use_candidate_root: true, ..default() });
 }
 
 #[test]
 fn same_byte_reload_retries_failed_scene_after_its_real_version_changes() {
-    real_same_byte_reload(false, LateGltfChange::None, false, 0, 0, 4, true);
+    real_same_byte_reload(Reload { external_world_change: 4, use_candidate_root: true, ..default() });
 }

@@ -374,6 +374,35 @@ fn check_uv_edges(record: ScenePlacementRecord, queued: bool) {
 }
 
 #[test]
+fn shift_click_during_a_dense_pick_keeps_both_points_before_move() {
+    let (mut app, _, node) = app_with_record(large_sheet());
+    enter_empty(&mut app, node);
+    let mesh = super::mesh(&app);
+    let camera = fixture::camera(&app);
+    let points = [0, mesh.vertices.len() - 1];
+    let [first, second] = points.map(|index| {
+        let cursor = camera.project(mesh.vertices[index]).unwrap();
+        assert_eq!(mesh.pick(MeshElementKind::Vertex, camera, cursor), Some(index));
+        cursor
+    });
+    // 第一笔已派发但输入系统尚未轮询它，后续 Shift 按下与 G 走真实输入顺序。
+    app.world_mut().resource_mut::<MeshEditState>().select_at(&mesh, camera, first, false);
+    press(&mut app, KeyCode::ShiftLeft);
+    mouse(&mut app, true);
+    fixture::step(&mut app, node, second);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ShiftLeft);
+    mouse(&mut app, false);
+    press(&mut app, KeyCode::KeyG);
+    fixture::step(&mut app, node, second);
+    step_until_ready(&mut app, node, second);
+    let state = app.world().resource::<MeshEditState>();
+    let movement = state.movement.as_ref().unwrap();
+    assert_eq!(movement.start_cursor, Some(second));
+    assert_eq!(movement.selected_elements, points.into_iter().collect::<MeshSelection>());
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
+}
+
+#[test]
 fn select_all_followed_by_move_uses_the_new_pivot_and_original_pointer() {
     let (mut app, _, node) = app_with_record(large_sheet());
     enter_empty(&mut app, node);

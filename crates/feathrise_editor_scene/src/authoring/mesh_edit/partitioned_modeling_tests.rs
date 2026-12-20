@@ -170,7 +170,7 @@ fn point_candidate(primitives: &[Primitive]) -> (Vec<Vec<Vec3>>, Vec<NativePosit
     let mesh = native_world_mesh_morphed(primitives, None, Mat4::IDENTITY).unwrap();
     let vertex = mesh.source_vertices()[0];
     native_positions(primitives, &mesh, &MeshSelection::single(vertex), Mat4::IDENTITY,
-        ElementTransform::Move(Vec3::Z * 0.25), &[]).unwrap()
+        ElementTransform::Move(Vec3::Z * 0.25), &[], &Default::default()).unwrap()
 }
 
 fn scene_target(file: &OwnedFile, document: &GlbStructure, node: usize) -> (PathBuf, String, SourceGlbTarget) {

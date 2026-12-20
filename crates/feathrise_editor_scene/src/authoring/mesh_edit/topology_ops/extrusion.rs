@@ -96,8 +96,8 @@ pub(in super::super) fn extrude_native(
     let transform = checked_transform(world)?;
     let work = native::source_work(primitives, mesh, morph_offsets, cancel)?;
     let regions = regions(&work, selected, distance, |v| transform.transform_vector3(v), cancel)?;
-    let mut result = native::original_topology(primitives);
-    mesh.write_face_groups(&mut result)?;
+    let mut result = native::original_topology(primitives, cancel)?;
+    mesh.write_face_groups(&mut result, cancel)?;
     let mut offsets = morph_offsets.map(<[Option<Vec<Vec3>>]>::to_vec);
     let mut added = vec![0; primitives.len()];
     for region in regions {
@@ -141,7 +141,7 @@ pub(in super::super) fn extrude_native(
     }
     for (p, part) in result.iter_mut().enumerate() {
         check_cancel(cancel)?;
-        part.compact(&primitives[p], offsets.as_mut().and_then(|values| values[p].as_mut()), None, |_| false);
+        part.compact(&primitives[p], offsets.as_mut().and_then(|values| values[p].as_mut()), None, cancel, |_| false)?;
     }
     // 每个图元在自己的索引尾部追加侧壁，后续图元的顶帽序号因此需要平移。
     let mut preceding = 0;

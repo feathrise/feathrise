@@ -202,3 +202,112 @@ fn large_grid_keeps_exact_author_points_edges_and_faces_pickable() {
         assert!(!mesh.visible(camera, Vec3::new(0.0, 0.0, -1.0)));
     }
 }
+
+fn layered_mesh(count: usize) -> Arc<WorldMesh> {
+    let mut positions = vec![Vec3::new(-3., -3., 2.), Vec3::new(3., -3., 2.), Vec3::new(0., 3., 2.)];
+    let mut indices = vec![0, 1, 2];
+    for i in 0..count {
+        let z = -(i as f32 / 200.);
+        let first = positions.len() as u32;
+        positions.extend([Vec3::new(0., 0., z), Vec3::new(1., 0., z), Vec3::new(0., 1., z)]);
+        indices.extend([first, first + 1, first + 2]);
+    }
+    Arc::new(super::super::mesh_geometry::native_world_mesh(&[(positions, indices)], Mat4::IDENTITY).unwrap())
+}
+
+#[test]
+fn stacked_hover_stops_at_first_blocker_and_keeps_the_nearest_face() {
+    use super::super::mesh_geometry::TRIANGLE_TESTS;
+    let camera = front_camera(true, 1.);
+    for count in [128, 256, 512, 1024] {
+        let mesh = layered_mesh(count);
+        TRIANGLE_TESTS.set(0);
+        assert_eq!(mesh.pick(MeshElementKind::Vertex, camera, Vec2::ZERO), None);
+        // 每层只需要访问第一个叶子。即使遮挡面在该叶的最后，也不应继续完整扫描后方各层。
+        let visits = TRIANGLE_TESTS.get();
+        assert!(visits <= count * 12, "{count} 层执行了 {visits} 次三角测试");
+        assert_eq!(mesh.pick(MeshElementKind::Face, camera, Vec2::ZERO), Some(0));
+    }
+}
+
+#[test]
+fn heavy_hover_caches_misses_but_click_and_camera_changes_keep_their_own_identity() {
+    use super::super::{jobs::JobKind, mesh_geometry::TRIANGLE_TESTS};
+    use std::time::{Duration, Instant};
+    let mesh = layered_mesh(256);
+    let camera = front_camera(true, 1.);
+    let mut state = MeshEditState::default();
+    let kind = MeshElementKind::Vertex;
+    TRIANGLE_TESTS.set(0);
+    assert_eq!(state.jobs.hover(&mesh, kind, camera, Vec2::ZERO, false), None);
+    let ticket = state.jobs.ticket();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        assert!(state.jobs.poll().is_none());
+        if let Some(hit) = state.jobs.hover(&mesh, kind, camera, Vec2::ZERO, false) {
+            assert_eq!(hit, None);
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(state.jobs.hover(&mesh, kind, camera, Vec2::ZERO, true), Some(None));
+    assert_eq!(ticket, state.jobs.ticket());
+    assert_eq!(state.jobs.hover(&mesh, kind, front_camera(false, 1.), Vec2::ZERO, false), None);
+    assert_ne!(ticket, state.jobs.ticket());
+    let press = camera.project(mesh.vertices[1]).unwrap();
+    state.select_at(&mesh, camera, press, false);
+    assert!(state.jobs.waiting() == Some(JobKind::SelectionGeometry));
+    loop {
+        if let Some((_, result)) = state.jobs.poll() {
+            state.finish_selection(&mesh, result, true).unwrap();
+            break;
+        }
+        assert!(Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert_eq!(TRIANGLE_TESTS.get(), 0, "大网格不能在输入线程同步求交");
+    assert!(state.selected.is_empty());
+    assert_eq!(state.waiting_pick.unwrap().proposed, MeshSelection::single(1));
+}
+
+#[test]
+fn shared_vertices_do_not_hide_triangle_work_from_click_or_box_budget() {
+    use super::super::{jobs::{IMMEDIATE_VERTICES, JobKind, Prepared}, mesh_geometry::TRIANGLE_TESTS};
+    use std::time::{Duration, Instant};
+    let camera = front_camera(true, 1.);
+    let mut world = World::new();
+    world.init_resource::<ButtonInput<MouseButton>>();
+    let mut params = bevy::ecs::system::SystemState::<feathrise_editor_ui::CanvasPointer>::new(&mut world);
+    let pointer = params.get(&world).unwrap();
+    let cube = world_mesh(&record()).unwrap();
+    for kind in [MeshElementKind::Vertex, MeshElementKind::Edge, MeshElementKind::Face] {
+        assert!(cube.immediate_pick(kind));
+    }
+    for triangles in [IMMEDIATE_VERTICES / 3 + 1, 4096] {
+        // 斜面使射线进入所有包围盒，只有在顶点自身深度才会相交，无法靠第一个遮挡提前结束。
+        let positions = vec![Vec3::ZERO, Vec3::X + Vec3::Z, Vec3::Y + Vec3::Z];
+        let mesh = Arc::new(native_world_mesh(&[(positions, [0, 1, 2].repeat(triangles))], Mat4::IDENTITY).unwrap());
+        assert_eq!((mesh.vertices.len(), mesh.edges().len()), (3, 3));
+        assert!(!mesh.immediate_pick(MeshElementKind::Edge));
+        let mut state = MeshEditState::default();
+        state.world_mesh = Some(mesh.clone());
+        TRIANGLE_TESTS.set(0);
+        assert_eq!(state.jobs.hover(&mesh, state.kind, camera, Vec2::ZERO, true), None);
+        state.begin_box(camera);
+        assert!(state.update_box(camera, &pointer, &mut ButtonInput::default(), Some(MeshEditAction::Confirm),
+            Some(-Vec2::splat(0.4)), Some(Vec2::splat(0.4))).is_some());
+        assert!(state.jobs.waiting() == Some(JobKind::BoxSelection));
+        assert_eq!(TRIANGLE_TESTS.get(), 0, "输入阶段不能同步遍历重复三角");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some((_, result)) = state.jobs.poll() {
+                let Prepared::Selection { selected, .. } = result.unwrap() else { panic!("未返回框选结果") };
+                assert_eq!(selected, MeshSelection::all(3));
+                break;
+            }
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+    }
+}

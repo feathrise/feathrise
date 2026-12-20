@@ -391,7 +391,7 @@ fn native_edge_loop_requests_bridge_two_skin_boundaries_and_reopen_as_quads() {
     let MeshDraft { source, change: Some(super::super::types::NativeChange::Topology(result)), .. } = &movement.preview
         else { panic!("桥接必须产生完整原生拓扑预览") };
     // 无窗口夹具不伪造显示回执。用与文件提交相同的 GLB 写入器验证候选，重新解码检查连通性。
-    assert!(crate::authoring::source_glbs::apply_topology(&mut glb, source.node, source.mesh, result).unwrap());
+    assert!(crate::authoring::source_glbs::apply_topology(&mut glb, source.node, source.mesh, result, &AtomicBool::new(false)).unwrap());
     let saved = glb.encode().unwrap();
     GlbStructure::verify_mesh_geometry_transition(&before, &saved, actor_node).unwrap();
     let (source, closed) = load(&GlbStructure::from_bytes(&saved).unwrap());
@@ -973,4 +973,44 @@ fn escape_during_delayed_confirmation_drops_the_deferred_save() {
     assert_no_extra_history(&app);
     assert!(app.world().resource::<MeshEditState>().after_confirmation.is_none());
     assert!(!app.world().resource::<SceneEditorState>().save_requested);
+}
+
+#[test]
+fn losing_the_original_primitive_releases_only_the_owned_preview() {
+    use crate::ui::scene_source_glb::SceneProjection;
+    for change in 0..3 {
+        let (mut app, _, node, _) = waiting_app();
+        ready(&mut app);
+        app.world_mut().resource_mut::<MeshEditState>().request = Some(MeshEditAction::Move);
+        fixture::step(&mut app, node, Vec2::ZERO);
+        let cursor = Vec2::new(0.025, 0.);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let (owner, group, original, candidate) = loop {
+            fixture::step(&mut app, node, cursor);
+            if let Some(found) = app.world().resource::<SceneProjection>().projected_entities() { break found; }
+            assert!(Instant::now() < deadline, "{}", app.world().resource::<SceneEditorState>().status);
+            std::thread::yield_now();
+        };
+        let other = app.world_mut().spawn_empty().id();
+        match change {
+            1 => assert!(app.world_mut().despawn(original)),
+            2 => { app.world_mut().entity_mut(original).insert(ChildOf(other)); }
+            _ => {}
+        }
+        assert!(app.world().get_entity(owner).is_ok());
+        app.world_mut().resource_mut::<MeshEditState>().request = Some(MeshEditAction::Toggle);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            fixture::step(&mut app, node, cursor);
+            if !app.world().resource::<MeshEditState>().active()
+                && !app.world().resource::<SceneProjection>().projection_retiring()
+                && app.world().get_entity(candidate).is_err() && app.world().get_entity(group).is_err() { break; }
+            assert!(Instant::now() < deadline, "退出后未回收，变化 {change}，{}", app.world().resource::<SceneEditorState>().status);
+            std::thread::yield_now();
+        }
+        if change != 1 {
+            assert_eq!(app.world().get::<ChildOf>(original).unwrap().parent(), if change == 2 { other } else { owner });
+        }
+        assert_no_extra_history(&app);
+    }
 }
