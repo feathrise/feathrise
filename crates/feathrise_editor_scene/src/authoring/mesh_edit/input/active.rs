@@ -152,7 +152,7 @@ impl Interaction<'_, '_, '_> {
                     pending.action = Some(next);
                 }
                 let Some((_, result)) = ready.take() else { return; };
-                match state.finish_selection(&self.mesh, result, self.starting_while_waiting) {
+                match state.finish_selection(self.ops.input.pick, &self.mesh, result, self.starting_while_waiting) {
                     Ok(None) => return,
                     Ok(Some(done)) => {
                         *request = done.action;
@@ -194,7 +194,7 @@ impl Interaction<'_, '_, '_> {
             return;
         }
         if state.boxing() {
-            if let Some(status) = state.update_box(camera, pointer, keyboard, *request,
+            if let Some(status) = state.update_box(self.ops.input, camera, pointer, keyboard, *request,
                 press_cursor, cursor.filter(|_| pointer_over_viewport)) {
                 editor.status = status;
             }

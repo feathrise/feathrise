@@ -1,7 +1,7 @@
 //! 独占工程内通过正式文件菜单、源码和画布验证原生 Rust 界面，重启后双击重开。
 
 use super::super::{components::{DocumentAction, DocumentSource}, types::ViewMode};
-use super::{Action, UiLayouts, canvas::CanvasItem, fields::Field};
+use feathrise_editor_documents_model::ui_layout::{Action, CanvasItem, Field, Panel, UiLayouts};
 use crate::{
     authoring::EditorAuthoringSession,
     asset_catalog::{EditorAssetCatalog, project_files::EditorProjectFileCatalog},
@@ -296,7 +296,7 @@ fn public_action(world: &mut World, run: &mut Run, window: Entity, action: Edito
 
 fn inside_layout_panel(world: &World, mut entity: Entity) -> bool {
     loop {
-        if world.get::<super::view::Panel>(entity).is_some() { return true; }
+        if world.get::<Panel>(entity).is_some() { return true; }
         let Some(parent) = world.get::<ChildOf>(entity) else { return false; };
         entity = parent.parent();
     }

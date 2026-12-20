@@ -21,6 +21,10 @@ pub struct PresetWorkspaceDynamicRoot;
 #[derive(Component)]
 pub struct EmbeddedPreviewHost;
 
+/// 右侧每个常驻页正文的独立滚动marker；页签条不挂载该组件。
+#[derive(Component, Clone, Copy, Default)]
+pub struct SceneEditorRightPanelScroll;
+
 /// 中央植被预设详细页的独立滚动视口；场景标签活动时该页退出布局。
 #[derive(Component, Clone, Copy, Default)]
 pub struct SceneEditorPresetWorkspaceScroll;

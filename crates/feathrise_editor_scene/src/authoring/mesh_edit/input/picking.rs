@@ -63,11 +63,11 @@ impl Interaction<'_, '_, '_> {
             && !mouse.any_pressed([MouseButton::Right, MouseButton::Middle])
         {
             let click = mouse.just_pressed(MouseButton::Left) && !release_was_captured;
-            let hit = state.jobs.hover(&mesh, state.kind, camera, hit_cursor, click);
+            let hit = state.jobs.hover(self.ops.input.pick, &mesh, state.kind, camera, hit_cursor, click);
             state.hover = hit.flatten();
             if click {
                 let Some(hover) = hit else {
-                    state.select_at(&mesh, camera, hit_cursor, shift);
+                    state.select_at(self.ops.input.pick, &mesh, camera, hit_cursor, shift);
                     remember_transform(state, requested_transform, keyboard);
                     editor.status = "正在拾取网格元素，Esc 取消".into();
                     return;

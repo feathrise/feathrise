@@ -156,7 +156,8 @@ pub(super) fn actions(
             continue;
         }
         if action == DocumentAction::Save {
-            if ui_layouts.as_ref().is_some_and(|layouts| layouts.edit_pending_for(&state)) {
+            if ui_layouts.as_ref().zip(state.current()).is_some_and(|(layouts, doc)|
+                layouts.edit_pending_for(&doc.path, doc.generation)) {
                 // 快捷键和画布保存使用同一修订边界，等待应用属性或拖动结果采用。
                 if let Some(doc) = state.current_mut() {
                     doc.status = "正在采用上一笔界面编辑".into();

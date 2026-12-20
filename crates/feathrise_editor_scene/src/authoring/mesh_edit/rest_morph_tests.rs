@@ -54,7 +54,7 @@ fn default_morph_positions_drive_vertices_edges_faces_and_handle_origin() {
     for (kind, index) in [(MeshElementKind::Vertex, vertex), (MeshElementKind::Edge, edge), (MeshElementKind::Face, 0)] {
         let point = mesh.visible_representative(kind, index, *camera()).unwrap();
         let cursor = camera().project(point).unwrap();
-        assert_eq!(mesh.pick(kind, *camera(), cursor), Some(index));
+        assert_eq!((OPERATIONS.input.pick)(&mesh, kind, *camera(), cursor, None), Some(index));
     }
 }
 

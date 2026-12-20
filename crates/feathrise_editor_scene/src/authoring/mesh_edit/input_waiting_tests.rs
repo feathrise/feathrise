@@ -1,5 +1,6 @@
 //! 资源事件尚未收口时，公共网格输入保留真实手势起点和确认，不放宽来源校验。
 
+use feathrise_editor_mesh::OPERATIONS;
 use super::*;
 use super::super::tests;
 use crate::viewport::placement_move::interaction_tests as fixture;
@@ -604,7 +605,7 @@ fn pickable_edges(app: &App) -> Vec<(usize, Vec2)> {
     let mesh = state.world_mesh.as_ref().unwrap();
     (0..mesh.count(MeshElementKind::Edge)).filter_map(|index| {
         let cursor = camera.project(mesh.visible_representative(MeshElementKind::Edge, index, *camera)?)?;
-        (mesh.pick(MeshElementKind::Edge, *camera, cursor) == Some(index)).then_some((index, cursor))
+        ((OPERATIONS.input.pick)(&mesh, MeshElementKind::Edge, *camera, cursor, None) == Some(index)).then_some((index, cursor))
     }).collect()
 }
 

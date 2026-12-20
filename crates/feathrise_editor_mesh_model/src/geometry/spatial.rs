@@ -5,17 +5,17 @@ use bevy::{math::DVec3, prelude::*};
 use super::{AtomicBool, check_cancel};
 
 #[derive(Clone, Copy)]
-pub(super) struct Bounds {
+pub struct Bounds {
     min: Vec3,
     max: Vec3,
 }
 
 impl Bounds {
-    pub(super) fn point(point: Vec3) -> Self {
+    pub fn point(point: Vec3) -> Self {
         Self { min: point, max: point }
     }
 
-    pub(super) fn include(self, point: Vec3) -> Self {
+    pub fn include(self, point: Vec3) -> Self {
         Self { min: self.min.min(point), max: self.max.max(point) }
     }
 
@@ -85,13 +85,13 @@ enum NodeKind {
     Branch([usize; 2]),
 }
 
-pub(super) struct ScreenIndex {
+pub struct ScreenIndex {
     order: Vec<usize>,
     nodes: Vec<Node>,
 }
 
 impl ScreenIndex {
-    pub(super) fn new(count: usize, cancel: &AtomicBool, bounds: impl Fn(usize) -> Bounds) -> Result<Option<Self>, String> {
+    pub fn new(count: usize, cancel: &AtomicBool, bounds: impl Fn(usize) -> Bounds) -> Result<Option<Self>, String> {
         // 少量几何直接遍历成本更低。细分会放大几何量，换代后无需继续构建旧索引。
         check_cancel(cancel)?;
         if count <= 64 { return Ok(None); }
@@ -161,7 +161,7 @@ impl ScreenIndex {
     }
 
     /// UV 包围盒只使用 XY。只需找到任一正面积重叠即可标记当前面，重合岛不枚举全部面配对。
-    pub(super) fn first_xy(&self, bounds: Bounds, mut test: impl FnMut(usize) -> bool) -> Option<usize> {
+    pub fn first_xy(&self, bounds: Bounds, mut test: impl FnMut(usize) -> bool) -> Option<usize> {
         self.find(0, &|b| b.min.x < bounds.max.x && b.min.y < bounds.max.y
             && b.max.x > bounds.min.x && b.max.y > bounds.min.y, &mut test)
     }

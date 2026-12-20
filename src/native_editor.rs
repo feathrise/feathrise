@@ -4,6 +4,7 @@
 
 #[path = "native_editor_assets.rs"]
 mod assets;
+pub(crate) use assets::workspace_assets;
 #[path = "native_editor_config.rs"]
 mod config;
 #[path = "native_editor_preferences.rs"]
@@ -132,15 +133,16 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf, mode: crate
     }
 
     // 作者实例始终读取可编辑源资产；不因release构建而寻找SDK发布包或仓库作者数据。
-    let asset_plugin = assets::install(&mut app, &project.context.asset_roots)?;
+    let (asset_plugin, watchers) = assets::install(&mut app, &project.context.asset_roots)?;
     app.add_plugins(config::default_plugins(
         &project.name,
         policy,
         display,
         asset_plugin,
-    ))
+    ));
+    watchers.bind(app.world().resource::<AssetServer>())?;
     // 沿用原入口的GLB换代保护，防止新几何仍用同句柄旧Trimesh缓存。
-    .add_plugins(
+    app.add_plugins(
         PhysicsPlugins::default()
             .build()
             .disable::<ColliderCachePlugin>(),

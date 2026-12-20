@@ -44,7 +44,8 @@ impl Probe {
                 .is_none_or(|entry| entry.entity != node)
         { return Err("蒙皮拾取的场景根、节点与作者文档不同版".into()); }
         if self.scan.is_none() {
-            self.scan = Some(ValidationPickScan::new(state, camera, center, size, Some(0..3), false)
+            self.scan = Some(ValidationPickScan::new(
+            world.resource::<feathrise_editor_mesh_model::MeshOperations>().input.pick, state, camera, center, size, Some(0..3), false)
                 .ok_or("蒙皮拾取缺少可验收的原生拓扑")?);
         }
         let result = self.scan.as_mut().expect("已启动拾取扫描").advance(state, camera, center, size);

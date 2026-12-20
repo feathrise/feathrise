@@ -20,8 +20,6 @@ pub(crate) struct AssetCatalogFeedback {
     pub(crate) result: Result<(), String>,
 }
 
-pub(crate) use feathrise_editor_documents_model::types::DocumentFormat;
-
 /// 一个后台任务冻结的目录修订与完整目标，不能只靠文件名匹配。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct AssetScanRequest {

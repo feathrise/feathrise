@@ -8,9 +8,9 @@ mod tests;
 pub(super) use checks::Inspection;
 pub(super) use view::UvViewport;
 
-use super::{MeshEditState, mesh_geometry::{WorldMesh, uv::Report}, native_source::NativeSource};
+use super::{MeshEditState, mesh_geometry::WorldMesh, native_source::NativeSource};
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}, window::PrimaryWindow};
-use feathrise_editor_mesh_model::{MeshOperations, surface::uv::{Frame, Layout, Request, Source}};
+use feathrise_editor_mesh_model::{MeshOperations, surface::uv::{Frame, Layout, Report, Request, Source}};
 use std::sync::{Arc, Weak, atomic::{AtomicBool, Ordering}};
 
 #[cfg(test)]

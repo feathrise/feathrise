@@ -1,12 +1,11 @@
 //! BSN 文档的层级、画布和属性面板，挂在独立工作台的中央文档容器中。
 
-use super::super::components::DocumentCenterHost;
-use super::{
-    Action, DocumentState, Identity, UiLayouts, active,
-    canvas::CanvasItem,
-    fields::{self, Field},
+use super::{components::{CanvasViewport, DesignCanvas}, fields};
+use feathrise_editor_core::SceneEditorRightPanelScroll;
+use feathrise_editor_documents_model::{
+    components::DocumentCenterHost,
+    ui_layout::{Action, CanvasItem, Field, Identity, LayoutHeader, Panel, UiLayouts, Values},
 };
-use crate::components::SceneEditorRightPanelScroll;
 use bevy::{
     prelude::*,
     text::EditableText,
@@ -16,15 +15,6 @@ use feathrise_editor_ui::{
     colors, dialog_compact_button_style, localization::EditorLocale, spawn_custom_text_button,
 };
 use feathrise_ui_bsn::{LayoutContext, UiLayout, UiWidget, WidgetKind, spawn_layout};
-
-#[derive(Component)]
-pub(super) struct Panel;
-
-#[derive(Component)]
-pub(super) struct CanvasViewport;
-
-#[derive(Component)]
-pub(super) struct DesignCanvas(Vec2);
 
 /// 尺寸改变只更新原生变换，不重建 HUD 控件树；布局和拾取共同采用同一缩放。
 pub(super) fn fit_canvas(
@@ -150,26 +140,19 @@ fn pane(width: Val, grow: f32) -> impl Bundle {
 pub(super) fn present(
     mut commands: Commands,
     server: Res<AssetServer>,
-    docs: Res<DocumentState>,
+    header: Res<LayoutHeader>,
     state: Res<UiLayouts>,
     locale: Option<Res<EditorLocale>>,
     mut views: Query<(Entity, Ref<Panel>, &mut Node)>,
     inputs: Query<(&Field, &EditableText)>,
     mut shown_form: Local<Option<(Identity, String)>>,
-    mut shown_status: Local<String>,
 ) {
-    let identity = active(&docs);
-    let doc = docs.current().filter(|_| identity.is_some());
-    let receipt = doc.map_or("", |doc| doc.status.as_str());
-    let conflict = doc.is_some_and(|doc| doc.external.warning);
-    let confirm_reload = doc.is_some_and(|doc| doc.confirm_reload);
-    let changed = shown_status.as_str() != receipt;
-    if changed {
-        *shown_status = receipt.to_owned();
-    }
+    let receipt = header.receipt.as_str();
+    let conflict = header.conflict;
+    let confirm_reload = header.confirm_reload;
     let language_changed = locale.as_ref().is_some_and(|locale| locale.is_changed());
     let locale = locale.as_deref().copied().unwrap_or_default();
-    let enabled = doc.is_some();
+    let enabled = header.target.is_some();
     for (host, marker, mut node) in &mut views {
         let display = if enabled {
             Display::Flex
@@ -187,13 +170,13 @@ pub(super) fn present(
             }
             continue;
         }
-        if !toggled && !marker.is_added() && !state.is_changed() && !language_changed && !changed {
+        if !toggled && !marker.is_added() && !state.is_changed() && !language_changed && !header.is_changed() {
             continue;
         }
         // 回执和属性错误会刷新面板，同一修订、同一控件的未应用输入继续用于纠正。
-        let form = identity
+        let form = state.key
             .as_ref()
-            .filter(|_| !state.interactive && state.key == identity && state.layout.is_some())
+            .filter(|_| !state.interactive && header.current && state.layout.is_some())
             .map(|key| (key.clone(), state.selected.clone()));
         let draft = if form.is_some() && form == *shown_form {
             inputs
@@ -201,7 +184,7 @@ pub(super) fn present(
                 .map(|(field, value)| (*field, value.value().to_string()))
                 .collect()
         } else {
-            fields::Values::new()
+            Values::new()
         };
         *shown_form = form;
         let font = feathrise_editor_core::editor_font(&server, feathrise_editor_core::FONT_PATH);
@@ -242,7 +225,7 @@ pub(super) fn present(
                 if !state.notice.is_empty() {
                     label(body, &font, locale.editor_label(&state.notice));
                 }
-                let Some(layout) = state.layout.as_deref().filter(|_| state.key == identity) else {
+                let Some(layout) = state.layout.as_deref().filter(|_| header.current) else {
                     return;
                 };
                 body.spawn(Node {
@@ -432,13 +415,13 @@ fn inspector(
     widget: &UiWidget,
     parent: Option<&str>,
     editing: bool,
-    draft: &fields::Values,
+    draft: &Values,
     locale: EditorLocale,
 ) {
     let current = fields::values(widget, parent);
     let input = |panel: &mut ChildSpawnerCommands, field: Field, key: &str| {
         label(panel, font, locale.text(key));
-        field.input(panel, font, draft.get(&field).or_else(|| current.get(&field)).map_or("", String::as_str));
+        fields::input(field, panel, font, draft.get(&field).or_else(|| current.get(&field)).map_or("", String::as_str));
     };
     label(
         panel,

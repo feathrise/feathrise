@@ -1,7 +1,7 @@
 //! 按下时冻结网格编辑手势。场景文档、投影回执和 Bevy 资产句柄不进入交互状态。
-use crate::{MeshElementKind, ShapeEdit, selection::MeshSelection, tools::*};
+use crate::{geometry::WorldMesh, MeshElementKind, ShapeEdit, selection::MeshSelection, tools::*};
 use bevy::prelude::*;
-use feathrise_editor_animation_model::gizmo::{MeshEditTool, MoveConstraint, handles::{MoveCamera, MoveHandle}};
+use feathrise_editor_animation_model::gizmo::{GizmoCamera, MeshEditTool, MoveConstraint, handles::{MoveCamera, MoveHandle}};
 use feathrise_editor_core::viewport::ViewportMode;
 
 #[derive(Clone, Copy)]
@@ -133,8 +133,43 @@ pub enum Step {
     Preview { cursor: Vec2, control: bool, accumulate: bool },
 }
 
+/// B先武装框选，再由一次左键拖动冻结起止；只改选择，不写历史。
+#[derive(Debug)]
+pub struct BoxSelection {
+    pub start: Option<Vec2>,
+    pub current: Option<Vec2>,
+    pub before: MeshSelection,
+    pub add: bool,
+    pub subtract: bool,
+    pub camera: MoveCamera, // 同时冻结画布尺寸和 DPI，侧栏布局可先于渲染相机改变。
+}
+
+pub struct BoxInput<'a> {
+    pub camera: MoveCamera,
+    pub mouse: &'a ButtonInput<MouseButton>,
+    pub primary_active: bool,
+    pub keys: &'a mut ButtonInput<KeyCode>,
+    pub request: Option<MeshEditAction>,
+    pub press: Option<Vec2>,
+    pub cursor: Option<Vec2>,
+}
+
+pub enum BoxStep {
+    Pending,
+    Cancel(&'static str),
+    Apply { start: Vec2, end: Vec2 },
+}
+
+/// 小网格即时拾取与大网格后台拾取共用同一函数，射线查询内部不再跨插件派发。
+pub type PickElement = fn(&WorldMesh, MeshElementKind, GizmoCamera, Vec2,
+    Option<&std::sync::atomic::AtomicBool>) -> Option<usize>;
+
 /// 所有入口都由同一组手势函数解释输入，主场景和文件标签只负责提供当前画布与来源。
 pub struct InputOperations {
+    pub pick: PickElement,
+    pub update_box: fn(&mut BoxSelection, BoxInput<'_>) -> BoxStep,
+    pub in_box: fn(&WorldMesh, MeshElementKind, GizmoCamera, Vec2, Vec2,
+        &std::sync::atomic::AtomicBool) -> Result<MeshSelection, String>,
     pub read: fn(Option<MeshEditAction>, &ButtonInput<KeyCode>, bool) -> Intent,
     pub confirm: fn(Option<MeshEditAction>, &ButtonInput<KeyCode>, &ButtonInput<MouseButton>, bool, bool) -> bool,
     pub capture: fn(&mut ButtonInput<KeyCode>, &mut MoveConstraint, &mut Option<MoveConfirmation>, Option<Vec2>, bool),

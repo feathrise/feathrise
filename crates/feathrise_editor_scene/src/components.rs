@@ -174,9 +174,7 @@ pub(crate) struct SceneEditorLeftPanelScroll;
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct SceneEditorAssetList;
 
-/// 右侧每个常驻页正文的独立滚动marker；页签条不挂载该组件。
-#[derive(Component, Clone, Copy, Default)]
-pub struct SceneEditorRightPanelScroll;
+pub use feathrise_editor_core::SceneEditorRightPanelScroll;
 
 /// 右侧当前资产目录文本。
 #[derive(Component, Clone, Copy, Default)]

@@ -1183,7 +1183,8 @@ fn pick_target(world: &mut World, witness: &mut Witness) -> Result<Option<(usize
         // 第二图元独有点仍由公共拾取器验证；大索引及受影响源角都在后台生成。
         let range = (!single_primitive_fixture() && !super::multi_mesh_source() && witness.kind == 0).then_some(4..8);
         let unsampled = dense_mesh_only() && witness.kind < 2;
-        witness.pick_scan = Some(ValidationPickScan::new(state, camera, center, size, range, unsampled)
+        witness.pick_scan = Some(ValidationPickScan::new(
+            world.resource::<feathrise_editor_mesh_model::MeshOperations>().input.pick, state, camera, center, size, range, unsampled)
             .ok_or("场景源网格缺少可验收的原生拓扑")?);
     }
     let progress = witness.pick_scan.as_mut().expect("已启动验收目标扫描").advance(state, camera, center, size);

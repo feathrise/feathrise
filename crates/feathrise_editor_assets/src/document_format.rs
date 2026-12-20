@@ -1,7 +1,26 @@
 //! 资产浏览、文档IO与预览共享的文本格式白名单；不能按内容猜测并开放任意文件编辑。
 
-use crate::types::DocumentFormat;
 use std::path::Path;
+
+/// 文本预览只接受显式白名单；二进制数据和GLTF仍走各自的专用入口。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DocumentFormat {
+    Markdown,
+    Text,
+    Code,
+    Config,
+}
+
+impl DocumentFormat {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Markdown => "文档",
+            Self::Text => "文本",
+            Self::Code => "代码",
+            Self::Config => "配置",
+        }
+    }
+}
 
 pub fn document_format(path: &str) -> Option<DocumentFormat> {
     let path = Path::new(path);

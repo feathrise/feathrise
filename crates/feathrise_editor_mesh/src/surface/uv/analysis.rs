@@ -1,59 +1,46 @@
 //! UV0 诊断按原始三角面角读取，不从焊接后的三维位置推断 UV 接缝。
 //! 结果保留工作面号，可直接交给已有选区、三维高亮和自动展开。
-use super::{
-    AtomicBool, Ordering, WorldMesh, check_cancel,
-    spatial::{Bounds, ScreenIndex},
-};
-use crate::selection::MeshSelection;
+use super::{MeshSelection, Report, WorldMesh, check_cancel};
 use bevy::{math::DVec2, prelude::*};
+use feathrise_editor_mesh_model::geometry::{Bounds, ScreenIndex};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(test)]
 mod tests;
 
-#[derive(Default)]
-pub struct Report {
-    pub overlap: MeshSelection,
-    pub stretch: MeshSelection,
-    pub collapsed: MeshSelection,
-    pub missing: MeshSelection,
-    pub peak: f64,
-}
-
 type Triangle = [DVec2; 3];
 
-impl Report {
-    /// 逐三角计算，直接记入所属编辑面。选面和统计共用结果，不再遍历四组选区重映射。
-    pub fn analyze(
-        mesh: &WorldMesh,
-        primitives: &[(Vec<Vec3>, Vec<u32>)],
-        uv: &[Option<Vec<Vec2>>],
-        cancel: &AtomicBool,
-    ) -> Result<Self, String> {
-        let mut result = Self::default();
-        let mut covered = Vec::new();
-        for (i, source) in mesh.source_faces().iter().enumerate() {
-            check_cancel(cancel)?;
-            let face = mesh.triangle_face(i).ok_or("缺少编辑面")?;
-            let Some(map) = &uv[source.primitive] else {
-                result.missing.insert(face);
-                continue;
-            };
-            let triangle = source.corners.map(|i| map[i].as_dvec2());
-            let positions = source.corners.map(|i| primitives[source.primitive].0[i]);
-            let Some(ratio) = stretch(positions, triangle) else {
-                result.collapsed.insert(face);
-                continue;
-            };
-            result.peak = result.peak.max(ratio);
-            // 两倍只用于提示。均匀缩放、旋转和左右翻转都不改变这个指标。
-            if ratio >= 2. {
-                result.stretch.insert(face);
-            }
-            covered.push((face, triangle));
+/// 逐三角计算，直接记入所属编辑面。选面和统计共用结果，不再遍历四组选区重映射。
+pub(super) fn analyze(
+    mesh: &WorldMesh,
+    primitives: &[(Vec<Vec3>, Vec<u32>)],
+    uv: &[Option<Vec<Vec2>>],
+    cancel: &AtomicBool,
+) -> Result<Report, String> {
+    let mut result = Report::default();
+    let mut covered = Vec::new();
+    for (i, source) in mesh.source_faces().iter().enumerate() {
+        check_cancel(cancel)?;
+        let face = mesh.triangle_face(i).ok_or("缺少编辑面")?;
+        let Some(map) = &uv[source.primitive] else {
+            result.missing.insert(face);
+            continue;
+        };
+        let triangle = source.corners.map(|i| map[i].as_dvec2());
+        let positions = source.corners.map(|i| primitives[source.primitive].0[i]);
+        let Some(ratio) = stretch(positions, triangle) else {
+            result.collapsed.insert(face);
+            continue;
+        };
+        result.peak = result.peak.max(ratio);
+        // 两倍只用于提示。均匀缩放、旋转和左右翻转都不改变这个指标。
+        if ratio >= 2. {
+            result.stretch.insert(face);
         }
-        result.overlap = overlaps(&covered, cancel)?;
-        Ok(result)
+        covered.push((face, triangle));
     }
+    result.overlap = overlaps(&covered, cancel)?;
+    Ok(result)
 }
 
 /// 跨过接缝或材质也检查 UV 本身的几何重叠。面积为零的图形已在入树之前排除。

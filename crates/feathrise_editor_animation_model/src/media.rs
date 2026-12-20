@@ -154,7 +154,7 @@ pub fn preview_file_kind(path: &str) -> AssetPreviewFileKind {
         "png" | "jpg" | "jpeg" | "ktx2" => AssetPreviewFileKind::Image,
         "glb" | "gltf" => AssetPreviewFileKind::Model,
         "ogg" | "wav" | "mp3" | "flac" => AssetPreviewFileKind::Audio,
-        _ if feathrise_editor_documents_model::document_format(path).is_some() => AssetPreviewFileKind::Document,
+        _ if feathrise_editor_assets::document_format(path).is_some() => AssetPreviewFileKind::Document,
         "r16" | "bin" => AssetPreviewFileKind::Data,
         _ => AssetPreviewFileKind::Unsupported,
     }

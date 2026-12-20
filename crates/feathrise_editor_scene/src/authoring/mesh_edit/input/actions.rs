@@ -78,7 +78,7 @@ impl Interaction<'_, '_, '_> {
             || (!modified && keyboard.just_pressed(KeyCode::KeyB))
         {
             state.begin_box(camera);
-            editor.status = state.update_box(camera, pointer, keyboard, request,
+            editor.status = state.update_box(self.ops.input, camera, pointer, keyboard, request,
                 press_cursor, cursor.filter(|_| pointer_over_viewport))
                 .unwrap_or_else(|| "框选：左键拖动，Shift添加，Ctrl减选，Esc取消".into());
             return;

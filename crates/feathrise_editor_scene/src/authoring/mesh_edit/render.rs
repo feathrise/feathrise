@@ -94,6 +94,7 @@ fn draw_elements(
 
 #[test]
 fn dense_markers_recheck_real_visibility_without_stealing_input_or_replaying_stale_edges() {
+    use feathrise_editor_mesh::OPERATIONS;
     use super::{jobs::MeshEditJobs, selection::MeshSelection, types::MeshElementKind};
     use super::mesh_geometry::{TRIANGLE_TESTS, native_world_mesh, world_mesh};
     use crate::viewport::placement_move::interaction_tests as fixture;
@@ -114,7 +115,7 @@ fn dense_markers_recheck_real_visibility_without_stealing_input_or_replaying_sta
     let mesh = Arc::new(native_world_mesh(&[(points, [0, 1, 2].repeat(4096))], Mat4::IDENTITY).unwrap());
     let mut input = MeshEditJobs::default();
     TRIANGLE_TESTS.set(0);
-    assert_eq!(input.hover(&mesh, kind, camera, Vec2::ZERO, false), None);
+    assert_eq!(input.hover(OPERATIONS.input.pick, &mesh, kind, camera, Vec2::ZERO, false), None);
     let input_ticket = input.ticket();
     assert!(cache.frame(&mesh, camera, kind, Some(0), &selected).edges.is_empty());
     let last = MeshSelection::single(4095);

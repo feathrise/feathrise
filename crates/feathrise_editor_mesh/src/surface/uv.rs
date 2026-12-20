@@ -1,5 +1,6 @@
 //! 后台读取原始 UV 面角，按输入进行一次拾取、诊断和绘制。结果由原文档任务决定是否采用。
 
+mod analysis;
 pub(super) mod draw;
 mod heatmap;
 pub(super) mod layout;
@@ -7,8 +8,8 @@ pub(super) mod pick;
 
 use bevy::{math::DVec2, prelude::{Image, Vec2}};
 use feathrise_editor_mesh_model::{
-    check_cancel, geometry::{WorldMesh, uv::Report}, selection::MeshSelection,
-    surface::uv::{Frame, Layout, Pick, Projection, Request, Source}, tools::UvMode,
+    check_cancel, geometry::WorldMesh, selection::MeshSelection,
+    surface::uv::{Frame, Layout, Pick, Projection, Report, Request, Source}, tools::UvMode,
 };
 use std::sync::{Arc, Weak, atomic::AtomicBool};
 
@@ -31,7 +32,7 @@ pub(super) fn render(mut input: Request, source: Source, cancel: &AtomicBool) ->
     let report = match (input.checking, existing) {
         (false, _) => None,
         (true, Some(report)) => Some(report),
-        (true, None) => Some(Arc::new(Report::analyze(mesh, primitives, &layout.uv, cancel)?)),
+        (true, None) => Some(Arc::new(analysis::analyze(mesh, primitives, &layout.uv, cancel)?)),
     };
     let image = draw::draw(&layout, mesh, projection, &input, report.as_deref(), cancel)?;
     Ok(Frame { image, layout: Some(layout), report, rendered: input })

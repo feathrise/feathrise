@@ -3402,7 +3402,6 @@ dependencies = [
  "feathrise_author_tools",
  "feathrise_editor_assets",
  "feathrise_editor_core",
- "feathrise_editor_documents_model",
  "feathrise_scene_content",
  "meshopt",
  "serde_json",
@@ -3460,6 +3459,7 @@ dependencies = [
  "feathrise_editor_core",
  "feathrise_editor_documents_model",
  "feathrise_editor_ui",
+ "feathrise_ui_bsn",
  "pulldown-cmark",
  "serde",
  "serde_json",
@@ -3470,7 +3470,9 @@ name = "feathrise_editor_documents_model"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "feathrise_editor_assets",
  "feathrise_editor_core",
+ "feathrise_ui_bsn",
  "regex",
  "serde",
  "serde_json",
@@ -3537,7 +3539,6 @@ dependencies = [
  "feathrise_cinematic_author",
  "feathrise_editor_animation_model",
  "feathrise_editor_assets",
- "feathrise_editor_documents_model",
  "feathrise_editor_project_browser_model",
  "feathrise_scene_content",
  "feathrise_ui_bsn",

@@ -1,5 +1,6 @@
 //! 面拾取复用正式作者相机的裁剪范围；不可见远面拒选，部分可见面与原遮挡规则保留。
 
+use feathrise_editor_mesh::OPERATIONS;
 use super::*;
 use crate::resources::SceneEditorViewportState;
 use crate::viewport::placement_move::MoveCamera;
@@ -30,7 +31,7 @@ fn face_pick_rejects_invisible_geometry_beyond_the_actual_orthographic_far_plane
         assert!(mesh.vertices.iter().all(|&point| camera.project(point).is_none()));
         assert!(mesh.nearest_face(camera.ray(Vec2::ZERO).unwrap()).is_some(),
             "负对照必须证明无穷射线仍能打中已被相机裁掉的真实三角");
-        assert_eq!(mesh.pick(MeshElementKind::Face, *camera, Vec2::ZERO), None,
+        assert_eq!((OPERATIONS.input.pick)(&mesh, MeshElementKind::Face, *camera, Vec2::ZERO, None), None,
             "面模式不能选择正交远面之外的不可见几何，inverse_scale={inverse_scale}");
     }
 }
@@ -50,10 +51,10 @@ fn orthographic_clipping_protects_texture_paint_fill_and_sample() -> Result<(), 
     let clipped = native_edit_mesh(&parts, None, Mat4::from_translation(-100. * Vec3::Z), editing)?;
     let camera = front_camera(true, 1.);
     let cursor = camera.project(Vec3::new(0.125, 0.25, 0.5)).unwrap();
-    assert!(visible.pick(MeshElementKind::Face, *camera, cursor).is_some());
+    assert!((OPERATIONS.input.pick)(&visible, MeshElementKind::Face, *camera, cursor, None).is_some());
     assert!(clipped.vertices.iter().all(|&point| camera.project(point).is_none()));
     assert!(clipped.nearest_triangle(camera.ray(cursor).unwrap()).is_some());
-    assert_eq!(clipped.pick(MeshElementKind::Face, *camera, cursor), None);
+    assert_eq!((OPERATIONS.input.pick)(&clipped, MeshElementKind::Face, *camera, cursor, None), None);
 
     // 同一份 GLB、同一屏幕坐标，仅将工作网格沿正交观察方向平移到远面外。
     let mut stroke = Stroke { camera, points: vec![cursor], color: [224, 32, 24], mode: PaintAction::Brush,
@@ -136,7 +137,7 @@ fn face_pick_keeps_partially_clipped_surfaces_in_both_actual_projections() {
             let ray = camera.ray(cursor).unwrap();
             let (face, distance) = mesh.nearest_face(ray).unwrap();
             assert!(camera.project(ray.get_point(distance)).is_some());
-            assert_eq!(mesh.pick(MeshElementKind::Face, *camera, cursor), Some(face),
+            assert_eq!((OPERATIONS.input.pick)(&mesh, MeshElementKind::Face, *camera, cursor, None), Some(face),
                 "只裁命中位置，不能因同面其他角被裁掉就拒绝可见部分");
         }
     }
@@ -149,7 +150,7 @@ fn face_pick_keeps_near_clipping_and_front_surface_occlusion() {
         let mut before = record();
         before.translation = [0.0; 3];
         let mesh = world_mesh(&before).unwrap();
-        assert_eq!(mesh.pick(MeshElementKind::Face, *camera, Vec2::ZERO), Some(5));
+        assert_eq!((OPERATIONS.input.pick)(&mesh, MeshElementKind::Face, *camera, Vec2::ZERO, None), Some(5));
         assert!(!mesh.visible(*camera, Vec3::new(0.0, 0.0, -1.0)), "后面仍被同一真实前面遮挡");
 
         let near_z = camera.unproject(Vec3::Z).unwrap().z;
@@ -160,7 +161,7 @@ fn face_pick_keeps_near_clipping_and_front_surface_occlusion() {
         };
         let mesh = world_mesh(&before).unwrap();
         assert!(mesh.vertices.iter().all(|&point| camera.project(point).is_none()));
-        assert_eq!(mesh.pick(MeshElementKind::Face, *camera, Vec2::ZERO), None,
+        assert_eq!((OPERATIONS.input.pick)(&mesh, MeshElementKind::Face, *camera, Vec2::ZERO, None), None,
             "完全位于近面之前的几何仍不可选");
     }
 }
@@ -189,11 +190,11 @@ fn edge_pick_keeps_the_visible_portion_crossing_the_near_plane() {
         let mesh = world_mesh(&before).unwrap();
         assert!(camera.project(mesh.vertices[1]).is_none());
         let visible = camera.project(mesh.vertices[0].lerp(mesh.vertices[1], 0.25)).unwrap();
-        assert_eq!(mesh.pick(MeshElementKind::Edge, *camera, visible), Some(edge));
+        assert_eq!((OPERATIONS.input.pick)(&mesh, MeshElementKind::Edge, *camera, visible, None), Some(edge));
 
         before.translation[2] += size;
         let hidden = world_mesh(&before).unwrap();
-        assert_eq!(hidden.pick(MeshElementKind::Edge, *camera, visible), None);
+        assert_eq!((OPERATIONS.input.pick)(&hidden, MeshElementKind::Edge, *camera, visible, None), None);
     }
 }
 
@@ -230,7 +231,7 @@ fn large_grid_keeps_exact_author_points_edges_and_faces_pickable() {
     assert!(point_index > 128 && edge_index > 128 && face_index > 128);
     for orthographic in [false, true] {
         let camera = front_camera(orthographic, 1.0);
-        assert!(mesh.in_box(MeshElementKind::Face, *camera, -Vec2::ONE, Vec2::ONE,
+        assert!((OPERATIONS.input.in_box)(&mesh, MeshElementKind::Face, *camera, -Vec2::ONE, Vec2::ONE,
             &std::sync::atomic::AtomicBool::new(true)).is_err());
         for (kind, index, point) in [
             (MeshElementKind::Vertex, point_index, mesh.vertices[point_index]),
@@ -238,11 +239,11 @@ fn large_grid_keeps_exact_author_points_edges_and_faces_pickable() {
             (MeshElementKind::Face, face_index, face_center),
         ] {
             let cursor = camera.project(point).unwrap();
-            assert_eq!(mesh.pick(kind, *camera, cursor), Some(index), "{kind:?}");
+            assert_eq!((OPERATIONS.input.pick)(&mesh, kind, *camera, cursor, None), Some(index), "{kind:?}");
             let representative = mesh.visible_representative(kind, index, *camera).unwrap();
             let cursor = camera.project(representative).unwrap();
             let half_box = Vec2::splat(0.0005);
-            assert_eq!(mesh.in_box(kind, *camera, cursor - half_box, cursor + half_box, &Default::default()).unwrap(),
+            assert_eq!((OPERATIONS.input.in_box)(&mesh, kind, *camera, cursor - half_box, cursor + half_box, &Default::default()).unwrap(),
                 MeshSelection::single(index), "{kind:?}");
         }
         assert!(!mesh.visible(*camera, Vec3::new(0.0, 0.0, -1.0)));
@@ -273,14 +274,14 @@ fn cancelled_stacked_surface_ray_stops_inside_hits_and_face_box_selection() {
         TRIANGLE_TESTS.set(0);
         CANCEL_AT_TRIANGLE.set(4);
         let stopped = if boxed {
-            mesh.in_box(MeshElementKind::Face, *camera, Vec2::splat(-0.5), Vec2::splat(0.5), &cancel).is_err()
+            (OPERATIONS.input.in_box)(&mesh, MeshElementKind::Face, *camera, Vec2::splat(-0.5), Vec2::splat(0.5), &cancel).is_err()
         } else {
             mesh.surface_hit(*camera, cursor, Mat4::IDENTITY, Some(&cancel)).is_none()
         };
         CANCEL_AT_TRIANGLE.set(0);
         assert!(stopped, "中断时不能交回已经遇到的局部命中");
         assert_eq!(TRIANGLE_TESTS.get(), 4, "取消后不得扫完其余叠面");
-        assert_eq!(mesh.pick(MeshElementKind::Face, *camera, cursor), Some(0));
+        assert_eq!((OPERATIONS.input.pick)(&mesh, MeshElementKind::Face, *camera, cursor, None), Some(0));
     }
 }
 
@@ -291,11 +292,11 @@ fn stacked_hover_stops_at_first_blocker_and_keeps_the_nearest_face() {
     for count in [128, 256, 512, 1024] {
         let mesh = layered_mesh(count);
         TRIANGLE_TESTS.set(0);
-        assert_eq!(mesh.pick(MeshElementKind::Vertex, *camera, Vec2::ZERO), None);
+        assert_eq!((OPERATIONS.input.pick)(&mesh, MeshElementKind::Vertex, *camera, Vec2::ZERO, None), None);
         // 每层只需要访问第一个叶子。即使遮挡面在该叶的最后，也不应继续完整扫描后方各层。
         let visits = TRIANGLE_TESTS.get();
         assert!(visits <= count * 12, "{count} 层执行了 {visits} 次三角测试");
-        assert_eq!(mesh.pick(MeshElementKind::Face, *camera, Vec2::ZERO), Some(0));
+        assert_eq!((OPERATIONS.input.pick)(&mesh, MeshElementKind::Face, *camera, Vec2::ZERO, None), Some(0));
     }
 }
 
@@ -308,28 +309,28 @@ fn heavy_hover_caches_misses_but_click_and_camera_changes_keep_their_own_identit
     let mut state = MeshEditState::default();
     let kind = MeshElementKind::Vertex;
     TRIANGLE_TESTS.set(0);
-    assert_eq!(state.jobs.hover(&mesh, kind, camera, Vec2::ZERO, false), None);
+    assert_eq!(state.jobs.hover(OPERATIONS.input.pick, &mesh, kind, camera, Vec2::ZERO, false), None);
     let ticket = state.jobs.ticket();
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
         assert!(state.jobs.poll().is_none());
-        if let Some(hit) = state.jobs.hover(&mesh, kind, camera, Vec2::ZERO, false) {
+        if let Some(hit) = state.jobs.hover(OPERATIONS.input.pick, &mesh, kind, camera, Vec2::ZERO, false) {
             assert_eq!(hit, None);
             break;
         }
         assert!(Instant::now() < deadline);
         std::thread::yield_now();
     }
-    assert_eq!(state.jobs.hover(&mesh, kind, camera, Vec2::ZERO, true), Some(None));
+    assert_eq!(state.jobs.hover(OPERATIONS.input.pick, &mesh, kind, camera, Vec2::ZERO, true), Some(None));
     assert_eq!(ticket, state.jobs.ticket());
-    assert_eq!(state.jobs.hover(&mesh, kind, front_camera(false, 1.), Vec2::ZERO, false), None);
+    assert_eq!(state.jobs.hover(OPERATIONS.input.pick, &mesh, kind, front_camera(false, 1.), Vec2::ZERO, false), None);
     assert_ne!(ticket, state.jobs.ticket());
     let press = camera.project(mesh.vertices[1]).unwrap();
-    state.select_at(&mesh, camera, press, false);
+    state.select_at(OPERATIONS.input.pick, &mesh, camera, press, false);
     assert!(state.jobs.waiting() == Some(JobKind::SelectionGeometry));
     loop {
         if let Some((_, result)) = state.jobs.poll() {
-            state.finish_selection(&mesh, result, true).unwrap();
+            state.finish_selection(OPERATIONS.input.pick, &mesh, result, true).unwrap();
             break;
         }
         assert!(Instant::now() < deadline);
@@ -362,16 +363,16 @@ fn shared_vertices_do_not_hide_triangle_work_from_click_or_box_budget() {
         let mut state = MeshEditState::default();
         state.world_mesh = Some(mesh.clone());
         TRIANGLE_TESTS.set(0);
-        assert_eq!(state.jobs.hover(&mesh, state.kind, camera, Vec2::ZERO, true), None);
+        assert_eq!(state.jobs.hover(OPERATIONS.input.pick, &mesh, state.kind, camera, Vec2::ZERO, true), None);
         state.begin_box(camera);
-        assert!(state.update_box(camera, &pointer, &mut ButtonInput::default(), Some(MeshEditAction::Confirm),
+        assert!(state.update_box(OPERATIONS.input, camera, &pointer, &mut ButtonInput::default(), Some(MeshEditAction::Confirm),
             Some(-Vec2::splat(0.4)), Some(Vec2::splat(0.4))).is_some());
         assert!(state.jobs.waiting() == Some(JobKind::SelectionGeometry));
         assert_eq!(TRIANGLE_TESTS.get(), 0, "输入阶段不能同步遍历重复三角");
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if let Some((_, result)) = state.jobs.poll() {
-                assert!(state.finish_selection(&mesh, result, false).unwrap().is_some());
+                assert!(state.finish_selection(OPERATIONS.input.pick, &mesh, result, false).unwrap().is_some());
                 assert_eq!(state.selected, MeshSelection::all(3));
                 assert!(state.cached_origin(&mesh).is_some());
                 break;

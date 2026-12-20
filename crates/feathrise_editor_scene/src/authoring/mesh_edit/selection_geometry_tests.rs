@@ -1,5 +1,6 @@
 //! 模式键、全选与直接启动变换共用生产选区及其网格快照。
 
+use feathrise_editor_mesh::OPERATIONS;
 use super::*;
 use super::super::{mesh_geometry::{selection_center, selection_center_checked}, jobs::IMMEDIATE_VERTICES};
 use crate::authoring::mesh_edit::mesh_geometry::native_edit_mesh;
@@ -20,7 +21,7 @@ fn complete(state: &mut MeshEditState, mesh: &Arc<WorldMesh>) -> Result<PendingS
     loop {
         if let Some((kind, result)) = state.jobs.poll() {
             assert!(kind == JobKind::SelectionGeometry);
-            if let Some(done) = state.finish_selection(mesh, result, false)? { return Ok(done); }
+            if let Some(done) = state.finish_selection(OPERATIONS.input.pick, mesh, result, false)? { return Ok(done); }
         }
         assert!(Instant::now() < deadline);
         std::thread::yield_now();

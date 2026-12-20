@@ -11,8 +11,9 @@ pub mod project_rules;
 pub mod navigation;
 pub mod search;
 
-mod document_format;
-pub use document_format::document_format;
+// 格式判定归资产目录共用，文档 API 沿用原来的导出路径。
+pub use feathrise_editor_assets::document_format;
 pub mod syntax;
 pub mod visuals;
+pub mod ui_layout;
 pub mod cinematic_export;

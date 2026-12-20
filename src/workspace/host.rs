@@ -37,19 +37,14 @@ pub(crate) fn run(initial: Option<PathBuf>, target_override: Option<PathBuf>, mo
     #[cfg(windows)]
     let saved_window = preferences.main_window;
     let mut app = App::new();
+    let (assets, watchers) = crate::native_editor::workspace_assets(&mut app, &crate::project_template_root().join("assets"));
     app.add_plugins(
         DefaultPlugins
             .build()
             .disable::<PipelinedRenderingPlugin>()
             .disable::<bevy::audio::AudioPlugin>()
             .disable::<bevy::app::hotpatch::HotPatchPlugin>()
-            .set(AssetPlugin {
-                file_path: crate::project_template_root()
-                    .join("assets")
-                    .to_string_lossy()
-                    .into_owned(),
-                ..default()
-            })
+            .set(assets)
             .set(WindowPlugin {
                 close_when_requested: false,
                 primary_window: Some(Window {
@@ -78,8 +73,9 @@ pub(crate) fn run(initial: Option<PathBuf>, target_override: Option<PathBuf>, mo
                 .into(),
                 ..default()
             }),
-    )
-    .add_plugins(feathrise_runtime::DefaultFontPlugin)
+    );
+    watchers.bind(app.world().resource::<AssetServer>())?;
+    app.add_plugins(feathrise_runtime::DefaultFontPlugin)
     // 轻量工作台在 Startup 复用动画面板布局，播放与预览系统由完整工程编辑器装配。
     .insert_resource(feathrise_editor_animation::scenes())
     .add_plugins((

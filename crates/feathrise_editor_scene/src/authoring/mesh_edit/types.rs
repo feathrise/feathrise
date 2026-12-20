@@ -11,7 +11,7 @@ pub(crate) use feathrise_editor_mesh_model::{JoinCounts, MeshElementKind, ShapeE
 pub(crate) use feathrise_editor_mesh_model::brush::SculptTip;
 
 pub(crate) use feathrise_editor_mesh_model::tools::*;
-pub(super) use feathrise_editor_mesh_model::gesture::{Gesture, MoveConfirmation, handle_constraint};
+pub(super) use feathrise_editor_mesh_model::gesture::{BoxSelection, Gesture, MoveConfirmation, handle_constraint};
 
 pub(crate) use feathrise_editor_animation_model::gizmo::MeshEditTool;
 
@@ -193,15 +193,4 @@ impl ElementMove {
         if self.gesture.topology.is_some() { return None; }
         if self.gesture.tool == MeshEditTool::Move { self.visual_origin.or(Some(self.gesture.origin)) } else { Some(self.gesture.origin) }
     }
-}
-
-/// B先武装框选，再由一次左键拖动冻结起止；只改选择，不写历史。
-#[derive(Debug)]
-pub(super) struct BoxSelection {
-    pub start: Option<Vec2>,
-    pub current: Option<Vec2>,
-    pub before: MeshSelection,
-    pub add: bool,
-    pub subtract: bool,
-    pub camera: MoveCamera, // 同时冻结画布尺寸和 DPI，侧栏布局可先于渲染相机改变。
 }

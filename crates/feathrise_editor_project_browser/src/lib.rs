@@ -1,7 +1,7 @@
 //! 项目与资产目录共用同一套受检扫描、元数据缓存和文件监听。
 
 use bevy::prelude::*;
-use feathrise_editor_documents_model::document_format;
+use feathrise_editor_assets::document_format;
 use feathrise_editor_project_browser_model::{
     DirectoryBackend, DirectoryOperations, DirectoryQuery, DirectorySnapshot,
 };

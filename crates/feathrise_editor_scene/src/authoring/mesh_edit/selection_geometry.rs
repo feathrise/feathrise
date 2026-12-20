@@ -10,7 +10,7 @@ use super::{
 use crate::viewport::{modes::ViewportMode, placement_move::MoveCamera};
 use bevy::prelude::*;
 use std::sync::{Arc, atomic::AtomicBool};
-pub(super) use feathrise_editor_mesh_model::{gesture::SelectionTransform,
+pub(super) use feathrise_editor_mesh_model::{gesture::{PickElement, SelectionTransform},
     selection_geometry::{PendingSelection, PickSequence, SelectionGeometry, SelectionInput}};
 
 #[cfg(test)]
@@ -49,19 +49,19 @@ impl MeshEditState {
     }
 
     /// 精确拾取和支点共用选区任务。点击后移动鼠标不改变按下点，后续变换沿用等待中的起点。
-    pub(super) fn select_at(&mut self, mesh: &Arc<WorldMesh>, camera: MoveCamera, cursor: Vec2, shift: bool) {
+    pub(super) fn select_at(&mut self, pick: PickElement, mesh: &Arc<WorldMesh>, camera: MoveCamera, cursor: Vec2, shift: bool) {
         let proposed = self.waiting_pick.as_ref().map_or(&self.selected, |pick| &pick.proposed).clone();
         self.pending_selection = Some(PendingSelection::new(proposed.clone(), self.kind,
             SelectionInput::Elements(self.kind), Some((camera, self.tool))));
-        self.submit_pick(mesh, camera, cursor, shift, proposed);
+        self.submit_pick(pick, mesh, camera, cursor, shift, proposed);
     }
 
-    fn submit_pick(&mut self, mesh: &Arc<WorldMesh>, camera: MoveCamera, cursor: Vec2, shift: bool,
+    fn submit_pick(&mut self, pick: PickElement, mesh: &Arc<WorldMesh>, camera: MoveCamera, cursor: Vec2, shift: bool,
         mut proposed: MeshSelection) {
         let kind = self.kind;
         let mesh = mesh.clone();
         self.jobs.submit(JobKind::SelectionGeometry, move |cancel| {
-            let hit = mesh.pick_checked(kind, *camera, cursor, Some(cancel));
+            let hit = pick(&mesh, kind, *camera, cursor, Some(cancel));
             super::jobs::check_cancel(cancel)?;
             proposed.pick(hit, shift);
             SelectionGeometry::build(&mesh, kind, proposed, false, cancel).map(Prepared::SelectionGeometry)
@@ -131,7 +131,7 @@ impl MeshEditState {
         self.pivot = Some(geometry);
     }
 
-    pub(super) fn finish_selection(&mut self, mesh: &Arc<WorldMesh>, result: Result<Prepared, String>, waiting: bool)
+    pub(super) fn finish_selection(&mut self, pick: PickElement, mesh: &Arc<WorldMesh>, result: Result<Prepared, String>, waiting: bool)
         -> Result<Option<PendingSelection>, String> {
         let mut pending = self.pending_selection.take().ok_or("选区请求已取消")?;
         let Prepared::SelectionGeometry(geometry) = result? else { return Err("选区任务不匹配".into()); };
@@ -150,7 +150,7 @@ impl MeshEditState {
             // 仅将中间结果交给下一次拾取。Esc、换代和失焦仍能完整撤销整条未完成的输入。
             if let Some(cursor) = pending.next_click() {
                 self.pending_selection = Some(pending);
-                self.submit_pick(mesh, camera, cursor, true, geometry.elements);
+                self.submit_pick(pick, mesh, camera, cursor, true, geometry.elements);
                 return Ok(None);
             }
             if waiting {

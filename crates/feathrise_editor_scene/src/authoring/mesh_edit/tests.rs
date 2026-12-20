@@ -1,5 +1,6 @@
 //! 固定几何的遮挡/约束与真实 ECS 输入、草稿隔离、确认和取消回归。
 
+use feathrise_editor_mesh::OPERATIONS;
 use feathrise_editor_ui::UiInteraction;
 use super::{mesh_geometry::*, input::handle_input, resources::MeshEditState, selection::MeshSelection, types::*};
 use crate::{
@@ -385,7 +386,6 @@ fn world_delta_uses_inverse_root_transform_and_zero_delta_keeps_parametric_form(
     before.yaw_degrees = 90.0;
     before.scale = [2.0, 3.0, 4.0];
     use feathrise_editor_mesh_model::ElementTransform;
-    use feathrise_editor_mesh::OPERATIONS;
     let (mut app, _, node) = app_with_record(before.clone());
     enter_empty(&mut app, node);
     let mesh = mesh(&app);
@@ -418,7 +418,7 @@ fn back_vertices_and_edges_are_occluded_by_nearest_real_face() {
     let (face, distance) = mesh.nearest_face(camera.ray(center).unwrap()).unwrap();
     assert!(distance > 0.0);
     assert_eq!(mesh.vertices.iter().filter(|&&p| mesh.visible(*camera, p)).count(), 4);
-    assert_eq!(mesh.pick(MeshElementKind::Face, *camera, center), Some(face));
+    assert_eq!((OPERATIONS.input.pick)(&mesh, MeshElementKind::Face, *camera, center, None), Some(face));
 }
 
 #[test]

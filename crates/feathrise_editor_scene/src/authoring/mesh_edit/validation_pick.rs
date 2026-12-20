@@ -70,6 +70,7 @@ pub(crate) enum PickProgress {
 
 /// 输入身份和几何快照在每次推进时都须仍属于同一工作台。
 pub(crate) struct ValidationPickScan {
+    pick: feathrise_editor_mesh_model::gesture::PickElement,
     mesh: Arc<WorldMesh>,
     camera: MoveCamera,
     viewport_center: Vec2,
@@ -85,7 +86,7 @@ pub(crate) struct ValidationPickScan {
 }
 
 impl ValidationPickScan {
-    pub(crate) fn new(state: &MeshEditState, camera: MoveCamera, viewport_center: Vec2, viewport_size: Vec2,
+    pub(crate) fn new(pick: feathrise_editor_mesh_model::gesture::PickElement, state: &MeshEditState, camera: MoveCamera, viewport_center: Vec2, viewport_size: Vec2,
         range: Option<Range<usize>>, unsampled: bool) -> Option<Self> {
         if !viewport_center.is_finite() || !viewport_size.is_finite() || viewport_size.min_element() <= 0.0 {
             return None;
@@ -97,7 +98,7 @@ impl ValidationPickScan {
         let kind = state.kind;
         let task = AsyncComputeTaskPool::get_or_init(TaskPool::new)
             .spawn(async move { ReverseVertices::build(&frozen, kind) });
-        Some(Self { mesh, camera, viewport_center, viewport_size, kind: state.kind, tool: state.tool, selection: state.selected.clone(),
+        Some(Self { pick, mesh, camera, viewport_center, viewport_size, kind: state.kind, tool: state.tool, selection: state.selected.clone(),
             range, unsampled, next: 0, checked: 0, stage: Stage::Index(task) })
     }
 
@@ -137,7 +138,7 @@ impl ValidationPickScan {
             // 真窗口把光标取整到物理像素；密集网格必须验证取整后的实际命中。
             let pixel = (viewport_center + projected * viewport_size).round();
             let screen = (pixel - viewport_center) / viewport_size;
-            let Some(actual) = self.mesh.pick(self.kind, *camera, screen) else { continue; };
+            let Some(actual) = (self.pick)(&self.mesh, self.kind, *camera, screen, None) else { continue; };
             if (self.unsampled && actual % stride == 0)
                 || (self.unsampled || self.kind == MeshElementKind::Vertex) && self.selection.contains(actual) { continue; }
             let vertices: Vec<usize> = match self.kind {
@@ -213,13 +214,14 @@ mod tests {
 
     #[test]
     fn target_scan_keeps_actual_pixel_pick_and_rejects_changed_selection() {
+        use feathrise_editor_mesh::OPERATIONS;
         let (mut state, camera) = fixture();
         let (center, size) = (Vec2::new(400.0, 300.0), Vec2::new(800.0, 600.0));
-        let mut cancelled = ValidationPickScan::new(&state, camera, center, size, None, false).unwrap();
+        let mut cancelled = ValidationPickScan::new(OPERATIONS.input.pick, &state, camera, center, size, None, false).unwrap();
         state.selected.insert(0);
         assert!(cancelled.advance(&state, camera, center, size).is_err());
         state.selected = MeshSelection::default();
-        let mut scan = ValidationPickScan::new(&state, camera, center, size, None, false).unwrap();
+        let mut scan = ValidationPickScan::new(OPERATIONS.input.pick, &state, camera, center, size, None, false).unwrap();
         let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
             match scan.advance(&state, camera, center, size).unwrap() {
@@ -227,7 +229,7 @@ mod tests {
                 PickProgress::Waiting => panic!("验收拾取任务未完成"),
                 PickProgress::Found { index, cursor, affected } => {
                     let mesh = state.world_mesh.as_ref().unwrap();
-                    assert_eq!(mesh.pick(state.kind, *camera, cursor), Some(index));
+                    assert_eq!((OPERATIONS.input.pick)(&mesh, state.kind, *camera, cursor, None), Some(index));
                     let pixel = center + cursor * size;
                     assert!(pixel.distance(pixel.round()) < 0.0001);
                     let expected: Vec<_> = mesh.source_vertices().iter().enumerate()

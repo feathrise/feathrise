@@ -80,7 +80,7 @@ impl<T: Send + 'static> MeshJobs<T> {
         self.waiting.filter(|kind| *kind != JobKind::Hover)
     }
 
-    pub fn hover(&mut self, mesh: &Arc<WorldMesh>, kind: MeshElementKind,
+    pub fn hover(&mut self, pick: crate::gesture::PickElement, mesh: &Arc<WorldMesh>, kind: MeshElementKind,
         camera: MoveCamera, cursor: Vec2, click: bool) -> Option<Option<usize>> {
         if let Some(last) = &self.hover
             && std::ptr::eq(last.mesh.as_ptr(), mesh.as_ref()) && last.kind == kind
@@ -90,11 +90,11 @@ impl<T: Send + 'static> MeshJobs<T> {
         }
         // 候选和遮挡三角都要有界。超过即时预算的点击由同一选区任务冻结，悬停则只保留最新坐标。
         let local = mesh.immediate_pick(kind);
-        let hit = local.then(|| mesh.pick(kind, *camera, cursor));
+        let hit = local.then(|| pick(mesh, kind, *camera, cursor, None));
         if !local && !click && self.waiting().is_none() {
             let mesh = mesh.clone();
             self.schedule(JobKind::Hover, move |cancel| async move {
-                let hit = mesh.pick_checked(kind, *camera, cursor, Some(&cancel));
+                let hit = pick(&mesh, kind, *camera, cursor, Some(&cancel));
                 check_cancel(&cancel)?;
                 Ok(Completion::Hover(hit))
             });

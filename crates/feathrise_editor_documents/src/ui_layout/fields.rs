@@ -3,42 +3,7 @@
 use bevy::{input_focus::tab_navigation::TabIndex, prelude::*, text::EditableText, ui::{CornerRadius, FocusPolicy}};
 use feathrise_editor_ui::colors;
 use feathrise_ui_bsn::{UiWidget, WidgetKind, valid_asset_path, widget_node};
-use std::collections::HashMap;
-
-#[derive(Clone, Copy, Component, Debug, PartialEq, Eq, Hash)]
-pub(in super::super) enum Field {
-    Id,
-    Parent,
-    Width,
-    Height,
-    Gap,
-    Padding,
-    X,
-    Y,
-    Background,
-    Content,
-    FontSize,
-    Action,
-    Binding,
-    Right,
-    Bottom,
-    Border,
-    Radius,
-    BorderColor,
-    TextColor,
-    TextShadow,
-    Hidden,
-    AlignItems,
-    JustifyContent,
-    TextJustify,
-}
-
-/// 属性与正文的原生输入必须先收口，公共保存和历史不能越过粘贴、排队编辑或输入法预编辑。
-pub(in super::super) fn input_pending(text: &EditableText) -> bool {
-    text.is_composing() || text.pending_paste.is_some() || !text.pending_edits.is_empty()
-}
-
-pub(super) type Values = HashMap<Field, String>;
+use feathrise_editor_documents_model::ui_layout::{Field, Values};
 
 /// 表单与应用比较使用同一个快照；未修改的原生样式保持原表示，不产生额外草稿。
 pub(super) fn values(widget: &UiWidget, parent: Option<&str>) -> Values {
@@ -64,38 +29,36 @@ pub(super) fn values(widget: &UiWidget, parent: Option<&str>) -> Values {
     fields
 }
 
-impl Field {
-    pub(super) fn input(self, parent: &mut ChildSpawnerCommands, font: &Handle<Font>, text: &str) {
-        parent.spawn((
-            self,
-            crate::ui::text_input::EditorTextInput,
-            // 官方指针焦点通过 TabIndex 接纳字段；仅有 EditableText 不能取得键盘焦点。
-            TabIndex(0),
-            EditableText {
-                allow_newlines: false,
-                ..EditableText::new(text)
-            },
-            TextFont {
-                font: font.clone().into(),
-                font_size: 12.0.into(),
-                ..default()
-            },
-            TextColor(colors::TEXT_PRIMARY),
-            TextLayout::no_wrap(),
-            FocusPolicy::Block,
-            Node {
-                width: percent(100),
-                height: px(25),
-                min_width: px(0),
-                flex_shrink: 0.0,
-                padding: UiRect::axes(px(5), px(3)),
-                overflow: Overflow::clip_x(),
-                border_radius: BorderRadius::all(px(3)),
-                ..default()
-            },
-            BackgroundColor(Color::srgb(0.12, 0.14, 0.17)),
-        ));
-    }
+pub(super) fn input(field: Field, parent: &mut ChildSpawnerCommands, font: &Handle<Font>, text: &str) {
+    parent.spawn((
+        field,
+        feathrise_editor_core::EditorTextInput,
+        // 官方指针焦点通过 TabIndex 接纳字段；仅有 EditableText 不能取得键盘焦点。
+        TabIndex(0),
+        EditableText {
+            allow_newlines: false,
+            ..EditableText::new(text)
+        },
+        TextFont {
+            font: font.clone().into(),
+            font_size: 12.0.into(),
+            ..default()
+        },
+        TextColor(colors::TEXT_PRIMARY),
+        TextLayout::no_wrap(),
+        FocusPolicy::Block,
+        Node {
+            width: percent(100),
+            height: px(25),
+            min_width: px(0),
+            flex_shrink: 0.0,
+            padding: UiRect::axes(px(5), px(3)),
+            overflow: Overflow::clip_x(),
+            border_radius: BorderRadius::all(px(3)),
+            ..default()
+        },
+        BackgroundColor(Color::srgb(0.12, 0.14, 0.17)),
+    ));
 }
 
 pub(super) fn apply(

@@ -5,25 +5,7 @@ pub struct SourceKey {
     pub generation: u64,
 }
 
-/// 文本预览只接受显式白名单；二进制数据和GLTF仍走各自的专用入口。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DocumentFormat {
-    Markdown,
-    Text,
-    Code,
-    Config,
-}
-
-impl DocumentFormat {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Markdown => "文档",
-            Self::Text => "文本",
-            Self::Code => "代码",
-            Self::Config => "配置",
-        }
-    }
-}
+pub use feathrise_editor_assets::DocumentFormat;
 
 /// 预览只携带排版结构；主线程仍按固定预算构造既有UI。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

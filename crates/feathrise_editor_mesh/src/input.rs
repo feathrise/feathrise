@@ -7,7 +7,10 @@ use feathrise_editor_mesh_model::{
     brush::SculptTip, gesture::{Gesture, InputOperations, Intent, MoveConfirmation, Step, StepInput}, tools::*,
 };
 
+mod picking;
+
 pub(super) const INPUT: InputOperations = InputOperations {
+    pick: picking::pick, update_box: picking::update_box, in_box: picking::in_box,
     read, confirm: confirm_input, capture: capture_deferred_input, update_axis, advance, background,
 };
 

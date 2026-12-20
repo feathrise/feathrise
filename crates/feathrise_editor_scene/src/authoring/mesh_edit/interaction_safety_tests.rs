@@ -1,5 +1,6 @@
 //! 建模整合的实际输入回归：布局身份、框选确认、真实面标记及工具栏即时拓扑候选。
 
+use feathrise_editor_mesh::OPERATIONS;
 use super::*;
 use bevy::ui::RelativeCursorPosition;
 use feathrise_scene_content::{EditableMeshGeometry, MeshFace};
@@ -98,7 +99,7 @@ fn mesh_quick_drag_keeps_both_box_corners() {
         let state = app.world().resource::<MeshEditState>();
         assert!(!state.boxing());
         assert!(state.selected_count() > 1);
-        assert_eq!(state.selected, super::mesh(&app).in_box(
+        assert_eq!(state.selected, (OPERATIONS.input.in_box)(&super::mesh(&app),
             MeshElementKind::Vertex, *fixture::camera(&app), start, end, &Default::default()).unwrap());
     }
 }
@@ -198,7 +199,7 @@ fn boxing_confirm_uses_last_rectangle_and_without_rectangle_exits_without_change
             let mesh = super::mesh(&app);
             assert_eq!(
                 state.selected,
-                mesh.in_box(
+                (OPERATIONS.input.in_box)(&mesh,
                     MeshElementKind::Vertex,
                     *fixture::camera(&app),
                     Vec2::splat(-0.3),
@@ -280,7 +281,7 @@ fn face_markers_and_small_box_selection_share_real_visible_surface_points() {
                 face,
                 "标记应位于该面真实可见三角内"
             );
-            let chosen = mesh.in_box(
+            let chosen = (OPERATIONS.input.in_box)(&mesh,
                 MeshElementKind::Face,
                 *camera,
                 screen - Vec2::splat(0.0001),
@@ -382,11 +383,11 @@ fn shift_click_during_a_dense_pick_keeps_both_points_before_move() {
     let points = [0, mesh.vertices.len() - 1];
     let [first, second] = points.map(|index| {
         let cursor = camera.project(mesh.vertices[index]).unwrap();
-        assert_eq!(mesh.pick(MeshElementKind::Vertex, *camera, cursor), Some(index));
+        assert_eq!((OPERATIONS.input.pick)(&mesh, MeshElementKind::Vertex, *camera, cursor, None), Some(index));
         cursor
     });
     // 第一笔已派发但输入系统尚未轮询它，后续 Shift 按下与 G 走真实输入顺序。
-    app.world_mut().resource_mut::<MeshEditState>().select_at(&mesh, camera, first, false);
+    app.world_mut().resource_mut::<MeshEditState>().select_at(OPERATIONS.input.pick, &mesh, camera, first, false);
     press(&mut app, KeyCode::ShiftLeft);
     mouse(&mut app, true);
     fixture::step(&mut app, node, second);
@@ -437,7 +438,7 @@ fn repeated_shift_clicks_and_move_match_sequential_picks_in_a_busy_slot() {
         let third = if repeat { second } else { 1 };
         let cursors = [0, second, third].map(|i| {
             let cursor = camera.project(mesh.vertices[i]).unwrap();
-            assert_eq!(mesh.pick(MeshElementKind::Vertex, *camera, cursor), Some(i));
+            assert_eq!((OPERATIONS.input.pick)(&mesh, MeshElementKind::Vertex, *camera, cursor, None), Some(i));
             cursor
         });
 
@@ -487,7 +488,7 @@ fn release_box(big: bool, kind: MeshElementKind, hold: Option<Arc<std::sync::ato
     assert!(!state.boxing());
     assert_eq!(state.pending_selection.is_some(), big);
     let mesh = super::mesh(&app);
-    let expected = mesh.in_box(kind, *fixture::camera(&app), -extent, extent, &Default::default()).unwrap();
+    let expected = (OPERATIONS.input.in_box)(&mesh, kind, *fixture::camera(&app), -extent, extent, &Default::default()).unwrap();
     assert!(expected.len() > 1);
     if !big {
         assert_eq!(state.selected, expected);
@@ -568,7 +569,7 @@ fn shift_after_box_or_loop_extends_the_new_selection_before_move() {
         let camera = fixture::camera(&app);
         let (cursor, hit) = mesh.edges().iter().find_map(|&[a, b]| {
             let cursor = camera.project((mesh.vertices[a] + mesh.vertices[b]) * 0.5)?;
-            let hit = mesh.pick(MeshElementKind::Edge, *camera, cursor)?;
+            let hit = (OPERATIONS.input.pick)(&mesh, MeshElementKind::Edge, *camera, cursor, None)?;
             Some((cursor, hit))
         }).unwrap();
         // 松手捕获结束后，真实 Shift 点击要接在前一个未完成的结果上。

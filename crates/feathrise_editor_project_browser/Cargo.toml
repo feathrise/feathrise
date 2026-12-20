@@ -10,7 +10,6 @@ feathrise_cinematic = { workspace = true }
 bevy = { workspace = true }
 feathrise_editor_animation_model = { workspace = true }
 feathrise_editor_assets = { workspace = true }
-feathrise_editor_documents_model = { workspace = true }
 feathrise_editor_project_browser_model = { workspace = true }
 feathrise_scene_content = { workspace = true }
 feathrise_ui_bsn = { workspace = true }

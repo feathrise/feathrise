@@ -23,10 +23,12 @@ mod navigation;
 mod scene;
 mod search;
 mod visuals;
+mod ui_layout;
 pub struct DocumentsEditorPlugin;
 impl Plugin for DocumentsEditorPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(scenes()).insert_resource(content_operations());
+        app.insert_resource(scenes()).insert_resource(content_operations())
+            .insert_resource(ui_layout::EDITOR);
         visuals::install(app);
     }
 }

@@ -10,11 +10,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 
-use super::{DocumentState, Edit, UiLayouts};
-use crate::resources::SceneEditorState;
-
-#[derive(Component)]
-pub(super) struct CanvasItem(pub String);
+use feathrise_editor_documents_model::ui_layout::{CanvasItem, Edit, LayoutInput, Request, UiLayouts};
 
 pub(super) struct Drag {
     entity: Entity,
@@ -23,9 +19,8 @@ pub(super) struct Drag {
 }
 
 pub(super) fn input(
-    editor: Res<SceneEditorState>,
+    mut input: ResMut<LayoutInput>,
     mut state: ResMut<UiLayouts>,
-    docs: Res<DocumentState>,
     mut clicks: MessageReader<PointerClick>,
     mut starts: MessageReader<PointerDragStart>,
     mut movement: MessageReader<PointerDrag>,
@@ -42,7 +37,7 @@ pub(super) fn input(
     geometry: Query<(&ComputedNode, &UiGlobalTransform)>,
     window: Query<&Window, With<PrimaryWindow>>,
 ) {
-    if !editor.open || editor.close_requested || state.interactive || !state.editable(&docs) {
+    if !input.editable || input.request.is_some() || state.interactive {
         clicks.clear();
         starts.clear();
         movement.clear();
@@ -110,7 +105,7 @@ pub(super) fn input(
         };
         let id = item.0.clone();
         let position = track.position + track.screen_to_local * event.distance;
-        state.submit(&docs, Edit::Position(id, position));
+        input.request = Some(Request::Edit(Edit::Position(id, position)));
     }
     if cancelled.read().last().is_some() && drag.take().is_some() {
         // 丢失指针捕获时从已采用数据恢复临时位置。

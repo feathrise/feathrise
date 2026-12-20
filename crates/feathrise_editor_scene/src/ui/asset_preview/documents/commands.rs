@@ -52,7 +52,7 @@ impl DocumentState {
                 Some("文档尚未显示")
             } else if self.file_change_pending(&doc.path) || self.is_loading(&doc.path) {
                 Some("文件整理或重新载入尚未完成")
-            } else if layouts.is_some_and(|layouts| layouts.edit_pending_for(self)) {
+            } else if layouts.is_some_and(|layouts| layouts.edit_pending_for(&doc.path, doc.generation)) {
                 Some("正在采用上一笔界面编辑")
             } else {
                 None

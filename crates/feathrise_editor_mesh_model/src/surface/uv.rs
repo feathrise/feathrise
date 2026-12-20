@@ -1,10 +1,20 @@
 //! UV 缓存复用和后台结果采纳共用一份源面角映射与请求身份。
 
 use super::material::Graph;
-use crate::{geometry::{NativeFaceSource, WorldMesh, uv::Report}, selection::MeshSelection, tools::UvMode};
+use crate::{geometry::{NativeFaceSource, WorldMesh}, selection::MeshSelection, tools::UvMode};
 use bevy::{math::DVec2, prelude::*};
 use feathrise_editor_animation_model::data::AnimationDocument;
 use std::sync::{Arc, Weak};
+
+/// 诊断面号直接索引同一工作网格，供三维高亮、自动展开和 UV 窗口共用。
+#[derive(Default)]
+pub struct Report {
+    pub overlap: MeshSelection,
+    pub stretch: MeshSelection,
+    pub collapsed: MeshSelection,
+    pub missing: MeshSelection,
+    pub peak: f64,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Projection {

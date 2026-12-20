@@ -2,9 +2,9 @@
 
 mod spatial;
 mod polygons;
-pub mod uv; // UV 诊断复用同一包围盒索引，面号与三维工作网格严格一致。
+// 三维拾取与 UV 重叠诊断复用同一棵包围盒树的构建和遍历。
+pub use spatial::{Bounds, ScreenIndex};
 
-use self::spatial::{Bounds, ScreenIndex};
 use super::{check_cancel, selection::MeshSelection, MeshElementKind};
 #[cfg(any(test, feature = "test-support", feature = "validation"))]
 pub use fixtures::world_mesh;
@@ -507,7 +507,7 @@ impl WorldMesh {
     pub fn visible_checked(&self, camera: GizmoCamera, point: Vec3, cancel: Option<&AtomicBool>) -> bool {
         camera.project(point).is_some_and(|screen| self.visible_at(camera, point.as_dvec3(), screen, cancel))
     }
-    fn visible_at(&self, camera: GizmoCamera, point: DVec3, screen: Vec2, cancel: Option<&AtomicBool>) -> bool {
+    pub fn visible_at(&self, camera: GizmoCamera, point: DVec3, screen: Vec2, cancel: Option<&AtomicBool>) -> bool {
         let Some(ray) = camera.ray(screen) else {
             return false;
         };
@@ -539,7 +539,7 @@ impl WorldMesh {
     }
 
     /// 面标记与框选共用实际可见三角的重心；凹面均值可能落在面外。
-    fn visible_representative_checked(&self, kind: MeshElementKind, index: usize, camera: GizmoCamera,
+    pub fn visible_representative_checked(&self, kind: MeshElementKind, index: usize, camera: GizmoCamera,
         cancel: Option<&AtomicBool>) -> Option<Vec3> {
         if kind == MeshElementKind::Face {
             self.face_triangles(index)?
@@ -558,132 +558,6 @@ impl WorldMesh {
             let point = self.center(kind, index);
             self.visible_checked(camera, point, cancel).then_some(point)
         }
-    }
-    pub fn pick(&self, kind: MeshElementKind, camera: GizmoCamera, cursor: Vec2) -> Option<usize> {
-        self.pick_checked(kind, camera, cursor, None)
-    }
-    pub fn pick_checked(&self, kind: MeshElementKind, camera: GizmoCamera, cursor: Vec2,
-        cancel: Option<&AtomicBool>) -> Option<usize> {
-        if !cursor.is_finite() {
-            return None;
-        }
-        if kind == MeshElementKind::Face {
-            let hit = self.surface_hit(camera, cursor, Mat4::IDENTITY, cancel)?;
-            return self.triangle_face(hit.triangle);
-        }
-        let logical = camera.size * camera.inverse_scale;
-        let pointer = cursor * logical;
-        let radius = Vec2::splat(10.0) / logical;
-        let mut nearest = None;
-        self.visit_while(kind, camera, cursor - radius, cursor + radius, |index| {
-            if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) { return false; }
-            let candidate = match kind {
-                MeshElementKind::Vertex => {
-                    let point = self.vertices[index];
-                    camera.project(point).map(|screen| (point.as_dvec3(), screen))
-                }
-                MeshElementKind::Edge => self.edge_pick_point(index, camera, logical, pointer),
-                MeshElementKind::Face => unreachable!(),
-            };
-            let Some((point, screen)) = candidate else { return true; };
-            let distance = pointer.distance(screen * logical);
-            if distance <= 10.0
-                && nearest.is_none_or(|(best_index, best)| (distance, index) < (best, best_index))
-                && self.visible_at(camera, point, screen, cancel)
-            {
-                nearest = Some((index, distance));
-            }
-            true
-        });
-        nearest.map(|(i, _)| i)
-    }
-    fn edge_pick_point(
-        &self,
-        index: usize,
-        camera: GizmoCamera,
-        logical: Vec2,
-        pointer: Vec2,
-    ) -> Option<(DVec3, Vec2)> {
-        let indices = self.edges()[index];
-        let [start, end] = indices.map(|vertex| camera.clip(self.vertices[vertex]).as_dvec4());
-        if !start.is_finite() || !end.is_finite() {
-            return None;
-        }
-        let (mut first, mut last) = (0.0_f64, 1.0_f64);
-        // 反向深度两侧都按齐次坐标裁剪，保留穿过近/远平面后仍可点击的边。
-        for (a, b) in [(start.z, end.z), (start.w - start.z, end.w - end.z)] {
-            if a < 0.0 && b < 0.0 {
-                return None;
-            }
-            if a < 0.0 {
-                first = first.max(a / (a - b));
-            } else if b < 0.0 {
-                last = last.min(a / (a - b));
-            }
-        }
-        if first >= last {
-            return None;
-        }
-        let a = start.lerp(end, first);
-        let b = start.lerp(end, last);
-        if a.w <= 0.0 || b.w <= 0.0 {
-            return None;
-        }
-        let screen = |p: bevy::math::DVec4| {
-            Vec2::new((p.x / p.w) as f32, (-p.y / p.w) as f32) * 0.5
-        };
-        let screen_start = screen(a);
-        let edge = (screen(b) - screen_start) * logical;
-        let squared = edge.length_squared();
-        if !squared.is_finite() || squared < 0.01 {
-            return None;
-        }
-        let t = ((pointer - screen_start * logical).dot(edge) / squared).clamp(0.0, 1.0);
-        let cursor = screen_start + edge / logical * t;
-        if pointer.distance_squared(cursor * logical) > 100.0 {
-            return None;
-        }
-        // 用屏幕比例与透视 w 反算源边参数，遮挡射线锚在共享 BVH 的真实边上。
-        let t = f64::from(t);
-        let along = t * a.w / ((1.0 - t) * b.w + t * a.w);
-        let t = first + (last - first) * along;
-        let point = self.vertices[indices[0]].as_dvec3().lerp(self.vertices[indices[1]].as_dvec3(), t);
-        Some((point, cursor))
-    }
-    /// 框内点、边中点或可见面标记才被纳入；与绘制共用真实面片代表点。
-    pub fn in_box(
-        &self,
-        kind: MeshElementKind,
-        camera: GizmoCamera,
-        start: Vec2,
-        end: Vec2,
-        cancel: &AtomicBool,
-    ) -> Result<MeshSelection, String> {
-        check_cancel(cancel)?;
-        if !start.is_finite() || !end.is_finite() { return Ok(MeshSelection::default()); }
-        let min = start.min(end);
-        let max = start.max(end);
-        let mut selection = MeshSelection::default();
-        self.visit_while(kind, camera, min, max, |index| {
-            if cancel.load(Ordering::Relaxed) { return false; }
-            // 点/边先筛投影框再查遮挡；大网格的小框不为框外元素发射射线。
-            let in_box = |screen: Vec2| screen.cmpge(min).all() && screen.cmple(max).all();
-            let match_selection = if kind == MeshElementKind::Face {
-                self.visible_representative_checked(kind, index, camera, Some(cancel))
-                    .and_then(|point| camera.project(point)).is_some_and(in_box)
-            } else {
-                let point = self.center(kind, index);
-                camera.project(point).is_some_and(|screen| {
-                    in_box(screen) && self.visible_at(camera, point.as_dvec3(), screen, Some(cancel))
-                })
-            };
-            if match_selection {
-                selection.insert(index);
-            }
-            true
-        });
-        check_cancel(cancel)?;
-        Ok(selection)
     }
     /// 框选或绘制取消时同时停止叶内测试和整棵树的遍历。
     pub fn visit_while(&self, kind: MeshElementKind, camera: GizmoCamera, min: Vec2, max: Vec2,

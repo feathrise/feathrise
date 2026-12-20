@@ -10,6 +10,7 @@ bevy = { workspace = true }
 feathrise_editor_core = { workspace = true }
 feathrise_editor_documents_model = { workspace = true }
 feathrise_editor_ui = { workspace = true }
+feathrise_ui_bsn = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 pulldown-cmark = { version = "0.13.4", default-features = false } # CommonMark解析归文档域，HTML只作为文字显示。

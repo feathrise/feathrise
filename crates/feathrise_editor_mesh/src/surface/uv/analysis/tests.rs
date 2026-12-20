@@ -15,12 +15,12 @@ fn humanoid_reopens_in_the_common_modeler_without_open_edges_or_overlapping_uvs(
         let node = doc.append_humanoid(parent, HumanoidSpec { pose, ..default() }).unwrap();
         let saved = GlbStructure::from_bytes(&doc.encode().unwrap()).unwrap();
         let parts = [saved.primitive_geometry(node, 0).unwrap()];
-        let mesh = super::super::native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
+        let mesh = feathrise_editor_mesh_model::geometry::native_world_mesh(&parts, Mat4::IDENTITY).unwrap();
         // 原始 UV 有拆点，公共编辑器仍应识别同一条反向共边和它的两个相邻面。
         assert_eq!(mesh.faces().len(), parts[0].1.len() / 3);
         assert!((0..mesh.edges().len()).all(|i| mesh.edge_faces(i).count() == 2));
         let uv = [saved.primitive_uv(node, 0).unwrap()];
-        let report = Report::analyze(&mesh, &parts, &uv, &AtomicBool::new(false)).unwrap();
+        let report = analyze(&mesh, &parts, &uv, &AtomicBool::new(false)).unwrap();
         assert!(report.missing.is_empty() && report.collapsed.is_empty() && report.overlap.is_empty());
     }
 }
@@ -60,7 +60,7 @@ fn uv_check_stretch_measures_direction_not_uniform_scale_or_density() {
 #[test]
 fn uv_check_distinguishes_missing_collapsed_and_rotated_corner_indices() {
     let primitives = vec![(vec![Vec3::ZERO, Vec3::X, Vec3::Y], vec![1, 2, 0]); 5];
-    let mesh = super::super::native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
+    let mesh = feathrise_editor_mesh_model::geometry::native_world_mesh(&primitives, Mat4::IDENTITY).unwrap();
     let uv = [
         Some(vec![Vec2::ZERO, Vec2::X, Vec2::Y]),
         Some(vec![Vec2::X, Vec2::ZERO, Vec2::Y]),
@@ -68,8 +68,8 @@ fn uv_check_distinguishes_missing_collapsed_and_rotated_corner_indices() {
         Some(vec![Vec2::ZERO; 3]),
         Some(vec![Vec2::splat(2.), Vec2::new(6., 2.), Vec2::new(2., 3.)]),
     ];
-    assert!(Report::analyze(&mesh, &primitives, &uv, &AtomicBool::new(true)).is_err());
-    let report = Report::analyze(&mesh, &primitives, &uv, &AtomicBool::new(false)).unwrap();
+    assert!(analyze(&mesh, &primitives, &uv, &AtomicBool::new(true)).is_err());
+    let report = analyze(&mesh, &primitives, &uv, &AtomicBool::new(false)).unwrap();
     assert_eq!(report.missing, MeshSelection::single(2));
     assert_eq!(report.collapsed, MeshSelection::single(3));
     assert_eq!(report.overlap.iter().collect::<Vec<_>>(), [0, 1]);
