@@ -154,6 +154,7 @@ struct Witness {
     pick: DVec2,
     handle_drag: Option<(Entity, DVec2, DVec2)>,
     release_waited: bool,
+    commit_visible_frames: Option<usize>,
     quick_edge_move: bool,
     undo_len: usize,
     counts: [usize; 3],
@@ -600,7 +601,7 @@ fn advance_inner(
             }
             // 窗口后端可在下一帧以真实光标覆盖合成事件；验证画布已取到落点、公共手势已产出候选且表面确实变化。
             if !sampled || !requested
-                || instance_positions(world, target().0).is_none_or(|positions| positions == witness.stage_before)
+                || moved_positions(world, witness).is_none()
             {
                 // 仅专用诊断缩短等待；完整验收仍要求真实网格改变和截图。
                 let seconds = std::env::var("FEATHRISE_SCENE_MESH_DIAGNOSTIC_SECONDS").ok()
@@ -620,6 +621,7 @@ fn advance_inner(
                 request_screenshot(world, "scene-glb-mesh-drag.png")?;
                 Step::PreviewCapture
             } else {
+                witness.commit_visible_frames = Some(0);
                 key(world, KeyCode::Enter, Key::Enter, None)?;
                 Step::Committed
             }
@@ -679,10 +681,28 @@ fn advance_inner(
                 // 第二次按下后打断资产校验。即使松手早于重验完成，也必须处理这次落点。
                 backlog_mesh_events(world);
             }
+            if frame == 3 {
+                // 第一笔等真实模型发生位移才松手。第二笔故意在资产复核中松手，首个可见落点出现后再连续核验。
+                let moved = world.resource::<MeshEditState>().native_scene_surface_candidate().is_some()
+                    && moved_positions(world, witness).is_some();
+                if !moved && witness.operations.is_empty() {
+                    move_cursor(world, window, pointer.2);
+                    return Ok(None);
+                }
+                witness.commit_visible_frames = moved.then_some(0);
+            }
             super::air_wall::drag(world, pointer, frame);
             if frame == 3 { Step::Committed } else { Step::Handle(frame + 1) }
         }
         Step::Committed => {
+            // 回执和工作网格可以稍后抵达。已显示过的位移在此期间任一帧丢失都必须失败。
+            let Some(positions) = moved_positions(world, witness) else {
+                let Some(frames) = witness.commit_visible_frames else { return Ok(None); };
+                let diagnostic = motion_diagnostic(world, window, witness);
+                return Err(format!("场景 {:?} 确认第 {} 帧可见模型缺失或退回原位，{diagnostic}",
+                    element_kind(witness.kind), frames + 1));
+            };
+            *witness.commit_visible_frames.get_or_insert(0) += 1;
             let session = world.resource::<EditorAuthoringSession>();
             if session.source_glb_busy
                 || session.undo.len() != witness.undo_len + witness.kind + 1
@@ -694,12 +714,6 @@ fn advance_inner(
                 return Ok(None);
             }
             let edits = session.draft.as_ref().ok_or("确认后缺少场景草稿")?.source_glb_edits.clone();
-            let Some(positions) = instance_positions(world, target().0) else {
-                return Ok(None);
-            };
-            if positions == witness.stage_before {
-                return Ok(None);
-            }
             if dense_mesh_only() {
                 if witness.dense.compared.is_none() {
                     if witness.dense.comparison.is_none() {
@@ -743,7 +757,7 @@ fn advance_inner(
                 // 第一笔后直接改另一个点，不能先撤销重建实例，否则会掩盖连续编辑时的交接失效。
                 witness.operations.push(json!({"kind":"vertex","element":witness.element,
                     "affected_source_vertices":witness.affected.as_ref(),"before":witness.stage_before,
-                    "after":positions,"mouse_release":true}));
+                    "after":positions,"mouse_release":true,"commit_visible_frames":witness.commit_visible_frames}));
                 witness.undo_len += 1;
                 witness.diagnostic_wait = None;
                 witness.after = positions;
@@ -832,6 +846,7 @@ fn advance_inner(
             witness.operations.push(if dense_mesh_only() {
                 let compared = witness.dense.compared.as_ref().ok_or("大网格操作缺少完整源对照")?;
                 json!({"kind":(["vertex", "edge", "face"][witness.kind]), "element":witness.element,
+                    "commit_visible_frames":witness.commit_visible_frames,
                     "affected_count":witness.affected.len(), "vertices":compared.vertices, "changed":compared.changed,
                     "before_sha256":compared.before_sha256, "after_sha256":compared.after_sha256,
                     "outside_overlay_sample":witness.kind < 2, "undo_restored":true, "redo_restored":true})
@@ -839,6 +854,7 @@ fn advance_inner(
                 json!({"kind":(["vertex", "edge", "face"][witness.kind]), "element":witness.element,
                     "affected_source_vertices":witness.affected.as_ref(), "before":witness.stage_before,
                     "after":witness.after, "undo_restored":true, "redo_restored":true,
+                    "commit_visible_frames":witness.commit_visible_frames,
                     "release_during_recheck":witness.kind == 0 && witness.release_waited,
                     "move_after_pending_pick":witness.kind == 1 && witness.quick_edge_move})
             });
@@ -1133,6 +1149,12 @@ fn advance_inner(
         }
     };
     Ok(None)
+}
+
+/// 只认当前可见的完整图元，允许松手后从上次有效位置继续到最终落点。
+fn moved_positions(world: &mut World, witness: &Witness) -> Option<Vec<[f32; 3]>> {
+    instance_positions(world, target().0)
+        .filter(|positions| positions.len() == witness.stage_before.len() && positions != &witness.stage_before)
 }
 
 /// 超出 MeshAssetVersions 每帧 256 条的收口预算。只动无关资源，由真实系统判定是否失效。

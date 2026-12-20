@@ -105,71 +105,120 @@ fn tool_choice_preserves_vertex_mode_selection_and_author_record_without_startin
     assert!(!app.world().resource::<SceneEditorState>().dirty);
 }
 
+// 夹具只含一个立方体。沿实际图元的父链读取可见性和世界坐标，独立于工具的线框缓存。
+fn assert_visible_body(app: &mut App, expected: &[Vec3], kind: MeshElementKind) {
+    let world = app.world_mut();
+    let mut query = world.query::<(Entity, &Mesh3d)>();
+    let meshes = world.resource::<Assets<Mesh>>();
+    let mut visible = Vec::new();
+    for (entity, handle) in query.iter(world) {
+        let mut pose = GlobalTransform::IDENTITY;
+        let mut visibility = Visibility::Inherited;
+        let mut cursor = Some(entity);
+        while let Some(e) = cursor {
+            if visibility == Visibility::Inherited {
+                visibility = world.get::<Visibility>(e).copied().unwrap_or_default();
+            }
+            if let Some(transform) = world.get::<Transform>(e) {
+                pose = GlobalTransform::from(*transform) * pose;
+            }
+            cursor = world.get::<ChildOf>(e).map(ChildOf::parent);
+        }
+        if visibility == Visibility::Hidden { continue; }
+        let mesh = meshes.get(&handle.0).expect("可见图元必须有实际网格");
+        let positions = mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+        let actual: Vec<_> = positions.iter().map(|p| pose.transform_point(Vec3::from_array(*p))).collect();
+        // GLB 三角面可以拆角，但不能夹杂旧位置或缺少新位置。
+        let covered = |a: &[Vec3], b: &[Vec3]| a.iter().all(|p| b.iter().any(|q| p.abs_diff_eq(*q, 0.001)));
+        assert!(covered(&actual, expected) && covered(expected, &actual),
+            "{kind:?} 模型本体闪回 {entity:?}，{}，预期 {expected:?}，实际 {actual:?}", world.resource::<SceneEditorState>().status);
+        visible.push(entity);
+    }
+    assert_eq!(visible.len(), 1, "{kind:?} 模型本体断帧或重叠 {visible:?}，{}", world.resource::<SceneEditorState>().status);
+}
+
 #[test]
 fn combined_transform_uses_the_object_xy_plane_for_vertices_edges_and_faces() {
     for (kind, index) in [(MeshElementKind::Vertex, 7), (MeshElementKind::Edge, 3), (MeshElementKind::Face, 3)] {
-        let (mut app, _, node) = orthographic_app();
-        enter_empty(&mut app, node);
-        request(&mut app, MeshEditAction::Kind(kind));
-        fixture::step(&mut app, node, Vec2::ZERO);
-        app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(index);
-        choose_tool(&mut app, node, ViewportMode::Transform);
-
-        let before = current(&app).clone();
-        let vertices = &mesh(&app).vertices;
-        let mask = mesh(&app).selected_vertices(kind, &MeshSelection::single(index));
-        let origin = selection_center(vertices, &mask).unwrap();
-        let camera = fixture::camera(&app);
-        let length = camera.handle_length(origin).unwrap();
-        let grab = origin + Vec3::new(0.36, 0.36, 0.0) * length;
-        let start = camera.project(grab).unwrap();
-        let delta = Vec3::new(0.10, 0.08, 0.0);
-        let end = camera.project(grab + delta).unwrap();
-        fixture::step(&mut app, node, start);
-        assert_eq!(camera.pick_mesh_move(origin, start, false), Some(MoveHandle::XyPlane));
-        assert_eq!(app.world().resource::<MeshEditState>().handle_hover, Some(MoveHandle::XyPlane));
-
-        mouse(&mut app, true);
-        fixture::step(&mut app, node, start);
-        step_until_ready(&mut app, node, end);
-        assert_eq!(current(&app), &before);
-        let preview = preview_mesh(&app);
-        let landing = selection_center(&preview.vertices, &mask).unwrap();
-        mouse(&mut app, false);
-        // 不能只核对历史前后。松手、历史接管、实例重建的每一帧都应画在同一落点。
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut awaiting_history = false;
-        loop {
-            fixture::step(&mut app, node, end);
-            let state = app.world().resource::<MeshEditState>();
-            let displayed = state.display_mesh().expect("松手到新网格接手之间仍要保留线框");
-            assert_eq!(state.display_selection(), (kind, &MeshSelection::single(index)));
-            let handle = state.display_origin(displayed);
-            assert!(handle.is_some_and(|point| point.abs_diff_eq(landing, 0.001)),
-                "{kind:?} 松手后手柄丢失或偏移，预期 {landing:?}，实际 {handle:?}，已就绪 {}", state.input_ready());
-            for (point, expected) in displayed.vertices.iter().zip(&preview.vertices) {
-                assert!(point.abs_diff_eq(*expected, 0.001), "{kind:?} 线框闪回 {point:?}，应在 {expected:?}");
+        let (mut app, root, mut node) = orthographic_app();
+        app.world_mut().entity_mut(root).insert(crate::components::EditorPlacedAsset);
+        // 分别覆盖新建预览和同一场景从磁盘重新打开两次。每次都检查首次转换及紧接着的第二笔。
+        for opening in 0..3 {
+            if opening > 0 {
+                (app, _, node) = document_fixture::reopen_builtin(app);
+                app.world_mut().resource_mut::<SceneEditorState>().orthographic = true;
             }
-            if state.committing() {
-                awaiting_history = true;
-                assert_eq!(&state.world_mesh.as_ref().unwrap().vertices, vertices, "提交前工作网格必须保持原件");
-            }
-            if state.input_ready() {
-                assert!(awaiting_history && state.confirmed_overlay.is_none());
-                assert_eq!(state.cached_origin(displayed), handle, "工作网格应当自带可操作的支点");
-                break;
-            }
-            assert!(std::time::Instant::now() < deadline, "{kind:?} {}", app.world().resource::<SceneEditorState>().status);
-            std::thread::yield_now();
+            enter_empty(&mut app, node);
+            check_combined_transform(&mut app, node, kind, index, true);
+            check_combined_transform(&mut app, node, kind, index, false);
         }
-        assert_committed(&app, &before, &preview);
-        for (i, (old, new)) in vertices.iter().zip(&mesh(&app).vertices).enumerate() {
-            let expected = *old + if mask.contains(i) { delta } else { Vec3::ZERO };
-            assert!(new.abs_diff_eq(expected, 0.001), "{kind:?} {i} {new:?} != {expected:?}");
-        }
-        assert_eq!(app.world().resource::<MeshEditState>().tool, ViewportMode::Transform);
-        assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), 1);
     }
+}
+
+fn check_combined_transform(app: &mut App, node: Entity, kind: MeshElementKind, index: usize, first: bool) {
+    request(app, MeshEditAction::Kind(kind));
+    fixture::step(app, node, Vec2::ZERO);
+    app.world_mut().resource_mut::<MeshEditState>().selected = MeshSelection::single(index);
+    choose_tool(app, node, ViewportMode::Transform);
+
+    let before = current(app).clone();
+    let vertices = &mesh(app).vertices;
+    let mask = mesh(app).selected_vertices(kind, &MeshSelection::single(index));
+    let origin = selection_center(vertices, &mask).unwrap();
+    let camera = fixture::camera(app);
+    let length = camera.handle_length(origin).unwrap();
+    let grab = origin + Vec3::new(0.36, 0.36, 0.0) * length;
+    let start = camera.project(grab).unwrap();
+    let delta = Vec3::new(0.10, 0.08, 0.0);
+    let end = camera.project(grab + delta).unwrap();
+    fixture::step(app, node, start);
+    assert_eq!(camera.pick_mesh_move(origin, start, false), Some(MoveHandle::XyPlane));
+    assert_eq!(app.world().resource::<MeshEditState>().handle_hover, Some(MoveHandle::XyPlane));
+
+    mouse(app, true);
+    fixture::step(app, node, start);
+    step_until_ready(app, node, end);
+    assert_eq!(current(app), &before);
+    let preview = preview_mesh(app);
+    let landing = selection_center(&preview.vertices, &mask).unwrap();
+    assert_visible_body(app, &preview.vertices, kind);
+    mouse(app, false);
+    // 不能只核对历史前后。松手、历史接管、实例重建的每一帧都应画在同一落点。
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut awaiting_history = false;
+    loop {
+        fixture::step(app, node, end);
+        assert_visible_body(app, &preview.vertices, kind);
+        let state = app.world().resource::<MeshEditState>();
+        let displayed = state.display_mesh().expect("松手到新网格接手之间仍要保留线框");
+        assert_eq!(state.display_selection(), (kind, &MeshSelection::single(index)));
+        let handle = state.display_origin(displayed);
+        assert!(handle.is_some_and(|point| point.abs_diff_eq(landing, 0.001)),
+            "{kind:?} 松手后手柄丢失或偏移，预期 {landing:?}，实际 {handle:?}，已就绪 {}", state.input_ready());
+        for (point, expected) in displayed.vertices.iter().zip(&preview.vertices) {
+            assert!(point.abs_diff_eq(*expected, 0.001), "{kind:?} 线框闪回 {point:?}，应在 {expected:?}");
+        }
+        if state.committing() {
+            awaiting_history = true;
+            assert_eq!(&state.world_mesh.as_ref().unwrap().vertices, vertices, "提交前工作网格必须保持原件");
+        }
+        if state.input_ready() {
+            assert!(awaiting_history && state.confirmed_overlay.is_none());
+            assert_eq!(state.cached_origin(displayed), handle, "工作网格应当自带可操作的支点");
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "{kind:?} {}", app.world().resource::<SceneEditorState>().status);
+        std::thread::yield_now();
+    }
+    if first { assert_committed(app, &before, &preview); }
+    fixture::step(app, node, end);
+    assert_visible_body(app, &preview.vertices, kind);
+    for (i, (old, new)) in vertices.iter().zip(&mesh(app).vertices).enumerate() {
+        let expected = *old + if mask.contains(i) { delta } else { Vec3::ZERO };
+        assert!(new.abs_diff_eq(expected, 0.001), "{kind:?} {i} {new:?} != {expected:?}");
+    }
+    assert_eq!(app.world().resource::<MeshEditState>().tool, ViewportMode::Transform);
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), if first { 1 } else { 2 });
 }
 
 #[test]

@@ -813,6 +813,22 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         }
         steps.push(json!({"stage":"keep_vertex_axes_on_release","passed":true,"vertex":vertex,
             "frames_including_preview":handles,"drawn_axes":drawn,"preview":startup["handle_before"],"handoff":startup["handle_handoff"]}));
+        let body = startup["body_frames"].as_array().ok_or("缺少逐帧可见立方体图元记录")?;
+        let wire_target: [f32; 3] = serde_json::from_value(startup["wire_target"].clone()).map_err(|e| e.to_string())?;
+        let first = body.first().and_then(|sample| sample["frame"].as_u64()).ok_or("松手前未检查立方体本体")?;
+        for (index, sample) in body.iter().enumerate() {
+            let actual: [f32; 3] = serde_json::from_value(sample["world"].clone()).map_err(|e| e.to_string())?;
+            if sample["frame"] != first + index as u64 || sample["corners"] != 36
+                || actual.into_iter().zip(wire_target).any(|(a, b)| (a - b).abs() > 0.001) {
+                return Err(format!("立方体本体第 {index} 帧不连续或错位，实际记录 {sample}"));
+            }
+        }
+        if body.len() as u64 != handles || body.len() < 4 || !body.iter().rev().take(3).all(|sample|
+            sample["adopted"] == true && sample["entity"] == body[body.len() - 1]["entity"]) {
+            return Err("可见立方体未覆盖松手前、确认和工作网格接手后的连续三帧".into());
+        }
+        steps.push(json!({"stage":"keep_vertex_body_on_release","passed":true,"vertex":vertex,
+            "frames_including_preview":body.len(),"samples":body}));
         if mode == "mesh-drag-save" && (startup["shortcut_sequence"] != proof["original_save_sequence"]
             || startup["shortcut_sequence"].as_u64().and_then(|n| n.checked_add(1)) != proof["successful_save_sequence"].as_u64())
         {

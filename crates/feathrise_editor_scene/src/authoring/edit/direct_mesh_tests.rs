@@ -57,6 +57,23 @@ fn wait_for_publish(app: &mut App, root: Entity) {
 }
 
 #[test]
+fn failed_direct_mesh_cannot_hold_a_committed_gesture() {
+    let (mut app, root) = direct_app();
+    let preview = &mut *app.world_mut().get_mut::<DirectMeshPreview>(root).unwrap();
+    preview.source = Some(AsyncComputeTaskPool::get().spawn(async { Err("测试来源加载失败".into()) }));
+    assert_eq!(DirectMeshPreviewPending::current_group(app.world(), root), Some(root));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.world().get::<DirectMeshPreview>(root).is_some() {
+        assert!(Instant::now() < deadline);
+        app.update();
+        std::thread::yield_now();
+    }
+    assert!(app.world().resource::<SceneEditorState>().status.contains("测试来源加载失败"));
+    assert!(app.world().get::<DirectMeshPreviewPending>(root).is_some(), "失败不能遮蔽原件");
+    assert_eq!(DirectMeshPreviewPending::current_group(app.world(), root), None);
+}
+
+#[test]
 fn parked_direct_mesh_resumes_after_another_active_scene() {
     for snapshot in [false, true] {
         let (mut app, root) = direct_app();

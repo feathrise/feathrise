@@ -115,6 +115,8 @@ impl DirectMeshPreview {
 pub(crate) struct DirectMeshPreviewPending {
     path: String,
     target: ScenePlacementAssetTarget,
+    // 加载失败也要保留遮蔽门。只有仍有实际构建任务的组能接续上一笔拖动的画面。
+    group: Entity,
 }
 
 #[derive(Resource, Default)]
@@ -149,7 +151,7 @@ fn advance_direct_mesh_previews(
             continue;
         }
         let current = owners.get(preview.owner).is_ok_and(|(pending, instance)|
-            direct_preview_is_current(&session, documents.as_deref(), pending, instance, &preview))
+            pending.group == group && direct_preview_is_current(&session, documents.as_deref(), pending, instance, &preview))
             && (group == preview.owner || groups.get(group).is_ok_and(|(marker, parent, visibility, transform)|
                 marker.node == preview.owner && parent.parent() == preview.owner
                     && *visibility == Visibility::Hidden && *transform == Transform::IDENTITY));
@@ -185,25 +187,31 @@ fn direct_preview_is_current(
         && preview.expected.as_ref().is_none_or(|expected| {
             expected.session.as_ref().is_none_or(|id| documents.and_then(|docs| docs.session_identity(&draft.scene_id))
                 .is_some_and(|current| id.ptr_eq(&Arc::downgrade(current))))
-                && draft.source_glb_edits.scene_version(&pending.path).and_then(|v| v.surface.as_ref())
-                    .is_some_and(|current| expected.surface.ptr_eq(&Arc::downgrade(current)))
+                && draft.source_glb_edits.matches_preview_surface(&pending.path, &expected.surface)
         })
+}
+
+impl DirectMeshPreviewPending {
+    /// 旧画面续显和新画面发布核对同一份实际构建，不能把失败后留下的隐藏组当成正在加载。
+    pub(crate) fn current_group(world: &World, owner: Entity) -> Option<Entity> {
+        let pending = world.get::<Self>(owner)?;
+        let group = pending.group;
+        if world.get::<Disabled>(owner).is_some() || world.get::<Disabled>(group).is_some() { return None; }
+        let preview = world.get::<DirectMeshPreview>(group)?;
+        let instance = world.get::<ScenePlacementInstance>(owner)?;
+        world.get::<EditorPlacedAsset>(owner)?;
+        let session = world.get_resource::<EditorAuthoringSession>()?;
+        (preview.owner == owner && direct_preview_is_current(session, world.get_resource(), pending, instance, preview)
+            && (group == owner || world.get::<ChildOf>(group).is_some_and(|parent| parent.parent() == owner)
+                && world.get::<crate::ui::mesh_projection::NodeSurfaceGroup>(group).is_some_and(|marker| marker.node == owner)
+                && world.get::<Visibility>(group) == Some(&Visibility::Hidden)
+                && world.get::<Transform>(group) == Some(&Transform::IDENTITY))).then_some(group)
+    }
 }
 
 pub(super) fn finish_direct_mesh_preview(commands: &mut Commands, group: Entity, owner: Entity) {
     commands.queue(move |world: &mut World| {
-        let valid = world.get::<DirectMeshPreview>(group).is_some_and(|preview| preview.owner == owner
-            && world.get::<DirectMeshPreviewPending>(owner).is_some_and(|pending|
-                world.get::<ScenePlacementInstance>(owner).is_some_and(|instance|
-                    world.get::<EditorPlacedAsset>(owner).is_some()
-                        && world.get_resource::<EditorAuthoringSession>().is_some_and(|session|
-                            direct_preview_is_current(session, world.get_resource(), pending, instance, preview)))))
-            && (group == owner || world.get::<ChildOf>(group).is_some_and(|parent| parent.parent() == owner)
-                && world.get::<crate::ui::mesh_projection::NodeSurfaceGroup>(group)
-                    .is_some_and(|marker| marker.node == owner)
-                && world.get::<Visibility>(group) == Some(&Visibility::Hidden)
-                && world.get::<Transform>(group) == Some(&Transform::IDENTITY));
-        if !valid {
+        if DirectMeshPreviewPending::current_group(world, owner) != Some(group) {
             if let Ok(mut entity) = world.get_entity_mut(group) { entity.remove::<DirectMeshPreview>(); }
             return; // 根、来源或子组已被替换，迟到结果没有发布权，也不能反复排队。
         }
@@ -423,11 +431,20 @@ pub(crate) fn spawn_placement_preview(
     scene_id: &SceneId,
     record: &ScenePlacementRecord,
 ) -> Entity {
-    let mut root_commands = commands.spawn_empty();
-    if matches!(record.asset_target, ScenePlacementAssetTarget::Primitive { .. } | ScenePlacementAssetTarget::Mesh { .. }) {
+    let root = commands.spawn_empty().id();
+    // 单图元由根直接构建，多图元在独立的隐藏组内准备。记录实际组地址，交接时无需扫描子树。
+    let direct = match record.asset_target {
+        ScenePlacementAssetTarget::Primitive { .. } => Some(root),
+        ScenePlacementAssetTarget::Mesh { .. } => Some(commands.spawn((Name::new("未保存网格候选"),
+            Transform::IDENTITY, crate::ui::mesh_projection::NodeSurfaceGroup { node: root },
+            Visibility::Hidden, ChildOf(root))).id()),
+        _ => None,
+    };
+    let mut root_commands = commands.entity(root);
+    if let Some(group) = direct {
         // 身份注册会立即触发遮蔽认领，必须先安装就绪门，不能让尚未加载的网格隐藏正式画面。
         root_commands.insert(DirectMeshPreviewPending {
-            path: record.asset_path.clone(), target: record.asset_target.clone(),
+            path: record.asset_path.clone(), target: record.asset_target.clone(), group,
         });
     }
     root_commands.insert((
@@ -444,7 +461,15 @@ pub(crate) fn spawn_placement_preview(
     }
     // 普通 GLB 和静态三维地形的未保存预览只显示模型，碰撞由保存后的正式候选采用。
     // 自动雕刻预览具有独立的完整烘焙/授信协议，不经过这个普通摆放构造入口。
-    let root = root_commands.id();
+    if let Some(group) = direct {
+        if let Some(builder) = SceneDirectMeshBuilder::for_record(record) {
+            commands.entity(group).insert(DirectMeshPreview { builder, owner: root, record: Some(record.clone()),
+                source: None, expected: None, loading: None });
+        } else {
+            warn!("未保存网格 {} 缺少有效图元", record.id);
+        }
+        return root;
+    }
     if record.asset_target.is_builtin() && !super::is_builtin_mesh(&record.asset_target) {
         // 作者预览与游戏使用相同的 SDK 组件；无网格对象不需要刚体或子网格。
         feathrise_scene::spawn_builtin_placement_visual(commands, root, record.asset_target.clone());
@@ -454,21 +479,6 @@ pub(crate) fn spawn_placement_preview(
         ScenePlacementAssetTarget::Cuboid { .. } | ScenePlacementAssetTarget::EditableCuboid { .. } | ScenePlacementAssetTarget::EditableMesh { .. } => {
             root_commands.insert(avian3d::prelude::RigidBody::Static); // 未保存立方体拥有独立静态刚体，删除或隐藏时可单独禁用。
             feathrise_scene::spawn_builtin_placement_visual(commands, root, record.asset_target.clone());
-        }
-        ScenePlacementAssetTarget::Primitive { .. } | ScenePlacementAssetTarget::Mesh { .. } => {
-            if let Some(builder) = SceneDirectMeshBuilder::for_record(record) {
-                let preview = DirectMeshPreview { builder, owner: root, record: Some(record.clone()),
-                    source: None, expected: None, loading: None };
-                if matches!(record.asset_target, ScenePlacementAssetTarget::Primitive { .. }) {
-                    root_commands.insert(preview); // 单图元一次生成，保持原图元是源节点的直接子级。
-                } else {
-                    root_commands.with_child((Name::new("未保存网格候选"), Transform::IDENTITY,
-                        crate::ui::mesh_projection::NodeSurfaceGroup { node: root },
-                        Visibility::Hidden, preview));
-                } // 多图元逐帧准备，完整后才能一并显示。
-            } else {
-                warn!("未保存网格 {} 缺少有效图元", record.id);
-            }
         }
         _ => {
             root_commands.insert(WorldAssetRoot(
@@ -1076,7 +1086,7 @@ mod tests {
             (draft.scene_id.clone(), record.clone())
         };
         app.world_mut().entity_mut(root).insert((ScenePlacementInstance::new(&scene, &record),
-            DirectMeshPreviewPending { path: record.asset_path, target: record.asset_target }));
+            DirectMeshPreviewPending { path: record.asset_path, target: record.asset_target, group: root }));
         app.world_mut().run_system_once(resolve_selected_placement_mesh).unwrap();
         assert!(app.world().resource::<SelectedPlacementViewportState>().direct_mesh_witness(&scene, &record.id).is_none());
         let child = app.world_mut().spawn((Mesh3d::default(), ChildOf(root))).id();

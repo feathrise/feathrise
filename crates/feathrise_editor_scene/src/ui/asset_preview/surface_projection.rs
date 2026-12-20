@@ -103,6 +103,7 @@ pub(crate) struct SurfaceProjection {
     base: Option<NodeSurfaces>,
     identity: Option<Identity>,
     slot: PreviewSlot,
+    placement_handoff: Option<Entity>,
     baseline: Option<Visible>,
     baseline_failed: bool,
     retired: Option<Retired>,
@@ -260,13 +261,32 @@ fn show_rest(world: &mut World, surface: &mut SurfaceProjection) {
 
 fn show_original(world: &mut World, surface: &mut SurfaceProjection) {
     let conflict = restore_group_visibility(world, surface, false);
+    surface.placement_handoff = None;
+    release_modeling(world, surface);
+    if conflict && let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
+        preview.status = "编辑期间表面组已被接管，已保留相关实体".into();
+    }
+}
+
+fn release_modeling(world: &mut World, surface: &mut SurfaceProjection) {
     surface.slot.invalidate_gesture();
     if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() {
         preview.modeling_surface_active = false;
         preview.modeling_surface = None;
         preview.modeling_surface_failure = None;
-        if conflict { preview.status = "编辑期间表面组已被接管，已保留相关实体".into(); }
     }
+}
+
+/// 配方首笔入栈后工具会立即转到新根，但直接网格还在后台构建。仅续显历史实际采用的完整手势。
+pub(crate) fn handoff_placement(world: &mut World, owner: Entity, document: &Arc<AnimationDocument>) {
+    world.try_resource_scope(|world, mut surface: Mut<SurfaceProjection>| {
+        if surface.base.as_ref().is_some_and(NodeSurfaces::in_place)
+            && surface.slot.visible().and_then(Visible::metadata).and_then(Option::as_ref)
+                .is_some_and(|shown| Arc::ptr_eq(shown, document)) {
+            surface.placement_handoff = Some(owner);
+            release_modeling(world, &mut surface);
+        }
+    });
 }
 
 fn retire_loading(_world: &mut World, surface: &mut SurfaceProjection) -> bool {
@@ -415,7 +435,20 @@ pub(super) fn prepare(world: &mut World) {
             return; // 冲突组及其资产已转交托管，本帧不再继续切换画面。
         }
         if history::prepare(world, &mut surface) { return; }
-
+        if let Some(owner) = surface.placement_handoff {
+            // 新根就绪、被替换或加载失败都结束续显。临时等待资产事件时仍保留最后一份完整画面。
+            // 文件标签即使还没进入网格工具，也要能使用公共槽重新挂载自己的文档。
+            let model_active = world.get_resource::<feathrise_editor_animation_model::host::AnimationHost>()
+                .zip(world.get_resource::<feathrise_editor_animation_model::media::AssetPreviewWorkspace>())
+                .is_some_and(|(host, workspace)| host.open && workspace.model_tool_target(host.tab).is_some());
+            if !model_active && world.get_resource::<MeshEditState>().and_then(MeshEditState::projection_base).is_none()
+                && crate::authoring::DirectMeshPreviewPending::current_group(world, owner).is_some()
+                && let Some((base, shown)) = surface.base.as_ref().zip(surface.slot.visible())
+                && shown.check_readiness(world, base, true, group_watch::Check::Poll).is_ok() {
+                return;
+            }
+            surface.placement_handoff = None;
+        }
         let same_request = world.get_resource::<MeshEditState>().and_then(MeshEditState::projection_base)
             .is_some_and(|base| pending_source_matches(world, &base.document, base.node, base.entity,
                 base.world, surface.identity.as_ref()));

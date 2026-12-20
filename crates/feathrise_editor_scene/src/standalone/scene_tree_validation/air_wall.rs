@@ -24,6 +24,9 @@ use feathrise_scene::author_view::SelectionOutline;
 use feathrise_scene_content::{SceneBoundaryPath, SceneBoundaryRole};
 use serde_json::Value;
 
+#[path = "air_wall/grid_body.rs"]
+mod grid_body;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::standalone::validation_fixture) enum Step {
     SelectObject(u8),
@@ -140,6 +143,7 @@ struct GridPreview {
     positions: Vec<[f32; 3]>,
     undo_len: usize,
     vertex: usize,
+    body: grid_body::GridBody,
     wire_target: Vec3,
     wire_frames: usize,
     wire_confirming: usize,
@@ -213,19 +217,26 @@ fn object_position(world: &World, id: &str) -> Option<Vec3> {
     crate::authoring::placement_pose::placement_record_world_position(draft, record).ok()
 }
 
-// 夹具立方体的最近角点无遮挡。使用作者记录和当前相机，复现鼠标选点。
-fn closest_grid_vertex(world: &World, id: &str) -> Option<Vec3> {
+// 夹具的对照姿态来自摆放记录，图元实际姿态独立取自本帧 GlobalTransform。
+fn grid_shape(world: &World, id: &str) -> Option<(feathrise_scene_content::EditableMeshGeometry, Mat4)> {
     let draft = world.resource::<EditorAuthoringSession>().draft.as_ref()?;
     let record = draft.placements.placements.iter().find(|record| record.id == id)?;
     let geometry = record.asset_target.editable_geometry()?;
     let frame = crate::authoring::placement_pose::placement_record_frame(draft, record).ok()?.as_transform();
     let rotation = crate::authoring::placement_pose::placement_rotation(record);
+    let local = Mat4::from_scale_rotation_translation(Vec3::from_array(record.scale), rotation, Vec3::from_array(record.translation));
+    Some((geometry, frame.to_matrix() * local))
+}
+
+// 夹具立方体的最近角点无遮挡。使用作者记录和当前相机，复现鼠标选点。
+fn closest_grid_vertex(world: &World, id: &str) -> Option<Vec3> {
+    let (geometry, pose) = grid_shape(world, id)?;
     let editor = world.resource::<SceneEditorState>();
     let view = world.resource::<SceneEditorViewportState>();
     let (_, camera) = crate::viewport::editor_camera_pose(editor.orthographic, view);
     geometry.vertices().iter().map(|point| {
         let local = Vec3::from_array(point.map(|axis| axis as f32 * 0.0005));
-        frame.transform_point(Vec3::from_array(record.translation) + rotation * (local * Vec3::from_array(record.scale)))
+        pose.transform_point3(local)
     }).min_by(|a, b| a.distance_squared(camera.translation).total_cmp(&b.distance_squared(camera.translation)))
 }
 
@@ -426,6 +437,7 @@ pub(super) fn advance(
                 edit.validation_motion_status(), world.resource::<SceneEditorState>().status));
         }
         let (origin, drawn) = vertex_handles(world, &wire, preview.wire_frames + 1)?;
+        world.resource_scope(|world, mut preview: Mut<GridPreview>| preview.body.observe(world, cube, wire.work_mesh && ready))?;
         let mut preview = world.resource_mut::<GridPreview>();
         preview.drawn_axes &= drawn;
         if wire.work_mesh && ready { preview.handle_handoff = Some(origin); }
@@ -686,9 +698,11 @@ pub(super) fn advance(
                         return Err(format!("松手前顶点 {vertex} 的线框尚未穿过对端，{origin:?} → {wire_target:?}"));
                     }
                     let (handle_before, drawn_axes) = vertex_handles(world, &wire, 0)?;
+                    let changed = before.iter().zip(&positions).position(|(a, b)| a != b).ok_or("缺少移动的面角")?;
+                    let body = grid_body::GridBody::begin(world, cube, &positions, changed)?;
                     let session = world.resource::<EditorAuthoringSession>();
                     world.insert_resource(GridPreview {
-                        before, positions, undo_len: session.undo.len(), vertex,
+                        before, positions, undo_len: session.undo.len(), vertex, body,
                         wire_target, wire_frames: 0, wire_confirming: 0, wire_lines: 0,
                         handle_before, handle_handoff: None, handle_frames: 1, drawn_axes,
                         shortcut_sequence: super::mesh_drag_save().then_some(session.successful_save_sequence),
@@ -734,6 +748,7 @@ pub(super) fn advance(
             {
                 return Err(format!("松手未一次提交穿过对端后的顶点位置，{}", world.resource::<SceneEditorState>().status));
             }
+            if !preview.body.settled() { return Ok(None); }
             *revision = session.revision;
             world.remove_resource::<VertexWireSample>();
             request_screenshot(world, "mesh-vertex-released.png")?;
@@ -778,6 +793,7 @@ pub(super) fn advance(
             if !super::mesh_drag_save() { super::key(world, KeyCode::Tab, Key::Tab, None)?; }
             let preview = world.resource::<GridPreview>();
             return Ok(Some(serde_json::json!({"vertex_preview": preview.positions, "history_vertex": preview.vertex,
+                "body_frames": preview.body.frames,
                 "wire_target": preview.wire_target.to_array(), "wire_frames": preview.wire_frames,
                 "wire_confirming": preview.wire_confirming, "wire_lines": preview.wire_lines,
                 "handle_before": preview.handle_before.to_array(), "handle_frames": preview.handle_frames,

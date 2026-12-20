@@ -204,6 +204,8 @@ struct SceneSource {
     hash: String,
     external: GlbExternalSnapshot,
     placements: Option<MainPlacementBasis>,
+    // 保存可早于首笔模型加载完成。只留下这次确实落盘的表面身份，不保留历史和网格数据。
+    saved_surface: Option<std::sync::Weak<surface::SurfaceState>>,
 }
 
 /// 模型标签独立保存后，仍须用场景上次采用的摆放和文件夹判断本地修改。只保留摘要及共享目录。
@@ -274,7 +276,7 @@ impl SourceGlbEdits {
 
     /// 主场景只认领打开时冻结的文件版本，其他场景的受管 GLB 仍不能作为普通来源写入。
     pub(crate) fn for_scene(path: String, hash: String, external: GlbExternalSnapshot) -> Self {
-        Self(Arc::default(), Some(Arc::new(SceneSource { path, hash, external, placements: None })))
+        Self(Arc::default(), Some(Arc::new(SceneSource { path, hash, external, placements: None, saved_surface: None })))
     }
 
     pub(super) fn with_placement_basis(mut self, placements: MainPlacementBasis) -> Self {
@@ -295,7 +297,18 @@ impl SourceGlbEdits {
         self.scene(path).map_or_else(Self::default, |scene| Self(Arc::default(), Some(Arc::new(SceneSource {
             path: scene.path.clone(), hash: hash.to_owned(), external: scene.external.clone(),
             placements: placements.or_else(|| scene.placements.clone()),
+            saved_surface: self.version(path).and_then(|version| version.surface.as_ref()
+                .filter(|s| Arc::ptr_eq(&s.displayed.data, &version.data)).map(Arc::downgrade)),
         }))))
+    }
+
+    /// 当前草稿优先。只有保存清空本次草稿后，正在构建的同一表面才能接续到新基线。
+    pub(super) fn matches_preview_surface(&self, path: &str, expected: &std::sync::Weak<surface::SurfaceState>) -> bool {
+        let Some(scene) = self.scene(path) else { return false; };
+        match self.version(path) {
+            Some(version) => version.surface.as_ref().is_some_and(|s| expected.ptr_eq(&Arc::downgrade(s))),
+            None => scene.saved_surface.as_ref().is_some_and(|saved| expected.ptr_eq(saved)),
+        }
     }
 
     /// 仅在主场景实际写入时核对外链，其他独立文档保存不受无关外链变化影响。

@@ -10,35 +10,57 @@ use std::time::{Duration, Instant};
 pub(in crate::authoring::mesh_edit) fn app() -> (App, Entity, Entity) { app_with_record(record()) }
 
 pub(in crate::authoring::mesh_edit) fn app_with_record(record: ScenePlacementRecord) -> (App, Entity, Entity) {
-    let (mut app, root, node) = base_app(record);
+    with_input(base_app(record))
+}
+
+fn with_input((mut app, root, node): (App, Entity, Entity)) -> (App, Entity, Entity) {
     app.add_systems(Update, super::super::input::sample.pipe(handle_input)
         .in_set(super::super::MeshEditInput).before(crate::viewport::placement_move::handle_placement_move));
     (app, root, node)
 }
 
+/// 丢弃未保存的整个世界，只带走夹具目录，再从同一份主场景文件取回正式摆放。
+pub(super) fn reopen_builtin(mut app: App) -> (App, Entity, Entity) {
+    let project = app.world_mut().remove_non_send::<SaveTransactionTestDirectory>().unwrap();
+    drop(app);
+    let (mut app, root, node) = with_input(scene_app(project, None));
+    app.world_mut().resource_mut::<EditorAuthoringSession>().placement_previews.clear();
+    (app, root, node)
+}
+
 pub(in crate::authoring::mesh_edit) fn base_app(record: ScenePlacementRecord) -> (App, Entity, Entity) {
+    scene_app(SaveTransactionTestDirectory::new(), Some(record))
+}
+
+fn scene_app(project: SaveTransactionTestDirectory, initial: Option<ScenePlacementRecord>) -> (App, Entity, Entity) {
     let (mut app, root, node) = fixture::app();
     fixture::install_gizmo_camera(&mut app);
-    let project = SaveTransactionTestDirectory::new();
     let mut documents = DocumentState::default();
     documents.set_asset_root_for_tests(project.path.clone());
-    let map = {
+    let (map, record) = {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         let draft = session.draft.as_mut().unwrap();
-        draft.placements.placements[0] = record.clone();
-        draft.placements.schema_version = SCENE_SCHEMA_VERSION;
         draft.placement_glb_hash = Some(String::new());
         let relative = draft.placements_path();
         let path = project.path.join(&relative);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let bytes = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
-        std::fs::write(&path, &bytes).unwrap();
+        let bytes = if let Some(record) = initial {
+            draft.placements.placements[0] = record;
+            draft.placements.schema_version = SCENE_SCHEMA_VERSION;
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let bytes = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+            std::fs::write(&path, &bytes).unwrap();
+            bytes
+        } else {
+            let bytes = std::fs::read(&path).unwrap();
+            draft.placements = feathrise_scene_content::read_scene_placements(&bytes, &relative).unwrap();
+            bytes
+        };
         let hash = bytes_hash(&bytes);
         let external = bevy::tasks::block_on(GlbExternalSnapshot::capture_async(&path, Arc::new(bytes.clone()))).unwrap();
         draft.source_glb_edits = SourceGlbEdits::for_scene(relative, hash.clone(), external);
         draft.placement_glb_hash = Some(hash);
         draft.motion = SceneMotionDocument::from_glb(&path, bytes, &draft.placements).unwrap();
-        draft.scene_id.clone()
+        (draft.scene_id.clone(), draft.placements.placements[0].clone())
     };
     crate::ui::mesh_projection::test_glb::install_model_assets(&mut app, true);
     app.add_observer(crate::ui::placement_instances::register_placement_instance_root)
@@ -85,6 +107,14 @@ pub(in crate::authoring::mesh_edit) fn base_app(record: ScenePlacementRecord) ->
 }
 
 pub(super) fn attach_visual(app: &mut App, root: Entity, record: &ScenePlacementRecord) {
+    if matches!(record.asset_target, ScenePlacementAssetTarget::Cuboid { .. }) {
+        // 交接时 SDK 会核对原配方、包围盒和碰撞，只挂一个 Mesh3d 不能充当已就绪的立方体。
+        let mut commands = app.world_mut().commands();
+        assert!(feathrise_scene::spawn_builtin_placement_visual(&mut commands, root, record.asset_target.clone()));
+        app.world_mut().flush();
+        assert!(feathrise_scene::builtin_placement_visual_ready(app.world(), root));
+        return;
+    }
     let geometry = record.asset_target.editable_geometry().unwrap();
     let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(feathrise_scene::editable_mesh_mesh(geometry));
     let material = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());

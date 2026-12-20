@@ -458,6 +458,11 @@ mod tests {
         let (before, after) = (before.clone(), after.clone());
         let path = session.draft.as_ref().unwrap().placements_path();
         let next = after.rebase_scene(&path, "saved", None);
+        let surface = Arc::downgrade(after.scene_version(&path).unwrap().surface.as_ref().unwrap());
+        assert!(after.matches_preview_surface(&path, &surface));
+        assert!(next.matches_preview_surface(&path, &surface), "先保存不能打断已开始构建的同一份手势");
+        assert!(!before.rebase_scene(&path, "saved", None).matches_preview_surface(&path, &surface),
+            "路径和保存摘要相同也不能授权另一份画面");
         let mut state = app.world_mut().resource_mut::<MeshEditState>();
         let expects = |state: &MeshEditState, edits: &SourceGlbEdits| {
             let Some(EditTarget::Native(target)) = &state.target else { panic!() };

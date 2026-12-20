@@ -83,6 +83,14 @@ impl EditWorld<'_, '_> {
         let bounds = draft.manifest.world_bounds().ok_or("场景世界范围无效")?;
         crate::ui::placement_transform::sync_placement_record_world_impl(&mut self.commands,
             &self.assets, session, &self.index, &self.roots, &delta.after, bounds, true, true, None, true)?;
+        if delta.before.asset_target.is_builtin_mesh()
+            && let Some(&owner) = session.placement_previews.get(&delta.after.id)
+            && let Some(version) = change.after.scene_version(&delta.after.asset_path) {
+            // 首次转换会换根。历史采用后只移交这一笔已显示的网格，不延长旧工具的输入权限。
+            let document = version.mesh_document();
+            self.commands.queue(move |world: &mut World|
+                crate::ui::asset_preview::surface_projection::handoff_placement(world, owner, &document));
+        }
         let draft = session.draft.as_mut().expect("已校验场景");
         let index = delta.index;
         draft.placements.placements[index] = delta.after.clone();
