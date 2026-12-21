@@ -1,107 +1,33 @@
 //! 侧栏页签输入、工具一次性跟随、页面显隐、帮助折叠与上下文属性同步。
 
-use feathrise_editor_ui::UiInteraction;
-use feathrise_editor_ui::EditorButtonClick;
-use crate::ui::theme as colors; // 活动页签与悬停沿用统一铜金反馈。
+use feathrise_editor_workbench::sidebars;
+#[cfg(test)]
+use feathrise_editor_ui::{UiInteraction, colors};
+#[cfg(test)]
+use sidebars::left_tab_for_tool;
 
 use crate::authoring::EditorAuthoringSession; // 上下文显隐读取当前草稿中真实对象数量。
-use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 页签不得穿透数值拖动，工具变化来自独立编辑器状态。
+use crate::resources::SceneEditorState;
+#[cfg(test)]
+use crate::resources::SceneEditorNumericScrubMouseGuard;
 use crate::types::EditorTool; // 固定工具到左页的产品映射。
 
 use super::*; // 页签、帮助和上下文marker均由侧栏模块私有共享。
 
-/// 返回编辑工具应定位的顶部模块；Inspect仅保留枚举回退，选择模式不触发自动切页。
-const fn left_tab_for_tool(tool: EditorTool) -> EditorLeftSidebarTab {
-    match tool {
-        EditorTool::Inspect
-        | EditorTool::Raise
-        | EditorTool::VolumeDig
-        | EditorTool::VolumeFill
-        | EditorTool::VolumeSmooth
-        | EditorTool::VolumeFlatten
-        | EditorTool::Lower
-        | EditorTool::Smooth
-        | EditorTool::Flatten
-        | EditorTool::Puddles // 积水与地表共用地形页公共笔刷参数。
-        | EditorTool::Surface => EditorLeftSidebarTab::Terrain,
-        EditorTool::Vegetation => EditorLeftSidebarTab::Vegetation,
-        EditorTool::Water | EditorTool::RiverSpline | EditorTool::Waterfall => {
-            EditorLeftSidebarTab::Water
-        }
-        EditorTool::Domain(id) => EditorLeftSidebarTab::Domain(id),
-        EditorTool::Building | EditorTool::WallLine => EditorLeftSidebarTab::Building,
-        EditorTool::PlaceAsset => EditorLeftSidebarTab::Scene,
-        EditorTool::Portal | EditorTool::Boundary | EditorTool::MotionTrigger | EditorTool::LocationRegion => {
-            EditorLeftSidebarTab::Gameplay
-        }
+/// 页签先处理当前焦点和点击，只有确实选中领域工具才写作者状态。
+pub(crate) fn handle_editor_sidebar_input(mut editor: ResMut<SceneEditorState>, input: sidebars::SidebarInput) {
+    if let Some(tool) = sidebars::select(editor.new_scene_dialog_open, input) {
+        editor.tool = tool;
     }
 }
 
-/// 点击页签；帮助由独立服务提前消费，稳定工具不会参与本系统。
-pub(crate) fn handle_editor_sidebar_input(
-    controls: Query<(&EditorButtonClick, &SceneEditorSidebarTabButton), Changed<EditorButtonClick>>,
-    numeric_scrub_mouse: Res<SceneEditorNumericScrubMouseGuard>, // 数值和弦release帧不得补触发页签。
-    mut workspace: Option<ResMut<feathrise_editor_core::PresetWorkspaceState>>,
-    mut editor: ResMut<SceneEditorState>,
-    mut state: ResMut<SceneEditorSidebarState>,
-) {
-    if numeric_scrub_mouse.blocked() {
-        return; // Changed tick仍由查询推进，本次物理点击不会在解锁后重放。
-    }
-    if editor.new_scene_dialog_open {
-        return; // 新建/资料弹框独占本帧点击，底层页签不得在关闭后补触发切模块。
-    }
-    for (interaction, tab_button) in &controls {
-        if !interaction.is_clicked() {
-            continue;
-        }
-        match tab_button.0 {
-            EditorSidebarTab::Navigator(tab) => state.navigator = tab,
-            EditorSidebarTab::Left(tab) => {
-                state.left = tab;
-                state.right = state.dynamic_tool_page(); // 当前作者上下文使用独立工具栏目。
-                if let EditorLeftSidebarTab::Domain(id) = tab {
-                    editor.tool = EditorTool::Domain(id);
-                    if let Some(workspace) = workspace.as_mut() {
-                        workspace.active_tab =
-                            feathrise_editor_core::PresetWorkspaceTab::Scene;
-                        workspace.touch_ui();
-                    }
-                }
-            }
-            EditorSidebarTab::Right(EditorRightSidebarTab::Tools) => state.right = state.dynamic_tool_page(),
-            EditorSidebarTab::Right(EditorRightSidebarTab::Scene) => state.reveal_properties(),
-            EditorSidebarTab::Right(tab) => state.right = tab,
-        }
-    }
-}
-
-/// 工具只在值真正变化的一帧定位相关页面，避免稳定工具反复抢回手动页签。
 pub(crate) fn follow_editor_tool_with_sidebar(
     editor: Res<SceneEditorState>,
-    mut state: ResMut<SceneEditorSidebarState>,
+    state: ResMut<SceneEditorSidebarState>,
 ) {
-    if !editor.open || editor.tool == state.observed_tool {
-        return; // 用户手动换页后，稳定工具不再覆盖选择。
-    }
-    if crate::authoring::basic_shapes::is_cuboid_selection(&editor) {
-        state.observed_tool = editor.tool;
-        state.left = EditorLeftSidebarTab::Meshes;
-        state.right = EditorRightSidebarTab::Tools;
-        return; // 内置来源归统一网格面板，不能被普通GLB摆放自动抢到玩法/资产页。
-    }
-    state.observed_tool = editor.tool; // 先登记本次真实变化，后续稳定帧直接退出。
-    if editor.new_scene_dialog_open {
-        return; // 模态期间工具变化不得把左栏从场景模块抢到地形等工具页。
-    }
-    if editor.tool != EditorTool::Inspect {
-        state.left = left_tab_for_tool(editor.tool); // 模块记忆独立于左侧目录/场景导航。
-        state.right = EditorRightSidebarTab::Tools;
-    }
-    if editor.tool == EditorTool::PlaceAsset {
-        state.navigator = EditorNavigatorTab::Assets;
-        state.reveal_asset_properties(); // 来源列表位于左栏，右侧仅保留所选文件属性和预览。
-    }
+    if !editor.open || editor.tool == state.observed_tool { return; }
+    sidebars::follow(editor.tool, editor.new_scene_dialog_open,
+        crate::authoring::basic_shapes::is_cuboid_selection(&editor), state);
 }
 
 /// 新建/资料弹框打开时冻结当前左栏页，关闭后恢复；关闭同帧禁止视口世界点选补触发。
@@ -126,7 +52,6 @@ pub(crate) fn freeze_sidebar_tab_for_new_scene_dialog(
 /// 页签、页面和折叠帮助的视觉与Display回显；全部实体始终保留。
 pub(crate) fn sync_editor_sidebar_presentation(
     state: Res<SceneEditorSidebarState>,
-    locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     domain: Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>,
     tool_labels: Option<Res<crate::game_authoring::DomainToolLabels>>,
     documents: Option<Res<crate::ui::asset_preview::documents::DocumentState>>,
@@ -134,153 +59,21 @@ pub(crate) fn sync_editor_sidebar_presentation(
     workspace: Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
     media: Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
     host_page: Option<Res<crate::workbench::WorkbenchHostPageState>>,
-    mut controls: Query<
-        (
-            &UiInteraction,
-            Option<&SceneEditorSidebarTabButton>,
-            Option<&SceneEditorSidebarHelpButton>,
-            &Children,
-            &mut BackgroundColor,
-            &mut BorderColor,
-        ),
-        Or<(
-            With<SceneEditorSidebarTabButton>,
-            With<SceneEditorSidebarHelpButton>,
-        )>,
-    >,
-    mut texts: Query<
-        (
-            &mut Text,
-            &mut TextColor,
-            Option<&mut LocalizedText>,
-            Option<&SceneEditorSidebarTabText>,
-            Option<&SceneEditorSidebarHelpButtonText>,
-        ),
-        Or<(
-            With<SceneEditorSidebarTabText>,
-            With<SceneEditorSidebarHelpButtonText>,
-        )>,
-    >,
-    mut layouts: ParamSet<(
-        Query<(&SceneEditorSidebarPage, &mut Node)>,
-        Query<(&SceneEditorSidebarHelpBody, &mut Node), Without<crate::ui::context_help::ContextHelpMounted>>,
-        Query<&mut Node, With<crate::game_authoring::DomainToolsHost>>,
-    )>, // 页面与帮助正文都写Node，ParamSet避免静态marker误组合时产生别名。
+    presentation: sidebars::SidebarPresentation,
 ) {
-    let locale = locale.as_deref().copied().unwrap_or_default();
     // 中间页签与公共视口使用同一个活动文档判断，保留原按钮身份和树的滚动位置。
     let tree_key = if crate::standalone::viewport_projection::central_glb_active(
         editor.as_deref(), workspace.as_deref(), media.as_deref(), host_page.as_deref(),
     ) { "sidebar.glb_tree" } else { "sidebar.scene_tree" };
     let controller_properties = documents.as_deref()
         .is_some_and(crate::ui::asset_preview::documents::animation_controller::owns_active_document);
-    for mut node in &mut layouts.p2() {
-        let active = matches!(state.left, EditorLeftSidebarTab::Domain(_));
-        let display = if active { Display::Flex } else { Display::None };
-        if node.display != display { node.display = display; }
-        if node.flex_grow != 1.0 { node.flex_grow = 1.0; }
-    }
-    for (page, mut node) in &mut layouts.p0() {
-        // 状态机的实际预览独占同一个属性正文，不把原文件信息或场景表单挤到预览上方。
-        let replaced = controller_properties && matches!(page.0, EditorSidebarTab::Right(
-            EditorRightSidebarTab::Scene | EditorRightSidebarTab::Assets | EditorRightSidebarTab::SceneEntry));
-        // 文件详情是检查器正文的一组内容，沿用同一个滚动宿主。
-        let inspector = page.0 == EditorSidebarTab::Right(EditorRightSidebarTab::Scene)
-            && state.right == EditorRightSidebarTab::Assets;
-        let display = if !replaced && (inspector || state.page_visible(page.0)) {
-            Display::Flex // 活动页恢复原有ScrollPosition并参与布局。
-        } else {
-            Display::None // 非活动页完全退出布局但实体与滚动值保留。
-        };
-        if node.display != display {
-            node.display = display; // 稳定活动页不重复触发布局Changed。
-        }
-    }
-
-    for (_, mut node) in &mut layouts.p1() {
-        if node.display != Display::None {
-            node.display = Display::None; // 未挂入浮层的原正文永远不参与面板布局。
-        }
-    }
-
-    for (interaction, tab_button, help_button, children, mut background, mut border) in
-        &mut controls
-    {
-        let tab_active = tab_button.is_some_and(|button| state.tab_active(button.0));
-        let help_active = help_button.is_some_and(|button| state.help_expanded(button.0));
-        let selected = tab_active || help_active;
-        let background_color = if tab_button.is_some() {
-            sidebar_tab_background(*interaction, selected)
-        } else {
-            // 页内帮助按钮继续沿用普通按钮底色。
-            match (*interaction, selected) {
-                (UiInteraction::Pressed, _) => colors::SELECT_BG_PRESSED,
-                (UiInteraction::Hovered, _) => colors::SELECT_BG_HOVER,
-                (UiInteraction::None, true) => colors::SELECT_BG,
-                (UiInteraction::None, false) => colors::BUTTON_DEV_SMALL_NORMAL,
-            }
-        };
-        if background.0 != background_color {
-            background.0 = background_color; // 只在交互或活动态真正变化时写颜色。
-        }
-        let border_color = BorderColor::all(if selected {
-            colors::COPPER_BORDER // 活动页或已展开说明使用更清晰铜边。
-        } else {
-            colors::COPPER_BORDER_WEAK
-        });
-        if *border != border_color {
-            *border = border_color; // 稳定页签不重复标记边框Changed。
-        }
-        for child in children.iter() {
-            let Ok((mut text, mut text_color, localized, tab_text, help_text)) = texts.get_mut(child) else {
-                continue;
-            };
-            if tab_text.is_some() {
-                if tab_button.is_some_and(|button| button.0 == EditorSidebarTab::Navigator(EditorNavigatorTab::SceneTree)) {
-                    if let Some(mut localized) = localized {
-                        localized.set_if_neq(LocalizedText::new(tree_key));
-                    }
-                    let label = locale.text(tree_key);
-                    if text.as_str() != label { **text = label.to_owned(); }
-                } else if tab_button.is_some_and(|button| button.0 == EditorSidebarTab::Right(EditorRightSidebarTab::Tools)) {
-                    let label = if state.dynamic_tool_page() == EditorRightSidebarTab::Surface {
-                        locale.text("mesh.surface.toggle")
-                    } else if state.weight_available {
-                        if locale == feathrise_editor_ui::localization::EditorLocale::English { "Weights" } else { "权重" }
-                    } else if state.rigging_available {
-                        locale.text("rig.tab")
-                    } else if let EditorLeftSidebarTab::Domain(id) = state.left {
-                        tool_labels.as_ref().and_then(|labels| labels.0.get(id)).map(String::as_str)
-                            .unwrap_or_else(|| domain.as_ref().filter(|domain| domain.domain() == id).map_or("扩展", |domain| domain.label()))
-                    } else if state.left == EditorLeftSidebarTab::Meshes {
-                        locale.text("sidebar.mesh")
-                    } else {
-                        locale.editor_label(state.left.label())
-                    };
-                    if text.as_str() != label {
-                        **text = label.to_owned(); // 动态栏目名称只跟随创建与工具模块，不跟随场景选中对象。
-                    }
-                }
-                let color = sidebar_tab_text_color(tab_active);
-                if text_color.0 != color {
-                    text_color.0 = color; // 活动文字色稳定时保持只读。
-                }
-            }
-            if help_text.is_some()
-                && let Some(help_button) = help_button
-            {
-                let expanded = state.help_expanded(help_button.0);
-                let label = "?";
-                let color = if expanded { colors::TEXT_ACCENT } else { colors::TEXT_HINT };
-                if text.as_str() != label {
-                    **text = label.to_owned(); // 只在展开箭头改变时更新字符串。
-                }
-                if text_color.0 != color {
-                    text_color.0 = color; // 折叠说明保持提示色，展开后使用强调色。
-                }
-            }
-        }
-    }
+    let domain_label = if let EditorLeftSidebarTab::Domain(id) = state.left {
+        tool_labels.as_ref().and_then(|labels| labels.0.get(id)).map(String::as_str)
+            .or_else(|| domain.as_ref().filter(|domain| domain.domain() == id).map(|domain| domain.label()))
+    } else {
+        None
+    };
+    sidebars::present(&state, tree_key, controller_properties, domain_label, presentation);
 }
 
 /// 当前选择对应哪些属性分组；只用O(1)索引与Vec长度计算。

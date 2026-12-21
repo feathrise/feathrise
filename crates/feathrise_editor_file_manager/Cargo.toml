@@ -1,0 +1,23 @@
+# 固定文件栏及浮动文件窗口的目录浏览、交互与显示。
+[package]
+name = "feathrise_editor_file_manager"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+feathrise_editor_assets = { workspace = true }
+serde_json = { workspace = true }
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_editor_file_manager_model = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_project_browser_model = { workspace = true }
+feathrise_editor_thumbnails_model = { workspace = true }
+feathrise_editor_surface_model = { workspace = true }
+feathrise_editor_documents_model = { workspace = true }
+feathrise_scene_content = { workspace = true }
+
+[features]
+test-support = ["feathrise_editor_file_manager_model/test-support"]

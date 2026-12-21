@@ -429,7 +429,7 @@ pub(super) fn input(
                     identity: file.identity.clone(),
                     range: file.hits[*hit].range.clone(),
                 };
-                match documents.open_file(jump.path.clone(), &mut workspace, &editor, Some(&mut sidebar)) {
+                match super::super::session::open_file(&mut documents, jump.path.clone(), &mut workspace, &editor, Some(&mut sidebar)) {
                     Ok(()) => {
                         editor.selected_asset = Some(jump.path.clone());
                         if super::super::cinematic::is_path(&jump.path) {

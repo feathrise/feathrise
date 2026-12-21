@@ -1,8 +1,7 @@
-//! 场景页的小型表现快照和单个所选对象的有界查名游标，不复制整棵目录树。
+//! 场景页的小型表现快照，不复制整棵目录树。
 
 use crate::types::{SceneBrowserEntry, SceneBrowserIndexSignature, SceneBrowserItem};
 use feathrise_scene_content::SceneId;
-use std::sync::Arc;
 
 /// 所选目录场景的固定元数据，不复刻网格或环境作者表单。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -67,17 +66,6 @@ pub(super) struct FeedbackContext {
     pub(super) deletion_busy: bool,
     pub(super) dirty: bool,
     pub(super) transitioning: bool,
-}
-
-#[derive(Default)]
-pub(super) struct SelectionLookup {
-    pub(super) initialized: bool,
-    pub(super) item: Option<SceneBrowserItem>,
-    pub(super) projection: Option<(SceneBrowserIndexSignature, u64)>,
-    pub(super) source: Option<Arc<Vec<SceneBrowserEntry>>>,
-    pub(super) cursor: usize,
-    pub(super) complete: bool,
-    pub(super) record: Option<SceneBrowserEntry>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

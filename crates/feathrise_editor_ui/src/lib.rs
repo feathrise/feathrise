@@ -1,6 +1,9 @@
 //! 编辑器UI库：三套可选工具主题和可复用作者控件。
 //! F12 通过本库取得控件；主题独立，底层输入与游戏共用同一运行时。
 pub mod colors;
+pub mod continuous_list;
+pub mod menu_style;
+pub mod color_picker; // 水体、建模及预设使用同一套 sRGB 色块与滑杆。
 pub mod metrics; // 场景与角色、装备、技能等分库共用参考图的排版尺度。
 mod line_icon;
 mod check_indicator;
@@ -65,4 +68,4 @@ impl Plugin for EditorUiPlugin {
 mod tests;
 
 mod text_input;
-pub use text_input::single_line_input;
+pub use text_input::{replace_single_line_value, single_line_input};

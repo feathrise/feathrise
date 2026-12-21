@@ -215,7 +215,7 @@ fn mixed_release_starts_one_batch_and_keeps_the_old_document_until_full_success(
             folder_revision: 7,
             catalog_revision: 0,
         }),
-        full_entries: std::sync::Arc::new(crate::scene_browser::helpers::build_browser_tree(
+        full_entries: std::sync::Arc::new(crate::scene_browser::build_browser_tree(
             original.folders.clone(),
             scenes,
         )),

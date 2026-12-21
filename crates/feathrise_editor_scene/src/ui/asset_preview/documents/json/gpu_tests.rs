@@ -287,6 +287,7 @@ fn press_document(app: &mut App, action: DocumentAction) {
 
 fn click(app: &mut App, window: Entity, camera: Entity, action: JsonAction) {
     super::super::tests::gpu_click_action(app, window, camera, action, |world| {
+        world.run_system_once(super::super::access::sync).unwrap();
         world.run_system_once(control::input).unwrap();
     });
     frames(app, 1);

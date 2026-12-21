@@ -2,6 +2,7 @@
 
 use feathrise_editor_ui::UiInteraction;
 use super::*;
+use super::components::{BlenderPathGroup, BlenderPathValue, SettingsBody, SettingsGeneralOnly, SettingsThemeText, SettingsUtilityButton};
 use crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard;
 use bevy::input_focus::FocusCause;
 use feathrise_editor_ui::ActiveNumericInputScrub;

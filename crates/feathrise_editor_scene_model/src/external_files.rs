@@ -5,6 +5,43 @@ use std::path::{Component, Path, PathBuf};
 
 pub use feathrise_editor_core::ExternalEditor;
 
+/// 安装快照与菜单动作同时供搜索、固定文件栏和独立文件窗读取。
+#[derive(Resource, Clone, Default, PartialEq, Eq)]
+pub struct ExternalEditors(pub [bool; 3]);
+
+pub const EXTERNAL_MENU_ITEMS: [(&str, ExternalFileAction); 7] = [
+    ("用 VS Code 打开", ExternalFileAction::VsCode(None)),
+    ("用 VS Code 打开工程并定位文件", ExternalFileAction::VsCodeProject(None)),
+    ("用 Zed 打开", ExternalFileAction::Zed(None)),
+    ("用 Zed 打开工程并定位文件", ExternalFileAction::ZedProject(None)),
+    ("用 RustRover 打开", ExternalFileAction::RustRover(None)),
+    ("用 RustRover 打开工程并定位文件", ExternalFileAction::RustRoverProject(None)),
+    ("打开所在文件夹", ExternalFileAction::Folder),
+];
+
+impl ExternalEditors {
+    pub fn installed(&self, editor: ExternalEditor) -> bool {
+        self.0[editor as usize]
+    }
+    pub fn visible(&self, action: ExternalFileAction, file: bool) -> bool {
+        // 目录也能打开当前项目；只有明确指定文件行列的动作需要真实文件。
+        action.editor().is_none_or(|editor| self.installed(editor)) && (action.location().is_none() || file)
+    }
+    pub fn menu_size(&self, file: bool, base_rows: usize, compact_width: f32) -> Vec2 {
+        let rows = base_rows + EXTERNAL_MENU_ITEMS.iter().filter(|(_, action)| self.visible(*action, file)).count();
+        let projects = ExternalEditor::ALL.into_iter().any(|editor| self.installed(editor));
+        Vec2::new(if projects { 240.0 } else { compact_width }, 10.0 + rows as f32 * 24.0 + rows.saturating_sub(1) as f32 * 2.0)
+    }
+    #[cfg(any(test, feature = "runtime_test_support"))]
+    pub fn for_tests(editors: &[ExternalEditor]) -> Self {
+        let mut available = Self::default();
+        for editor in editors {
+            available.0[*editor as usize] = true;
+        }
+        available
+    }
+}
+
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ExternalFilesDrive;
 

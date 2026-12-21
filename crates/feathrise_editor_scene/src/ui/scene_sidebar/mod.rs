@@ -3,7 +3,6 @@
 mod components;
 mod context_menu;
 mod feedback;
-mod lookup;
 mod properties;
 mod properties_scene;
 mod resources;

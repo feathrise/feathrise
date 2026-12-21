@@ -9,10 +9,9 @@ mod catalog;
 mod components;
 mod input;
 mod host_pages;
-mod messages;
 mod presentation;
 mod resources;
-mod settings_access;
+use feathrise_editor_workbench::settings_access;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -42,42 +41,36 @@ pub use host_pages::{
     WorkbenchCentralPageHost, WorkbenchDocumentTabs, WorkbenchHostPageState,
     WorkbenchHostPagesPlugin, WorkbenchHostTabs, WorkbenchSettingsBody, WorkbenchHostPageInput,
 };
-pub use messages::WorkbenchIntent;
+pub use feathrise_editor_scene_model::workbench::WorkbenchIntent;
 pub use resources::{BlenderPathPicker, WorkbenchModel, WorkbenchProbe, WorkbenchProjectOpenProgress, WorkbenchSettingsAccess};
-pub(crate) use resources::BlenderAutoPath;
+#[cfg(test)]
+pub(crate) use feathrise_editor_scene_model::workbench::BlenderAutoPath;
 pub use types::{AssetBrowserProbe, WorkbenchScene};
 
 use crate::resources::*;
-use crate::ui::sidebars::SceneEditorSidebarState;
 use bevy::prelude::*;
 
 /// 与文档、权重布局和 EditorUiPlugin 并列安装；轻量工作台复用原静态界面。
-pub struct WorkbenchUiPlugin;
+pub struct EmptyWorkbenchPlugin;
 
-/// 宿主先发布快照，再在此阶段消费原控件；业务回执在阶段结束后交还宿主。
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WorkbenchUiSet {
-    Update,
-}
+pub use feathrise_editor_workbench::WorkbenchUiSet;
 
-impl Plugin for WorkbenchUiPlugin {
+impl Plugin for EmptyWorkbenchPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(test)]
-        app.insert_resource(feathrise_editor_project_browser::directory_operations());
+        app.insert_resource(feathrise_editor_project_browser::directory_operations())
+            .insert_resource(feathrise_editor_scene_browser::scenes());
         if !app.is_plugin_added::<feathrise_editor_ui::EditorUiPlugin>() {
             app.add_plugins(feathrise_editor_ui::EditorUiPlugin);
         }
-        app.init_resource::<WorkbenchModel>()
+        app.add_plugins(feathrise_editor_workbench::WorkbenchUiPlugin)
+            .init_resource::<WorkbenchModel>()
             .init_resource::<WorkbenchProbe>()
             .init_resource::<resources::CatalogJob>()
             .add_message::<WorkbenchIntent>()
             .init_resource::<SceneEditorState>()
             .init_resource::<crate::resources::SceneCursorHit>()
-            .init_resource::<SceneEditorLayoutState>()
-            .init_resource::<SceneEditorNumericScrubMouseGuard>()
-            .init_resource::<SceneEditorSidebarState>()
-            .init_resource::<SceneEditorSettingsState>()
-                .init_resource::<SceneBrowserIndexState>()
+            .init_resource::<SceneBrowserIndexState>()
             .init_resource::<SceneBrowserState>()
             .init_resource::<SceneBrowserDragState>()
             .init_resource::<SceneFolderPersistence>()
@@ -113,11 +106,11 @@ impl Plugin for WorkbenchUiPlugin {
                     .after(bevy::ui::UiSystems::PostLayout)
                     .after(bevy::transform::TransformSystems::Propagate), // 连续目录定位先滚到绝对条目，再由可见行池完成实际布局。
             );
-        crate::ui::theme::install(app);
         crate::ui::file_manager::install_windows(app);
         // 无工程也可编辑浮窗地址。只复用候选事件保护，文本仍由宿主安装的官方系统处理。
-        app.init_resource::<EditorTextInputGuard>()
-            .add_systems(PreUpdate, crate::ui::text_input::collect_ime_guard.after(bevy::input::InputSystems));
+        if !app.is_plugin_added::<feathrise_editor_input::EditorInputPlugin>() {
+            app.add_plugins(feathrise_editor_input::EditorInputPlugin);
+        }
         crate::ui::scene_sidebar::install_workbench_menu(app);
         crate::ui::status_bar::install(app);
         crate::ui::context_help::install(app);
@@ -165,5 +158,16 @@ impl Plugin for WorkbenchUiPlugin {
             )
                 .chain(),
         );
+    }
+}
+
+/// 工作台只读取当前输入时机的五个开关，不依赖完整的场景历史、目标和模态内容。
+pub(crate) fn state(editor: &SceneEditorState) -> feathrise_editor_workbench::WorkbenchState {
+    feathrise_editor_workbench::WorkbenchState {
+        open: editor.open,
+        close_requested: editor.close_requested,
+        scene_transition_in_progress: editor.scene_transition_in_progress,
+        new_scene_dialog_open: editor.new_scene_dialog_open,
+        confirming: editor.unsaved_changes_confirmation_open(),
     }
 }

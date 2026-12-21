@@ -471,18 +471,7 @@ pub(crate) fn handle_editor_shortcuts(
     }
 }
 
-pub(crate) fn set_ime_enabled(
-    windows: &mut Query<&mut Window, With<PrimaryWindow>>,
-    enabled: bool,
-) {
-    let Ok(mut window) = windows.single_mut() else {
-        return;
-    };
-    // 候选位置由官方 EditableText 布局按文字光标更新，不能用鼠标位置覆盖。
-    if window.ime_enabled != enabled {
-        window.ime_enabled = enabled; // 最终仲裁每帧运行，但稳定焦点不反复标记Window变化。
-    }
-}
+pub(crate) use feathrise_editor_input::text::set_ime_enabled;
 
 #[cfg(test)]
 mod tests {

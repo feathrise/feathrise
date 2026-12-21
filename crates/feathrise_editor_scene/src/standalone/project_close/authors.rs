@@ -1,6 +1,6 @@
 //! 调度应用显式安装的领域作者；只使用稳定身份与原事务回执，不理解其数据结构。
 
-use super::{resources::ProjectAuthorAdapters, types::*};
+use super::{ProjectAuthorAdapters, types::*};
 use bevy::prelude::*;
 
 pub(super) fn collect(
@@ -26,19 +26,6 @@ pub(super) fn collect(
             }
         }
     }
-}
-
-pub(super) fn find(world: &World, domain: &str) -> Result<ProjectAuthorAdapter, String> {
-    world
-        .get_resource::<ProjectAuthorAdapters>()
-        .and_then(|adapters| {
-            adapters
-                .entries()
-                .iter()
-                .find(|adapter| adapter.domain == domain)
-        })
-        .copied()
-        .ok_or_else(|| format!("作者保存域未安装或已变化：{domain}；草稿和失败回执保留"))
 }
 
 pub(in super::super) fn saved_play_blocker(world: &World) -> Option<String> {

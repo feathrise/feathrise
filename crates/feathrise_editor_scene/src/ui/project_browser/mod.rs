@@ -1,17 +1,12 @@
 //! 单一工程目录入口；资产子目录沿用原资产链，源码只交给原文档会话。
 
-mod components;
 mod filter;
 mod file_manager_bridge;
 mod file_menu;
 mod input;
 pub(crate) mod navigation;
 mod popup;
-mod presentation;
-mod resources;
 mod scene;
-mod types;
-mod window;
 #[cfg(test)]
 mod gpu_tests;
 
@@ -30,9 +25,9 @@ pub(crate) use types::ProjectBrowserView;
 
 use bevy::prelude::*;
 
-/// 根身份、内部来源与目录采用先完成，文档桥随后才验证同帧打开意图。
-#[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ProjectBrowserTaskSet;
+use feathrise_editor_file_manager_model::fixed::{components, resources, types, ProjectRows, ProjectSourceBound};
+pub(crate) use feathrise_editor_file_manager_model::fixed::ProjectBrowserTaskSet;
+use feathrise_editor_ui::localization::EditorLocale;
 
 /// 实际目录采用与跨资产根路由完成后，文档打开再核对最终来源。
 #[derive(SystemSet, Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -42,7 +37,7 @@ pub(crate) struct ProjectBrowserRoutingSet;
 #[cfg(test)]
 pub(crate) fn install_asset_view_for_tests(app: &mut App) {
     app.insert_resource(ProjectBrowserState { view: ProjectBrowserView::Assets, ..default() })
-        .add_systems(Update, presentation::views.in_set(crate::SceneEditorSystemSet::Presentation));
+        .add_systems(Update, feathrise_editor_file_manager::fixed::presentation::views.in_set(crate::SceneEditorSystemSet::Presentation));
 }
 
 pub(crate) fn install(app: &mut App) {
@@ -69,21 +64,19 @@ pub(crate) fn install(app: &mut App) {
             .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
             .in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, (crate::workbench::assets::bind_project_files_source,
-            input::update_active, project_files::start_project_file_scan, project_files::poll_project_file_scan).chain()
+            input::update_active).chain().in_set(ProjectSourceBound)
             .in_set(ProjectBrowserTaskSet).in_set(SceneEditorSystemSet::Tasks))
         .add_systems(Update, navigation::follow_directory
             .after(ProjectBrowserTaskSet)
             .after(crate::asset_catalog::poll_asset_scan)
             .in_set(ProjectBrowserRoutingSet).in_set(SceneEditorSystemSet::Tasks))
         .add_systems(Update, popup::mount.in_set(SceneEditorSystemSet::Tasks))
-        .add_systems(Update, (window::prepare, presentation::mount_rows, presentation::views, presentation::files, presentation::action_feedback).chain()
-            .after(crate::ui::systems::scroll_editor_side_panels)
-            .in_set(SceneEditorSystemSet::Presentation))
+        .configure_sets(Update, ProjectRows.after(crate::ui::systems::scroll_editor_side_panels))
         .add_systems(Update, (filter::sync_toolbar, popup::bind_expanders, popup::show)
-            .after(presentation::views)
+            .after(ProjectRows)
             .after(crate::ui::rows::sync_asset_rows)
             .in_set(SceneEditorSystemSet::Presentation))
-        .add_systems(Update, presentation::asset_folder
+        .add_systems(Update, asset_folder
             .after(crate::ui::systems::sync_editor_shell)
             .in_set(SceneEditorSystemSet::Presentation));
 }
@@ -99,4 +92,21 @@ pub(super) fn install_file_manager_bridge(app: &mut App) {
         .add_systems(Update, file_menu::dispatch
             .after(crate::ui::file_manager::browser::BrowserInput)
             .in_set(SceneEditorSystemSet::Input));
+}
+
+/// 完整作者和轻量工作台共用工程路径回显；目录来源相同，不因借用资产行池退回旧根标签。
+fn asset_folder(
+    catalog: Res<crate::asset_catalog::EditorAssetCatalog>,
+    browser: Res<ProjectBrowserState>,
+    locale: Option<Res<EditorLocale>>,
+    mut labels: Query<(Ref<crate::components::SceneEditorAssetFolderText>, &mut Text)>,
+) {
+    if !browser.assets_visible() { return; }
+    if !catalog.is_changed() && !browser.is_changed()
+        && !locale.as_ref().is_some_and(|locale| locale.is_changed())
+        && labels.iter().all(|(label, _)| !label.is_added()) { return; }
+    let value = browser.asset_folder_label(&catalog.current_folder, locale.as_deref().copied().unwrap_or_default());
+    for (_, mut text) in &mut labels {
+        if text.0 != value { text.0 = value.clone(); }
+    }
 }

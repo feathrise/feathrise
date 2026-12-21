@@ -19,7 +19,7 @@ fn grid_adapts_columns_and_last_page_uses_only_real_rows() {
     assert!(wide.height < narrow.height);
     assert!(grid_layout(f32::NAN, 12).width.is_finite());
     let count = crate::ui::continuous_list::pool_capacity(3000., 3, TILE_HEIGHT + TILE_GAP);
-    assert!(count > SharedThumbnailDemand::CAPACITY, "4K 与低 UI 缩放下行池大小可超过快照缓存容量");
+    assert!(count > feathrise_editor_thumbnails_model::SharedThumbnailDemand::CAPACITY, "4K 与低 UI 缩放下行池大小可超过快照缓存容量");
 }
 
 #[test]

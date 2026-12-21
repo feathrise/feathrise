@@ -75,9 +75,10 @@ pub use crate::ui::asset_preview::documents::source_location_validation::{
 };
 pub use project_close::{
     ProjectAuthorAdapter, ProjectAuthorAdapters, ProjectAuthorDocument, ProjectAuthorSnapshot,
-    ProjectCloseSaveAdapters, ProjectCloseSnapshot, ProjectSavePlugin, ProjectSaveProgress, ProjectUnsavedDocuments, cancel_project_save,
+    ProjectCloseSaveAdapters, ProjectCloseSnapshot, ProjectUnsavedDocuments,
+    SOURCES as PROJECT_SAVE_SOURCES, install as install_project_save_sources,
     cancel_project_close_exports, embedded_play_blocker, prepare_project_close_exports, project_close_snapshot, project_document_snapshot,
-    project_save_progress, request_save_all, take_scene_source_close_failure,
+    take_scene_source_close_failure,
 };
 pub use resources::{EmbeddedAuthorInput, StandaloneEditorMode, StandalonePlayRequest};
 pub use saved_play::{cancel_waiting_saved_play, current_saved_play_request, mesh_failure_revision, saved_play_blocker};
@@ -93,7 +94,6 @@ pub struct SavedPlayDispatch;
 
 impl Plugin for StandaloneEditorPlugin {
     fn build(&self, app: &mut App) {
-        project_close::install(app);
         cursor::install(app);
         embedded_input::install(app);
         crate::ui::asset_preview::documents::ui_layout::install(app);

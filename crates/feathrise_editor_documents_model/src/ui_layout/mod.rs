@@ -11,7 +11,10 @@ use bevy::{prelude::SystemSet, text::EditableText};
 /// 输入和显示在独立编辑器原有文档系统的相同位置执行。
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LayoutSystems {
+    Capture,
     Input,
+    Dispatch,
+    Adopt,
     Display,
 }
 

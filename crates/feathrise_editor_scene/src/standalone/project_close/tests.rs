@@ -1,5 +1,9 @@
 //! 普通场景保存调度回归；领域目录/采用回归已随实际RPG适配归原游戏。
 use super::*;
+use feathrise_editor_project_save::{
+    ProjectSavePlugin, ProjectSaveProgress, project_save_progress, cancel_project_save, request_save_all,
+    test_support::{ActiveSave, ProjectSaveState, advance_project_save},
+};
 use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState};
 use std::{
     path::PathBuf,
@@ -18,6 +22,7 @@ fn save_all_waits_for_inventory_and_includes_a_new_draft_before_its_cursor() {
         animation.sessions.insert(PathBuf::from(format!("C:/fixture/assets/{:02}.glb", index + 1)), session);
     }
     let mut app = App::new();
+    install(&mut app);
     app.insert_resource(animation).add_plugins(ProjectSavePlugin);
     app.update(); // 盘点已越过第一条路径，尚未列出所有草稿。
     assert!(project_close_snapshot(app.world()).pending.is_some());
@@ -181,6 +186,7 @@ fn cancelling_after_real_write_and_failed_adoption_preserves_failure_until_origi
         })
         .unwrap();
     world.insert_resource(adapters);
+    world.insert_resource(SOURCES);
     request_save_all(&mut world).unwrap();
     advance_project_save(&mut world);
     assert!(!world.resource::<TextFileAuthor>().dirty);
@@ -240,7 +246,7 @@ fn no_scene_success_sequence_is_a_failure_even_if_task_slot_is_empty() {
     let mut world = World::new();
     world.init_resource::<SceneEditorState>();
     world.init_resource::<EditorAuthoringSession>();
-    let wait = crate::standalone::resources::SceneSaveWait::capture(world.resource(), None);
+    let wait = world.resource::<EditorAuthoringSession>().save_receipt(None);
     let result = scenes::poll(&world, None, Some(&wait));
     assert!(result.unwrap_err().contains("没有成功回执"));
 }
@@ -283,6 +289,7 @@ fn cancelling_while_restoring_a_parked_scene_never_starts_its_save_request() {
         revision: 7,
         ..default()
     });
+    world.insert_resource(SOURCES);
     world.insert_resource(ProjectSaveState {
         progress: ProjectSaveProgress::Running {
             current: "恢复后台场景".into(),
@@ -351,29 +358,6 @@ fn embedded_play_allows_current_scene_without_saving_but_rejects_original_extern
     assert!(embedded_play_blocker(&world).is_none());
     world.resource_mut::<SceneEditorState>().save_requested = true;
     assert!(embedded_play_blocker(&world).unwrap().contains("事务"));
-}
-
-#[test]
-fn embedded_play_preserves_isolated_document_drafts_without_claiming_their_preview_is_gameplay() {
-    let map = feathrise_scene_content::SceneId::parse("MAP-current").unwrap();
-    let other = feathrise_scene_content::SceneId::parse("MAP-parked").unwrap();
-    assert!(!requires_external_projection(&SaveTarget::Scene(map)));
-    assert!(!requires_external_projection(&SaveTarget::GlobalEnvironment));
-    for target in [
-        SaveTarget::Scene(other),
-        SaveTarget::Documents,
-        SaveTarget::Animation("clip.glb".into()),
-        SaveTarget::Surface(1),
-        SaveTarget::Vegetation(1),
-        SaveTarget::Water(1),
-        SaveTarget::Building(1),
-    ] {
-        assert!(
-            !requires_external_projection(&target),
-            "原隔离文档及停放场景不应新增强制保存门"
-        );
-    }
-    assert!(requires_external_projection(&SaveTarget::Domain("unknown-gameplay", 1)));
 }
 
 #[test]

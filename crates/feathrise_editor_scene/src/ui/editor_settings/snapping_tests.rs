@@ -2,8 +2,10 @@
 
 use feathrise_editor_ui::UiInteraction;
 use super::*;
+use feathrise_editor_workbench::editor_settings::snapping::SnapField;
+use feathrise_editor_core::EditorSnapSettings;
+use feathrise_editor_ui::{NumericInputCommitted, NumericInputCommitOutcome};
 use crate::resources::SceneEditorNumericScrubMouseGuard;
-use crate::ui::editor_settings::handle_settings_input;
 use crate::{components::SceneEditorSettingsButton, types::EditorSettingsAction};
 use bevy::ecs::system::RunSystemOnce;
 use feathrise_editor_ui::{

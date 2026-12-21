@@ -1,0 +1,15 @@
+# 预设共用的中央标签、挂载、数值输入和增量引用检查。
+[package]
+name = "feathrise_editor_preset_workspace"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_thumbnails_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_scene_content = { workspace = true }

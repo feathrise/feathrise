@@ -421,7 +421,7 @@ impl Context<'_> {
             || self.host_page.as_ref().is_some_and(|page| page.active)
             || self.mesh_edit.active() || self.mesh_edit.pending_scene_entry().is_some()
             || self.media.as_ref().is_some_and(|media| media.central_active || media.scene_animation.is_some())
-            || self.documents.as_ref().is_some_and(|docs| docs.cinematic_in_scene(editor, self.workspace.active_tab))
+            || self.documents.as_ref().is_some_and(|docs| crate::ui::asset_preview::documents::cinematic::active_in_scene(docs, editor, self.workspace.active_tab))
             || self.cinematic.as_ref().is_some_and(|preview| preview.scene_overridden)
         { return None; }
         let draft = session.draft.as_ref()?;

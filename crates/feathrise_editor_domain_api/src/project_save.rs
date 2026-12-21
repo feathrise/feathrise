@@ -1,6 +1,11 @@
 //! 外部作者与工程保存调度共用的参与者和回执。
 use bevy::prelude::*;
 
+pub mod resources;
+pub mod types;
+pub use resources::{ProjectCloseSaveAdapters, ProjectSaveSources, ProjectSaveStep};
+pub use types::{ProjectCloseSnapshot, ProjectSaveProgress, ProjectUnsavedDocuments};
+
 /// 外部作者只发布轻量文档身份，不把领域模型、草稿正文或历史带入场景库。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProjectAuthorDocument {
@@ -34,8 +39,23 @@ pub struct ProjectAuthorAdapters {
     entries: Vec<ProjectAuthorAdapter>,
 }
 
+pub fn author(world: &World, domain: &str) -> Result<ProjectAuthorAdapter, String> {
+    world
+        .get_resource::<ProjectAuthorAdapters>()
+        .and_then(|adapters| {
+            adapters
+                .entries()
+                .iter()
+                .find(|adapter| adapter.domain == domain)
+        })
+        .copied()
+        .ok_or_else(|| format!("作者保存域未安装或已变化：{domain}；草稿和失败回执保留"))
+}
+
 impl ProjectAuthorAdapters {
-    pub fn entries(&self) -> &[ProjectAuthorAdapter] { &self.entries }
+    pub fn entries(&self) -> &[ProjectAuthorAdapter] {
+        &self.entries
+    }
 
     pub fn register(&mut self, adapter: ProjectAuthorAdapter) -> Result<(), String> {
         if adapter.domain.is_empty()

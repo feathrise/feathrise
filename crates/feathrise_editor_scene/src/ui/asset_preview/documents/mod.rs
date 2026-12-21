@@ -2,8 +2,10 @@
 //! 选择文件不写盘；草稿在本进程保留，只有单文件或批量显式保存提交完整文档。
 
 use crate::SceneEditorSystemSet;
+use feathrise_editor_documents_model::session::{file_changes, resources, DocumentStage};
 use bevy::prelude::*;
 
+mod access;
 mod components;
 mod commands; // 公共工具栏绑定文件身份，继续复用原保存和历史入口。
 pub(crate) mod animation_controller;
@@ -12,29 +14,33 @@ mod rules;
 mod batch_save; // 本批/全部草稿共享唯一IO槽，逐文件校验并保留失败项。
 mod constants;
 mod external; // 返回聚焦窗口或重新打开F12时核对磁盘，保留未保存草稿。
-mod file_changes;
 mod history; // 文件独立的有界历史与保存点，保留原生单一输入。
 mod interaction;
-mod io;
-mod json; // JSON诊断、格式化与保存前校验共享后台槽，不改变其他文本格式。
+mod io {
+    pub(super) use feathrise_editor_documents_model::session::io::*;
+    #[cfg(test)]
+    pub(super) use feathrise_editor_document_session::testing::{save, save_source};
+}
+#[cfg(test)]
+mod json;
 mod minimap; // 中央源码的单槽轮廓纹理与原生滚动导航。
 mod navigation; // 全文查找替换、冻结选区与原生跳行，保持单一输入。
-mod native; // 多标签各自保留原生状态，活动文件仍只使用一个ECS输入。
+#[cfg(test)]
+use feathrise_editor_document_session::testing::{native, render};
 #[cfg(test)]
 mod parser;
 pub(crate) mod project_close;
 mod presentation;
-mod resources;
 mod source; // 工程源码与原资产文本共用会话，内部身份不参与AssetServer加载。
 mod project_files;
 mod source_location; // 编译诊断沿原中央文档和后台定位槽跳转，不创建第二份可写源码。
 #[cfg(feature = "validation")]
 pub(crate) use source_location::validation as source_location_validation;
 mod search; // assets跨文件搜索与只读中央定位，复用单一文档输入。
-mod render; // 完整预览按固定预算构造、原子展示与退役，没有正文翻页入口。
 mod scene;
-mod session;
-mod syntax; // 后台分词与原生可见字形着色，共用于连续预览和编辑。
+pub(super) mod session;
+#[cfg(test)]
+mod syntax;
 #[cfg(test)]
 mod tests;
 mod types;
@@ -44,7 +50,6 @@ mod workspace; // 在中央与侧栏之间原位挂载同一棵文档UI。
 pub(crate) mod validation; // 仅显式有限验收访问固定文本会话，不另建保存管线。
 
 pub(crate) use resources::{DocumentState, DocumentMinimapState};
-pub(crate) use types::UiDocumentCommandStatus;
 pub(crate) use commands::RequestDocumentCommand;
 pub(super) use commands::mesh_owns_document;
 #[cfg(test)]
@@ -61,7 +66,7 @@ pub(crate) use rules::{
     ProjectRulesSection, load_sidebar_project_rules_document, select_loaded_sidebar_project_rules_section,
     set_sidebar_project_rules_error, set_sidebar_project_rules_page, sidebar_project_rules_ready,
 };
-pub(crate) use source::is_project as is_project_document;
+pub(crate) use feathrise_editor_documents_model::session::source::is_project as is_project_document;
 pub(crate) use search::{AssetSearchState, OpenAssetReferences};
 #[cfg(feature = "validation")]
 pub(crate) use search::{ReferenceTabAction, ReferenceWorkspace, REFERENCES_TAB};
@@ -77,6 +82,10 @@ pub(crate) use scene::center_host;
 pub(crate) use workspace::{install_snapshot_document_tabs, set_snapshot_document_tabs_active};
 
 pub(super) fn install(app: &mut App) {
+    #[cfg(test)]
+    if !app.is_plugin_added::<feathrise_editor_document_session::DocumentSessionPlugin>() {
+        app.add_plugins(feathrise_editor_document_session::DocumentSessionPlugin);
+    }
     crate::ui::input_ownership::TextEscape::install(app);
     commands::install(app);
     project_files::install(app);
@@ -85,28 +94,16 @@ pub(super) fn install(app: &mut App) {
     rules::install(app);
     source_location::install(app);
     history::install(app);
-    json::install(app);
     minimap::install(app);
-    navigation::install(app);
+    access::install(app);
     search::install(app);
-    syntax::install(app);
     batch_save::install(app);
-    app.init_resource::<DocumentState>()
-        .init_resource::<resources::DocumentInputs>()
-        .init_resource::<resources::PreviewRenderState>()
-        .add_observer(native::preserve_view_on_focus_lost)
-        .add_systems(
+    app.add_systems(
             Update,
             commands::bind
                 .before(interaction::actions)
                 .before(crate::ui::actions::handle_editor_action_buttons)
                 .in_set(SceneEditorSystemSet::Input),
-        )
-        .add_systems(
-            Update,
-            session::capture_edits
-                .after(bevy::text::apply_text_edits)
-                .before(SceneEditorSystemSet::Input),
         )
         .add_systems(
             Update,
@@ -120,29 +117,15 @@ pub(super) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            (session::sync_selection, external::request_check, session::drive_tasks)
+            (session::sync_selection, external::request_check)
                 .chain()
+                .in_set(DocumentStage::Selection)
                 .after(super::loading::sync_asset_preview_selection)
                 .in_set(SceneEditorSystemSet::Tasks),
         )
         .add_systems(
             Update,
-            (workspace::sync, native::bind, presentation::sync, render::sync)
-                .chain()
+            (workspace::sync.in_set(DocumentStage::Mount), presentation::sync.in_set(DocumentStage::Present))
                 .in_set(SceneEditorSystemSet::Presentation),
-        )
-        .add_systems(
-            PostUpdate,
-            native::capture_preview.after(bevy::ui::UiSystems::Layout),
-        )
-        .add_systems(
-            PostUpdate,
-            (presentation::capture_source_scroll, presentation::restore_source_scroll)
-                .chain()
-                // 滚动采用位于官方文字排版之后、候选框定位之前，两端均按实际系统排序。
-                .after(bevy::ui::widget::update_editable_text_layout)
-                .before(bevy::ui_widgets::ImeSystems::UpdatePosition)
-                .before(bevy::input_focus::InputFocusSystems::FocusChangeEvents)
-                .in_set(bevy::ui::UiSystems::PostLayout),
-        ); // 静止排版不覆盖手动滚动，真实输入继续使用官方光标跟随。
+        );
 }

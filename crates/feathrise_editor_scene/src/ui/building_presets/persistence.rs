@@ -142,7 +142,7 @@ pub(super) fn poll_catalog_write(
     };
     if registry.revision <= adoption.baseline_revision {
         if adoption.deleted && let Some(error) = registry.last_error.as_deref() {
-            ReferenceKind::Building.report_delete_error(&mut editor, &mut state.status, error);
+            crate::ui::preset_reference_check::report_delete_error(ReferenceKind::Building, &mut editor, &mut state.status, error);
         }
         return; // 旧有效快照不能证明本次文件已采用。
     }

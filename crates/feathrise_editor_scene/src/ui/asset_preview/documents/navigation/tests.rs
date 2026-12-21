@@ -195,7 +195,8 @@ fn modal_cancels_pending_navigation_instead_of_replaying_it_after_close() {
             pending: Some(NavigationRequest::Line(2)),
             ..default()
         })
-        .add_systems(Update, super::control::navigate);
+        .init_resource::<feathrise_editor_documents_model::session::DocumentAccess>()
+        .add_systems(Update, (super::super::access::sync, super::control::navigate).chain());
     app.update();
     assert!(
         app.world()

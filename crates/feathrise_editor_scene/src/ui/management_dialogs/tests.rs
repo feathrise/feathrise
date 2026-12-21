@@ -36,8 +36,8 @@ pub(super) fn app() -> App {
     .init_resource::<TerrainExternalChangeState>()
     .add_message::<MouseWheel>()
     .add_systems(Startup, |mut commands: Commands| {
-        commands.spawn_scene(crate::ui::delete_scene_dialog::delete_scene_dialog());
-        commands.spawn_scene(crate::scene_browser::scene_folder_dialog());
+        commands.spawn_scene(feathrise_editor_scene_browser::delete_scene_dialog());
+        commands.spawn_scene(feathrise_editor_scene_browser::scene_folder_dialog());
         commands.spawn_scene(crate::ui::terrain_conflict_dialog::terrain_conflict_dialog());
     })
     .add_systems(

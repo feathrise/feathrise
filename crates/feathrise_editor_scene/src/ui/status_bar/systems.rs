@@ -1,29 +1,16 @@
-//! 底栏回执保留、详情鼠标所有权与差异回显；不执行或重试作者任务。
+//! 将当前场景的真实回执提供给工作台，不在此处理详情窗口的输入或样式。
 
-use feathrise_editor_ui::EditorButtonClick;
 use std::sync::Arc;
-
-use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::prelude::*;
-use bevy::ui::RelativeCursorPosition;
-
-use super::components::*;
-use super::helpers::{copy_detail, phase_color, runtime_detail, summary, tool_context};
+use super::components::PanelStatusText;
+use super::helpers::{runtime_detail, summary, tool_context};
 use super::inputs::StatusInputs;
 use super::resources::EditorStatusBarState;
-use super::types::{RuntimePhase, StatusAction, StatusPhase, StatusTextRole};
-use crate::components::SceneEditorRoot;
-use crate::resources::SceneEditorNumericScrubMouseGuard;
+use super::types::{RuntimePhase, StatusPhase};
 use crate::types::{EditorStatusKind, EditorStatusOperation};
-use crate::ui::file_manager::CancelFileTask;
-use crate::ui::theme as colors;
+use feathrise_editor_workbench::status_bar::systems as bar;
 
-/// 在领域表现完成之后隐藏重复反馈；保留原唯一文字实体，业务阶段与错误内容不被重写。
-pub(super) fn hide_panel_status_texts(mut texts: Query<&mut Node, With<PanelStatusText>>) {
-    for mut node in &mut texts {
-        if node.display != Display::None { node.display = Display::None; }
-    }
-}
+pub(super) use bar::hide_panel_status_texts;
 
 pub(super) fn observe_status(
     inputs: StatusInputs,
@@ -365,284 +352,19 @@ pub(super) fn observe_status(
     }
 }
 
-/// 在所有Update作者输入之前取得浮层下方的鼠标门，避免刚移入正文的首帧点透。
-pub(super) fn track_pointer(
-    inputs: StatusInputs,
-    mouse: Res<ButtonInput<MouseButton>>,
-    mut state: ResMut<EditorStatusBarState>,
-    mut guard: ResMut<SceneEditorNumericScrubMouseGuard>,
-    popups: Query<
-        (&RelativeCursorPosition, &ComputedNode, &InheritedVisibility),
-        With<StatusPopup>,
-    >,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    panels: crate::workbench::WorkbenchFloatingPanels,
-) {
-    if state.captured_this_frame {
-        state.captured_this_frame = false;
-    }
-    let hovered = state.popup_open
-        && !inputs.suppressed()
-        && !windows.single().is_ok_and(|window| !window.focused)
-        // 详情仍可留在原位，只有实际处于最上层的面板接收重叠处滚轮。
-        && panels.hovered().is_none_or(|entity| popups.contains(entity))
-        && popups.iter().any(|(cursor, node, visible)| {
-            visible.get() && node.size().min_element() > 0.0 && cursor.cursor_over()
-        });
-    if state.popup_hovered != hovered {
-        state.popup_hovered = hovered;
-    }
-    if hovered {
-        guard.advance(
-            true,
-            mouse.get_pressed().next().is_some(),
-            mouse.get_just_released().next().is_some(),
-        );
-    }
+pub(super) fn track_pointer(inputs: StatusInputs, params: bar::PopupPointer) {
+    bar::track_pointer(inputs.suppressed(), params);
 }
 
-pub(super) fn control_details(
-    inputs: StatusInputs,
-    mouse: Res<ButtonInput<MouseButton>>,
-    active: Option<Res<feathrise_editor_ui::ActiveNumericInputScrub>>,
-    mut state: ResMut<EditorStatusBarState>,
-    mut guard: ResMut<SceneEditorNumericScrubMouseGuard>,
-    mut clipboard: ResMut<Clipboard>,
-    mut file_cancellations: Option<ResMut<Messages<CancelFileTask>>>,
-    buttons: Query<(&StatusButton, &EditorButtonClick), Changed<EditorButtonClick>>,
-    mut wheels: MessageReader<MouseWheel>,
-    mut scrolls: Query<
-        (&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition),
-        With<StatusDetailScroll>,
-    >,
-    mut previous: Local<(bool, u64)>,
-    windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-) {
-    let delta: f32 = wheels
-        .read()
-        .map(|event| {
-            -event.y
-                * match event.unit {
-                    MouseScrollUnit::Line => 24.0,
-                    MouseScrollUnit::Pixel => 1.0,
-                }
-        })
-        .sum(); // 所有关闭/模态帧也消费边沿，不在恢复可用后重放旧点击或滚轮。
-    let unavailable = inputs.suppressed()
-        || windows.single().is_ok_and(|window| !window.focused)
-        || active
-            .as_ref()
-            .is_some_and(|active| active.entity.is_some())
-        || (guard.blocked() && !state.owns_mouse());
-    for (button, interaction) in &buttons {
-        if unavailable || !interaction.is_clicked() {
-            continue;
-        }
-        if button.0 != StatusAction::Toggle && !state.popup_open {
-            continue;
-        }
-        state.captured_this_frame = true;
-        guard.advance(
-            true,
-            mouse.get_pressed().next().is_some(),
-            mouse.get_just_released().next().is_some(),
-        );
-        match button.0 {
-            StatusAction::Toggle => {
-                state.popup_open = !state.popup_open;
-                if state.popup_open {
-                    state.file_receipt = Default::default(); // 每次展开先显示最近一次实际文件任务回执。
-                }
-                state.detail_dirty = true;
-                state.copy_result.clear();
-            }
-            StatusAction::Close => state.popup_open = false,
-            StatusAction::Dismiss => {
-                state.retained = None;
-                state.notices = Default::default();
-                state.retained_runtime = None;
-                state.detail_dirty = true;
-                state.popup_open = false;
-            }
-            StatusAction::Copy => {
-                let (failed, result) =
-                    copy_detail(&state.detail, |detail| clipboard.set_text(detail));
-                state.copy_failed = failed;
-                state.copy_result = result; // 只执行本次明确复制，不读取或隐式重试系统剪贴板。
-            }
-            StatusAction::CancelFileTask => {
-                if let (Some(messages), Some(task)) = (file_cancellations.as_mut(), inputs.cancellable_file_task()) {
-                    messages.write(task);
-                }
-            }
-            action => {
-                if state.file_receipt.navigate(action) {
-                    state.scroll_revision = state.scroll_revision.wrapping_add(1);
-                }
-            }
-        }
-    }
-    for (cursor, node, mut scroll) in &mut scrolls {
-        let reset = !state.popup_open || *previous != (state.popup_open, state.scroll_revision);
-        let maximum =
-            ((node.content_size().y - node.size().y) * node.inverse_scale_factor()).max(0.0);
-        let next = if reset {
-            0.0
-        } else if !unavailable && cursor.cursor_over() && node.size().min_element() > 0.0 {
-            (scroll.y + delta).clamp(0.0, maximum)
-        } else {
-            scroll.y.min(maximum)
-        };
-        if scroll.y != next {
-            scroll.y = next;
-        }
-    }
-    *previous = (state.popup_open, state.scroll_revision);
+pub(super) fn control_details(inputs: StatusInputs, params: bar::DetailInput) {
+    bar::control_details(inputs.suppressed(), inputs.cancellable_file_task(), params);
 }
 
-pub(super) fn sync_presentation(
-    locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
-    inputs: StatusInputs,
-    state: Res<EditorStatusBarState>,
-    roots: Query<&ComputedNode, With<SceneEditorRoot>>,
-    mut popups: Query<(&mut Node, &mut GlobalZIndex), With<StatusPopup>>,
-    mut footers: Query<&mut GlobalZIndex, (With<StatusFooter>, Without<StatusPopup>)>,
-    mut contents: Query<&mut Node, (With<StatusFooterContent>, Without<StatusPopup>, Without<StatusText>)>,
-    mut texts: Query<(&StatusText, &mut Text, &mut TextColor, &mut Node), Without<StatusPopup>>,
-    mut navigation: Query<&mut Node, (With<StatusReceiptNavigation>, Without<StatusPopup>, Without<StatusFooterContent>, Without<StatusText>)>,
-) {
-    let visible = state.popup_open && !inputs.suppressed();
+pub(super) fn sync_presentation(inputs: StatusInputs, params: bar::StatusPresentation) {
     let loading = inputs.editor.open && inputs.editor.scene_transition_in_progress;
-    // 只把诊断和原恢复按钮提到加载输入门上方，工作台与世界控件仍不可操作。
-    for mut layer in &mut footers {
-        let wanted = if loading { 1901 } else { 421 }; // 恢复后仍须高于工作台根的420。
-        if layer.0 != wanted { layer.0 = wanted; }
-    }
-    for mut node in &mut contents {
-        let wanted = if loading { Display::None } else { Display::Flex };
-        if node.display != wanted { node.display = wanted; }
-    }
-    for (mut popup, mut layer) in &mut popups {
-        let wanted = if loading { 1902 } else { 425 };
-        if layer.0 != wanted { layer.0 = wanted; }
-        let display = if visible {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if popup.display != display {
-            popup.display = display;
-        }
-    }
-    for mut node in &mut navigation {
-        let display = if visible && state.file_receipt.has_navigation() { Display::Flex } else { Display::None };
-        if node.display != display { node.display = display; }
-    }
-    let width = roots
-        .single()
-        .map_or(0.0, |node| node.size().x * node.inverse_scale_factor());
-    let full_context = width >= 700.0;
-    let locale = locale.as_deref().copied().unwrap_or_default();
-    let file_notice = locale.editor_notice(&state.file_notice);
-    let task = if state.task.is_empty() { file_notice.as_ref() } else { state.task.as_str() };
-    for (role, mut text, mut color, mut node) in &mut texts {
-        let (value, tint, show) = match role.0 {
-            StatusTextRole::Phase => (state.phase.label(), phase_color(state.phase), true),
-            StatusTextRole::Summary => (state.summary.as_str(), colors::TEXT_PRIMARY, true),
-            StatusTextRole::Task => (
-                task,
-                colors::TEXT_ACCENT,
-                !task.is_empty() && (width >= 360.0 || !state.file_notice.is_empty()),
-            ),
-            StatusTextRole::Context => (state.context.as_str(), colors::TEXT_MUTED, full_context),
-            StatusTextRole::Detail => (
-                if visible { state.detail.as_str() } else { "" },
-                colors::TEXT_PRIMARY,
-                true,
-            ),
-            StatusTextRole::Title => ("状态详情", colors::TEXT_PRIMARY, true),
-            StatusTextRole::CopyResult => (
-                state.copy_result.as_str(),
-                if state.copy_failed {
-                    colors::DANGER_TEXT
-                } else {
-                    colors::TEXT_GREEN
-                },
-                !state.copy_result.is_empty(),
-            ),
-        };
-        let value = if matches!(role.0, StatusTextRole::Detail | StatusTextRole::Context | StatusTextRole::Task) {
-            std::borrow::Cow::Borrowed(value) // 已按当前语言组装；保持正文中的原始错误载荷。
-        } else {
-            locale.editor_notice(value)
-        };
-        if text.as_str() != value.as_ref() {
-            **text = value.into_owned();
-        }
-        if color.0 != tint {
-            color.0 = tint;
-        }
-        let display = if show { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
-        }
-    }
+    bar::sync_presentation(inputs.suppressed(), loading, params);
 }
 
-/// 小逻辑视口沿用UI库的共同紧凑档，保持原锚点/60%高度上限及唯一可滚动正文。
-pub(super) fn sync_popup_layout(
-    inputs: StatusInputs,
-    state: Res<EditorStatusBarState>,
-    roots: Query<&ComputedNode, With<SceneEditorRoot>>,
-    mut sections: Query<(&mut Node, Has<StatusPopupHeader>, Has<StatusPopupFooter>),
-        (Or<(With<StatusPopupHeader>, With<StatusPopupFooter>, With<StatusDetailScroll>)>, Without<StatusButton>)>,
-    mut buttons: Query<(&StatusButton, &mut Node, Option<&mut EditorButtonClick>),
-        (Without<StatusPopupHeader>, Without<StatusPopupFooter>, Without<StatusDetailScroll>)>,
-    mut displayed_task: Local<Option<CancelFileTask>>,
-    mut displayed_receipt: Local<Option<(u64, u64, usize)>>,
-) {
-    let Ok(root) = roots.single() else { return; };
-    let size = root.size() * root.inverse_scale_factor();
-    let available = Vec2::new((size.x - 16.).max(0.), (size.y * 0.6).min(280.));
-    let compact = feathrise_editor_ui::dialog_uses_compact_layout(available);
-    for (mut node, header, footer) in &mut sections {
-        let next = if header {
-            if compact { feathrise_editor_ui::dialog_compact_header_node() }
-            else { feathrise_editor_ui::dialog_header_node() }
-        } else if footer {
-            if compact { feathrise_editor_ui::dialog_compact_footer_node() }
-            else { feathrise_editor_ui::dialog_footer_node() }
-        } else { super::scene::detail_scroll_node(compact) };
-        if *node != next { *node = next; }
-    }
-    let cancellable = inputs.cancellable_file_task();
-    let receipt = state.file_receipt.identity().filter(|_| state.popup_open);
-    for (action, mut node, click) in &mut buttons {
-        // 24px底栏的入口不属于弹窗外壳，不因展开或缩放改变原命中范围。
-        if action.0 == StatusAction::Toggle { continue; }
-        let mut style = match (compact, action.0 == StatusAction::Close) {
-            (true, true) => feathrise_editor_ui::dialog_compact_close_button_style(),
-            (true, false) => feathrise_editor_ui::dialog_compact_button_style(false),
-            (false, true) => feathrise_editor_ui::dialog_close_button_style(),
-            (false, false) => feathrise_editor_ui::dialog_button_style(false),
-        };
-        if action.0 == StatusAction::CancelFileTask {
-            // 任务换位时废弃旧按下，释放不能把同一按钮的动作改派给新任务。
-            if *displayed_task != cancellable {
-                if let Some(mut click) = click { click.invalidate(); }
-            }
-            if cancellable.is_none() { style.node.display = Display::None; }
-        } else if action.0.navigates_receipt() {
-            // 在按下和松开之间切换任务或页时，旧操作不得作用到新显示的回执。
-            if *displayed_receipt != receipt {
-                if let Some(mut click) = click { click.invalidate(); }
-            }
-            if receipt.is_none() || !state.file_receipt.can_navigate(action.0) {
-                style.node.display = Display::None;
-            }
-        }
-        if *node != style.node { *node = style.node; }
-    }
-    *displayed_task = cancellable;
-    *displayed_receipt = receipt;
+pub(super) fn sync_popup_layout(inputs: StatusInputs, params: bar::PopupLayout) {
+    bar::sync_popup_layout(inputs.cancellable_file_task(), params);
 }

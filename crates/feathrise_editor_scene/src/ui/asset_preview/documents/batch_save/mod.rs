@@ -6,20 +6,15 @@ mod components;
 mod control;
 #[cfg(test)]
 mod gpu_tests;
-mod messages;
-mod presentation;
-mod resources;
 #[cfg(test)]
 mod tests;
-mod types;
-mod worker;
 
-pub(super) use control::{adopt, request};
+pub(super) use feathrise_editor_documents_model::session::batch_save::request;
 #[cfg(test)]
 pub(super) use gpu_tests::gpu_assert_batch_save;
-pub(crate) use messages::SaveAllDocuments;
-pub(crate) use resources::DocumentBatchSaveState;
-pub(super) use types::{SaveReply, SaveScope};
+pub(crate) use feathrise_editor_documents_model::session::batch_save::{DocumentBatchSaveState, SaveAllDocuments};
+use feathrise_editor_documents_model::session::batch_save::{types, resources};
+pub(super) use types::SaveScope;
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<DocumentBatchSaveState>()
@@ -33,11 +28,5 @@ pub(super) fn install(app: &mut App) {
                 .before(crate::ui::actions::handle_editor_shortcuts)
                 .before(crate::ui::systems::scroll_editor_side_panels)
                 .in_set(crate::SceneEditorSystemSet::Input),
-        )
-        .add_systems(
-            Update,
-            presentation::sync
-                .after(super::presentation::sync)
-                .in_set(crate::SceneEditorSystemSet::Presentation),
         );
 }

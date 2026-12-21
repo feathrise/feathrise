@@ -4,10 +4,11 @@ use super::*;
 use crate::{
     resources::SceneEditorState,
     types::EditorAction,
-    ui::asset_preview::documents::{json, session, tests::Fixture, DocumentCommands, RequestDocumentCommand},
+    ui::asset_preview::documents::{session, tests::Fixture, DocumentCommands, RequestDocumentCommand},
 };
 use bevy::{asset::AssetApp, ecs::system::RunSystemOnce, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_ui::EditorButtonClick;
+use feathrise_editor_document_session::testing::json;
 use feathrise_scene::character_animation::Transition;
 
 const PATH: &str = "角色.animation_controller.json";

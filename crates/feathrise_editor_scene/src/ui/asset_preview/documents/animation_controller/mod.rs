@@ -9,7 +9,9 @@ mod tests;
 #[cfg(feature = "validation")]
 pub(crate) mod validation;
 
-use super::{DocumentState, types::ViewMode};
+use super::DocumentState;
+#[cfg(test)]
+use super::types::ViewMode;
 use crate::SceneEditorSystemSet;
 use bevy::{
     prelude::*,
@@ -279,14 +281,7 @@ impl Studio {
     }
 }
 
-pub(crate) fn is_path(path: &str) -> bool {
-    path.get(path.len().saturating_sub(".animation_controller.json".len())..)
-        .is_some_and(|suffix| suffix.eq_ignore_ascii_case(".animation_controller.json"))
-}
-
-pub(super) fn owns_document(path: &str, mode: ViewMode) -> bool {
-    is_path(path) && mode == ViewMode::Preview
-}
+pub(crate) use feathrise_editor_documents_model::session::animation_controller::{is_path, owns_document};
 
 /// 右侧属性正文按文档身份切换；尚未选择模型时也必须保留预览入口。
 pub(crate) fn owns_active_document(documents: &DocumentState) -> bool {
@@ -485,7 +480,7 @@ pub(super) fn install(app: &mut App) {
         .add_systems(Update, open.before(super::session::sync_selection).in_set(SceneEditorSystemSet::Tasks))
         .add_systems(Update, (view::preview_controls, view::input, view::picks).chain()
             .before(super::interaction::actions).in_set(SceneEditorSystemSet::Input))
-        .add_systems(Update, sync.after(super::session::drive_tasks).in_set(SceneEditorSystemSet::Tasks))
+        .add_systems(Update, sync.after(super::DocumentStage::Drive).in_set(SceneEditorSystemSet::Tasks))
         .add_systems(Update, (view::mount, view::present, view::present_preview_toolbar, preview::apply, view::feedback).chain()
             .after(super::presentation::sync).in_set(SceneEditorSystemSet::Presentation));
 }

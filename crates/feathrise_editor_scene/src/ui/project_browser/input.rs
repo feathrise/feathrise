@@ -1,6 +1,6 @@
 //! 工程目录的选择与开启；文件只发布文档意图，不把源码当作场景资产。
 
-use super::{components::*, resources::{ProjectBrowserState, ProjectFileViewport}, types::*, window};
+use super::{components::*, resources::{ProjectBrowserState, ProjectFileViewport}, types::*};
 use crate::{
     asset_catalog::{EditorAssetCatalog, project_files::{EditorProjectFileCatalog, ProjectFileNavigation}},
     resources::*, ui::{asset_preview::OpenProjectDocument, file_activation::{FileActivationClick, opens_row}, sidebars::SceneEditorSidebarState},
@@ -77,7 +77,7 @@ pub(super) fn files(
     if catalog.is_loading() { *last_click = None; return; } // 新请求完成前不接受旧行的迟到释放。
     let Some((_, scroll)) = scrolls.iter().find(|(source, _)| source.0 == ProjectBrowserView::ProjectFiles) else { return; };
     for (click, row) in &rows {
-        if !click.is_clicked() || row.revision != catalog.applied_revision || !window::current(&viewport, row, scroll) { continue; }
+        if !click.is_clicked() || row.revision != catalog.applied_revision || !super::resources::current(&viewport, row, scroll) { continue; }
         let Some(index) = row.entry_index else { continue; };
         let Some(entry) = catalog.entries.get(index) else { continue; };
         let activate = opens_row(&mut last_click, (index, catalog.applied_revision, viewport.revision),

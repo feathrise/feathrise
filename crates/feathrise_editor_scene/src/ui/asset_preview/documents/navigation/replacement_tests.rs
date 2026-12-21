@@ -256,9 +256,11 @@ fn setup(source: &str, query: &str, replacement: &str) -> (App, Entity) {
             replacement: replacement.into(),
             ..default()
         })
+        .init_resource::<feathrise_editor_documents_model::session::DocumentAccess>()
         .add_systems(
             Update,
             (
+                super::super::access::sync,
                 control::input,
                 index::drive,
                 control::navigate,

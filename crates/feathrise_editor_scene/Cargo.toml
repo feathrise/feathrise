@@ -7,11 +7,15 @@ license = "MIT OR Apache-2.0"
 
 [features]
 # 有限验收工作流不进入普通发行构建；真实作者校验仍属于常规功能。
-validation = ["feathrise_editor_thumbnails_model/validation", "feathrise_editor_scene_model/validation", "feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_scene_core/validation"]
+validation = ["feathrise_editor_file_manager_model/validation", "feathrise_editor_documents_model/validation", "feathrise_editor_thumbnails_model/validation", "feathrise_editor_scene_model/validation", "feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_scene_core/validation"]
 # 作者工具测试使用中性场景夹具。
 runtime_test_support = ["feathrise_editor_scene_model/runtime_test_support"]
 
 [dependencies]
+feathrise_editor_file_manager_model = { workspace = true }
+feathrise_editor_preset_workspace = { workspace = true }
+feathrise_editor_workbench = { workspace = true }
+feathrise_editor_input = { workspace = true }
 feathrise_editor_scene_model = { workspace = true }
 feathrise_editor_domain_api = { workspace = true }
 feathrise_editor_file_access = { workspace = true }
@@ -58,6 +62,11 @@ proc-macro2 = { version = "=1.0.107", features = ["span-locations"] } # 后台�
 syn = { version = "=2.0.119", default-features = false, features = ["parsing"] } # 只解码字符串字面量，不构建完整源码AST。
 
 [dev-dependencies]
+feathrise_editor_document_session = { workspace = true, features = ["test-support"] }
+feathrise_editor_documents_model = { workspace = true, features = ["test-support"] }
+feathrise_editor_scene_browser = { workspace = true, features = ["test-support"] }
+feathrise_editor_file_manager = { workspace = true, features = ["test-support"] }
+feathrise_editor_project_save = { workspace = true, features = ["test-support"] }
 feathrise_editor_external_files = { workspace = true }
 feathrise_editor_file_access = { workspace = true, features = ["test-support"] }
 feathrise_editor_mesh_projection = { workspace = true, features = ["test-support"] }

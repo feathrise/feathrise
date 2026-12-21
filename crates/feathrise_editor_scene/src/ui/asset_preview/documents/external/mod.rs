@@ -1,11 +1,8 @@
-//! 返回窗口时核对外部文件：干净会话自动刷新，草稿及未确认输入始终优先。
-
-mod resources;
+//! 前台窗口只发起核对，采用由文档会话统一处理。
 mod systems;
-mod types;
 #[cfg(test)]
 mod tests;
 
-pub(super) use resources::ExternalCheckState;
-pub(super) use systems::{drive, request_check};
-pub(super) use types::{CheckReply, ExternalDocument};
+#[cfg(test)]
+use feathrise_editor_documents_model::session::external::types;
+pub(super) use systems::request_check;

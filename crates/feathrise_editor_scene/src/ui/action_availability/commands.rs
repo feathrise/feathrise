@@ -59,50 +59,40 @@ impl EditorCommands<'_, '_> {
         {
             return;
         }
-        let availability = inputs.snapshot(editor, None);
-        if availability.reason(action).is_some() {
-            return;
-        }
-
-        // 时间轴只允许发给当时的动作源。命令被当前域占用后，即使无接收器也不回落。
-        match origin {
-            CommandOrigin::AnimationTimeline if !docs.has_glb_target() => return,
-            CommandOrigin::SceneTimeline(scene, revision)
-                if editor.selected_scene_id.as_ref() != Some(scene)
-                    || revision != inputs.session.revision
-                    || availability.other_workspace || availability.uses_document_context(action)
-                    || availability.uses_weight_context(action) => return,
-            _ => {}
-        }
-        if action == EditorAction::Save && let Some(tab) = availability.preset_save_tab() {
-            match tab {
+        use feathrise_editor_input::availability::{CommandSource, CommandTarget};
+        let source = match origin {
+            CommandOrigin::Button(_) => CommandSource::Button,
+            CommandOrigin::Shortcut { local_owner } => CommandSource::Shortcut { local_owner },
+            CommandOrigin::AnimationTimeline => CommandSource::AnimationTimeline { has_glb: docs.has_glb_target() },
+            CommandOrigin::SceneTimeline(scene, revision) => CommandSource::SceneTimeline {
+                current: editor.selected_scene_id.as_ref() == Some(scene) && revision == inputs.session.revision,
+            },
+        };
+        let Some(target) = inputs.snapshot(editor, None).target(action, source) else { return };
+        match target {
+            CommandTarget::Preset(tab) => match tab {
                 PresetWorkspaceTab::Water(id) => send(&mut self.water, SaveWaterPreset(id)),
                 PresetWorkspaceTab::Surface(id) => send(&mut self.surface, SaveSurfacePreset(id)),
                 PresetWorkspaceTab::Vegetation(id) => send(&mut self.vegetation, SaveVegetationPreset(id)),
                 _ => (),
+            },
+            CommandTarget::ConfirmingMesh => {
+                if let Some(mut mesh) = self.inputs.p1() {
+                    mesh.defer_save();
+                }
             }
-        } else if availability.confirming_mesh() {
-            if matches!(origin, CommandOrigin::Shortcut { local_owner: true }) && !availability.uses_document_context(action) { return; }
-            if action == EditorAction::Save && let Some(mut mesh) = self.inputs.p1() {
-                mesh.defer_save();
+            CommandTarget::Document => {
+                if let Some(request) = docs.request(action) { send(&mut self.documents, request); }
             }
-        } else if availability.uses_document_context(action) {
-            if let Some(request) = docs.request(action) {
-                send(&mut self.documents, request);
+            CommandTarget::Weights => {
+                if let Some(request) = inputs.weights.request(action) { send(&mut self.weights, request); }
             }
-        } else if matches!(origin, CommandOrigin::Shortcut { local_owner: true }) {
-            return; // 侧栏文本和原生插件可独占快捷键，顶栏仍按中央工作区分派。
-        } else if availability.uses_weight_context(action) {
-            if let Some(request) = inputs.weights.request(action) {
-                send(&mut self.weights, request);
-            }
-        } else {
-            match action {
+            CommandTarget::Scene => match action {
                 EditorAction::Save => editor.save_requested = true,
                 EditorAction::Undo => editor.undo_requested = true,
                 EditorAction::Redo => editor.redo_requested = true,
                 _ => unreachable!(),
-            }
+            },
         }
     }
 }

@@ -432,7 +432,7 @@ fn markdown_old_io_keeps_slot_until_finished_and_only_latest_request_is_loaded()
     let worker = released.clone();
     {
         let mut state = app.world_mut().resource_mut::<DocumentState>();
-        state.io = Some(IoTaskPool::get().spawn(async move {
+        state.io = Some(IoSlot::Running(IoTaskPool::get().spawn(async move {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             while !worker.load(Ordering::Acquire) && std::time::Instant::now() < deadline {
                 std::thread::sleep(std::time::Duration::from_millis(1));
@@ -445,7 +445,7 @@ fn markdown_old_io_keeps_slot_until_finished_and_only_latest_request_is_loaded()
                 },
                 Err("过期任务".into()),
             )
-        }));
+        })));
         state.request_load("被合并.md".into());
         state.request_load("最新.md".into());
         state.active = Some("最新.md".into());
@@ -649,7 +649,7 @@ fn markdown_late_load_and_parse_results_cannot_replace_current_document() {
     {
         let mut state = app.world_mut().resource_mut::<DocumentState>();
         state.load_ticket = 2;
-        state.io = Some(IoTaskPool::get().spawn(async move {
+        state.io = Some(IoSlot::Running(IoTaskPool::get().spawn(async move {
             IoResult::Loaded(
                 LoadRequest {
                     path: "说明.md".into(),
@@ -658,7 +658,7 @@ fn markdown_late_load_and_parse_results_cannot_replace_current_document() {
                 },
                 result,
             )
-        }));
+        })));
         state.current_mut().unwrap().edit("当前新草稿");
         state.parser = Some(AsyncComputeTaskPool::get().spawn(async {
             PreviewResult {

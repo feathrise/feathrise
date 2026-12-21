@@ -209,7 +209,7 @@ fn empty_workbench_mounts_one_hidden_audio_panel_without_starting_media_services
         .insert_resource(feathrise_editor_weights::scenes())
         .insert_resource(feathrise_editor_animation::scenes())
         .insert_resource(feathrise_editor_audio::scenes())
-        .add_plugins(crate::workbench::WorkbenchUiPlugin);
+        .add_plugins(crate::workbench::EmptyWorkbenchPlugin);
     // 无工程入口只构造正式工作台，不能为隐藏的面板启动解码、设备或 IDE 检测。
     let world = app.world_mut();
     world.run_schedule(Startup);

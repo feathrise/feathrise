@@ -43,7 +43,7 @@ pub(super) fn open(
         || editor.selected_asset.as_deref() != Some(request.path.as_str())
     { return; }
     let result = if crate::asset_catalog::document_format(&request.path).is_some() {
-        documents.open_file(request.path, &mut workspace, &editor, Some(&mut sidebar))
+        super::documents::session::open_file(&mut documents, request.path, &mut workspace, &editor, Some(&mut sidebar))
     } else if workspace::media_path(&request.path) {
         let result = workspace::expand(&mut media, &mut workspace, &request.path, &state, &navigation);
         if result.is_ok() && let Some(animation) = animation.as_deref_mut() {

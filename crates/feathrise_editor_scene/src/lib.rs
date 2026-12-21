@@ -127,6 +127,11 @@ fn init_placement_save_runtime_contracts(app: &mut App) {
 impl Plugin for SceneEditorPlugin {
     fn build(&self, app: &mut App) {
         #[cfg(test)]
+        if !app.is_plugin_added::<feathrise_editor_scene_browser::SceneBrowserPlugin>() {
+            app.add_plugins(feathrise_editor_scene_browser::SceneBrowserPlugin);
+        }
+        standalone::install_project_save_sources(app);
+        #[cfg(test)]
         app.insert_resource(feathrise_editor_project_browser::directory_operations())
             .insert_resource(feathrise_editor_project_browser::file_operation_service());
         if !app.is_plugin_added::<feathrise_editor_core::EditorSettingsPlugin>() {
@@ -156,7 +161,7 @@ impl Plugin for SceneEditorPlugin {
         app.init_resource::<ui::environment::SharedEnvironment>()
             .add_systems(Update, ui::environment::refresh_shared_environment.in_set(SceneEditorSystemSet::Presentation)
                 .before(sync_environment_numeric_inputs).before(sync_celestial_controls));
-        ui::theme::install(app); // 偏好只更新小色板，保留已有UI、输入焦点、草稿和布局。
+        app.add_plugins(feathrise_editor_workbench::WorkbenchUiPlugin); // 布局、设置和主题与无工程入口共用。
         ui::terrain_shading::install_collision_preview(app); // 复用全局物理显示偏好，不新增碰撞遍历或作者状态。
         viewport::modes::install(app); // 全局模式先于命中收口，选择模式禁止任何作者落笔。
         viewport::tool_preview::install(app);
@@ -192,7 +197,6 @@ impl Plugin for SceneEditorPlugin {
             .init_resource::<authoring::placement_batch::PlacementBatchState>() // 剪贴板跨标签保留，批量操作只有一个CPU槽。
             .init_resource::<viewport::multi_select::PlacementSelectionSet>() // 普通资产多选仅属于当前编辑会话。
             .init_resource::<SceneEditorViewMemory>() // 只记每个场景的轻量相机元数据，跨切换场景RTT回收保留。
-            .init_resource::<SceneEditorSettingsState>()
             .init_resource::<SurfaceStrokeTrail>() // 地表即时路径只有固定容量，不进入持久化。
             .init_resource::<SurfaceSelectionOverlay>() // 当前选中作者层的固定预算辅助图。
             .init_resource::<PortalRowEntityRevision>() // 传送完整列表跨帧补行时用结构修订唤醒Presentation。
@@ -203,16 +207,11 @@ impl Plugin for SceneEditorPlugin {
             .init_resource::<EditorViewportSelectionState>() // 视口植被选择只保存正式输出身份和小型重叠候选序列。
             .init_resource::<LayerCandidateState>() // 跨类别作者层候选使用一个在途后台任务与稳定ID。
             .init_resource::<viewport::source_fence::SourceAuthoringFence>() // 子场景范围索引与析构共用单飞预算。
-            .init_asset::<types::SceneFolderAsset>() // 编辑器专用归类JSON不进入运行时公共场景接口。
-            .init_asset_loader::<SceneFolderAssetLoader>() // 只接管复合扩展`.scene_folders.json`。
             .init_resource::<SceneBrowserState>() // 首载前禁写，缺失文件事件后开放空分类。
             .init_resource::<SceneFolderPersistence>() // 归类结构修改使用唯一IoTaskPool写入槽。
             .init_resource::<SceneBrowserIndexState>() // 大目录分帧快照、后台完整树与展开投影原子采用。
             .init_resource::<SceneBrowserDragState>() // 六物理像素阈值及release帧鼠标隔离。
-            .init_resource::<SceneEditorSidebarState>()
-            .init_resource::<SceneEditorLayoutState>() // 首选宽度和显隐持久化，拖动与专注模式留在本进程。
             .init_resource::<BrushNumericInputState>() // 三个笔刷字段冻结raw起点并隔离模态/外部换代后的迟到Changed。
-            .init_resource::<SceneEditorNumericScrubMouseGuard>() // 拖动结束后延迟到三键全松后的静默帧再归还鼠标。
             .add_systems(
                 PreUpdate,
                 ui::numeric_scrub_mouse_guard::track_floating_panel_pointer.after(bevy::ui::ui_focus_system),
@@ -330,7 +329,6 @@ impl Plugin for SceneEditorPlugin {
                 (
                     ui::layout::restore_editor_layout_preferences,
                     spawn_scene_editor_scene,
-                    load_scene_folder_asset,
                     request_initial_asset_scan,
                     setup_editor_preview_assets,
                     configure_scene_editor_brush_gizmos,
@@ -512,12 +510,11 @@ impl Plugin for SceneEditorPlugin {
                 Update,
                 (
                     (
-                        apply_scene_folder_asset_events,
+                        apply_scene_folder_feedback.after(feathrise_editor_scene_model::browser::DirectoryFiles),
                         poll_scene_folder_save,
                         poll_scene_folder_batch, // 完整批量结果先核对身份，再串行保存和一次采用。
-                        poll_scene_edit, // 场景名称与备注事务使用稳定身份及共享写入互斥。
-                        advance_scene_browser_index,
-                        start_asset_scan,
+                        poll_scene_edit.before(feathrise_editor_scene_model::browser::DirectoryIndex), // 场景名称与备注事务使用稳定身份及共享写入互斥。
+                        start_asset_scan.after(feathrise_editor_scene_model::browser::DirectoryIndex),
                         poll_asset_scan,
                         poll_scene_creation,
                         poll_scene_deletion,
@@ -780,11 +777,6 @@ impl Plugin for SceneEditorPlugin {
                 PostUpdate,
                 ui::shortcut_settings::sync_shortcut_settings_panel
                     .before(bevy::ui::UiSystems::Prepare),
-            )
-            .add_systems(
-                PostUpdate,
-                position_scene_browser_drag_preview
-                    .after(bevy::ui::UiSystems::PostLayout), // 中文完成换行后再贴近鼠标，避免首帧高度及缩放误差。
             )
             .add_systems(
                 PostUpdate,

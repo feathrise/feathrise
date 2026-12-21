@@ -201,7 +201,7 @@ pub(crate) fn update_scene_browser_drag(
                     SceneBrowserDropTarget::Root => None,
                 };
                 let result = if let Some(selection) = drag.selection.as_ref() {
-                    crate::scene_browser::batch::target_allowed(
+                    crate::scene_browser::helpers::batch_target_allowed(
                         &browser.document,
                         &selection.items,
                         target,

@@ -2,7 +2,8 @@
 
 use feathrise_editor_ui::{InteractionButton, UiInteraction};
 use crate::ui::theme as colors;
-use crate::ui::tooltips::{EditorTooltipTarget, TooltipAction};
+use crate::ui::tooltips::EditorTooltipTarget;
+pub(crate) use feathrise_editor_scene_model::browser::TreeRowToggle;
 use bevy::prelude::*;
 
 const TREE_BRANCH_SLOT_WIDTH: f32 = 12.0;
@@ -122,27 +123,8 @@ pub(crate) fn tree_row_colors(
     (background, border)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum TreeRowToggle {
-    Participation,
-    Visibility,
-    Lock,
-}
-
 #[derive(Component, Clone, Copy)]
 pub(crate) struct TreeToggleControl(pub TreeRowToggle);
-
-impl TreeRowToggle {
-    pub(crate) const ALL: [Self; 3] = [Self::Participation, Self::Visibility, Self::Lock];
-
-    pub(crate) fn tooltip(self) -> TooltipAction {
-        match self {
-            Self::Participation => TooltipAction::SceneTreeParticipation,
-            Self::Visibility => TooltipAction::SceneTreeVisibility,
-            Self::Lock => TooltipAction::SceneTreeLock,
-        }
-    }
-}
 
 /// 场景树各对象共用固定按钮尺寸、提示和图标，由各列表绑定自己的作者目标。
 pub(crate) fn tree_toggle_button(toggle: TreeRowToggle) -> impl Scene {

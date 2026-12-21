@@ -18,7 +18,7 @@ use bevy::{
     text::TextLayoutInfo,
     window::{CursorLeft, CursorMoved, PrimaryWindow, WindowCloseRequested, WindowEvent, WindowRef},
 };
-use feathrise_editor_scene::workbench::{WorkbenchCentralPageHost, WorkbenchHeader, WorkbenchModel, WorkbenchUiPlugin};
+use feathrise_editor_scene::workbench::{WorkbenchCentralPageHost, WorkbenchHeader, WorkbenchModel};
 use feathrise_editor_ui::EditorButtonClick;
 use std::{collections::BTreeMap, fs::OpenOptions, path::{Path, PathBuf}};
 
@@ -350,8 +350,7 @@ fn empty_workspace_exit_requires_a_real_choice_and_preserves_the_original_form()
     app.insert_resource(feathrise_editor_animation::scenes())
     .insert_resource(feathrise_editor_audio::scenes());
     app.add_plugins((crate::branding::EditorBrandingPlugin, feathrise_editor_ui::EditorUiPlugin,
-        feathrise_editor_documents::DocumentsEditorPlugin,
-        feathrise_editor_weights::WeightPanelPlugin, feathrise_editor_project_browser::ProjectBrowserPlugin, WorkbenchUiPlugin))
+        feathrise_editor_authoring::EmptyWorkbenchPlugins))
         .insert_resource(model).add_plugins((WorkspaceUiPlugin, NativeProjectClosePlugin))
         .init_resource::<LifecycleAudit>()
         .add_systems(Update, use_sdk_font)

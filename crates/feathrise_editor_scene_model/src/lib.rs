@@ -1,5 +1,8 @@
 //! 场景身份、工具选择与各入口交换的输入和显示数据。场景草稿与历史仍由场景会话持有。
 pub mod audio;
+pub mod browser;
+pub mod input;
+pub mod workbench;
 pub mod external_files;
 pub mod scene_identity;
 pub mod sessions;

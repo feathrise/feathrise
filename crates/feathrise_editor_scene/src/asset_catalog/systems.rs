@@ -9,7 +9,7 @@ use feathrise_editor_project_browser_model::DirectoryOperations;
 use feathrise_scene_content::SceneAssetKind; // 点击不同资产用途选择对应工具。
 
 use super::filter::DirectoryFilters;
-use super::reveal::{adopt_asset_scan, cancel_asset_reveal, expire_asset_reveal}; // 定位生命周期与同身份原子采用。
+use super::reveal::{adopt_asset_scan, expire_asset_reveal}; // 定位生命周期与同身份原子采用。
 use super::scan::scan_asset_request; // 纯后台扫描、排序和精确目标定位。
 use super::types::AssetScanRequest; // 后台冻结完整目录身份，不再只返回一个松散修订。
 use crate::components::{SceneEditorAssetRow, AssetRowBinding}; // 固定行保存当前条目索引。
@@ -180,7 +180,7 @@ pub(crate) fn handle_asset_row_clicks(
         let Some(entry) = catalog.entries.get(index).cloned() else {
             continue;
         };
-        cancel_asset_reveal(&mut catalog); // 主动点击任何真实文件或目录都优先于尚未完成的反向定位。
+        catalog.cancel_pending_reveal(); // 主动点击任何真实文件或目录都优先于尚未完成的反向定位。
         let identity = (index, catalog.applied_revision, catalog.viewport_revision);
         let activate = opens_row(&mut catalog.last_click, identity, time.as_ref().map(|time| time.elapsed_secs_f64()),
             entry.is_directory, settings.as_deref(), interaction.is_modified());

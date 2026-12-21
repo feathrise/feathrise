@@ -1,6 +1,8 @@
 //! 工程文本与资产文本的身份归一、受检落盘和混合批量保存；仅操作本轮独占临时目录。
 
 use super::*;
+use super::super::resources::DocumentState;
+use std::path::PathBuf;
 use super::super::{io, types::*, batch_save, session};
 use bevy::prelude::*;
 use std::{sync::{Arc, atomic::{AtomicU64, Ordering}}, time::Duration};

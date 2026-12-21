@@ -2,7 +2,6 @@
 
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::metrics as ui_metrics;
-use feathrise_editor_ui::localization::LocalizedText;
 use crate::ui::theme as colors;
 use bevy::prelude::*; // 页签与折叠说明复用统一BSN按钮外壳。
 use bevy::text::FontSourceTemplate; // 侧栏静态中文标签使用项目正式字体。 // 页签沿用水墨、铜边和米白文字配色。

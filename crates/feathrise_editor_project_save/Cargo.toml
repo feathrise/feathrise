@@ -1,0 +1,13 @@
+# 全工程保存队列、取消和重试；只依赖已注册的作者接口。
+[package]
+name = "feathrise_editor_project_save"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+
+[features]
+test-support = []

@@ -17,44 +17,7 @@ use crate::{
 use bevy::{ecs::system::SystemParam, prelude::*};
 use std::sync::{Arc, Weak};
 
-#[derive(Clone, Copy)]
-pub(in crate::ui) struct WeightCommandStatus {
-    ready: bool,
-    busy: bool,
-    stale: bool,
-    conflict: bool,
-    dirty: bool,
-    undo: bool,
-    redo: bool,
-}
-
-impl WeightCommandStatus {
-    pub(in crate::ui) fn dirty(self) -> bool {
-        self.dirty
-    }
-
-    pub(in crate::ui) fn reason(self, action: EditorAction) -> Option<&'static str> {
-        if !action.is_document_command() {
-            return None;
-        }
-        if self.stale {
-            return Some("源 GLB 已更新，请重新打开权重");
-        }
-        if self.conflict { return Some("模型或权重草稿已变化，请先处理当前草稿"); }
-        if self.busy {
-            return Some("当前权重操作尚未完成");
-        }
-        if !self.ready {
-            return Some("当前权重预览尚未就绪");
-        }
-        match action {
-            EditorAction::Save if !self.dirty => Some("当前没有待保存的权重修改"),
-            EditorAction::Undo if !self.undo => Some("当前没有可撤销的权重修改"),
-            EditorAction::Redo if !self.redo => Some("当前没有可重做的权重修改"),
-            _ => None,
-        }
-    }
-}
+use feathrise_editor_scene_model::input::WeightCommandStatus;
 
 /// 只认同一共享历史中的权重条目，普通结构修改不能继承问题帧。
 pub(super) fn weight_history(history: &[Edit], cursor: usize, action: ModelDocumentAction)

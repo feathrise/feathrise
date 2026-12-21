@@ -61,7 +61,7 @@ pub(super) fn open_managed(
         source::project_key(documents.asset_root(), root, &relative)
     }).and_then(|key| {
         if document_format(&relative).is_some() {
-            documents.open_file(key.clone(), &mut workspace, &editor, sidebar.as_deref_mut())?;
+            super::session::open_file(&mut documents, key.clone(), &mut workspace, &editor, sidebar.as_deref_mut())?;
             if !source::is_project(&key) && super::animation_controller::is_path(&key) {
                 editor.selected_asset = Some(key);
             }
@@ -115,7 +115,7 @@ fn open(
     });
     let key = match result { Ok(key) => key, Err(error) => { editor.status = error; return; } };
     if document_format(&identity.relative_path).is_some() {
-        match documents.open_file(key.clone(), &mut workspace, &editor, sidebar.as_deref_mut()) {
+        match super::session::open_file(&mut documents, key.clone(), &mut workspace, &editor, sidebar.as_deref_mut()) {
             Ok(()) if !source::is_project(&key) && super::animation_controller::is_path(&key) => {
                 editor.selected_asset = Some(key);
             }

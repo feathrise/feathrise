@@ -16,7 +16,8 @@ use bevy::{
 };
 pub(crate) use resources::ValidationReport;
 use resources::*;
-use feathrise_editor_scene::standalone::{ProjectSaveProgress, project_save_progress, validation_fixture};
+use feathrise_editor_scene::standalone::validation_fixture;
+use feathrise_editor_project_save::{ProjectSaveProgress, project_save_progress};
 use std::{
     io::Write,
     path::PathBuf,

@@ -42,6 +42,9 @@ impl UiLayouts {
 
 #[derive(Resource, Default)]
 pub struct LayoutInput {
+    /// 独立宿主在控件输入、命令交接、后台采用前分别刷新，防止关闭边沿复用旧命令。
+    pub open: bool,
+    pub close_requested: bool,
     pub active: bool,
     pub editable: bool,
     pub request: Option<Request>,

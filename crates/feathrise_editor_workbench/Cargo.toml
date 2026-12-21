@@ -1,0 +1,19 @@
+# 共享工作台、设置与宿主页面。
+[package]
+name = "feathrise_editor_workbench"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_file_access = { workspace = true }
+feathrise_settings = { workspace = true }
+feathrise_scene_content = { workspace = true }
+
+feathrise_editor_domain_api = { workspace = true }
+feathrise_editor_file_manager_model = { workspace = true }
+feathrise_editor_project_browser_model = { workspace = true }

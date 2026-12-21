@@ -1,9 +1,7 @@
 //! 拖拽提示的真实中文字体、字形布局和鼠标坐标回归，不访问作者场景或开启原生窗口。
 
-use super::{
-    presentation::{position_scene_browser_drag_preview, sync_scene_browser_drag_preview},
-    scene::scene_browser_drag_preview,
-};
+use super::presentation::sync_scene_browser_drag_preview;
+use feathrise_editor_scene_browser::{position_scene_browser_drag_preview, scene_browser_drag_preview};
 use crate::components::{SceneBrowserDragPreview, SceneBrowserDragPreviewText, SceneEditorRoot};
 use crate::resources::{SceneBrowserDragState, SceneEditorState};
 use crate::types::{SceneBrowserDragPress, SceneBrowserItem};

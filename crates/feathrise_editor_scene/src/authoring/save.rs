@@ -43,8 +43,7 @@ impl EnvironmentSaveInputs<'_> {
 
 pub(super) mod batch; // 所有JSON、作者源、派生资产与目录先在内存组成一个完成批次。
 mod terrain_documents; // 多地形画布投影与清单最后发布，共用同一次回滚事务。
-mod blender_executable; // 绑骨仍复用有界工具发现；不再关联已退休的高度地形保存转换。
-pub(crate) use blender_executable::find_blender_executable;
+pub(crate) use feathrise_editor_file_access::find_blender_executable;
 mod domain_files; // 外部文档版本核对与流式写项，不解释或复制正文。
 mod global; // 仅全局配置脏时绕过全部场景预检的单文件原子保存。
 mod handoff_helpers; // 水域文件事件代次基线保持独立小型纯辅助。

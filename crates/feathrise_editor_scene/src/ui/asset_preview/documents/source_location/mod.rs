@@ -19,14 +19,14 @@ pub(super) fn install(app: &mut App) {
             .before(super::session::sync_selection)
             .in_set(crate::SceneEditorSystemSet::Tasks))
         .add_systems(Update, systems::prepare
-            .after(super::session::drive_tasks)
+            .after(super::DocumentStage::Drive)
             .in_set(crate::SceneEditorSystemSet::Tasks))
         .add_systems(Update, systems::select
             .after(super::presentation::sync)
             .after(super::navigation::NavigationSystemSet::Navigate)
             .in_set(crate::SceneEditorSystemSet::Presentation))
         .add_systems(PostUpdate, systems::reveal
-            .after(super::presentation::restore_source_scroll)
+            .after(super::DocumentStage::Scroll)
             .before(bevy::ui_widgets::ImeSystems::UpdatePosition)
             .in_set(bevy::ui::UiSystems::PostLayout));
 }

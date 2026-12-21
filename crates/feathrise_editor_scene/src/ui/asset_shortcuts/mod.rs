@@ -3,25 +3,23 @@
 use crate::SceneEditorSystemSet;
 use bevy::prelude::*;
 
-mod components;
-mod constants;
 #[cfg(test)]
 mod gpu_tests;
-mod helpers;
-mod messages;
-mod resources;
+use feathrise_editor_file_manager_model::shortcuts::{components, helpers, messages, resources, types};
+#[cfg(test)]
+use feathrise_editor_file_manager_model::shortcuts::constants;
 mod scene;
 mod systems;
-mod tasks;
 #[cfg(test)]
 mod tests;
-mod types;
-mod worker;
 #[cfg(test)]
 pub(crate) use gpu_tests::assert_gpu;
 
 #[cfg(test)]
 pub(crate) fn install_for_tests(app: &mut App, root: std::path::PathBuf) {
+    if !app.is_plugin_added::<feathrise_editor_file_manager::FileManagerPlugin>() {
+        feathrise_editor_file_manager::shortcuts::install(app);
+    }
     install(app);
     app.world_mut().resource_mut::<AssetShortcuts>().root = root;
 }
@@ -53,9 +51,15 @@ pub(crate) fn install(app: &mut App) {
             .after(super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
             .in_set(SceneEditorSystemSet::Input),
     )
-    .add_systems(
-        Update,
-        (tasks::drive, scene::setup_rows).in_set(SceneEditorSystemSet::Tasks),
-    )
-    .add_systems(Update, scene::sync.in_set(SceneEditorSystemSet::Presentation));
+    .add_systems(Update, publish_open
+        .before(feathrise_editor_file_manager_model::shortcuts::ShortcutDrive)
+        .in_set(SceneEditorSystemSet::Tasks));
+}
+
+fn publish_open(editor: Res<crate::resources::SceneEditorState>, mut state: ResMut<AssetShortcuts>) {
+    let open = editor.open && !editor.close_requested;
+    if open != state.open {
+        state.open = open;
+        if open && state.loaded { state.check_requested = true; }
+    }
 }

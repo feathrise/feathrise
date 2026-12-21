@@ -1,7 +1,8 @@
 //! 场景页语义变化时原位回显；操作仍由原目录、切换场景和回收入口处理。
 
 use feathrise_editor_ui::UiInteraction;
-use super::{components::*, lookup::advance_lookup, resources::SidebarSources, types::*};
+use super::{components::*, resources::SidebarSources, types::*};
+use feathrise_editor_scene_model::browser::lookup::{SelectionLookup, advance_lookup};
 use crate::components::SceneEditorActionButton;
 use crate::constants::SCENE_BROWSER_ROW_PITCH;
 use crate::types::{EditorAction, SceneBrowserItem};
@@ -170,8 +171,7 @@ pub(super) fn sync_sidebar(
                 binding.enabled = false;
             }
         }
-        lookup.initialized = false;
-        lookup.source = None; // 隐藏页不保留整棵旧树租约；短文字和滚动实体仍原位保留。
+        *lookup = SelectionLookup::default(); // 隐藏页不保留整棵旧树租约；短文字和滚动实体仍原位保留。
         previous.initialized = false;
         return;
     }

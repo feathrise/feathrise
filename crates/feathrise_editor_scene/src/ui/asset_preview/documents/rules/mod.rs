@@ -10,7 +10,7 @@ mod worker;
 use super::{
     DocumentState,
     components::DocumentSource,
-    types::{Document, SourceKey, ViewMode},
+    types::{Document, ViewMode},
 };
 use bevy::{
     input_focus::{FocusCause, InputFocus},
@@ -43,42 +43,7 @@ impl Identity {
         self.generation == doc.generation && self.revision == doc.revision && self.path == doc.path
     }
 }
-#[derive(Default)]
-pub(super) struct SidebarDocument {
-    page: Option<SidebarPage>,
-    pub(super) path: Option<String>,
-    pub(super) pending: Option<(String, Option<(SourceKey, u64)>)>,
-    pub(super) loading: bool,
-    pub(super) error: String,
-}
-
-/// 入口确定数据作用域。场景页绑定作者已打开的场景，正文从不自行切换作用域。
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-struct SidebarPage {
-    tab: Tab,
-    scene: Option<SceneId>,
-}
-
-impl SidebarDocument {
-    pub(super) fn reserved_path(&self) -> Option<&str> {
-        (self.page.is_some() || self.pending.is_some() || self.loading)
-            .then_some(self.path.as_deref())
-            .flatten()
-    }
-}
-
-impl DocumentState {
-    pub(super) fn rules_sidebar_document(&self) -> Option<&Document> {
-        let path = self.sidebar_rules.path.as_deref()?;
-        self.documents
-            .iter()
-            .find(|d| d.path == path && d.disk.project_rules)
-    }
-
-    pub(super) fn rules_in_sidebar(&self) -> bool {
-        self.sidebar_rules.page.is_some()
-    }
-}
+use feathrise_editor_documents_model::session::rules::SidebarPage;
 
 fn active_document(docs: &DocumentState) -> Option<&Document> {
     if !docs.rules_in_sidebar() {
@@ -615,7 +580,7 @@ pub(super) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            sync.after(super::session::drive_tasks).in_set(Sets::Tasks),
+            sync.after(super::DocumentStage::Drive).in_set(Sets::Tasks),
         );
     view::install(app);
     location_draw::install(app);

@@ -2,7 +2,7 @@
 
 mod commands;
 mod inputs;
-mod types;
+use feathrise_editor_input::availability as types;
 
 pub(in crate::ui) use commands::{CommandOrigin, EditorCommands};
 pub(crate) use inputs::{EditorActionInputs, MeshShortcuts};

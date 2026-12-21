@@ -20,45 +20,38 @@ use feathrise_editor_animation_model::{
 };
 use std::path::Path;
 
-impl DocumentState {
-    pub(crate) fn ui_layout_in_center(&self) -> bool {
-        self.in_center() && self.current().is_some_and(|doc| {
-            self.expanded.as_ref().is_some_and(|tab| tab.path == doc.path)
-                && super::ui_layout::is_document(&doc.path, &doc.source)
-        })
-    }
-
-    pub(super) fn text_target(&self) -> Option<TextTarget> {
-        let doc = self.current()?;
+impl TextTarget {
+    pub(super) fn of(docs: &DocumentState) -> Option<TextTarget> {
+        let doc = docs.current()?;
         Some(TextTarget {
             key: doc.source_key(),
             revision: doc.revision,
-            tab: self.active_tab_id(),
+            tab: docs.active_tab_id(),
             mode: doc.mode,
         })
     }
+}
 
-    pub(crate) fn ui_layout_command_status(&self, layouts: Option<&UiLayouts>) -> Option<super::types::UiDocumentCommandStatus> {
-        if !self.ui_layout_in_center() { return None; }
-        let doc = self.current().unwrap();
-        Some(super::types::UiDocumentCommandStatus {
-            mesh_confirming: false,
-            source_changed: false,
-            dirty: doc.dirty(),
-            undo: doc.history.can_undo(),
-            redo: doc.history.can_redo(),
-            saving: self.io.is_some() || self.pending_load.is_some(),
-            blocked: if !self.visible {
-                Some("文档尚未显示")
-            } else if self.file_change_pending(&doc.path) || self.is_loading(&doc.path) {
-                Some("文件整理或重新载入尚未完成")
-            } else if layouts.is_some_and(|layouts| layouts.edit_pending_for(&doc.path, doc.generation)) {
-                Some("正在采用上一笔界面编辑")
-            } else {
-                None
-            },
-        })
-    }
+pub(crate) fn ui_layout_command_status(docs: &DocumentState, layouts: Option<&UiLayouts>) -> Option<super::types::UiDocumentCommandStatus> {
+    if !docs.ui_layout_in_center() { return None; }
+    let doc = docs.current().unwrap();
+    Some(super::types::UiDocumentCommandStatus {
+        mesh_confirming: false,
+        source_changed: false,
+        dirty: doc.dirty(),
+        undo: doc.history.can_undo(),
+        redo: doc.history.can_redo(),
+        saving: docs.io.is_some() || docs.pending_load.is_some(),
+        blocked: if !docs.visible {
+            Some("文档尚未显示")
+        } else if docs.file_change_pending(&doc.path) || docs.is_loading(&doc.path) {
+            Some("文件整理或重新载入尚未完成")
+        } else if layouts.is_some_and(|layouts| layouts.edit_pending_for(&doc.path, doc.generation)) {
+            Some("正在采用上一笔界面编辑")
+        } else {
+            None
+        },
+    })
 }
 
 impl SharedDocumentTarget {
@@ -85,7 +78,7 @@ pub(super) fn bind(
         *header = changed;
     }
     if let Some(docs) = documents.documents.as_deref().filter(|docs| docs.visible) {
-        if !native.matches_text(docs) { native.text = docs.text_target(); }
+        if !native.matches_text(docs) { native.text = TextTarget::of(docs); }
     } else {
         native.text = None;
     }
@@ -268,7 +261,7 @@ impl DocumentCommands<'_> {
             target.preset_tab = Some(tab);
         } else if let Some(documents) = self.text_document() {
             if previous.matches_text(documents) { return None; }
-            target.text = documents.text_target();
+            target.text = TextTarget::of(documents);
         } else if let Some(glb) = self.glb() {
             target.glb = Some((glb.tab, self.animation.as_ref()?.source_revision(), glb.session.cursor));
         } else if let Some(binding) = weights.binding() {
@@ -309,7 +302,7 @@ impl DocumentCommands<'_> {
             })
         } else if self.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == PresetWorkspaceTab::Document) {
             status(documents, self.studio.as_deref())
-                .or_else(|| documents.ui_layout_command_status(self.layouts.as_deref()))?
+                .or_else(|| ui_layout_command_status(documents, self.layouts.as_deref()))?
         } else {
             self.glb()?.status
         };
@@ -327,7 +320,7 @@ impl DocumentCommands<'_> {
         if !action.is_document_command()
             || self.status()?.reason(action).is_some() { return None; }
         if let Some(documents) = self.text_document() {
-            return Some(RequestDocumentCommand { action, target: CommandTarget::Text(documents.text_target()?) });
+            return Some(RequestDocumentCommand { action, target: CommandTarget::Text(TextTarget::of(documents)?) });
         }
         if let Some(GlbCommand { tab, session, .. }) = self.glb() {
             return Some(RequestDocumentCommand { action,
@@ -407,7 +400,7 @@ pub(super) fn receive(
         };
         let tab = workspace.as_ref().map_or(PresetWorkspaceTab::Document, |workspace| workspace.active_tab);
         if !(tab == PresetWorkspaceTab::Document && documents.in_center()
-            || super::cinematic::in_scene(&documents) && documents.cinematic_in_scene(&editor, tab))
+            || super::cinematic::in_scene(&documents) && super::cinematic::active_in_scene(&documents, &editor, tab))
         { continue; }
         if documents.ui_layout_in_center() {
             if !replacement.as_ref().is_some_and(|state| state.preview_visible()) {

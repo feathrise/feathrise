@@ -28,31 +28,14 @@ use feathrise_scene_content::SceneId;
 use model::{Edit, Form, Item, Kind, Lane, Prepared, Timeline};
 use std::sync::Arc;
 
-pub(crate) fn is_path(path: &str) -> bool {
-    path.len()
-        .checked_sub(".cinematic.json".len())
-        .and_then(|i| path.get(i..))
-        .is_some_and(|s| s.eq_ignore_ascii_case(".cinematic.json"))
-}
+pub(crate) use feathrise_editor_documents_model::session::cinematic::{is_path, FORM_NOTICE, Identity, SceneCinematic};
 pub use preview::{CinematicPreview, CinematicPreviewFrame};
 pub(crate) use preview::apply as apply_preview;
 pub(crate) use view::{dock, properties_page};
-pub(super) const FORM_NOTICE: &str = "演出表单有未应用的输入，请先新增、更新选中、应用设置或放弃输入";
 #[derive(Message)]
 pub(crate) struct PickCinematicClip {
     pub target: crate::ui::file_manager::ProjectMotionTarget,
     pub name: String,
-}
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct Identity {
-    path: String,
-    generation: u64,
-    revision: u64,
-}
-impl Identity {
-    pub(super) fn matches(&self, doc: &super::types::Document) -> bool {
-        self.path == doc.path && self.generation == doc.generation && self.revision == doc.revision
-    }
 }
 struct Job {
     key: Identity,
@@ -181,17 +164,9 @@ impl Studio {
         self.rendered_form = None;
     }
 }
-/// 打开的演出跟随进入时的场景，文件会话仍由文档缓存按路径持有。
-pub(super) struct SceneCinematic {
-    pub(super) scene: SceneId,
-    pub(super) path: String,
-}
-
-impl DocumentState {
-    pub(crate) fn cinematic_in_scene(&self, editor: &SceneEditorState, tab: PresetWorkspaceTab) -> bool {
-        tab == PresetWorkspaceTab::Scene && current_scene(editor).is_some_and(|scene|
-            self.cinematic.as_ref().is_some_and(|target| &target.scene == scene))
-    }
+pub(crate) fn active_in_scene(docs: &DocumentState, editor: &SceneEditorState, tab: PresetWorkspaceTab) -> bool {
+    tab == PresetWorkspaceTab::Scene && current_scene(editor).is_some_and(|scene|
+        docs.cinematic.as_ref().is_some_and(|target| &target.scene == scene))
 }
 
 fn current_scene(editor: &SceneEditorState) -> Option<&SceneId> {
@@ -399,7 +374,7 @@ pub(super) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            sync.after(super::session::drive_tasks)
+            sync.after(super::DocumentStage::Drive)
                 .in_set(SceneEditorSystemSet::Tasks),
         )
         .add_systems(

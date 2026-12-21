@@ -601,7 +601,7 @@ pub(super) fn advance(
                 });
                 return Ok(None);
             }
-            if fixture == Fixture::Skinned && !super::skin::reopened_morph(world, run)? {
+            if fixture == Fixture::Skinned && !super::skin::reopened_morph(world, run, window)? {
                 return Ok(None);
             }
             let disk = run.author.disk.take().ok_or("缺少实际形态键落盘证据")?;

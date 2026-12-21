@@ -131,8 +131,7 @@ pub(super) fn poll_catalog_write(
     };
     if registry.revision <= adoption.baseline_revision {
         if adoption.deleted && let Some(error) = registry.last_error.as_deref() {
-            crate::ui::preset_reference_check::ReferenceKind::Water
-                .report_delete_error(&mut editor, &mut state.status, error);
+            crate::ui::preset_reference_check::report_delete_error(crate::ui::preset_reference_check::ReferenceKind::Water, &mut editor, &mut state.status, error);
             state.save_feedback_error = Some(error.into());
             return;
         }

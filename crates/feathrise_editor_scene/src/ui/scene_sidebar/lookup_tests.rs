@@ -2,7 +2,7 @@
 
 use feathrise_editor_ui::UiInteraction;
 use super::*;
-use crate::ui::scene_sidebar::lookup::{LOOKUP_STEPS, advance_lookup};
+use feathrise_editor_scene_model::browser::lookup::{LOOKUP_STEPS, SelectionLookup, advance_lookup};
 
 #[test]
 fn visible_binding_seeds_full_name_and_releases_tree_lease() {

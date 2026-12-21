@@ -30,10 +30,14 @@ pub(crate) struct EditorModals<'w> {
 
 impl EditorModals<'_> {
     pub(crate) fn blocks_background(&self, editor: &SceneEditorState) -> bool {
+        self.captures_pointer() || self.blocks_help(editor)
+    }
+
+    // 设置页可以展开自己的帮助。切换场景、关闭和管理弹框则同时阻止帮助与背景操作。
+    pub(crate) fn blocks_help(&self, editor: &SceneEditorState) -> bool {
         !editor.open || editor.close_requested || editor.new_scene_dialog_open
             || editor.pending_scene_transition.is_some() || editor.scene_transition_in_progress
             || editor.unsaved_changes_confirmation_open()
-            || self.captures_pointer()
             || self.browser.as_ref().is_some_and(|state| state.dialog.is_some())
             || self.deletion.as_ref().is_some_and(|state| state.confirmation.is_some())
             || self.conflict.as_ref().is_some_and(|state| state.modal_open())

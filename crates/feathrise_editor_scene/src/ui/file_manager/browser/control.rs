@@ -333,13 +333,12 @@ pub(super) fn control(
                     button.action,
                     BrowserAction::Search | BrowserAction::Missing
                 );
-                let recent = button.action == BrowserAction::Recent;
                 let close = if search {
                     browsers.search_window() == Some(button.window)
                         && search_state.as_ref().is_some_and(|state| state.is_open()
                             && state.is_missing_assets() == (button.action == BrowserAction::Missing))
                 } else {
-                    browsers.service.as_ref().is_some_and(|host| host.shows_shortcuts(button.window, recent))
+                    browsers.service.as_ref().is_some_and(|host| host.shows(button.window, button.action))
                 };
                 browsers.popup = None;
                 browsers.service = if close {
@@ -348,8 +347,7 @@ pub(super) fn control(
                 } else {
                     Some(ServiceHost {
                         window: button.window,
-                        search,
-                        recent,
+                        action: button.action,
                     })
                 };
                 browsers.service_input = !close; // 仅打开与切换交给原搜索系统；关闭帧的点击到此结束。

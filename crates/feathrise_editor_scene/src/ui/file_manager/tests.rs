@@ -622,7 +622,9 @@ fn ime_commit_guard_blocks_file_keyboard_actions_only_for_guarded_frame() {
         .add_message::<FileManagerCommand>().add_message::<FileManagerExternalDrag>().add_message::<OpenManagedFile>()
         .add_message::<PickedProjectPath>()
         .add_message::<FileManagerContextRequest>().add_message::<ExtraRequest>()
-        .add_message::<bevy::input::mouse::MouseWheel>().add_systems(Update, super::input::control);
+        .add_message::<bevy::input::mouse::MouseWheel>();
+    feathrise_editor_file_manager::input::install(&mut app);
+    super::input::install(&mut app);
     app.world_mut().spawn((Window { focused: true, ..default() }, bevy::window::PrimaryWindow));
     app.world_mut().resource_mut::<FileManagerState>().prompt = Some(NamePrompt { action: FileAction::NewFolder,
         directory: PathBuf::from("C:/fixture"), sources: default(), value: "中文目录".into(), initialized: true });
@@ -696,7 +698,9 @@ fn closing_context_menu_consumes_press_and_same_frame_file_shortcut() {
         .add_message::<FileManagerCommand>().add_message::<FileManagerExternalDrag>().add_message::<OpenManagedFile>()
         .add_message::<PickedProjectPath>()
         .add_message::<FileManagerContextRequest>().add_message::<ExtraRequest>()
-        .add_message::<bevy::input::mouse::MouseWheel>().add_systems(Update, super::input::control);
+        .add_message::<bevy::input::mouse::MouseWheel>();
+    feathrise_editor_file_manager::input::install(&mut app);
+    super::input::install(&mut app);
     app.world_mut().spawn((Window { focused: true, ..default() }, bevy::window::PrimaryWindow));
     {
         let mut state = app.world_mut().resource_mut::<FileManagerState>();
@@ -750,8 +754,9 @@ fn foreground_popup_blocks_file_rows_and_drop_but_window_gesture_finishes() {
         .insert_resource(crate::resources::SceneEditorState { open: true, ..default() })
         .add_message::<FileManagerCommand>().add_message::<FileManagerExternalDrag>().add_message::<OpenManagedFile>()
         .add_message::<PickedProjectPath>()
-        .add_message::<FileManagerContextRequest>().add_message::<ExtraRequest>().add_message::<MouseWheel>()
-        .add_systems(PreUpdate, super::input::track_pointer).add_systems(Update, super::input::control);
+        .add_message::<FileManagerContextRequest>().add_message::<ExtraRequest>().add_message::<MouseWheel>();
+    feathrise_editor_file_manager::input::install(&mut app);
+    super::input::install(&mut app);
     let point = Vec2::new(200., 300.);
     let mut native_window = Window { focused: true, ..default() };
     native_window.set_physical_cursor_position(Some(point.as_dvec2()));
@@ -1013,4 +1018,45 @@ fn drive_for(app: &mut App, timeout_seconds: u64, ready: impl Fn(&App) -> bool) 
         std::thread::yield_now();
     }
     assert!(ready(app), "等待测试后台任务或目录行超时");
+}
+
+#[test]
+fn file_window_enter_respects_scene_modal_and_routes_one_frozen_path() {
+    use super::{FixedFileSelection, OpenManagedFile};
+    use crate::resources::SceneEditorState;
+    let mut app = App::new();
+    app.init_resource::<FileManagerState>().init_resource::<FixedFileSelection>()
+        .init_resource::<bevy::input_focus::InputFocus>().init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>().init_resource::<Time<Real>>()
+        .insert_resource(SceneEditorState { open: true, new_scene_dialog_open: true, ..default() })
+        .add_message::<bevy::input::mouse::MouseWheel>();
+    feathrise_editor_file_manager::input::install(&mut app);
+    super::input::install(&mut app);
+    app.world_mut().spawn((Window { focused: true, ..default() }, bevy::window::PrimaryWindow));
+    let folder = PathBuf::from("C:/fixture");
+    let path = folder.join("目录.md");
+    let id = {
+        let mut files = app.world_mut().resource_mut::<FileManagerState>();
+        files.open(folder.clone());
+        let window = &mut files.windows[0];
+        window.entries = Arc::new(FileDirectory::new(&folder, vec![FileEntry {
+            path: path.clone(), name: "目录.md".into(), directory: false, bytes: 0,
+        }]));
+        window.loading = false;
+        window.selection = vec![path.clone()].into();
+        window.anchor = Some(0);
+        window.id
+    };
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+    app.update();
+    assert!(app.world().resource::<Messages<OpenManagedFile>>().is_empty());
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().reset_all();
+    app.world_mut().resource_mut::<SceneEditorState>().new_scene_dialog_open = false;
+    app.update();
+    assert!(app.world().resource::<Messages<OpenManagedFile>>().is_empty(), "归还焦点不能重放旧按键");
+    app.world_mut().resource_mut::<FileManagerState>().raise(id);
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Enter);
+    app.update();
+    let requests: Vec<_> = app.world_mut().resource_mut::<Messages<OpenManagedFile>>().drain().map(|entry| entry.path).collect();
+    assert_eq!(requests, vec![path]);
 }

@@ -4,60 +4,20 @@ use bevy::prelude::*; // Component、Entity和UI交互类型。
 use feathrise_scene_content::ScenePortalTarget; // 目标列表行冻结场景与可选传送点稳定引用。
 
 use crate::types::{
-    EditorAction, EditorLayoutAction, EditorPane, SceneBrowserItem, WaterAuthoringFeatureKind,
+    SceneBrowserItem, WaterAuthoringFeatureKind,
 }; // 静态动作与编辑器布局使用各自稳定身份。
 
-/// 全屏编辑器根节点。
-#[derive(Component, Clone, Copy, Default)]
-#[require(feathrise_editor_ui::EditorThemeRoot)] // 所有F12子页继承主题所有权；游戏HUD不参与。
-pub(crate) struct SceneEditorRoot;
-
-/// 窗口UI承载者独立于各场景三维相机，切换场景暂停不能改变F12布局的DPI和物理尺寸。
-#[derive(Component)]
-pub(crate) struct SceneEditorUiCamera;
-
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorPane(pub(crate) EditorPane);
-
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorPaneSplitter(pub(crate) EditorPane);
-
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorLayoutButton(pub(crate) EditorLayoutAction);
-
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorLayoutButtonText(pub(crate) EditorLayoutAction);
-
-/// 场景树与场景对象属性整体退出预设编辑布局，唯一作者预览仍留在右栏。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorSceneContext;
-
-/// 独立预设正在编辑时，左侧场景导航显示返回场景提示，避免留下空白栏。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorSceneContextHint;
-
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorSettingsButton(pub(crate) crate::types::EditorSettingsAction);
-
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorSettingsPanel;
-
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorSettingsScaleText;
-
-/// 设置框内的快捷键页与固定行原位回显，不创建第二个模态或随场景数量增删节点。
-#[derive(Component, Clone, Default)]
-pub(crate) struct SceneEditorShortcutSettingsPanel;
-#[derive(Component, Clone, Default)]
-pub(crate) struct SceneEditorShortcutSettingsBody;
-#[derive(Component, Clone, Default)]
-pub(crate) struct SceneEditorShortcutBindingText(pub(crate) feathrise_editor_core::EditorShortcutAction);
-#[derive(Component, Clone, Default)]
-pub(crate) struct SceneEditorShortcutNoticeText;
-
-/// 编辑器底部状态文本。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorStatusText;
+pub(crate) use feathrise_editor_scene_model::workbench::{
+    SceneEditorRoot, SceneEditorUiCamera, SceneEditorPane,
+    SceneEditorPaneSplitter, SceneEditorLayoutButton, SceneEditorLayoutButtonText,
+    SceneEditorSceneContext, SceneEditorSceneContextHint, SceneEditorSettingsButton,
+    SceneEditorStatusText,
+};
+#[cfg(test)]
+pub(crate) use feathrise_editor_scene_model::workbench::{
+    SceneEditorSettingsPanel, SceneEditorSettingsScaleText, SceneEditorShortcutSettingsPanel,
+    SceneEditorShortcutSettingsBody, SceneEditorShortcutBindingText, SceneEditorShortcutNoticeText,
+};
 
 pub use feathrise_editor_domain_api::mounts::SceneEditorViewport;
 
@@ -145,9 +105,7 @@ pub(crate) use feathrise_editor_thumbnails_model::{SceneEditorAssetList, SceneEd
 
 pub use feathrise_editor_core::SceneEditorRightPanelScroll;
 
-/// 右侧当前资产目录文本。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorAssetFolderText;
+pub(crate) use feathrise_editor_file_manager_model::fixed::components::SceneEditorAssetFolderText;
 
 /// 资产页中仅显示当前目录条目总数与页码的短摘要。
 #[derive(Component, Clone, Copy, Default)]
@@ -298,45 +256,12 @@ pub(crate) struct SceneEditorWaterLevelInput;
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct SceneEditorWaterLevelInputSlot;
 
-/// 新建场景名称输入弹框。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct NewSceneDialog;
-
-/// 新建与编辑场景模态中按可见字段自然收缩的实体面板。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct NewSceneDialogPanel;
-
-/// 新建与编辑场景模态的可滚动正文；标题、状态与底部操作栏不在此容器内。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct NewSceneDialogBodyScroll;
-
-/// 新建场景名称可见文本。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct NewSceneNameText;
-
-/// 新建和编辑共用的可选多行场景备注官方输入实体。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct NewSceneNotesText;
-
-/// 新建与编辑共用弹框的动态标题、只读提示和提交按钮文字。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct NewSceneDialogTitle;
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct NewSceneDialogHint;
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct NewSceneConfirmText;
-
-/// 新建弹框内的校验、自动保存和后台创建状态；避免失败只出现在屏幕底栏。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct NewSceneStatusText;
-
-/// 可恢复场景删除的全屏模态确认层。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneDeletionDialog;
-
-/// 删除确认框中冻结的场景显示名称、稳定ID与回收说明文本。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneDeletionDialogText;
+pub(crate) use feathrise_editor_scene_model::browser::components::{
+    NewSceneDialog, NewSceneDialogBodyScroll, NewSceneNameText, NewSceneNotesText, NewSceneDialogTitle,
+    NewSceneDialogHint, NewSceneConfirmText, NewSceneStatusText, SceneDeletionDialog, SceneDeletionDialogText,
+    SceneFolderDialog, SceneFolderDialogTitle, SceneFolderDialogNameGroup, SceneFolderDialogNameText,
+    SceneFolderDialogStatusText, SceneBrowserDragPreview, SceneBrowserDragPreviewText,
+};
 
 /// 未保存切换场景的全屏模态根；隐藏时必须归还命中所有权。
 #[derive(Component, Clone, Copy, Default)]
@@ -358,47 +283,7 @@ pub(crate) struct TerrainConflictDialog;
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct TerrainConflictDialogText;
 
-/// 虚拟场景文件夹创建、重命名与删除共用的全屏模态层。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneFolderDialog;
-
-/// 文件夹弹框当前模式标题。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneFolderDialogTitle;
-
-/// 文件夹弹框名称输入区域；删除确认时原地隐藏。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneFolderDialogNameGroup;
-
-/// 文件夹弹框已提交文字、IME预编辑文字和光标回显。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneFolderDialogNameText;
-
-/// 文件夹弹框校验、保存与确认说明文本。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneFolderDialogStatusText;
-
-/// 场景拖拽时跟随系统鼠标、且不参与命中的名称浮层。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneBrowserDragPreview;
-
-/// 场景拖拽浮层中的冻结场景名称。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneBrowserDragPreviewText;
-
-/// BSN静态按钮动作。
-#[derive(Component, Clone, Copy)]
-pub(crate) struct SceneEditorActionButton(pub(crate) EditorAction);
-
-/// 按钮保留通用动作分派，但由所属工具页独占视觉；公共样式系统不反向依赖具体工具域。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorCustomActionStyle;
-
-impl Default for SceneEditorActionButton {
-    fn default() -> Self {
-        Self(EditorAction::Close) // BSN模板先构造默认组件，再覆盖括号内的实际动作。
-    }
-}
+pub(crate) use feathrise_editor_scene_model::workbench::{SceneEditorActionButton, SceneEditorCustomActionStyle};
 
 /// 场景目录动态行。
 #[derive(Component)]
@@ -419,9 +304,7 @@ pub(crate) struct SceneEditorSceneRowNameCell;
 /// 小箭头使用类型图标前的缩进区域，整行仍是共享按钮。
 #[derive(Component)]
 pub(crate) struct SceneEditorSceneRowDisclosure;
-/// 固定树行共享线框图标，路径只在实体首次挂载时交给AssetServer加载。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorTreeGlyph(pub &'static str);
+pub(crate) use feathrise_editor_scene_model::workbench::buttons::SceneEditorTreeGlyph;
 #[derive(Component, Clone, Copy)]
 pub(crate) struct SceneEditorAssetRowGlyph;
 #[derive(Component, Clone, Copy, Default)]

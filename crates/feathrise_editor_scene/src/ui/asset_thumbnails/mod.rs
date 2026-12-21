@@ -19,7 +19,7 @@ use super::{
 };
 
 pub(crate) use feathrise_editor_thumbnails_model::{
-    RenderReceipt, SharedDemandSet, SharedThumbnailDemand, SharedThumbnails, ThumbnailViewProbe,
+    RenderReceipt, SharedDemandSet, ThumbnailViewProbe,
     TILE_HEIGHT, TILE_GAP, ViewModeButton,
 };
 #[cfg(feature = "validation")]

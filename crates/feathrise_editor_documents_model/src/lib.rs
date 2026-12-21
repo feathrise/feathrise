@@ -1,5 +1,6 @@
-//! 文档内容结果、固定组件与工厂契约；原生输入、草稿、任务槽仍只有宿主中的一份。
+//! 文档内容结果、共享组件、编辑会话与工厂契约。每个 World 只保留一份草稿、输入和任务槽。
 pub mod components;
+pub mod session;
 pub mod constants;
 mod resources;
 pub mod types;

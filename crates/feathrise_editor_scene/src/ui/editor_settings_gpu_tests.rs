@@ -91,27 +91,29 @@ fn click_button(app: &mut App, window: Entity, camera: Entity, button: Entity, p
     *world.get_mut::<RenderTarget>(camera).unwrap() = target;
 }
 
-fn click(app: &mut App, window: Entity, camera: Entity, action: EditorSettingsAction) {
-    // 新分组增加正文长度；真实点击前先将属于常规正文的目标滚入可见区。
-    let scroll = {
+/// 设置和文档回归共用真实滚动、鼠标拾取与释放事务。关闭命令必须命中按钮，不能误选背后的整窗遮罩。
+pub(crate) fn click(app: &mut App, window: Entity, camera: Entity, action: EditorSettingsAction) {
+    let (button, scroll) = {
         let world = app.world_mut();
-        let target = world.query::<(Entity, &SceneEditorSettingsButton, &ComputedNode, &UiGlobalTransform)>()
-            .iter(world).find(|(_, button, _, _)| button.0 == action)
-            .map(|(entity, _, node, transform)| (entity, Rect::from_center_size(transform.translation, node.size())));
-        target.and_then(|(mut entity, button)| {
-            for _ in 0..16 {
-                if let Some(node) = world.get::<ComputedNode>(entity)
-                    && world.get::<SettingsBody>(entity).is_some() {
-                    let transform = world.get::<UiGlobalTransform>(entity)?;
-                    let body = Rect::from_center_size(transform.translation, node.size());
-                    let offset = if button.max.y > body.max.y { button.max.y - body.max.y + 4.0 }
-                        else if button.min.y < body.min.y { button.min.y - body.min.y - 4.0 } else { 0.0 };
-                    return (offset != 0.0).then_some((entity, offset * node.inverse_scale_factor()));
-                }
-                entity = world.get::<ChildOf>(entity)?.parent();
-            }
-            None
-        })
+        let mut query = world.query_filtered::<
+            (Entity, &SceneEditorSettingsButton, &ComputedNode, &UiGlobalTransform),
+            Without<feathrise_editor_ui::EditorDialogBackdrop>,
+        >();
+        let (button, _, node, transform) = query.iter(world)
+            .find(|(_, button, node, _)| button.0 == action && !node.is_empty())
+            .unwrap_or_else(|| panic!("当前设置页未挂载 {action:?} 按钮"));
+        let rect = Rect::from_center_size(transform.translation, node.size());
+        let ancestors = std::iter::successors(Some(button), |id| world.get::<ChildOf>(*id).map(ChildOf::parent));
+        let scroll = ancestors.into_iter().find_map(|entity| {
+            world.get::<SettingsBody>(entity)?;
+            let node = world.get::<ComputedNode>(entity)?;
+            let transform = world.get::<UiGlobalTransform>(entity)?;
+            let body = Rect::from_center_size(transform.translation, node.size());
+            let offset = if rect.max.y > body.max.y { rect.max.y - body.max.y + 4.0 }
+                else if rect.min.y < body.min.y { rect.min.y - body.min.y - 4.0 } else { 0.0 };
+            (offset != 0.0).then_some((entity, offset * node.inverse_scale_factor()))
+        });
+        (button, scroll)
     };
     if let Some((body, offset)) = scroll {
         app.world_mut().get_mut::<ScrollPosition>(body).unwrap().y += offset;
@@ -123,15 +125,7 @@ fn click(app: &mut App, window: Entity, camera: Entity, action: EditorSettingsAc
         EditorSettingsAction::Open | EditorSettingsAction::OpenShortcuts
     )
     .then(|| fixed_layout(app));
-    let (button, position) = {
-        let world = app.world_mut();
-        world
-            .query::<(Entity, &SceneEditorSettingsButton, &UiGlobalTransform)>()
-            .iter(world)
-            .find(|(_, button, _)| button.0 == action)
-            .map(|(entity, _, transform)| (entity, transform.translation))
-            .unwrap()
-    };
+    let position = app.world().get::<UiGlobalTransform>(button).unwrap().translation;
     click_button(app, window, camera, button, position);
     frames(app, 4);
     if let Some(before) = fixed_before {

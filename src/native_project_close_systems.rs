@@ -2,9 +2,9 @@
 
 use super::{components::CloseAction, resources::*};
 use bevy::prelude::*;
+use feathrise_editor_project_save::{ProjectSaveProgress, cancel_project_save, project_save_progress, request_save_all};
 use feathrise_editor_scene::standalone::{
-    ProjectSaveProgress, SavedPlayFeedback, cancel_project_close_exports, cancel_project_save,
-    prepare_project_close_exports, project_close_snapshot, project_save_progress, request_save_all,
+    SavedPlayFeedback, cancel_project_close_exports, prepare_project_close_exports, project_close_snapshot,
     take_scene_source_close_failure,
 };
 

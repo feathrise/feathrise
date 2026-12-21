@@ -3,23 +3,7 @@
 use crate::types::SceneFolderDialogMode;
 use feathrise_scene_content::SceneId;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum DialogKind {
-    #[default]
-    SceneDeletion,
-    Folder,
-    TerrainConflict,
-}
-
-impl DialogKind {
-    pub(super) fn index(self) -> usize {
-        match self {
-            Self::SceneDeletion => 0,
-            Self::Folder => 1,
-            Self::TerrainConflict => 2,
-        }
-    }
-}
+pub(crate) use feathrise_editor_scene_model::workbench::DialogKind;
 
 #[derive(Default)]
 pub(super) struct ScrollSessions {

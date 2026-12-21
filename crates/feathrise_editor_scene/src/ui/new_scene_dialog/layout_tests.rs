@@ -4,7 +4,7 @@ use super::components::*;
 use super::workbench_tests::{entity, target};
 use super::*;
 use crate::components::{
-    SceneEditorActionButton, NewSceneDialogPanel, NewSceneNameText, NewSceneNotesText,
+    SceneEditorActionButton, NewSceneNameText, NewSceneNotesText,
 };
 use crate::types::EditorAction;
 use bevy::camera::{ComputedCameraValues, RenderTargetInfo};

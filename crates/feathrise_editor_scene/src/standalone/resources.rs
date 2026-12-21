@@ -1,44 +1,51 @@
 //! 独立模式标记及固定一笔待试玩请求；不拥有任何作者源或历史。
 
-use bevy::{ecs::system::SystemParam, prelude::*};
 use super::saved_play::PlaySaveInputs;
-use feathrise_scene_content::SceneId;
+use crate::{
+    authoring::EditorAuthoringSession, resources::SceneEditorState,
+    ui::scene_documents::SceneDocuments,
+};
+use bevy::{ecs::system::SystemParam, prelude::*};
 use std::sync::Arc;
-use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState, ui::scene_documents::SceneDocuments};
 
-/// 场景保存序号由各标签独立维护，切回停放文档或重开同名场景都不能替原请求签收。
-#[derive(Clone)]
-pub(super) struct SceneSaveWait {
-    scene: Option<SceneId>,
-    owner: Option<Arc<()>>,
-    before: u64,
-}
+pub(super) use feathrise_editor_domain_api::project_save::types::SceneSaveWait;
 
-impl SceneSaveWait {
-    pub(super) fn capture(session: &EditorAuthoringSession, tabs: Option<&SceneDocuments>) -> Self {
-        let scene = session.draft.as_ref().map(|draft| draft.scene_id.clone());
-        let owner = scene.as_ref().and_then(|id| tabs?.sessions.identity(id)).cloned();
-        Self { scene, owner, before: session.successful_save_sequence }
-    }
-
-    pub(super) fn current(&self, editor: &SceneEditorState, session: &EditorAuthoringSession,
-        tabs: Option<&SceneDocuments>) -> bool {
-        if self.scene.as_ref() != session.draft.as_ref().map(|draft| &draft.scene_id) { return false; }
-        let Some(scene) = self.scene.as_ref() else { return true; }; // 允许空工作台保存全局配置。
-        editor.selected_scene_id.as_ref() == Some(scene) && match (&self.owner, tabs.and_then(|tabs| tabs.sessions.identity(scene))) {
-            (Some(expected), Some(actual)) => Arc::ptr_eq(expected, actual),
-            (None, None) => true,
-            _ => false,
+/// 场景与试玩共用同一个身份和成功序号校验，工程调度只保管回执。
+impl EditorAuthoringSession {
+    pub(super) fn save_receipt(&self, tabs: Option<&SceneDocuments>) -> SceneSaveWait {
+        let scene = self.draft.as_ref().map(|draft| draft.scene_id.clone());
+        let owner = scene
+            .as_ref()
+            .and_then(|id| tabs?.sessions.identity(id))
+            .cloned();
+        SceneSaveWait {
+            scene,
+            owner,
+            before: self.successful_save_sequence,
         }
     }
 
-    /// 并行保存时另一文档仍在写入。期间新提交的场景保存要等它自己的成功回执。
-    pub(super) fn track_pending(&mut self, session: &EditorAuthoringSession) {
-        self.before = session.successful_save_sequence;
-    }
-
-    pub(super) fn succeeded(&self, session: &EditorAuthoringSession) -> bool {
-        session.successful_save_sequence != self.before
+    pub(super) fn owns_save(
+        &self,
+        wait: &SceneSaveWait,
+        editor: &SceneEditorState,
+        tabs: Option<&SceneDocuments>,
+    ) -> bool {
+        if wait.scene.as_ref() != self.draft.as_ref().map(|draft| &draft.scene_id) {
+            return false;
+        }
+        let Some(scene) = wait.scene.as_ref() else {
+            return true;
+        }; // 允许空工作台保存全局配置。
+        editor.selected_scene_id.as_ref() == Some(scene)
+            && match (
+                &wait.owner,
+                tabs.and_then(|tabs| tabs.sessions.identity(scene)),
+            ) {
+                (Some(expected), Some(actual)) => Arc::ptr_eq(expected, actual),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 
@@ -49,7 +56,8 @@ pub struct StandaloneEditorMode {
     pub(super) pending: bool,
     pub(super) pending_revision: u64,
     pub(super) waiting_scene_save: Option<SceneSaveWait>,
-    pub(super) waiting_file_save: Option<feathrise_editor_animation_model::resources::DocumentSaveWait>,
+    pub(super) waiting_file_save:
+        Option<feathrise_editor_animation_model::resources::DocumentSaveWait>,
     pub(super) waiting_preview_failure_revision: Option<u64>,
     pub(super) external_play_active: bool,
     pub(super) embedded_playing: bool,
@@ -108,15 +116,26 @@ pub struct StandalonePlayRequest<'w> {
 
 impl StandalonePlayRequest<'_> {
     /// 后台确认只能启动已保存的工程。若等待期间用过顶栏，原回执不能变成停止、取消或工程 3D 预览。
-    pub fn saved_start_revision(&self, editor: &crate::resources::SceneEditorState) -> Result<u64, &'static str> {
+    pub fn saved_start_revision(
+        &self,
+        editor: &crate::resources::SceneEditorState,
+    ) -> Result<u64, &'static str> {
         let mode = self.mode.as_ref().ok_or("当前工作台无法启动独立工程")?;
         if self.launch.as_ref().is_some_and(|launch| launch.preview) {
             return Err("请切到编辑器 3D 后再启动已保存工程");
         }
-        if !editor.open || editor.close_requested || editor.new_scene_dialog_open
-            || editor.scene_transition_in_progress || editor.pending_scene_transition.is_some()
-            || mode.pending || mode.external_play_active || mode.embedded_playing
-            || self.launch.as_ref().is_some_and(|launch| launch.switching_profile)
+        if !editor.open
+            || editor.close_requested
+            || editor.new_scene_dialog_open
+            || editor.scene_transition_in_progress
+            || editor.pending_scene_transition.is_some()
+            || mode.pending
+            || mode.external_play_active
+            || mode.embedded_playing
+            || self
+                .launch
+                .as_ref()
+                .is_some_and(|launch| launch.switching_profile)
         {
             return Err("工程正在运行或切换，请完成当前操作后再启动");
         }
@@ -134,19 +153,29 @@ impl StandalonePlayRequest<'_> {
 
     pub(crate) fn legacy_shortcut_allowed(&self) -> bool {
         // 工程3D预览由明确按钮进入/返回；原编辑器3D和一体编辑器继续保留F12对照入口。
-        !self.launch.as_ref().is_some_and(|settings| settings.preview)
+        !self
+            .launch
+            .as_ref()
+            .is_some_and(|settings| settings.preview)
     }
 
     pub(crate) fn embedded_playing(&self) -> bool {
-        self.mode.as_deref().is_some_and(StandaloneEditorMode::embedded_playing)
+        self.mode
+            .as_deref()
+            .is_some_and(StandaloneEditorMode::embedded_playing)
     }
 
     pub(crate) fn request(&mut self, editor: &mut crate::resources::SceneEditorState) -> bool {
         let Some(mode) = self.mode.as_deref_mut() else {
             return false;
         };
-        if self.launch.as_ref().is_some_and(|settings| settings.switching_profile) {
-            editor.status = "正在更换Debug/Release并收口当前工程实例，请稍后再预览；作者现场保留".into();
+        if self
+            .launch
+            .as_ref()
+            .is_some_and(|settings| settings.switching_profile)
+        {
+            editor.status =
+                "正在更换Debug/Release并收口当前工程实例，请稍后再预览；作者现场保留".into();
             return true;
         }
         if mode.pending {
@@ -161,9 +190,13 @@ impl StandalonePlayRequest<'_> {
         if !mode.embedded_playing() {
             editor.open = true;
         }
-        let preview = self.launch.as_ref().is_some_and(|settings| settings.preview);
+        let preview = self
+            .launch
+            .as_ref()
+            .is_some_and(|settings| settings.preview);
         // 本帧的 Tasks 可能正好收完失败回执。按键或按钮受理时先记原写入身份，不能到发布时才猜。
-        if mode.pending && !mode.external_play_active
+        if mode.pending
+            && !mode.external_play_active
             && mode.wait_for_save(editor, &self.saves, None, preview)
         {
             return true;

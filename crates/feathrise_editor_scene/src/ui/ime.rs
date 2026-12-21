@@ -1,35 +1,22 @@
 //! 汇总 F12 全部自定义文本焦点，并在每帧末统一决定主窗口中文输入法状态。
 
 use bevy::prelude::*; // 系统参数、主窗口查询和资源读取。
-use bevy::window::PrimaryWindow; // F12 当前只编辑唯一主窗口。
-use feathrise_editor_ui::ActiveNumericInput; // 专业数值精确输入优先于遗留文本焦点。
+use feathrise_editor_input::text::ImeTarget;
+use crate::resources::SceneEditorState;
 
-use super::text_input::EditorTextInput;
-use crate::resources::SceneEditorState; // F12可见与关闭边界。
-use bevy::input_focus::InputFocus; // 官方文本输入的唯一焦点。 // 只认真实可见官方编辑器字段。
-
-/// 在全部输入与 Presentation 系统之后覆盖中间写入，消除多个表单争抢 `Window::ime_enabled` 的顺序依赖。
-#[allow(clippy::too_many_arguments)] // 唯一仲裁器必须读取每个自定义文本域，才能避免任何域自行猜测其他域焦点。
-pub(crate) fn sync_scene_editor_ime(
-    editor: Res<SceneEditorState>,      // 编辑器关闭时不争抢姓名框所有权。
-    numeric: Res<ActiveNumericInput>, // 专业数字输入优先于文本焦点。
-    focus: Res<InputFocus>,           // 以官方真实焦点代替多份业务字段猜测。
-    inputs: Query<(), (With<EditorTextInput>, With<bevy::text::EditableText>)>, // 只有迁移后的正式文本框可请求IME。
-    mut windows: Query<&mut Window, With<PrimaryWindow>>, // 主窗口最终状态写入点。
-) {
-    // 所有业务焦点完成后再决定窗口输入法状态。
-    if !editor.open {
-        return;
-    } // 主菜单仍由已验证姓名框控制。
-    let enabled = !editor.close_requested
-        && !editor.unsaved_changes_confirmation_open() // 未保存确认不接受文本；背后表单不能继续拥有中文候选窗口。
-        && numeric.entity.is_none()
-        && focus.get().is_some_and(|entity| inputs.contains(entity)); // 真实焦点拥有原生候选窗口。
-    super::actions::set_ime_enabled(&mut windows, enabled); // 不再依赖遗留预编辑字符串。
+/// 关闭后把输入法交还主菜单，未保存确认期间隐藏背后文本框的候选窗口。
+pub(crate) fn sync_scene_editor_ime(editor: Res<SceneEditorState>, mut target: ImeTarget) {
+    if editor.open {
+        target.sync(!editor.close_requested && !editor.unsaved_changes_confirmation_open());
+    }
 }
+
 #[cfg(test)] // 真实官方焦点和非文本模态回归，无需Windows窗口。
 mod tests {
     // 最小ECS应用运行正式绑定与仲裁系统。
+    use bevy::{input_focus::InputFocus, window::PrimaryWindow};
+    use feathrise_editor_ui::ActiveNumericInput;
+    use crate::ui::text_input::EditorTextInput;
     use super::*; // 复用生产IME仲裁。
     use crate::components::{SceneFolderDialogNameText, NewSceneNameText}; // 两种真实静态输入框身份。
     use crate::resources::SceneBrowserState; // 文件夹模态状态。

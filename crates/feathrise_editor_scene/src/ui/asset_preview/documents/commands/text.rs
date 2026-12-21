@@ -51,7 +51,7 @@ impl TextTarget {
         &self, documents: &mut ResMut<DocumentState>, action: EditorAction, layouts: Option<&UiLayouts>,
     ) -> Option<Selection> {
         if !self.matches(documents)
-            || documents.ui_layout_command_status(layouts).is_some_and(|status| status.reason(action).is_some())
+            || super::ui_layout_command_status(documents, layouts).is_some_and(|status| status.reason(action).is_some())
         {
             return None;
         }

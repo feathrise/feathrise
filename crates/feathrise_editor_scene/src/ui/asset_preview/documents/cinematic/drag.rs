@@ -134,7 +134,7 @@ pub(super) fn prepare(
     mut source: Local<(Option<Identity>, u64)>,
 ) {
     let Some((_, mut panel)) = panels.iter_mut().find(|(host, _)| **host == Host::Cinematic) else { return };
-    let identity = active(&docs).filter(|key| docs.cinematic_in_scene(&editor, workspace.active_tab)
+    let identity = active(&docs).filter(|key| super::active_in_scene(&docs, &editor, workspace.active_tab)
         && studio.key.as_ref() == Some(key) && studio.timeline.is_some());
     if identity != source.0 || panel.identity.is_none() && identity.is_some() {
         let same_document = identity.as_ref().zip(source.0.as_ref()).is_some_and(|(a, b)|

@@ -376,6 +376,7 @@ fn assert_layout(app: &mut App, window: Entity, replacement: Entity) {
 
 fn click(app: &mut App, window: Entity, camera: Entity, action: NavigationAction) {
     super::super::tests::gpu_click_action(app, window, camera, action, |world| {
+        world.run_system_once(super::super::access::sync).unwrap();
         world.run_system_once(control::input).unwrap();
     });
     frames(app, 1);

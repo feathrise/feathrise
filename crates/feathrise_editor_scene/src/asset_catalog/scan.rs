@@ -2,7 +2,7 @@
 
 use super::types::{AssetScanContents, AssetScanRequest, AssetScanResult};
 use feathrise_editor_project_browser_model::{DirectoryQuery, DirectorySnapshot, DirectoryWorker};
-pub(super) use feathrise_editor_project_browser_model::{FolderScope, hidden_project_entry};
+pub(super) use feathrise_editor_project_browser_model::FolderScope;
 use std::path::PathBuf;
 
 #[cfg(test)]

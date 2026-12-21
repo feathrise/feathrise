@@ -91,14 +91,9 @@ pub(crate) use feathrise_editor_core::PresetNotesScroll;
 
 pub use feathrise_editor_domain_api::mounts::{PresetWorkspaceEditorHost, PresetWorkspaceTabHost};
 
-/// 场景、文件与预设共用的顶部固定标签行，不随活动正文显隐。
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub(crate) struct PresetWorkspaceTabBar;
-
-/// 永久场景视口页；仅活动标签为场景时参与布局。
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub(crate) struct PresetWorkspaceScenePage;
-
+pub(crate) use feathrise_editor_preset_workspace::PresetWorkspaceScenePage;
+#[cfg(test)]
+pub(crate) use feathrise_editor_preset_workspace::PresetWorkspaceTabBar;
 pub(crate) use feathrise_editor_thumbnails_model::PresetWorkspaceEditorPage;
 
 /// 作者展开的检查组只随当前草稿标签保存。

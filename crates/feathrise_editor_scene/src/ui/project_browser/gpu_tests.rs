@@ -9,7 +9,7 @@ use crate::{
     types::EditorAction,
     ui::file_manager::FileManagerState,
     ui::sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarTabButton, SceneEditorSidebarPage},
-    workbench::{WorkbenchModel, WorkbenchUiPlugin},
+    workbench::{WorkbenchModel, EmptyWorkbenchPlugin},
 };
 use bevy::{
     input::{ButtonState, keyboard::{Key, KeyboardInput}, mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase},
@@ -362,7 +362,7 @@ fn production_project_browser_gpu_navigates_project_assets_and_opens_source() {
         .insert_resource(feathrise_editor_audio::scenes())
         .add_plugins((feathrise_editor_ui::EditorUiPlugin,
             feathrise_editor_documents::DocumentsEditorPlugin,
-            feathrise_editor_weights::WeightPanelPlugin, WorkbenchUiPlugin))
+            feathrise_editor_weights::WeightPanelPlugin, EmptyWorkbenchPlugin))
         .init_resource::<feathrise_editor_core::EditorSettings>()
         .init_resource::<feathrise_editor_core::ProjectInputSettings>()
         .init_resource::<crate::resources::EditorTextInputGuard>()

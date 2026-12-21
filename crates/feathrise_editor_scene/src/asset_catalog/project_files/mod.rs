@@ -1,12 +1,9 @@
-//! 工程根文件浏览的独立会话；共用资产目录IO算法，不向资产选择或AssetServer发布源码路径。
+//! 目录状态在文件模型中，宿主只把文件选择交给实际文档。
+pub(crate) use feathrise_editor_file_manager_model::project_files::{
+    EditorProjectFileCatalog, ProjectFileIdentity, ProjectFileNavigation,
+};
 
-mod resources;
-mod systems;
-mod types;
-
-pub(crate) use resources::EditorProjectFileCatalog;
-pub(crate) use systems::{poll_project_file_scan, start_project_file_scan};
-pub(crate) use types::{ProjectFileIdentity, ProjectFileNavigation};
-
+#[cfg(test)]
+pub(crate) use feathrise_editor_file_manager::fixed::scan::{poll_project_file_scan, start_project_file_scan};
 #[cfg(test)]
 mod tests;

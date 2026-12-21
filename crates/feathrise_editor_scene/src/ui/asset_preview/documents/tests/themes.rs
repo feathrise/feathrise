@@ -1,9 +1,8 @@
 //! 复用真实文档GPU夹具，检查正式设置按钮、绘制色及切换期间的草稿/滚动/选区身份。
-use feathrise_editor_ui::UiInteraction;
+use crate::ui::editor_settings::click_settings_button as click;
 use super::*;
 use crate::{components::*, resources::SceneEditorSettingsState, types::EditorSettingsAction};
 use bevy::{
-    ecs::system::RunSystemOnce,
     render::{Render, RenderApp, sync_world::MainEntity},
     ui_render::{ExtractedUiItem, ExtractedUiNodes},
 };
@@ -24,6 +23,9 @@ struct ThemeTextSample {
 }
 
 pub(super) fn install(app: &mut App) {
+    // 公共设置点击助手驱动正式拾取，并由帮助浮层优先核对本次释放。
+    app.init_resource::<crate::ui::context_help::EditorContextHelpState>()
+        .add_systems(Update, crate::ui::editor_settings::scroll_settings_body);
     let probe = ThemeProbe::default();
     app.insert_resource(probe.clone());
     app.sub_app_mut(RenderApp)
@@ -78,23 +80,22 @@ pub(super) fn verify(
 ) {
     app.world().resource::<ThemeProbe>().0.lock().unwrap().0 = Some(source);
     let world = app.world_mut();
-    let mut labels = world.query::<(Entity, &Text, &TextColor, Has<crate::ui::asset_preview::types::AssetPreviewTitleText>)>();
-    let samples: Vec<_> = labels
-        .iter(world)
-        .filter(|(_, text, _, preview_title)| {
-            // 预览按稳定marker定位；搜索按钮兼容展开后的“收起内容搜索”文案。
-            *preview_title || matches!(text.as_str(), "内容搜索 Ctrl+Shift+F" | "收起内容搜索 Ctrl+Shift+F")
-        })
-        .map(|(entity, text, color, _)| ThemeTextSample {
-            entity,
-            label: text.0.clone(),
-            source: color.0,
-            actual: None,
-            geometry: String::new(),
-        })
-        .collect();
-    assert_eq!(samples.len(), 2, "需验证两种动态强调标题，实际匹配: {:?}",
-        samples.iter().map(|sample| &sample.label).collect::<Vec<_>>());
+    // 内容搜索已移到工程工具栏的图标。按稳定组件分别核验当前文件标题与资源预览标题，
+    // 保证两种强调文字均有真实绘制，不依赖语言、快捷键文案或偶然同名的隐藏标签。
+    let preview = world.query_filtered::<Entity, With<crate::ui::asset_preview::types::AssetPreviewTitleText>>()
+        .single(world).expect("唯一资源预览标题");
+    let path = world.query_filtered::<Entity, With<DocumentPathText>>()
+        .single(world).expect("唯一文档标题");
+    assert_ne!(preview, path);
+    let current = world.resource::<DocumentState>().current().unwrap();
+    assert_eq!(world.get::<Text>(path).unwrap().as_str(), super::super::source::display_path(&current.path));
+    let samples = [preview, path].into_iter().map(|entity| {
+        let label = world.get::<Text>(entity).unwrap().0.clone();
+        assert!(!label.is_empty());
+        let source = world.get::<TextColor>(entity).unwrap().0;
+        assert_eq!(source, crate::ui::theme::TEXT_ACCENT, "标题应使用强调色：{label}");
+        ThemeTextSample { entity, label, source, actual: None, geometry: String::new() }
+    }).collect();
     *world.resource::<ThemeTextProbe>().0.lock().unwrap() = samples;
     app.world_mut()
         .get_mut::<EditableText>(source)
@@ -158,7 +159,6 @@ pub(super) fn verify(
             camera,
             EditorSettingsAction::SetColorTheme(theme),
         );
-        frames(app, 4);
         assert_eq!(
             app.world().resource::<EditorSettings>().editor_color_theme,
             theme
@@ -190,8 +190,11 @@ pub(super) fn verify(
             &format!("editor-theme-{}-settings.png", theme.as_str()),
             width,
         );
+        // 每次换色都必须重新提取两份字形，禁止沿用上次已绘制的颜色。
+        for sample in app.world().resource::<ThemeTextProbe>().0.lock().unwrap().iter_mut() {
+            sample.actual = None;
+        }
         click(app, window, camera, EditorSettingsAction::Close);
-        frames(app, 3);
         let actual = app
             .world()
             .resource::<ThemeProbe>()
@@ -217,7 +220,7 @@ pub(super) fn verify(
             .iter()
         {
             assert_eq!(
-                sample.actual.unwrap(),
+                sample.actual.unwrap_or_else(|| panic!("主题切换后未绘制标题：{}", sample.label)),
                 palette.resolve(sample.source).to_linear(),
                 "标题未采用主题: {}，源色 {:?}，{}",
                 sample.label,
@@ -279,7 +282,6 @@ pub(super) fn verify(
         layout.toggle(crate::types::EditorLayoutAction::Focus);
     }
     click(app, window, camera, EditorSettingsAction::ResetLayout);
-    frames(app, 3);
     assert_eq!(app.world().resource::<EditorSettings>().editor_layout, default());
     assert!(app.world().resource::<crate::resources::SceneEditorLayoutState>().focus_restore.is_none());
     let doc = app.world().resource::<DocumentState>().current().unwrap();
@@ -294,60 +296,4 @@ fn frames(app: &mut App, count: usize) {
         app.update();
         std::thread::sleep(std::time::Duration::from_millis(16));
     }
-}
-
-fn click(app: &mut App, window: Entity, camera: Entity, action: EditorSettingsAction) {
-    let (button, position) = {
-        let world = app.world_mut();
-        let mut query = world.query::<(
-            Entity,
-            &SceneEditorSettingsButton,
-            &UiGlobalTransform,
-            &ComputedNode,
-        )>();
-        let (entity, _, transform, _) = query
-            .iter(world)
-            .find(|(_, b, _, size)| b.0 == action && size.size().x < 200.0)
-            .unwrap();
-        (entity, transform.affine().translation)
-    };
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(position.as_dvec2()));
-    let target = app
-        .world()
-        .get::<bevy::camera::RenderTarget>(camera)
-        .unwrap()
-        .clone();
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    assert_eq!(
-        *app.world().get::<UiInteraction>(button).unwrap(),
-        UiInteraction::Pressed,
-        "正式鼠标应命中主题按钮"
-    );
-    app.world_mut()
-        .run_system_once(crate::ui::editor_settings::handle_settings_input)
-        .unwrap();
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    app.world_mut().run_system_once(crate::ui::editor_settings::handle_settings_input).unwrap();
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = target;
 }

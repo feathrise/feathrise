@@ -298,8 +298,12 @@ fn native_app(fixture: &Fixture, doc: Document) -> (App, Entity) {
             Update,
             native::bind.in_set(crate::SceneEditorSystemSet::Presentation),
         );
+    app.init_resource::<feathrise_editor_document_session::testing::history::HistoryCapture>()
+        .add_systems(Update, feathrise_editor_document_session::testing::prepare.before(bevy::text::apply_text_edits))
+        .add_systems(Update, systems::drive.after(session::drive_tasks).in_set(crate::SceneEditorSystemSet::Tasks));
     history::install(&mut app);
-    super::install(&mut app);
+    super::super::access::install(&mut app);
+    systems::install(&mut app);
     let source = app
         .world_mut()
         .spawn((
@@ -492,6 +496,7 @@ fn json_format_shortcut_requires_source_focus_and_ime_or_pending_paste_blocks_ac
         .world_mut()
         .spawn((JsonAction::Format, feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed))
         .id();
+    app.world_mut().run_system_once(super::super::access::sync).unwrap();
     app.world_mut().run_system_once(control::input).unwrap();
     assert!(
         app.world()
@@ -659,6 +664,7 @@ fn json_reload_pending_does_not_reopen_discarded_source_via_error_or_format_tool
         .world_mut()
         .spawn((JsonAction::Locate, feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed))
         .id();
+    app.world_mut().run_system_once(super::super::access::sync).unwrap();
     app.world_mut().run_system_once(control::input).unwrap();
     assert_eq!(
         app.world()
@@ -680,6 +686,7 @@ fn json_reload_pending_does_not_reopen_discarded_source_via_error_or_format_tool
         .world_mut()
         .spawn((JsonAction::Format, feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed))
         .id();
+    app.world_mut().run_system_once(super::super::access::sync).unwrap();
     app.world_mut().run_system_once(control::input).unwrap();
     assert!(
         app.world()

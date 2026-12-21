@@ -2,7 +2,13 @@
 
 use std::{path::PathBuf, sync::atomic::{AtomicU64, Ordering}, time::{SystemTime, UNIX_EPOCH}};
 
-use super::{*, systems::{adopt, scan_request}, types::ScanRequest};
+use super::*;
+use feathrise_editor_file_manager::fixed::scan::{adopt, scan_request_with_worker};
+use feathrise_editor_file_manager_model::project_files::types::{self, ScanRequest};
+
+fn scan_request(request: ScanRequest) -> types::ScanResult {
+    scan_request_with_worker(request, &super::super::scan::test_directory_worker())
+}
 use crate::{asset_catalog::{filter::{DirectoryFilters, DirectorySnapshot}, scan::{scan_folder, FolderScope}}, types::EditorAssetEntry};
 use bevy::prelude::*;
 use feathrise_scene_content::SceneAssetKind;
@@ -132,7 +138,7 @@ fn failed_or_stale_scan_keeps_adopted_directory_and_source_switch_clears_selecti
     let mut catalog = EditorProjectFileCatalog::default();
     catalog.bind_project_source(1, Some(fixture.root.clone()));
     let initial = request(&catalog);
-    adopt(&mut catalog, super::types::ScanResult { request: initial,
+    adopt(&mut catalog, types::ScanResult { request: initial,
         result: Ok(DirectorySnapshot { entries: vec![entry("Cargo.toml")], ..Default::default() }) });
     catalog.retired_entries = None;
     let selected = catalog.select_entry(0).unwrap();
@@ -146,7 +152,7 @@ fn failed_or_stale_scan_keeps_adopted_directory_and_source_switch_clears_selecti
     catalog.set_filter("toml");
     let stale = request(&catalog);
     catalog.bind_project_source(2, Some(fixture.root.clone())); // 同根也必须按新的工程会话隔离。
-    adopt(&mut catalog, super::types::ScanResult { request: stale,
+    adopt(&mut catalog, types::ScanResult { request: stale,
         result: Ok(DirectorySnapshot { entries: vec![entry("wrong.rs")], ..Default::default() }) });
     assert!(catalog.entries.is_empty());
     assert!(catalog.selected_file.is_none());
@@ -268,7 +274,7 @@ fn single_inflight_scan_remains_owned_until_it_finishes_and_only_latest_filter_i
     let (release, wait) = sync_channel(1);
     catalog.task = Some(IoTaskPool::get().spawn(async move {
         wait.recv_timeout(Duration::from_secs(5)).unwrap(); // 等待仅属于测试，生产轮询完全非阻塞。
-        Some(super::types::ScanResult { request: old,
+        Some(types::ScanResult { request: old,
             result: Ok(DirectorySnapshot { entries: vec![entry("old.rs")], ..Default::default() }) })
     }));
     catalog.set_filter("latest");

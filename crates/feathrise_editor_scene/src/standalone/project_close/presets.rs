@@ -1,5 +1,5 @@
 //! 地表作者的元数据适配；其他应用作者由领域回调提供原事务回执。
-use super::{resources::ProjectCloseSaveAdapters, types::*};
+use super::{ProjectCloseSaveAdapters, types::*};
 use bevy::prelude::*;
 use feathrise_editor_surface_model::{SurfacePresetEditorState as Surface, types::SurfaceDraftMode};
 pub(super) fn collect(
@@ -37,7 +37,7 @@ pub(super) fn collect(
 }
 pub(super) fn request(world: &mut World, target: &SaveTarget) -> Result<(), String> {
     match *target {
-        SaveTarget::Domain(domain, id) => (super::authors::find(world, domain)?.request)(world, id),
+        SaveTarget::Domain(domain, id) => (feathrise_editor_domain_api::project_save::author(world, domain)?.request)(world, id),
         SaveTarget::Surface(id) => {
             let adapter = *world
                 .get_resource::<ProjectCloseSaveAdapters>()
@@ -49,7 +49,7 @@ pub(super) fn request(world: &mut World, target: &SaveTarget) -> Result<(), Stri
 }
 pub(super) fn poll(world: &World, target: &SaveTarget) -> Result<bool, String> {
     match *target {
-        SaveTarget::Domain(domain, id) => (super::authors::find(world, domain)?.poll)(world, id),
+        SaveTarget::Domain(domain, id) => (feathrise_editor_domain_api::project_save::author(world, domain)?.poll)(world, id),
         SaveTarget::Surface(id) => {
             let state = world.get_resource::<Surface>().ok_or("地表会话已变化")?;
             if let Some((_, error)) = state.save_feedback_failure() {
@@ -69,19 +69,5 @@ pub(super) fn poll(world: &World, target: &SaveTarget) -> Result<bool, String> {
             Ok(true)
         }
         _ => Err("未知作者保存目标".into()),
-    }
-}
-pub(super) fn catalog_hash(world: &World, target: &SaveTarget) -> Option<String> {
-    if let SaveTarget::Domain(domain, id) = *target {
-        (super::authors::find(world, domain).ok()?.catalog_hash)(world, id)
-    } else {
-        None
-    }
-}
-pub(super) fn rebase_own_write(world: &mut World, target: &SaveTarget, before: Option<&str>) {
-    if let SaveTarget::Domain(domain, id) = *target {
-        if let Ok(adapter) = super::authors::find(world, domain) {
-            (adapter.rebase_own_write)(world, id, before);
-        }
     }
 }

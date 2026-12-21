@@ -1,25 +1,25 @@
 //! F12固定底栏、真实操作回执与非模态完整诊断，不拥有保存或加载事务。
 
-mod components;
-mod file_receipts;
 mod helpers;
 mod inputs;
-mod resources;
-mod scene;
 mod systems;
-mod types;
 
+use feathrise_editor_workbench::status_bar::{self, components, resources, types};
 pub(crate) use resources::EditorStatusBarState;
 pub(crate) use components::{PanelStatusText, StatusPopup};
-pub(super) use scene::{footer, popup};
+pub(super) use status_bar::popup;
+
+/// 加载组件归属场景切换，与普通底栏共用原来的单行空间。
+pub(super) fn footer() -> impl Scene {
+    status_bar::footer(super::scene_loading::scene_loading_panel)
+}
+
 #[cfg(feature = "validation")]
 pub(super) use {components::{StatusButton, StatusText}, types::{StatusAction, StatusTextRole}};
 #[cfg(feature = "validation")]
-pub(super) use file_receipts::ITEMS_PER_PAGE;
+pub(super) use status_bar::file_receipts::ITEMS_PER_PAGE;
 
 use bevy::prelude::*;
-
-pub(super) const STATUS_BAR_HEIGHT: f32 = 24.0;
 
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<EditorStatusBarState>()

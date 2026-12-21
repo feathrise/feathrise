@@ -11,84 +11,17 @@ use bevy::text::FontSourceTemplate; // BSN通过AssetServer路径取得项目中
 
 use crate::components::*; // BSN节点使用稳定业务marker而非名称匹配。
 use crate::constants::EDITOR_SPLITTER_WIDTH;
-use crate::scene_browser::{scene_browser_drag_preview, scene_folder_dialog}; // 虚拟文件夹模态和场景拖拽浮层由独立功能域提供。
+use feathrise_editor_scene_model::browser::BrowserScenes;
 use crate::types::{EditorAction, EditorLayoutAction, EditorPane}; // 业务动作与纯布局操作分别分派。
 
 use super::courtyard::selection_region; // 院落框选在同一离屏画面上绘制 UI 轮廓。
-use super::delete_scene_dialog::delete_scene_dialog; // 可恢复删除使用独立模态确认层。
-use super::new_scene_dialog::new_scene_dialog; // 新场景尺寸与名称使用独立模态层。
 use super::sidebars::{left_sidebar, right_sidebar}; // 八个侧栏页面由独立模块一次创建。
 use super::terrain_conflict_dialog::terrain_conflict_dialog; // 外部GLB与脏草稿冲突时阻止继续作者输入。
-use super::vegetation_preset_editor::{
-    PresetWorkspaceScenePage, vegetation_workspace_editor_page, vegetation_workspace_tab_bar,
-}; // 中央永久场景页与多个植被预设编辑标签共享一块大工作区。
+use feathrise_editor_preset_workspace::{PresetWorkspaceScenePage, editor_page, tab_bar}; // 中央永久场景页与多个植被预设编辑标签共享一块大工作区。
 
 pub(crate) use feathrise_editor_core::FONT_PATH; // 原生作者控件复用同一中文字体。
 
-const EDITOR_BUTTON_WIDTH_SCALE: f32 = 0.9; // 兼容旧弹框与工具条的业务宽度基准。
-const EDITOR_BUTTON_HEIGHT: f32 = 26.0; // 保持工具密度，但不再依赖过小文字腾空间。
-
-/// 场景树、资产和作者层统一使用独立轮廓图标，图形不截获原行的点击或右键。
-pub(crate) fn tree_icon(path: &'static str) -> impl Scene {
-    bsn! { ~{SceneEditorTreeGlyph(path)} ImageNode::default()
-        Node { width: px(16), height: px(16), flex_shrink: 0.0 } Pickable::IGNORE }
-}
-
-/// 构造保留显式业务宽度的统一铜边小按钮。
-pub(crate) fn editor_button(label: &str, action: EditorAction, width: f32) -> impl Scene {
-    bsn! {
-        InteractionButton
-        SceneEditorActionButton(action)
-        Node {
-            width: px(width * EDITOR_BUTTON_WIDTH_SCALE), // 旧工具条与模态继续使用既有视觉基准。
-            height: px(EDITOR_BUTTON_HEIGHT),
-            border: px(1),
-            border_radius: BorderRadius::all(px(3)),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            padding: UiRect::horizontal(px(5)),
-        }
-        BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL)
-        BorderColor::all(colors::COPPER_BORDER_WEAK)
-        Children [
-            Text(label) @feathrise_editor_ui::localization::label_scene(label)
-            TextFont {
-                font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                font_size: px(ui_metrics::FONT_CONTROL),
-            }
-            TextColor(colors::TEXT_PRIMARY)
-        ]
-    }
-}
-
-/// 构造显式等宽行中的弹性按钮，中文长度不再决定相邻列宽。
-pub(crate) fn flex_editor_button(label: &str, action: EditorAction) -> impl Scene {
-    bsn! {
-        InteractionButton
-        SceneEditorActionButton(action)
-        Node {
-            height: px(EDITOR_BUTTON_HEIGHT),
-            flex_grow: 1.0, // 同一行平均分配可用宽度。
-            flex_basis: px(0), // 标签长度不参与等宽计算。
-            min_width: px(0), // 三列和四列允许安全收缩。
-            border: px(1),
-            border_radius: BorderRadius::all(px(3)),
-            align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center,
-            padding: UiRect::horizontal(px(3)),
-        }
-        BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL)
-        BorderColor::all(colors::COPPER_BORDER_WEAK)
-        Children [
-            Text(label) @feathrise_editor_ui::localization::label_scene(label)
-            TextFont {
-                font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
-                font_size: px(ui_metrics::FONT_CONTROL),
-            }
-            TextColor(colors::TEXT_PRIMARY)
-        ]
-    }
-}
+pub(crate) use feathrise_editor_scene_model::workbench::buttons::{editor_button, flex_editor_button, tree_icon, EDITOR_BUTTON_HEIGHT};
 
 /// 构造弹框或页面内部仍有信息价值的分组标题。
 pub(crate) fn section_title(label: &str) -> impl Scene {
@@ -224,7 +157,7 @@ pub(super) fn viewport_panel(
         }
         BackgroundColor(colors::MODEL_PREVIEW_BG)
         Children [
-            @vegetation_workspace_tab_bar()-- // 场景、文件和预设共用顶部常驻28px行，位于视图工具栏上方。
+            @tab_bar()-- // 场景、文件和预设共用顶部常驻28px行，位于视图工具栏上方。
 
                 SceneEditorEmptyWorkspace
                 Node {
@@ -247,7 +180,7 @@ pub(super) fn viewport_panel(
 
                 PresetWorkspaceScenePage @workspace
             --
-            @vegetation_workspace_editor_page()--
+            @editor_page()--
             @super::asset_preview::document_center_host(scenes)-- // 放大文档与场景/预设正文互斥，共用已有原生输入子树。
             @super::asset_preview::asset_preview_center_host()-- // 图片和音频保留媒体页，三维文档只进入上面的工作台。
 
@@ -294,8 +227,13 @@ pub(crate) fn scene_editor_scene(
     weight_scenes: &WeightPanelScenes,
     animation_scenes: &AnimationScenes,
     audio_scenes: &AudioScenes,
+    browser: &BrowserScenes,
     build_optimization: bool,
 ) -> impl Scene + use<> {
+    let create_scene = (browser.create)();
+    let delete_scene = (browser.delete)();
+    let folder = (browser.folder)();
+    let drag = (browser.drag)();
     bsn! {
         SceneEditorRoot
         Node {
@@ -314,11 +252,11 @@ pub(crate) fn scene_editor_scene(
             @super::sidebars::tool_module_bar()--
             @body(scenes, weight_scenes, animation_scenes, audio_scenes)--
             @super::status_bar::footer()--
-            @new_scene_dialog()--
-            @delete_scene_dialog()--
+            @create_scene--
+            @delete_scene--
             @terrain_conflict_dialog()--
-            @scene_folder_dialog()--
-            @scene_browser_drag_preview()--
+            @folder--
+            @drag--
             @super::editor_settings::settings_panel(build_optimization)--
             @super::scene_loading::scene_loading_input_blocker()--
             @super::scene_switch_dialog::scene_switch_dialog()--
@@ -334,11 +272,12 @@ pub(crate) fn scene_editor_scene(
 pub(crate) fn spawn_scene_editor_scene(world: &mut World) -> bevy::ecs::error::Result {
     let scenes = *world.resource::<feathrise_editor_documents_model::DocumentScenes>();
     let weight_scenes = *world.resource::<WeightPanelScenes>();
+    let browser = *world.resource::<BrowserScenes>();
     let animation_scenes = *world.resource::<AnimationScenes>();
     let audio_scenes = *world.resource::<AudioScenes>();
     let build_optimization = cfg!(windows)
         && (world.contains_resource::<crate::standalone::StandaloneEditorMode>()
             || world.contains_resource::<crate::workbench::WorkbenchModel>());
-    world.spawn_scene(scene_editor_scene(&scenes, &weight_scenes, &animation_scenes, &audio_scenes, build_optimization))?;
+    world.spawn_scene(scene_editor_scene(&scenes, &weight_scenes, &animation_scenes, &audio_scenes, &browser, build_optimization))?;
     Ok(())
 }

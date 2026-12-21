@@ -2,4 +2,5 @@
 pub mod components;
 pub mod constants;
 pub mod query;
+pub mod reveal;
 pub mod types;

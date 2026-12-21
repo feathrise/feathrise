@@ -350,7 +350,7 @@ pub(super) fn settle(
         }
         if receipt.context == state.context {
             let selection = editor.as_deref().and_then(|editor| editor.selected_asset.clone());
-            if let Some(documents) = documents.as_mut() { documents.apply_file_receipt(&receipt, editor.as_deref_mut()); }
+            if let Some(documents) = documents.as_mut() { documents.apply_file_receipt(&receipt, editor.as_deref_mut().map(|editor| &mut editor.selected_asset)); }
             if let Some(root) = state.asset_root.as_deref().or_else(|| documents.as_deref().map(DocumentState::asset_root)) {
                 let follow = |path: &str| changed_asset_selection(root, path, &receipt);
                 // 正文优先交接自己的 project:// 或资产身份，普通属性只跟随此刻仍选中的文件。

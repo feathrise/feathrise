@@ -1,15 +1,12 @@
 //! 编辑器公共问号帮助：唯一根浮层借用原正文实体，不让操作说明挤占作者面板。
 
-mod components;
-mod resources;
-mod scene;
 mod systems;
-mod types;
-
-pub(crate) use components::{ContextHelpMounted, ContextHelpPopup};
-pub(crate) use resources::EditorContextHelpState;
-pub(super) use scene::popup;
-pub(crate) use scene::{help_button, section_header};
+#[cfg(test)]
+use feathrise_editor_workbench::context_help::{components, resources};
+#[cfg(any(test, feature = "validation"))]
+pub(crate) use feathrise_editor_workbench::context_help::components::ContextHelpMounted;
+pub(crate) use feathrise_editor_workbench::context_help::components::ContextHelpPopup;
+pub(crate) use feathrise_editor_workbench::context_help::{EditorContextHelpState, popup, help_button, section_header};
 
 /// GPU夹具在真实ui_focus命中后立即执行正式帮助输入，避免下一帧清掉模拟鼠标边沿。
 #[cfg(test)]

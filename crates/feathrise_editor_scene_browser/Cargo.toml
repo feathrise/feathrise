@@ -1,0 +1,18 @@
+# 场景归类资源、目录异步索引及元数据事务。
+[package]
+name = "feathrise_editor_scene_browser"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+feathrise_scene_content = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+test-support = []

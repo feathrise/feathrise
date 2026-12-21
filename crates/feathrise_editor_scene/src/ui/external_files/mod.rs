@@ -5,22 +5,17 @@ use bevy::prelude::*;
 use feathrise_editor_scene_model::external_files::{ExternalFilesDrive, ExternalFilesHost};
 
 mod components;
-mod constants;
-mod helpers;
-mod resources;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::{ExternalRequestProbe, install_probe};
 
 pub(crate) use components::ExternalFileTab;
-pub(crate) use constants::EXTERNAL_MENU_ITEMS;
 pub(crate) use feathrise_editor_project_browser_model::file_operations::platform_path;
 pub(crate) use feathrise_editor_scene_model::external_files::{
-    ExternalEditor, ExternalFileAction, OpenExternalFile, OpenExternalProjectFile, checked_project,
+    EXTERNAL_MENU_ITEMS, ExternalEditor, ExternalEditors, ExternalFileAction, OpenExternalFile, OpenExternalProjectFile, checked_project,
     is_project_source, read_project_source,
 };
-pub(crate) use resources::ExternalEditors;
 
 pub(crate) fn install(app: &mut App) {
     register_requests(app);

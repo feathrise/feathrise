@@ -1,7 +1,7 @@
 //! 原搜索/收藏面板在文件桌面中移动挂载，始终保持唯一表单、结果槽和个人记录服务。
 
 use super::super::resources::FileManagerState;
-use super::{components::*, resources::BrowserSessions};
+use super::{components::*, resources::BrowserSessions, types::{BrowserAction, ServiceHost}};
 use bevy::{
     input::mouse::MouseWheel,
     input_focus::InputFocus,
@@ -23,7 +23,7 @@ pub(super) fn yield_to_sidebar(
     if files.owns_mouse() || files.suspended {
         return;
     }
-    let reclaim = if host.search {
+    let reclaim = if host.search() {
         search.iter().any(|(action, click)| click.is_clicked() && matches!(action, SearchAction::Toggle | SearchAction::MissingAssets))
     } else {
         shortcuts.iter().any(|(action, click)| click.is_clicked() && action.is_toolbar())
@@ -32,22 +32,21 @@ pub(super) fn yield_to_sidebar(
 }
 
 pub(super) fn mount(world: &mut World) {
-    let closed_search = world
-        .get_resource::<BrowserSessions>()
-        .and_then(|browser| browser.service.as_ref())
-        .is_some_and(|host| {
-            host.search
-                && !world
-                    .get_resource::<crate::ui::asset_preview::AssetSearchState>()
-                    .is_some_and(|state| state.is_open())
-        });
-    if closed_search && let Some(mut browser) = world.get_resource_mut::<BrowserSessions>() {
-        browser.service = None;
+    // 搜索面板由文档系统更新，工具条只采用本帧实际打开的模式。
+    let search_action = world.get_resource::<crate::ui::asset_preview::AssetSearchState>()
+        .filter(|state| state.is_open())
+        .map(|state| if state.is_missing_assets() { BrowserAction::Missing } else { BrowserAction::Search });
+    if let Some(mut browser) = world.get_resource_mut::<BrowserSessions>()
+        && let Some(host) = browser.service.as_ref().filter(|host| host.search())
+        && Some(host.action) != search_action
+    {
+        let window = host.window;
+        browser.service = search_action.map(|action| ServiceHost { window, action });
     }
     let target = world
         .get_resource::<BrowserSessions>()
         .and_then(|browser| browser.service.as_ref())
-        .map(|host| (host.window, host.search));
+        .map(|host| (host.window, host.search()));
     let valid = target.is_some_and(|(id, _)| {
         world
             .resource::<FileManagerState>()

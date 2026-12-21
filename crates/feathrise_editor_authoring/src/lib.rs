@@ -3,6 +3,21 @@ use bevy::{app::PluginGroupBuilder, prelude::*};
 
 pub use feathrise_editor_scene::authoring_default_plugins;
 
+/// 无工程时保留打开工程所需的文件服务与静态布局，不启动当前场景、保存队列或文档 IO。
+pub struct EmptyWorkbenchPlugins;
+
+impl PluginGroup for EmptyWorkbenchPlugins {
+    fn build(self) -> PluginGroupBuilder {
+        PluginGroupBuilder::start::<Self>()
+            .add(feathrise_editor_documents::DocumentsEditorPlugin)
+            .add(feathrise_editor_weights::WeightPanelPlugin)
+            .add(feathrise_editor_project_browser::ProjectBrowserPlugin)
+            .add(feathrise_editor_file_manager::FileManagerPlugin)
+            .add(feathrise_editor_scene_browser::SceneBrowserLayoutPlugin)
+            .add(feathrise_editor_scene::workbench::EmptyWorkbenchPlugin)
+    }
+}
+
 pub struct EditorAuthoringPlugins;
 
 impl PluginGroup for EditorAuthoringPlugins {
@@ -17,12 +32,15 @@ impl PluginGroup for EditorAuthoringPlugins {
             .add(feathrise_editor_audio::AudioPreviewPlugin)
             .add(feathrise_editor_thumbnails::EditorThumbnailsPlugin)
             .add(feathrise_editor_monitor::EditorMonitorPlugin)
+            .add(feathrise_editor_scene_browser::SceneBrowserPlugin)
             .add(feathrise_editor_scene::SceneEditorPlugin)
             .add(feathrise_editor_animation::AnimationEditorPlugin)
-            .add(feathrise_editor_scene::standalone::ProjectSavePlugin)
+            .add(feathrise_editor_project_save::ProjectSavePlugin)
             .add(feathrise_editor_project_browser::ProjectBrowserPlugin)
+            .add(feathrise_editor_file_manager::FileManagerPlugin)
             .add(feathrise_editor_surface::SurfaceEditorPlugin)
             .add(feathrise_editor_documents::DocumentsEditorPlugin)
+            .add(feathrise_editor_document_session::DocumentSessionPlugin)
             .add(feathrise_editor_weights::WeightPanelPlugin)
             .add(feathrise_editor_glb::GlbEditorPlugin)
     }
@@ -39,7 +57,8 @@ impl EditorAuthoringPlugins {
 mod tests {
     use super::*;
     use feathrise_editor_project_browser::ProjectBrowserPlugin;
-    use feathrise_editor_scene::{SceneEditorPlugin, standalone::ProjectSavePlugin};
+    use feathrise_editor_project_save::ProjectSavePlugin;
+    use feathrise_editor_scene::SceneEditorPlugin;
     use feathrise_editor_surface::SurfaceEditorPlugin;
 
     struct DomainProbe;
@@ -68,6 +87,9 @@ mod tests {
             assert_eq!(app.is_plugin_added::<DomainProbe>(), with_domain);
             assert!(app.is_plugin_added::<ProjectSavePlugin>());
             assert!(app.is_plugin_added::<SurfaceEditorPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_scene_browser::SceneBrowserPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_file_manager::FileManagerPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_document_session::DocumentSessionPlugin>());
             // 只初始化真实系统图，避免无窗口夹具运行磁盘任务。
             app.world_mut().schedule_scope(Update, |world, schedule| {
                 schedule.initialize(world).expect("插件装配后作者系统应能按依赖排序");

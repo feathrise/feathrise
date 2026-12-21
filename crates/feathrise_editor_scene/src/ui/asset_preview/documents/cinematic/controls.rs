@@ -79,7 +79,7 @@ pub(super) fn input(
     workspace: Res<PresetWorkspaceState>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
 ) {
-    if !docs.cinematic_in_scene(&editor, workspace.active_tab) { return; }
+    if !super::active_in_scene(&docs, &editor, workspace.active_tab) { return; }
     let action = actions.iter().find(|(_, click)| click.is_clicked()).map(|(action, _)| *action);
     if action == Some(Action::Close) {
         if s.pending_text {

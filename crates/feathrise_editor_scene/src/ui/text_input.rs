@@ -1,20 +1,17 @@
 //! 官方文本输入的公共身份与快捷键保护；文字编辑完全交给 Bevy EditableText。
 
 use bevy::prelude::*; // 注册系统与读取主窗口输入消息。
+#[cfg(debug_assertions)]
 use bevy::window::Ime; // 只观察事件种类，绝不复制或提交输入法文本。
 
 pub(crate) fn install(app: &mut App) {
-    // 独立编辑器测试同样具备公共输入资源。
+    // 空工作台和普通工程共用一套候选消息读取器。
+    if !app.is_plugin_added::<feathrise_editor_input::EditorInputPlugin>() {
+        app.add_plugins(feathrise_editor_input::EditorInputPlugin);
+    }
     app.init_resource::<crate::resources::NewSceneForm>()
         .init_resource::<crate::resources::EditorStaticTextInputState>() // 静态字段首次初始化身份。
-        .init_resource::<EditorTextInputGuard>() // 每帧保护默认关闭。
-        .init_resource::<bevy::input_focus::InputFocus>() // 与主菜单共享官方唯一焦点。
-        .add_message::<Ime>() // 与窗口插件重复注册安全，不创建额外输入源。
         .add_message::<feathrise_editor_ui::NumericInputSetValue>() // 独立F12安装时仍可请求公共数值框释放旧焦点。
-        .add_systems(
-            PreUpdate,
-            collect_ime_guard.after(bevy::input::InputSystems),
-        ) // 读取窗口本帧已收集的组合消息。
         .add_systems(
             Update,
             (
@@ -133,24 +130,7 @@ fn diagnose_new_scene_name_input(
     ); // 若值已经增长而界面仍空，排查渲染；若 keys=0，排查 Winit/窗口焦点。
 }
 
-pub(crate) fn style_fields(
-    mut commands: Commands,
-    fields: Query<Entity, (Added<EditorTextInput>, With<bevy::text::EditableText>)>,
-) {
-    // 仅处理新建字段，稳定帧不扫描或重写界面。
-    use crate::ui::theme as colors; // 沿用主菜单已验证的水墨铜金视觉令牌。
-    for entity in &fields {
-        // 新建表单字段数量由当前活动分区决定。
-        commands.entity(entity).insert(bevy::text::TextCursorStyle {
-            // 官方控件需要显式光标样式才能统一绘制选区。
-            color: colors::TEXT_ACCENT, // 铜金光标保持现有姓名框视觉。
-            selection_color: colors::SELECT_BG_HOVER, // 聚焦选区沿用原界面选择色。
-            unfocused_selection_color: colors::SELECT_BG, // 失焦选区使用弱选择底色。
-            selection_radius: 0.0,
-            selected_text_color: Some(colors::TEXT_PRIMARY), // 选中文字仍使用米白主文字色。
-        }); // 不改字体、文字内容或业务状态。
-    } // 每个实体只在首次加入时设置一次。
-} // 官方布局继续负责真实光标尺寸与滚动。
+pub(crate) use feathrise_editor_input::text::style_fields;
 
 fn editor_text_runtime_ready(
     editor: Res<crate::resources::SceneEditorState>,
@@ -165,38 +145,12 @@ fn editor_text_runtime_ready(
 pub(crate) use crate::components::EditorTextInput; // 保留各字段共享的组件导入路径。
 pub(crate) use crate::resources::EditorTextInputGuard; // 资源声明集中在资源层。
 
-pub(crate) fn collect_ime_guard(
-    // 在 Update 业务系统前记录本帧是否有候选事件。
-    mut events: MessageReader<Ime>, // 独立只读消息游标不影响官方输入插件。
-    mut guard: ResMut<EditorTextInputGuard>, // 每帧重新计算，候选结束后自然恢复快捷键。
-    focus: Res<bevy::input_focus::InputFocus>, // 候选跨帧停留期间也必须保护保存按钮。
-    inputs: Query<&bevy::text::EditableText>, // 查询当前官方预编辑状态，不保存候选副本。
-) {
-    // 官方插件仍独占预编辑、提交、选区与剪贴板处理。
-    guard.block_shortcuts = events.read().any(|event| {
-        // 本帧存在任意组合事件就保护业务快捷键。
-        matches!(
-            event,
-            Ime::Preedit { .. } | Ime::Commit { .. } | Ime::Disabled { .. }
-        ) // 包括取消与提交的末帧。
-    }); // 输入法启用通知本身不阻止普通操作。
-    events.clear(); // any 短路后仍推进全部消息，不能把旧事件带到下一帧。
-    guard.block_shortcuts |= focus
-        .get()
-        .and_then(|entity| inputs.get(entity).ok())
-        .is_some_and(|text| text.is_composing()); // 没有新IME事件时仍保护正在选择的候选。
-} // 完成输入法与表单快捷键边界。
+#[cfg(test)]
+pub(crate) use feathrise_editor_input::text::collect_ime_guard;
 
 pub(crate) use feathrise_editor_ui::single_line_input;
 
-/// 同实体回显名称必须沿用底层编辑器；重建EditableText会丢失只在样式变化时同步的字体与布局。
-pub(crate) fn replace_single_line_value(text: &mut bevy::text::EditableText, value: &str, max: impl Into<Option<usize>>) {
-    text.clear(); // 清理旧待处理字符、粘贴与组合状态，不替换已经配置字形样式的编辑器。
-    text.editor.set_text(value);
-    text.max_characters = max.into();
-    text.allow_newlines = false;
-    text.queue_edit(bevy::text::TextEdit::TextEnd(false)); // 原位更新布局代次并将新选择的光标移到末尾。
-}
+pub(crate) use feathrise_editor_ui::replace_single_line_value;
 
 #[cfg(test)] // 验证生产调度中的队列应用、中文过滤和业务读取顺序。
 mod tests {

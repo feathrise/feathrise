@@ -6,37 +6,11 @@ use bevy::{prelude::*, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_project_browser_model::file_operations::*;
 use feathrise_editor_surface_model::{SurfacePresetEditorState, types::OpenSurfaceTexturePicker};
 use feathrise_scene_content::{SceneCatalogAsset, SceneContentRegistry};
-use feathrise_editor_animation_model::resources::AnimationDraftScan;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
 
 // 独立作者与游戏内 F12 来源没有宿主工程代次；绑定更换时分配独立高位票据，退役票据不能复用。
 static LOCAL_CONTEXT: AtomicU64 = AtomicU64::new(1 << 63);
-
-pub(super) struct FilePreflight {
-    operation: FileOperation,
-    references: Option<ReferenceUpdate>,
-    sources: Option<FileSources>,
-    scan: AnimationDraftScan,
-}
-
-impl FilePreflight {
-    fn new(operation: FileOperation, references: Option<ReferenceUpdate>) -> Self {
-        let sources = match &operation {
-            FileOperation::Move { sources, .. } | FileOperation::Delete { sources } => Some(sources.clone()),
-            FileOperation::Rename { source, stamp, .. } => Some(FileSources::single(source.clone(), *stamp)),
-            _ => None,
-        };
-        Self { operation, references, sources, scan: AnimationDraftScan::default() }
-    }
-
-    fn review(&self) -> Option<&Arc<ReferencePreview>> {
-        match &self.references {
-            Some(ReferenceUpdate::Confirm(review) | ReferenceUpdate::FilesOnly(review)) => Some(review),
-            _ => None,
-        }
-    }
-}
 
 pub(super) fn control(
     mut state: ResMut<FileManagerState>,
@@ -122,7 +96,7 @@ pub(super) fn control(
             let Some(review) = state.reference_reviews.front().cloned() else { state.prompt = None; continue; };
             match request.action {
                 FileAction::PreviousReferences => state.reference_page = state.reference_page.saturating_sub(1),
-                FileAction::NextReferences if (state.reference_page + 1) * super::presentation::REFERENCE_PAGE < review.documents.len() => state.reference_page += 1,
+                FileAction::NextReferences if (state.reference_page + 1) * REFERENCE_PAGE < review.documents.len() => state.reference_page += 1,
                 FileAction::Confirm | FileAction::MoveWithoutRepair => {
                     let update = request.action == FileAction::Confirm;
                     if update && review.unrepresentable || !update && matches!(review.operation, FileOperation::Relink { .. }) { continue; }

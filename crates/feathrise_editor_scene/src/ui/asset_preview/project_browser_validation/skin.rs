@@ -21,6 +21,7 @@ use feathrise_editor_animation_model::{
     data::{ContentItem, ContentKind},
     preview::PreviewRuntime,
     request::{GlbTreeRow, OpenTreeClip},
+    assembly::AnimationTimelineClose,
     resources::BindingState,
 };
 use serde_json::{Value, json};
@@ -522,7 +523,13 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
 }
 
 /// 新形态默认权重为零，重开时原模型仍须有完整的皮肤绑定和保存时的基础网格。
-pub(super) fn reopened_morph(world: &mut World, run: &mut Run) -> Result<bool, String> {
+pub(super) fn reopened_morph(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String> {
+    // 重开会恢复上次的时间轴，即使暂停，动作预览也会隐藏原模型。
+    // 查验静置骨架前先通过正式关闭按钮退出预览，避免相机回读期间原件被替换。
+    if world.resource::<super::AnimationEditorState>().timeline_shown() {
+        click(world, run, window, |_: &AnimationTimelineClose| true);
+        return Ok(false);
+    }
     let Some((joint, _)) = original_joint(world, true) else { return Ok(false); };
     let Some(shown) = surface(world) else { return Ok(false); };
     if !same_transform(joint, run.skin.rest.ok_or("缺少形态键编辑前的骨骼姿态")?.0)

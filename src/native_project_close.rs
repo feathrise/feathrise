@@ -78,13 +78,13 @@ pub(crate) fn install_workspace_validation_close(app: &mut App) {
 #[cfg(feature = "validation")]
 fn trace_workspace_validation_close(
     world: &mut World,
-    mut previous: Local<Option<(CloseTarget, resources::CloseStage, feathrise_editor_scene::standalone::ProjectSaveProgress)>>,
+    mut previous: Local<Option<(CloseTarget, resources::CloseStage, feathrise_editor_project_save::ProjectSaveProgress)>>,
 ) {
     let state = world.resource::<NativeProjectCloseState>();
     if !state.active() && previous.is_none() {
         return;
     }
-    let progress = feathrise_editor_scene::standalone::project_save_progress(world);
+    let progress = feathrise_editor_project_save::project_save_progress(world);
     let sample = (state.target(), state.stage, progress);
     if previous.as_ref() != Some(&sample) {
         info!(

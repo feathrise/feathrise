@@ -15,8 +15,9 @@ use bevy::{
     ui::InteractionDisabled,
     window::PrimaryWindow,
 };
+use feathrise_editor_project_save::ProjectSaveProgress;
 use feathrise_editor_scene::standalone::{
-    self, ProjectSaveProgress, embedded_snapshot::EmbeddedSnapshotState,
+    self, embedded_snapshot::EmbeddedSnapshotState,
     embedded_validation::release_pulse, scene_format_validation as author,
 };
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton, UiInteraction};
@@ -249,7 +250,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
                 plan.go(Step::CopySource);
             } else if standalone::project_close_snapshot(world).pending.is_none() {
                 plan.save_before = observed.save_sequence;
-                standalone::request_save_all(world)?;
+                feathrise_editor_project_save::request_save_all(world)?;
                 plan.go(Step::ChildSaved);
             }
         }
@@ -311,7 +312,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
         Step::CopyObject if observed.placement_count == 2 && observed.dirty => {
             if standalone::project_close_snapshot(world).pending.is_none() {
                 plan.save_before = observed.save_sequence;
-                standalone::request_save_all(world)?;
+                feathrise_editor_project_save::request_save_all(world)?;
                 plan.go(Step::CopySaved);
             }
         }
@@ -347,7 +348,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
         Step::SaveParent if has_reference(&observed, plan.scenes()) && observed.dirty => {
             if standalone::project_close_snapshot(world).pending.is_none() {
                 plan.save_before = observed.save_sequence;
-                standalone::request_save_all(world)?;
+                feathrise_editor_project_save::request_save_all(world)?;
                 plan.go(Step::ParentSaved);
             }
         }
@@ -657,7 +658,7 @@ fn has_reference(observed: &author::Observation, pair: &ScenePair) -> bool {
 }
 
 fn saved(world: &World, observed: &author::Observation, before: u64) -> Result<bool, String> {
-    match standalone::project_save_progress(world) {
+    match feathrise_editor_project_save::project_save_progress(world) {
         ProjectSaveProgress::Failed { detail } => Err(detail),
         ProjectSaveProgress::Succeeded => Ok(!observed.dirty && observed.save_sequence > before),
         _ => Ok(false),

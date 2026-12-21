@@ -132,7 +132,7 @@ fn sync(
 ) {
     let document = documents
         .current()
-        .filter(|_| documents.cinematic_in_scene(&editor, workspace.active_tab));
+        .filter(|_| super::active_in_scene(&documents, &editor, workspace.active_tab));
     let source = document
         .zip(viewport.as_deref())
         .and_then(|(doc, viewport)| {

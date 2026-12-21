@@ -16,6 +16,10 @@ feathrise_editor_external_files = { workspace = true }
 feathrise_editor_audio = { workspace = true }
 feathrise_editor_thumbnails = { workspace = true }
 feathrise_editor_monitor = { workspace = true }
+feathrise_editor_project_save = { workspace = true }
+feathrise_editor_scene_browser = { workspace = true }
+feathrise_editor_file_manager = { workspace = true }
+feathrise_editor_document_session = { workspace = true }
 feathrise_editor_scene = { workspace = true }
 feathrise_editor_animation = { workspace = true }
 feathrise_editor_project_browser = { workspace = true }

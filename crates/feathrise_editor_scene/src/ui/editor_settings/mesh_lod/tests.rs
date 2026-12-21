@@ -1,7 +1,8 @@
 //! 正式全局LOD控件的提交、取消、隐藏拒收与中文布局回归；不加载场景或写settings.json。
 
 use feathrise_editor_ui::UiInteraction;
-use super::{components::*, systems::*};
+use feathrise_editor_workbench::editor_settings::mesh_lod::{components::*, scene};
+use super::{handle_mesh_lod_inputs, setup_mesh_lod_inputs, sync_mesh_lod_inputs};
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use crate::resources::{SceneEditorLayoutState, SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState, SceneEditorState};
 use crate::ui::editor_settings::handle_settings_input;
@@ -176,7 +177,7 @@ fn global_lod_card_fits_real_chinese_font_and_keeps_low_windows_scrollable() {
             bevy::ui::RelativeCursorPosition ~{scroll_cursor}
             Node { width: px(logical_width), height: px(logical_height), min_width: px(0), min_height: px(0),
                 flex_direction: FlexDirection::Column, overflow: Overflow::scroll_y() } ScrollPosition::default()
-            Children [@super::scene::panel()]
+            Children [@scene::panel()]
         }));
         app.world_mut().spawn((Camera2d, Camera { computed: ComputedCameraValues {
             target_info: Some(RenderTargetInfo { physical_size: UVec2::new(width as u32, height as u32), scale_factor: dpi }), ..default() },

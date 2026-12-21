@@ -32,29 +32,7 @@ impl VariableKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub(crate) enum Tab {
-    #[default]
-    Variables,
-    Rules,
-    Locations,
-}
-impl Tab {
-    pub fn title(self) -> &'static str {
-        match self {
-            Self::Variables => "工程变量",
-            Self::Rules => "触发规则",
-            Self::Locations => "地点区域",
-        }
-    }
-    pub fn noun(self) -> &'static str {
-        match self {
-            Self::Variables => "变量",
-            Self::Rules => "规则",
-            Self::Locations => "地点",
-        }
-    }
-}
+pub(crate) use feathrise_editor_documents_model::session::rules::Tab;
 
 /// 类型切换时暂存当前输入；只把作者最终选中的类型写入工程文件。
 #[derive(Default)]

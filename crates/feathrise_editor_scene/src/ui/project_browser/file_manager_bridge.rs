@@ -150,7 +150,7 @@ pub(super) fn sync_fixed_selection(
         ProjectBrowserView::ProjectFiles if !files.is_loading() => page.and_then(|(_, _, _, scroll)| {
             project_rows.iter().find_map(|(row, interaction, visible)| {
                 (visible.get() && *interaction != UiInteraction::None
-                    && row.revision == files.applied_revision && super::window::current(&viewport, row, scroll))
+                    && row.revision == files.applied_revision && super::resources::current(&viewport, row, scroll))
                     .then(|| row.entry_index.and_then(|index| files.entries.get(index).map(|entry| (index, entry))))
                     .flatten()
             })

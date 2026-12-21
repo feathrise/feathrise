@@ -1,19 +1,18 @@
 //! F12全屏编辑器BSN壳、动态列表和交互系统。
 
-pub(crate) mod color_picker; // 水体和建模共用的 sRGB 色块、色值与滑杆。
+pub(crate) use feathrise_editor_ui::color_picker; // 水体和建模共用的 sRGB 色块、色值与滑杆。
 pub(crate) mod action_availability; // 顶栏与视口命令的样式、说明和输入共享真实可用资格。
 pub(crate) mod actions; // 工具按钮、快捷键和选中态回显。
 pub(crate) mod external_files; // 资产外部打开共享结构化请求与唯一后台启动槽。
 pub(crate) mod asset_context_menu; // 工程与资产行右键复制真实路径，菜单关闭帧仍阻止作者输入点透。
 pub(crate) mod asset_shortcuts; // 项目内资产收藏和最近访问，不保存作者内容。
 pub(crate) mod asset_preview; // 右侧资产行选择后的二维纹理与独立GLB/GLTF离屏预览。
-mod asset_icons; // 文件视图和场景树共享 GLB 图标与扩展名识别。
+pub(crate) use feathrise_editor_file_manager_model::{asset_icons, file_activation};
 pub(crate) mod project_browser; // 同一浏览入口的资产与工程文件视图，原资产业务保持独立。
-pub(crate) mod file_activation; // 固定和浮动文件行共用点击开启规则。
 pub(crate) mod file_manager; // 编辑器桌面的独立文件窗口，共用受检后台整理任务。
 #[cfg(feature = "validation")]
 pub(crate) mod file_manager_validation;
-pub(crate) mod continuous_list; // 单外层滚动的完整高度、可见首行与固定窗口池几何。
+pub(crate) use feathrise_editor_ui::{continuous_list, menu_style};
 pub(crate) mod asset_thumbnails; // 交接固定资产行和植被预设，烘焙、回执与退役由宿主缩略图插件负责。
 pub(crate) mod brush_controls; // 视口参数区的公共数值控件与原笔刷业务桥。
 pub(crate) mod building_presets; // 建筑目录、占地/正门/地基表单与专用精确摆放。
@@ -35,6 +34,7 @@ pub(crate) mod list_layout; // 五类固定行池共享零项退出与按末页�
 pub(crate) mod scene_deletion; // 高亮项删除保护门；先关闭目标标签，不切换到固定场景。
 pub(crate) mod scene_documents; // 多场景标签保留独立作者草稿、历史和稀疏高度，活动图复用正式运行时。
 mod preset_numeric;
+mod preset_workspace; // 四类表单与场景页共用的挂载适配。
 pub(crate) mod preset_reference_check; // 地表和水体全局预设复用同一草稿和历史引用预检。
 pub(crate) mod scene_loading; // 切换场景保留工作台，在中央显示真实进度并锁定作者输入。
 pub(crate) mod scene_loading_recovery; // 失败冷重试与取消回工作台，不放弃作者文档。
@@ -72,7 +72,6 @@ pub(crate) mod terrain_shading; // 场景页基础地形的本次运行着色模
 pub(crate) mod terrain_sidebar; // 雕刻/地表/积水顶部工具页及只读作者反馈。
 pub(crate) mod text_input; // 官方文本组件的公共身份与候选确认帧保护。
 pub(crate) mod theme; // F12 独立工具主题；不改变游戏 HUD、背包和设置界面。
-mod menu_style;
 pub(crate) mod tooltips; // 顶栏与视口按钮的只读悬停提示，固定浮层不参与正文测量或输入所有权。
 pub(crate) mod vegetation_layers; // 作者图层结构按钮、固定行点击与撤销快照采用。
 pub(crate) mod vegetation_preset_editor; // F12全局植被预设的新建、编辑、引用保护删除与原子保存。

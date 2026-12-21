@@ -1,8 +1,5 @@
-//! 中央植被预设标签条与活动详细分区的增量构造。
-//!
-//! 【功能设计】只有会话 `ui_revision` 变化时才替换动态实体；稳定帧只切换两个页面的 Display。
-//! 活动正文一次仅构造一个分区、一个 LOD 和一个部件，作者目录与预设总量不进入每帧复杂度。
-
+//! 只提供植被预设的标签与表单。中央工作台负责多类预设的挂载与焦点。
+#[cfg(test)]
 use feathrise_editor_core::PresetWorkspaceState;
 mod document; // 植被文档的页头和表单，不混入共享标签条重建逻辑。
 mod notes;
@@ -15,219 +12,36 @@ pub(crate) use tab_snapshot::{install_workspace_tab_fixture, set_workspace_tab_f
 
 pub(super) use self::document::draft_badge;
 use self::document::spawn_editor;
-use super::types::{
-    PresetEditorAction, PresetEditorButton, PresetWorkspaceDynamicRoot, PresetWorkspaceEditorHost,
-    PresetWorkspaceEditorPage, PresetWorkspaceScenePage, PresetWorkspaceTab, PresetWorkspaceTabHost,
-    VegetationPresetEditorState,
-}; // 工作区状态与静态挂载 marker。
-use crate::ui::scene::FONT_PATH; // 动态实体复用同一中文字体资产。
-use crate::ui::surface_preset_editor::{
-    SurfacePresetEditorState, spawn_active_surface_editor, spawn_surface_tabs,
-};
-use bevy::prelude::*; // Commands、Local、Query 与 UI 组件。 // 地表与植被共用同一浏览器式中央标签条和正文页。
-// 水体预设在同一中央区域提供四层波浪和两层微法线完整表单。
-use crate::ui::building_presets::{
-    BuildingPresetEditorState, spawn_active_building_editor, spawn_building_tabs,
-};
-use crate::ui::water_preset_editor::{
-    WaterPresetEditorState, spawn_active_water_editor, spawn_water_tabs,
-}; // 建筑空间语义与其他全局预设共享同一中央标签条和正文页。
-// 三类预设共用文字自适应标签，不再分别维护固定宽按钮。
-use feathrise_editor_ui::workspace_tabs::{TabKey, TabList};
-use feathrise_editor_core::WorkspaceDomainState;
+use super::types::{PresetEditorAction, PresetEditorButton, PresetWorkspaceTab, VegetationPresetEditorState};
+use bevy::prelude::*;
+use feathrise_editor_ui::workspace_tabs::{TabKey, TabWriter};
 
-/// 上一次已构造的工作区修订。
-#[derive(Default)]
-pub(super) struct WorkspaceUiCache {
-    revision: u64,
-    tab_revision: Option<(Entity, u64, (u64, bool))>,
-    tabs: TabList, // 零值保证首次 Presentation 必定构造标签与正文。
-    active_tab: Option<PresetWorkspaceTab>, // 区分同页轻量刷新和真实换页。
-}
-
-/// 同步场景/编辑页显隐，并在显式修订变化时原子替换动态 UI 子树。
-#[allow(clippy::too_many_arguments)] // 四类查询分别证明页面、挂载点和动态根互不混淆。
-pub(super) fn sync_workspace(
-    mut commands: Commands,
-    asset_server: Res<AssetServer>,
-    gltfs: Res<Assets<bevy::gltf::Gltf>>, // 候选名称只读取当前根的八个可见网格。
-    gltf_meshes: Res<Assets<bevy::gltf::GltfMesh>>, // 真实GLTF Mesh名称用于明确区分子资产。
-    state: Res<VegetationPresetEditorState>,
-    surface_state: Res<SurfacePresetEditorState>,
-    water_state: Res<WaterPresetEditorState>,
-    shared_content: (
-        Res<PresetWorkspaceState>,
-        Res<BuildingPresetEditorState>, // 建筑草稿通过共享工作区修订触发原子正文换代。
-        Option<Res<feathrise_editor_surface_model::SurfaceEditorExtension>>,
-        ResMut<WorkspaceDomainState>,
-    ), // 应用只读取中性重建事实，不把领域草稿带回普通编辑器。
-    mut cache: Local<WorkspaceUiCache>,
-    text_focus: (
-        // 聚合焦点与树查询，保持Bevy系统参数数量在支持范围内。
-        Res<bevy::input_focus::InputFocus>, // 全部预设共享官方焦点。
-        Query<&ChildOf>,                    // 只保护中央正文后代，不冻结侧栏搜索。
-        Query<(), With<crate::ui::text_input::EditorTextInput>>, // 只检查当前真实文本目标。
-        crate::resources::SceneEditorWorldSession, // 空世界仍可编辑预设，但不展示场景页。
-        Option<Res<crate::ui::scene_documents::SceneDocuments>>,
-        Option<Res<crate::resources::SceneEditorState>>,
-        Option<Res<crate::ui::asset_preview::AssetPreviewWorkspace>>,
-        Option<Res<feathrise_editor_ui::ActiveNumericInput>>,
-        Option<Res<feathrise_editor_ui::ActiveNumericInputScrub>>,
-    ), // 同一SystemParam元组不增加额外实体查询。
-    mut scene_pages: Query<
-        &mut Node,
-        (
-            With<PresetWorkspaceScenePage>,
-            Without<PresetWorkspaceEditorPage>,
-        ),
-    >,
-    mut editor_pages: Query<
-        &mut Node,
-        (
-            With<PresetWorkspaceEditorPage>,
-            Without<PresetWorkspaceScenePage>,
-        ),
-    >,
-    tab_hosts: Query<Entity, With<PresetWorkspaceTabHost>>,
-    editor_hosts: Query<Entity, With<PresetWorkspaceEditorHost>>,
-    dynamic_roots: Query<Entity, With<PresetWorkspaceDynamicRoot>>,
-    preview_mounts: crate::ui::asset_preview::AssetPreviewMounts,
-) {
-    let (workspace, building_state, surface_extension, mut domains) = shared_content;
-    let (focus, parents, text_inputs, world, scene_documents, scene_editor, media, numeric, scrub) = text_focus;
-    let scene_active = workspace.active_tab == PresetWorkspaceTab::Scene;
-    for mut node in &mut scene_pages {
-        node.display = if scene_active && world.ready() || media.as_ref().is_some_and(|media| media.editing_model()) {
-            Display::Flex
-        } else {
-            Display::None
-        };
-    }
-    for mut node in &mut editor_pages {
-        node.display = if scene_active
-            || matches!(
-                workspace.active_tab,
-                PresetWorkspaceTab::Document | PresetWorkspaceTab::AssetPreview
-            ) {
-            Display::None
-        } else {
-            Display::Flex
-        };
-    }
-    let (Ok(tab_host), Ok(editor_host)) = (tab_hosts.single(), editor_hosts.single()) else {
-        return; // 静态BSN壳尚未应用时不消费修订，下一帧仍会完成首次构造。
-    };
-    // 标签独立于正文挂载，连续编辑时也可更新名称、脏标记与关闭确认，不打断输入焦点。
-    let revision = (tab_host, workspace.ui_revision, water_state.tab_revision());
-    if cache.tab_revision != Some(revision) {
-        cache.tab_revision = Some(revision);
-        let font = feathrise_editor_core::editor_font(&asset_server, FONT_PATH);
-        commands.entity(tab_host).with_children(|parent| {
-            cache.tabs.sync(parent, (), &font, |tabs| {
-                let active = workspace.active_tab;
-                if let Some(documents) = scene_documents.as_deref() {
-                    let selected = scene_editor.as_ref().and_then(|editor| editor.selected_scene_id.as_ref());
-                    crate::ui::scene_documents::spawn_scene_tabs(tabs, documents, selected, active);
-                }
-                for tab in &state.tabs {
-                    let key = PresetWorkspaceTab::Vegetation(tab.id);
-                    tabs.tab(
-                        TabKey::Preset(key),
-                        &tab.draft.descriptor.label,
-                        tab.draft.needs_save(),
-                        active == key,
-                        tab.close_confirmation,
-                        || (
-                            PresetEditorButton(PresetEditorAction::ActivatePresetTab(tab.id)),
-                            PresetEditorButton(PresetEditorAction::ClosePresetTab(tab.id)),
-                        ),
-                    );
-                }
-                spawn_surface_tabs(tabs, &surface_state, active);
-                spawn_water_tabs(tabs, &water_state, active);
-                spawn_building_tabs(tabs, &building_state, active);
-            });
-        });
-    }
-    if cache.revision == workspace.ui_revision {
-        return;
-    }
-    // 只保护当前工作区内正在编辑或拖动的控件，标签切换仍立即生效。
-    let numeric_focus = numeric.as_ref().and_then(|input| input.entity)
-        .or_else(|| scrub.as_ref().and_then(|input| input.entity));
-    if cache.active_tab == Some(workspace.active_tab)
-        && (focus.get().filter(|entity| text_inputs.contains(*entity))
-            .into_iter().chain(numeric_focus)
-            .any(|entity| parents.iter_ancestors(entity).any(|parent| parent == editor_host)))
-    {
-        return; // 同页输入期间保留官方文本焦点和公共数值框的精确编辑或拖动捕获。
-    } // 换页或明确失焦后再采用最新修订。
-    cache.active_tab = Some(workspace.active_tab); // 新动态页的身份。
-    cache.revision = workspace.ui_revision;
-    domains.presented_revision = workspace.ui_revision;
-    preview_mounts.park_embedded_panel(&mut commands);
-    for entity in &dynamic_roots {
-        commands.entity(entity).despawn(); // Children 关系会递归释放本次动态子树。
-    }
-    let font = feathrise_editor_core::editor_font(&asset_server, FONT_PATH);
-    if let PresetWorkspaceTab::Vegetation(tab) = workspace.active_tab
-        && let Some(draft) = state.active_draft(workspace.active_tab)
-    {
-        spawn_editor(
-            &mut commands,
-            editor_host,
-            &font,
-            draft,
-            tab,
-            &state,
-            &gltfs,
-            &gltf_meshes,
-        ); // 名称只为实际可见子资产读取，不遍历整个模型。
-    } else {
-        let spawned_surface = spawn_active_surface_editor(
-            &mut commands,
-            editor_host,
-            &font,
-            &surface_state,
-            workspace.active_tab,
-            surface_extension.as_deref(),
+pub(crate) fn spawn_vegetation_tabs(tabs: &mut TabWriter, state: &VegetationPresetEditorState, active: PresetWorkspaceTab) {
+    for tab in &state.tabs {
+        let key = PresetWorkspaceTab::Vegetation(tab.id);
+        tabs.tab(
+            TabKey::Preset(key),
+            &tab.draft.descriptor.label,
+            tab.draft.needs_save(),
+            active == key,
+            tab.close_confirmation,
+            || (
+                PresetEditorButton(PresetEditorAction::ActivatePresetTab(tab.id)),
+                PresetEditorButton(PresetEditorAction::ClosePresetTab(tab.id)),
+            ),
         );
-        if !spawned_surface {
-            let spawned_water = spawn_active_water_editor(
-                &mut commands,
-                editor_host,
-                &font,
-                &water_state,
-                workspace.active_tab,
-            );
-            if !spawned_water {
-                spawn_active_building_editor(
-                    &mut commands,
-                    editor_host,
-                    &font,
-                    &building_state,
-                    workspace.active_tab,
-                );
-            } // 建筑表单不会被错误地交给水体编辑器。
-        }
     }
 }
 
+pub(crate) fn spawn_active_vegetation_editor(
+    commands: &mut Commands, host: Entity, font: &Handle<Font>, tab: u64, state: &VegetationPresetEditorState,
+    gltfs: &Assets<bevy::gltf::Gltf>, gltf_meshes: &Assets<bevy::gltf::GltfMesh>,
+) {
+    if let Some(draft) = state.active_draft(PresetWorkspaceTab::Vegetation(tab)) {
+        // 名称只为实际可见子资产读取，不遍历整个模型。
+        spawn_editor(commands, host, font, draft, tab, state, gltfs, gltf_meshes);
+    }
+}
 
 #[cfg(test)]
 mod workbench_tests;
-
-#[cfg(test)]
-mod tests {
-    use bevy::ecs::system::{IntoSystem, System};
-    use bevy::prelude::World;
-
-    use super::sync_workspace;
-
-    #[test]
-    fn workspace_sync_initializes_with_disjoint_page_queries() {
-        let mut world = World::new();
-        let mut system = IntoSystem::into_system(sync_workspace);
-        system.initialize(&mut world); // 页面和挂载点查询若可能重叠，此处会以Bevy B0001失败。
-    }
-}

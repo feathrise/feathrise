@@ -42,3 +42,11 @@ pub struct ReplacedContent {
     pub scope: Option<Range<usize>>,
     pub count: usize,
 }
+
+// 系统集只共享调度顺序，不把导航资源或业务系统公开给小场景。
+#[derive(bevy::prelude::SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NavigationSystemSet {
+    Input,
+    Navigate,
+    Reveal,
+}

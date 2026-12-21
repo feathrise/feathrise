@@ -1,0 +1,21 @@
+# 文档后台读写、完整会话回执与唯一原生输入；不依赖场景壳。
+[package]
+name = "feathrise_editor_document_session"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_cinematic = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_documents_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_scene = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_ui_bsn = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+
+[features]
+test-support = ["feathrise_editor_documents_model/test-support"]

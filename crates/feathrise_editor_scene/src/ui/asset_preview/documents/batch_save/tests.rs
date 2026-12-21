@@ -105,7 +105,7 @@ impl Drop for Fixture {
 fn request(app: &mut App, scope: SaveScope) {
     app.world_mut()
         .resource_scope(|world, mut state: Mut<DocumentBatchSaveState>| {
-            control::request(
+            super::request(
                 &mut state,
                 &mut world.resource_mut::<DocumentState>(),
                 scope,

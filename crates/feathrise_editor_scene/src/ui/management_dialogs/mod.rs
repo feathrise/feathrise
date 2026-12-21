@@ -1,7 +1,7 @@
 //! 场景管理模态共用表现：有界正文、固定操作及危险样式，不接管文件事务。
 
 pub(crate) mod components;
-pub(crate) mod scene;
+pub(crate) use feathrise_editor_scene_model::workbench::management_dialogs as scene;
 mod systems;
 mod types;
 

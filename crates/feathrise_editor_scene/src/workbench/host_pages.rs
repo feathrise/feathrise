@@ -2,58 +2,17 @@
 
 use bevy::prelude::*;
 
-/// 宿主标签与原场景、预设标签同处一行，具体工程字段仍由独立宿主定义。
-#[derive(Component, Default, Clone)]
-pub struct WorkbenchDocumentTabs;
-
-/// 位于原中央正文内的宿主页面；不另建窗口或第二套工作台。
-#[derive(Component, Default, Clone)]
-pub struct WorkbenchCentralPageHost;
-
-/// 原“设置 → 常规”的宿主扩展位置，个人路径设置不写入游戏配置。
-#[derive(Component, Default, Clone)]
-pub struct WorkbenchSettingsBody;
-
-/// 宿主的标签根用于区分工程标签点击和原作者文档点击。
-#[derive(Component, Default, Clone)]
-pub struct WorkbenchHostTabs;
-
-#[derive(Resource, Default)]
-pub struct WorkbenchHostPageState {
-    pub active: bool,
-    pub settings_open: bool,
-    pub menu_open: bool,
-    pub native_tab_revision: u64,
-}
-
-#[derive(Component)]
-struct SuspendedPage(Display);
+pub use feathrise_editor_scene_model::workbench::{WorkbenchDocumentTabs, WorkbenchCentralPageHost, WorkbenchSettingsBody, WorkbenchHostTabs, WorkbenchHostPageState};
 
 /// 仅正式宿主安装；原一体入口没有该插件时，原界面与输入路径不变。
 pub struct WorkbenchHostPagesPlugin;
 
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct WorkbenchHostPageInput;
+pub use feathrise_editor_workbench::host_pages::WorkbenchHostPageInput;
 
 impl Plugin for WorkbenchHostPagesPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<WorkbenchHostPageState>()
-            .init_resource::<feathrise_editor_core::EditorTextInputGuard>()
-            // 原表现系统先看到自己上一有效Display，再按真实文档更新；宿主页不保存第二份文档状态。
-            .add_systems(PreUpdate, restore_native_pages)
-            .add_systems(
-                Update,
-                native_tab_input
-                    .in_set(WorkbenchHostPageInput)
-                    .after(feathrise_editor_ui::update_editor_button_clicks)
-                    .before(crate::SceneEditorSystemSet::Input),
-            )
-            .add_systems(
-                PostUpdate,
-                (sync_settings_state, suspend_native_pages)
-                    .chain()
-                    .before(bevy::ui::UiSystems::Prepare),
-            )
+        app.add_plugins(feathrise_editor_workbench::host_pages::HostPagesPlugin)
+            .configure_sets(Update, WorkbenchHostPageInput.before(crate::SceneEditorSystemSet::Input))
             .add_systems(
                 Update,
                 observe_native_navigation
@@ -129,54 +88,6 @@ mod scale_tests;
 #[path = "host_layout_tests.rs"]
 mod layout_tests;
 
-fn restore_native_pages(
-    mut commands: Commands,
-    mut pages: Query<(Entity, &mut Node, &SuspendedPage)>,
-) {
-    for (entity, mut node, previous) in &mut pages {
-        node.display = previous.0;
-        commands.entity(entity).remove::<SuspendedPage>();
-    }
-}
-
-fn native_tab_input(
-    clicks: Query<
-        (Entity, &feathrise_editor_ui::EditorButtonClick),
-        Changed<feathrise_editor_ui::EditorButtonClick>,
-    >,
-    parents: Query<&ChildOf>,
-    tabs: Query<(), With<WorkbenchDocumentTabs>>,
-    host_tabs: Query<(), With<WorkbenchHostTabs>>,
-    mut state: ResMut<WorkbenchHostPageState>,
-) {
-    if !state.active {
-        return;
-    }
-    for (entity, click) in &clicks {
-        if !click.is_clicked() {
-            continue;
-        }
-        let mut original = false;
-        let mut host = false;
-        for ancestor in parents.iter_ancestors(entity) {
-            original |= tabs.contains(ancestor);
-            host |= host_tabs.contains(ancestor);
-        }
-        if original && !host {
-            state.active = false;
-            state.native_tab_revision = state.native_tab_revision.wrapping_add(1);
-            break;
-        }
-    }
-}
-
-fn sync_settings_state(
-    settings: Res<crate::resources::SceneEditorSettingsState>,
-    mut state: ResMut<WorkbenchHostPageState>,
-) {
-    state.settings_open = settings.open;
-}
-
 fn observe_native_navigation(
     workspace: Res<feathrise_editor_core::PresetWorkspaceState>,
     editor: Res<crate::resources::SceneEditorState>,
@@ -192,63 +103,4 @@ fn observe_native_navigation(
         }
     }
     *previous = Some(current);
-}
-
-fn suspend_native_pages(
-    mut commands: Commands,
-    state: Res<WorkbenchHostPageState>,
-    host: Query<(Entity, &ChildOf), With<WorkbenchCentralPageHost>>,
-    tabs: Query<(), With<WorkbenchDocumentTabs>>,
-    mut nodes: Query<(Entity, &ChildOf, &mut Node)>,
-) {
-    if !state.active {
-        return;
-    }
-    for (host, parent) in &host {
-        for (entity, owner, mut node) in &mut nodes {
-            if owner.parent() != parent.parent() || entity == host || tabs.contains(entity) {
-                continue;
-            }
-            if node.display != Display::None {
-                commands.entity(entity).insert(SuspendedPage(node.display));
-                node.display = Display::None;
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn host_page_keeps_the_original_document_entity_and_display() {
-        let mut app = App::new();
-        app.insert_resource(WorkbenchHostPageState {
-            active: true,
-            ..default()
-        })
-        .add_systems(PreUpdate, restore_native_pages)
-        .add_systems(PostUpdate, suspend_native_pages);
-        let parent = app.world_mut().spawn_empty().id();
-        let original = app
-            .world_mut()
-            .spawn((Node::default(), ChildOf(parent)))
-            .id();
-        app.world_mut()
-            .spawn((WorkbenchCentralPageHost, Node::default(), ChildOf(parent)));
-        app.update();
-        assert_eq!(
-            app.world().get::<Node>(original).unwrap().display,
-            Display::None
-        );
-        app.world_mut()
-            .resource_mut::<WorkbenchHostPageState>()
-            .active = false;
-        app.update();
-        assert_eq!(
-            app.world().get::<Node>(original).unwrap().display,
-            Display::Flex
-        );
-    }
 }

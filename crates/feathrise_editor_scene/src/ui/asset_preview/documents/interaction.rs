@@ -76,7 +76,7 @@ pub(super) fn actions(
         return;
     }
     // 同帧还可能有切换或关闭标签，不能在执行保存时改取新的活动文件。
-    let save_target = actions.contains(&DocumentAction::Save).then(|| state.text_target()).flatten();
+    let save_target = actions.contains(&DocumentAction::Save).then(|| super::components::TextTarget::of(&state)).flatten();
     for mut action in actions {
         if let DocumentAction::CloseTab(id) = action {
             use feathrise_editor_core::workspace_tabs::{close, CloseTab};
@@ -106,7 +106,7 @@ pub(super) fn actions(
                     .clone()
                     .filter(|path| crate::asset_catalog::document_format(path).is_some())
                 {
-                    if let Err(error) = state.open_file(path, &mut workspace, &editor, Some(&mut sidebar)) {
+                    if let Err(error) = session::open_file(&mut state, path, &mut workspace, &editor, Some(&mut sidebar)) {
                         editor.status = error;
                     }
                 }

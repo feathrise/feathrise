@@ -1,6 +1,6 @@
 //! 从作者引用定位文件的会话事务：等待时保留旧选择，完成后一次发布目录、分页和预览目标。
 
-use super::paths::normalize_asset_reference; // 路径规范化不读取文件或提交输入框。
+use super::normalize_asset_reference; // 路径规范化不读取文件或提交输入框。
 use super::resources::EditorAssetCatalog; // 当前目录、唯一 IO 槽和未完成定位意图。
 use super::types::{AssetRevealRequest, AssetScanRequest, AssetScanResult}; // 后台与前台共享完整身份。
 use crate::resources::SceneEditorState; // 只更新选中资产与提示，不触碰场景 dirty 或作者动作。
@@ -60,17 +60,6 @@ fn request_reveal(
     Ok(()) // 提交的是浏览意图，不是预设保存或场景修改。
 }
 
-/// 取消自己的定位代次；后台任务仍占用槽位直到真正完成，不能伪取消后并发扫描。
-pub(super) fn cancel_asset_reveal(catalog: &mut EditorAssetCatalog) {
-    let Some(request) = catalog.reveal.take() else {
-        return; // 没有定位时保持普通目录浏览修订不变。
-    };
-    if request.revision == catalog.requested_revision {
-        catalog.requested_revision = catalog.requested_revision.wrapping_add(1); // 原任务即使随后完成也必为旧身份。
-        catalog.applied_revision = catalog.requested_revision; // 已显示旧目录仍有效，不为取消重复扫描。
-    }
-}
-
 /// 原目录、页、选择、场景或可见会话变化都表示用户的新意图，迟到结果必须安静失效。
 pub(super) fn expire_asset_reveal(
     catalog: &mut EditorAssetCatalog, // 只取消未采用定位，不释放或重建在途任务。
@@ -89,7 +78,7 @@ pub(super) fn expire_asset_reveal(
             || request.scene_id != editor.selected_scene_id // 防止跨作者场景采用。
     });
     if expired {
-        cancel_asset_reveal(catalog); // 仅处理一个轻量请求，稳定帧无目录扫描。
+        catalog.cancel_pending_reveal(); // 仅处理一个轻量请求，稳定帧无目录扫描。
     }
 }
 

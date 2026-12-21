@@ -741,7 +741,7 @@ fn scene_mesh_receipt_only_blocks_history_of_its_scene() {
     }
     assert_eq!(state.reason(EditorAction::Save), None);
     assert_eq!(state.reason(EditorAction::Close), None);
-    state.document = Some(crate::ui::asset_preview::documents::UiDocumentCommandStatus {
+    state.document = Some(feathrise_editor_scene_model::input::UiDocumentCommandStatus {
         mesh_confirming: false, source_changed: false,
         dirty: true, undo: true, redo: true, saving: false, blocked: None,
     });
@@ -767,7 +767,7 @@ fn scene_mesh_receipt_only_blocks_history_of_its_scene() {
 fn central_ui_document_commands_use_document_save_point_and_history_without_a_scene() {
     let mut state = EditorActionAvailability {
         other_workspace: true,
-        document: Some(crate::ui::asset_preview::documents::UiDocumentCommandStatus {
+        document: Some(feathrise_editor_scene_model::input::UiDocumentCommandStatus {
             mesh_confirming: false, source_changed: false,
             dirty: true, undo: true, redo: false, saving: false, blocked: None,
         }),

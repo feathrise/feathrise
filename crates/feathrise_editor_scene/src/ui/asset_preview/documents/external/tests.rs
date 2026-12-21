@@ -196,7 +196,7 @@ fn external_ready_check_waits_for_native_input_and_window_then_adopts_once() {
 fn external_check_keeps_single_io_slot_and_explicit_load_priority() {
     let fixture = Fixture::new(); let mut state = fixture.state();
     state.external.available = true; state.external.requested = true;
-    state.io = Some(IoTaskPool::get().spawn(std::future::pending()));
+    state.io = Some(super::super::types::IoSlot::Running(IoTaskPool::get().spawn(std::future::pending())));
     systems::drive(&mut state, false);
     assert!(state.external.requested && state.io.is_some());
     state.io = None;
@@ -213,7 +213,7 @@ fn external_ready_check_does_not_invalidate_an_inflight_load_and_retickets_a_que
     let fixture = Fixture::new(); let mut state = fixture.state();
     fixture.write("旧文件的外部更新"); state.external.ready = Some(check(&state));
     state.external.available = true;
-    state.io = Some(IoTaskPool::get().spawn(std::future::pending()));
+    state.io = Some(super::super::types::IoSlot::Running(IoTaskPool::get().spawn(std::future::pending())));
     systems::drive(&mut state, false);
     assert!(state.external.ready.is_some());
     assert_eq!(state.current().unwrap().source_text(), "原文\n");

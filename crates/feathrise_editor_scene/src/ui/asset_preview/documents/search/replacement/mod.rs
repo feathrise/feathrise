@@ -43,7 +43,7 @@ pub(super) fn install(app: &mut App) {
         .add_systems(
             Update,
             restore::select
-                .after(super::super::native::bind)
+                .after(super::super::DocumentStage::Bind)
                 .before(super::super::navigation::NavigationSystemSet::Navigate)
                 .in_set(crate::SceneEditorSystemSet::Presentation),
         )

@@ -1,6 +1,7 @@
 //! 个人记录真实 IO、迟到快照、访问去重和输入回归；所有文件均在临时项目内。
 
-use super::{constants::*, helpers, resources::AssetShortcuts, tasks, types::*, worker};
+use super::{constants::*, helpers, resources::AssetShortcuts, types::*};
+use feathrise_editor_file_manager::shortcuts::{presentation::list_height, tasks, worker};
 use bevy::prelude::*;
 use std::{
     path::PathBuf,
@@ -295,7 +296,7 @@ fn app(fixture: &Fixture) -> App {
             ..default()
         });
     super::register(&mut app);
-    app.add_systems(Update, (super::systems::control, tasks::drive).chain());
+    app.add_systems(Update, (super::systems::control, super::publish_open, tasks::drive).chain());
     app
 }
 fn settle(app: &mut App) {
@@ -348,10 +349,10 @@ fn actual_message_pipeline_flushes_after_f12_close_and_survives_restart() {
 
 #[test]
 fn compact_list_height_shrinks_and_caps_before_scrolling() {
-    assert_eq!(super::scene::list_height(0), 0.0);
-    assert_eq!(super::scene::list_height(1), ROW_HEIGHT);
-    assert_eq!(super::scene::list_height(2), ROW_HEIGHT * 2.0 + ROW_GAP);
-    assert_eq!(super::scene::list_height(FAVORITES), LIST_HEIGHT);
+    assert_eq!(list_height(0), 0.0);
+    assert_eq!(list_height(1), ROW_HEIGHT);
+    assert_eq!(list_height(2), ROW_HEIGHT * 2.0 + ROW_GAP);
+    assert_eq!(list_height(FAVORITES), LIST_HEIGHT);
 }
 
 #[test]

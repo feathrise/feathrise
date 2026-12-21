@@ -1,5 +1,7 @@
 //! 资料事务只写名称备注，并保留独立网格和LOD的真实文件回归。
 use super::*;
+use feathrise_editor_scene_browser::edit_on_disk;
+use feathrise_scene_content::{SceneId, SceneCatalogEntry};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 

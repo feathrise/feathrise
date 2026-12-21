@@ -2,7 +2,13 @@
 
 use feathrise_editor_ui::UiInteraction;
 use super::*;
-use crate::{scene_browser::helpers::build_browser_tree, types::SceneFolderRecord};
+use bevy::tasks::AsyncComputeTaskPool;
+use feathrise_editor_scene_browser::{prepare_batch, start_writes};
+use feathrise_editor_scene_model::browser::{
+    constants::SCENE_FOLDER_MAX_DEPTH, folders::{decode_folder_document, encode_folder_document, folder_by_id},
+    types::{SceneBrowserEntry, SceneFolderDocument},
+};
+use crate::{scene_browser::build_browser_tree, types::SceneFolderRecord};
 
 fn folder(id: &str, name: &str, parent: Option<&str>) -> SceneFolderRecord {
     SceneFolderRecord {
@@ -212,7 +218,7 @@ fn batch_snapshot_round_trips_through_the_original_checked_atomic_writer() {
             .unwrap()
             .as_nanos()
     ));
-    let path = super::super::persistence::folder_file_path(&root);
+    let path = feathrise_editor_scene_model::browser::transaction::folder_file_path(&root);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let original = document();
     let bytes = encode_folder_document(&original).unwrap();
@@ -256,7 +262,7 @@ fn poll_app() -> App {
             ..default()
         })
         .init_resource::<SceneFolderPersistence>()
-        .add_systems(Update, poll_scene_folder_batch);
+        .add_systems(Update, (start_writes, poll_scene_folder_batch).chain());
     app.world_mut().spawn((Window::default(), PrimaryWindow));
     app
 }
@@ -473,7 +479,7 @@ fn mixed_drop_survives_the_real_shared_mouse_release_guard_and_saves_the_whole_b
                 .unwrap()
                 .as_nanos()
         ));
-        let path = super::super::persistence::folder_file_path(&root);
+        let path = feathrise_editor_scene_model::browser::transaction::folder_file_path(&root);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let original = document();
         let baseline = encode_folder_document(&original).unwrap();
@@ -538,7 +544,7 @@ fn mixed_drop_survives_the_real_shared_mouse_release_guard_and_saves_the_whole_b
                 update_scene_editor_numeric_scrub_mouse_guard,
             )
                 .chain()
-                .before(poll_scene_folder_batch),
+                .before(start_writes),
         );
         app.world_mut()
             .resource_mut::<ButtonInput<MouseButton>>()
@@ -666,4 +672,49 @@ fn an_external_numeric_scrub_still_cancels_preparation_during_own_release() {
         app.world().resource::<SceneBrowserState>().document,
         document()
     );
+}
+
+#[test]
+fn queued_folder_write_publishes_exact_bytes_and_rolls_back_a_changed_baseline() {
+    use super::super::persistence::{begin_scene_folder_save, poll_scene_folder_save};
+    use feathrise_editor_scene_model::browser::{resources::SceneFolderWriteTask, transaction::folder_file_path};
+    let root = std::env::temp_dir().join(format!(
+        "map-browser-single-{}-{}", std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
+    ));
+    std::fs::create_dir(&root).unwrap();
+    let path = folder_file_path(&root);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let mut app = poll_app();
+    app.add_systems(Update, poll_scene_folder_save.after(start_writes));
+
+    for external in [false, true] {
+        let mut browser = app.world_mut().remove_resource::<SceneBrowserState>().unwrap();
+        let mut editor = app.world_mut().remove_resource::<SceneEditorState>().unwrap();
+        let before = browser.document.clone();
+        let mut next = before.clone();
+        next.folders[0].display_name = if external { "外部改写" } else { "初次写入" }.into();
+        let expected = encode_folder_document(&next).unwrap();
+        let mut writes = app.world_mut().resource_mut::<SceneFolderPersistence>();
+        begin_scene_folder_save(&mut browser, &mut writes, &mut editor, next.clone(), Some(item("FOLDER-A")), None).unwrap();
+        assert!(writes.busy(), "提交当帧即占用写入槽");
+        // 仅重定向冻结根。磁盘比对、写入、轮询和失败回滚全部走正式系统。
+        let Some(SceneFolderWriteTask::Queued { root: target, .. }) = writes.task.as_mut() else { panic!("应等待派发") };
+        target.clone_from(&root);
+        if external { std::fs::write(&path, b"changed").unwrap(); }
+        app.insert_resource(browser).insert_resource(editor);
+        settle(&mut app);
+        let adopted = app.world().resource::<SceneBrowserState>();
+        if external {
+            assert_eq!(std::fs::read(&path).unwrap(), b"changed");
+            assert_eq!(adopted.document, before);
+            assert!(adopted.write_blocked.is_some());
+        } else {
+            assert_eq!(std::fs::read(&path).unwrap(), expected);
+            assert_eq!(adopted.source_bytes.as_ref(), Some(&expected));
+            assert_eq!(adopted.document, next);
+        }
+    }
+    assert!(root.starts_with(std::env::temp_dir()));
+    std::fs::remove_dir_all(root).unwrap();
 }

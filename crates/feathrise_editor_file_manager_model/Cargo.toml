@@ -1,0 +1,24 @@
+# 固定文件栏、浮动文件窗和工程选择器共享的目录会话及操作协议。
+[package]
+name = "feathrise_editor_file_manager_model"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_project_browser_model = { workspace = true }
+feathrise_editor_thumbnails_model = { workspace = true }
+feathrise_editor_file_access = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_surface_model = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_project = { workspace = true }
+serde = { workspace = true }
+
+[features]
+validation = []
+test-support = []

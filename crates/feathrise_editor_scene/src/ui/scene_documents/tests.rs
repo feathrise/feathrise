@@ -33,7 +33,8 @@ fn placement(id: &str, x: f32) -> ScenePlacementRecord {
 
 #[test]
 fn project_close_lists_active_parked_and_hidden_scene_drafts_without_retiring_their_history() {
-    use crate::standalone::{cancel_project_save, project_close_snapshot, request_save_all};
+    use crate::standalone::{project_close_snapshot, PROJECT_SAVE_SOURCES};
+    use feathrise_editor_project_save::{cancel_project_save, request_save_all};
     use super::resources::SceneDocumentSnapshot;
 
     let a = SceneId::parse("MAP-close-active").unwrap();
@@ -69,6 +70,7 @@ fn project_close_lists_active_parked_and_hidden_scene_drafts_without_retiring_th
     assert!(labels[1].contains(b.as_str()));
     assert!(labels[2].contains(c.as_str()));
     assert!(labels[3].contains(hidden.as_str()));
+    world.insert_resource(PROJECT_SAVE_SOURCES);
     request_save_all(&mut world).unwrap();
     cancel_project_save(&mut world); // 尚未启动任何场景保存时取消，不得回收parked数据。
     let documents = world.resource::<SceneDocuments>();

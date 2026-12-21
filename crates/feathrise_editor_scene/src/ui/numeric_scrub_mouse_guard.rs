@@ -19,17 +19,9 @@ pub(crate) fn track_floating_panel_pointer(
     studio: Option<Res<super::asset_preview::documents::animation_controller::Studio>>,
     mut guard: ResMut<SceneEditorNumericScrubMouseGuard>,
 ) {
-    guard.floating_panel_hovered = panels.hovered().is_some_and(|entity| host_panels.contains(entity));
-    if guard.floating_panel_hovered && mouse.get_just_pressed().next().is_some() {
-        guard.advance(true, false, false); // 只为从面板开始的手势延续到松键和静默帧。
-    }
-    if studio.as_ref().is_some_and(|studio| studio.modal_open()) {
-        guard.advance(true, false, false); // PreUpdate 的场景目录键盘入口也不能穿透状态机弹框。
-    }
-    // 场景目录的Delete早于Update总鼠标门；文件键盘焦点必须在PreUpdate先隔离同一键盘边沿。
-    if files.owns_keys() {
-        guard.advance(true, false, false);
-    }
+    let hovered = panels.hovered().is_some_and(|entity| host_panels.contains(entity));
+    let modal = studio.as_ref().is_some_and(|studio| studio.modal_open());
+    feathrise_editor_input::pointer::claim(&mut guard, &mouse, hovered, modal || files.owns_keys());
 }
 
 /// 在其余场景编辑器输入系统之前推进公共数值拖动鼠标门。
@@ -43,30 +35,14 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
     navigation: Option<Res<crate::viewport::navigation::ViewportNavigationState>>,
     editor: Option<Res<SceneEditorState>>,
 ) {
-    let any_button_pressed = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
-        .into_iter()
-        .any(|button| mouse.pressed(button)); // 主键松开但第二键仍按住时继续阻塞。
-    let any_button_released = [MouseButton::Left, MouseButton::Right, MouseButton::Middle]
-        .into_iter()
-        .any(|button| mouse.just_released(button)); // 最后一枚键的release帧仍丢弃UI与世界输入。
-    guard.advance(
-        capture.active() || files.owns_keys() || modals.captures_pointer()
-            || editor.as_ref().is_some_and(|editor| editor.unsaved_changes_confirmation_open())
-            || preview.as_ref().is_some_and(|state| state.dragging())
-            || navigation.as_ref().is_some_and(|state| state.owns_mouse()),
-        any_button_pressed,  // 和弦未全部松开时不归还所有权。
-        any_button_released, // release边沿消失后的下一帧才允许新动作。
-    );
+    let captured = capture.active() || files.owns_keys() || modals.captures_pointer()
+        || editor.as_ref().is_some_and(|editor| editor.unsaved_changes_confirmation_open())
+        || preview.as_ref().is_some_and(|state| state.dragging())
+        || navigation.as_ref().is_some_and(|state| state.owns_mouse());
+    feathrise_editor_input::pointer::advance(&mut guard, &mouse, captured);
 }
 
-/// 仅供没有`Changed`查询或`MessageReader`的世界作者系统使用的轻量运行条件。
-pub(crate) fn scene_editor_numeric_scrub_mouse_available(
-    guard: Res<SceneEditorNumericScrubMouseGuard>, // 读取本帧已经推进完成的统一门。
-    host_page: Option<Res<crate::workbench::WorkbenchHostPageState>>,
-) -> bool {
-    !guard.blocked() && !host_page.as_ref().is_some_and(|page| page.active || page.menu_open)
-    // 开始页只阻断世界作者输入；不占模态鼠标门，原设置入口仍能正常打开。
-}
+pub(crate) use feathrise_editor_input::pointer::scene_editor_numeric_scrub_mouse_available;
 
 #[cfg(test)]
 mod tests {

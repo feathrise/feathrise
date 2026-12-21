@@ -15,7 +15,8 @@ mod references; // 删除检查和使用位置共用的磁盘与画布引用关�
 mod scene; // 植被页内嵌静态面板，不遮挡右侧Asset浏览器。
 mod types; // 草稿、任务、检查队列和UI marker普通类型。
 mod usage; // 全局库使用位置列表与场景树导航。
-mod workspace; // 中央标签条与活动分区的动态、有限实体构造。
+mod workspace; // 植被标签与当前分区的具体表单。
+pub(crate) use workspace::{spawn_active_vegetation_editor, spawn_vegetation_tabs};
 #[cfg(feature = "validation")]
 pub(crate) mod validation;
 #[cfg(feature = "validation")]
@@ -41,12 +42,11 @@ pub(crate) fn install_workbench_presentation(app: &mut App) {
         .init_resource::<super::surface_preset_editor::SurfacePresetEditorState>()
         .init_resource::<super::water_preset_editor::WaterPresetEditorState>()
         .init_resource::<super::building_presets::BuildingPresetEditorState>()
-        .add_systems(Update, workspace::sync_workspace.in_set(crate::SceneEditorSystemSet::Presentation));
+        .add_systems(Update, super::preset_workspace::sync_workspace.in_set(crate::SceneEditorSystemSet::Presentation));
 }
 
 pub(crate) use scene::{
     vegetation_preset_editor_panel, vegetation_preset_feedback,
-    vegetation_workspace_editor_page, vegetation_workspace_tab_bar,
 }; // 左栏全局库、唯一诊断与中央静态挂载点由同一功能域提供。
 pub use types::{VegetationPresetEditorState, PresetWorkspaceTabHost, PresetWorkspaceEditorHost};
 pub use feathrise_editor_core::PresetWorkspaceDynamicRoot;
@@ -156,7 +156,7 @@ pub(crate) fn install(app: &mut App) {
             Update,
             (
                 asset_reference::sync_picker_scroll, // 长表单下方发起选择也能看到候选，结束后回到原字段。
-                workspace::sync_workspace.in_set(PresetWorkspaceRebuildSet), // 正文换代是局部回显的延迟命令屏障。
+                super::preset_workspace::sync_workspace.in_set(PresetWorkspaceRebuildSet), // 正文换代是局部回显的延迟命令屏障。
                 interaction::sync_numeric_availability,
                 presentation::sync_panel, // 正文命令提交后同时同步侧栏和文档诊断。
                 crate::ui::vegetation_layers::sync_preset_change_panel,

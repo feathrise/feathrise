@@ -2,17 +2,7 @@
 
 use bevy::prelude::*;
 
-use super::types::TooltipAction;
-
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct EditorTooltipTarget(pub(crate) TooltipAction);
-
-/// 指向场景树已布局的原始名称，悬停提示直接复用可见行的当前绑定。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneTreeName;
-
-#[derive(Component, Clone, Copy, Default)]
-pub(in crate::ui) struct TooltipHeader;
+pub(crate) use feathrise_editor_scene_model::workbench::{EditorTooltipTarget, SceneTreeName, TooltipHeader};
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct TooltipElement;

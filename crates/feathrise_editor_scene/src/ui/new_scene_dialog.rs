@@ -1,21 +1,21 @@
 //! 场景资料模态仅编辑名称和备注；几何参数与LOD统一由所选网格属性负责。
 
 use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
-use feathrise_editor_ui::{EditorTextScrollArea, UiInteraction};
+use feathrise_editor_ui::EditorTextScrollArea;
 use crate::components::{
-    NewSceneConfirmText, NewSceneDialog, NewSceneDialogBodyScroll, NewSceneDialogHint, NewSceneDialogTitle, NewSceneNotesText,
+    NewSceneConfirmText, NewSceneDialogBodyScroll, NewSceneDialogHint, NewSceneDialogTitle, NewSceneNotesText,
     NewSceneStatusText, SceneEditorActionButton,
 };
 use crate::resources::{NewSceneForm, SceneCreationTask, SceneEditorState};
 use crate::types::EditorAction;
-use crate::ui::theme as colors;
 use bevy::input::mouse::MouseWheel;
 use bevy::prelude::*;
 use bevy::ui::RelativeCursorPosition;
 
-mod components;
+use feathrise_editor_scene_model::browser::components;
 pub(crate) mod copy;
-mod scene;
+#[cfg(test)]
+use feathrise_editor_scene_browser::new_scene_dialog;
 mod systems;
 use super::systems::{EditableTextScroll, scroll_editable_texts};
 
@@ -48,23 +48,6 @@ pub(super) fn cancel(
     }
     if !editor.new_scene_dialog_open {
         super::actions::set_ime_enabled(windows, false);
-    }
-}
-
-pub(super) fn new_scene_dialog() -> impl Scene {
-    bsn! {
-        NewSceneDialog
-        UiInteraction::default()
-        Node {
-            display: Display::None,
-            position_type: PositionType::Absolute,
-            left: px(0), top: px(0), width: percent(100), height: percent(100),
-            flex_direction: FlexDirection::Column, align_items: AlignItems::Center,
-            justify_content: JustifyContent::Center, padding: UiRect::all(px(8)),
-        }
-        GlobalZIndex(430)
-        BackgroundColor(colors::SCENE_OVERLAY_BG)
-        Children [@scene::panel()]
     }
 }
 

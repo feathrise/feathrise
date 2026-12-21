@@ -2,7 +2,7 @@
 
 use super::super::{batch_save::DocumentBatchSaveState, validation};
 use super::*;
-use crate::standalone::{
+use feathrise_editor_project_save::{
     ProjectSavePlugin, ProjectSaveProgress, project_save_progress, request_save_all,
 };
 
@@ -30,6 +30,7 @@ fn close_document_conflict_retry_keeps_real_source_and_undo_redo() {
         .push(fixture.document_at(validation::PATH));
     let mut app = App::new();
     app.insert_resource(feathrise_editor_documents::content_operations());
+    crate::standalone::install_project_save_sources(&mut app);
     app.add_plugins(MinimalPlugins)
         .add_plugins(ProjectSavePlugin)
         .insert_resource(documents)

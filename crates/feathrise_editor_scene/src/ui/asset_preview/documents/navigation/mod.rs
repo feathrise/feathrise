@@ -1,69 +1,44 @@
-//! 文档查找替换、逻辑行号与跳行；复用唯一原生输入，后台单槽、标记只处理可见行。
+//! 场景的跨文件定位复用文档导航的数据、匹配与视区规则。
+pub(super) use feathrise_editor_documents_model::navigation::{
+    query::literal_regex, reveal::reveal_selection, types::{NavigationSystemSet, ReplacedContent},
+};
 
-use bevy::prelude::*;
-
-pub(super) mod components;
-mod control;
-mod index;
-mod paint;
-mod presentation;
-mod replace;
+#[cfg(test)]
+use feathrise_editor_document_session::testing::navigation::{control, resources, types};
+#[cfg(test)]
+use feathrise_editor_documents_model::navigation::components;
+#[cfg(test)]
+pub(super) use feathrise_editor_documents::prepare_ranges;
+#[cfg(test)]
+mod tests;
 #[cfg(test)]
 mod replacement_tests;
 #[cfg(test)]
 mod replacement_gpu_tests;
-mod resources;
-mod reveal;
-#[cfg(test)]
-mod tests;
-mod types;
-
 #[cfg(test)]
 pub(super) use tests::gpu_assert_navigation;
 #[cfg(test)]
 pub(super) use replacement_gpu_tests::gpu_assert_replacement;
-pub(super) use types::NavigationSystemSet;
-pub(super) use reveal::reveal_selection;
-pub(super) use index::literal_regex;
-#[cfg(test)]
-pub(super) use feathrise_editor_documents::prepare_ranges; // 跨文件预览与应用共用原字节保真变换，不维护第二套换行算法。
-pub(super) use types::ReplacedContent;
 
-pub(super) fn install(app: &mut App) {
-    app.init_resource::<resources::DocumentNavigation>()
-        .init_resource::<resources::NavigationPaint>()
-        .add_systems(
-            Update,
-            control::input
-                .in_set(NavigationSystemSet::Input)
-                .after(super::history::HistorySystemSet::Input)
-                .after(super::interaction::actions)
-                .before(crate::ui::actions::handle_editor_shortcuts)
-                .in_set(crate::SceneEditorSystemSet::Input),
-        )
-        .add_systems(
-            Update,
-            index::drive
-                .after(super::session::drive_tasks)
-                .in_set(crate::SceneEditorSystemSet::Tasks),
-        )
-        .add_systems(
-            Update,
-            (presentation::sync, control::navigate, replace::apply)
-                .chain()
-                .in_set(NavigationSystemSet::Navigate)
-                .after(super::presentation::sync)
-                .in_set(crate::SceneEditorSystemSet::Presentation),
-        )
-        .add_systems(
-            PostUpdate,
-            (
-                reveal::sync.in_set(NavigationSystemSet::Reveal),
-                paint::sync,
-            )
-                .chain()
-                .after(super::presentation::restore_source_scroll)
-                .before(bevy::ui_widgets::ImeSystems::UpdatePosition)
-                .in_set(bevy::ui::UiSystems::PostLayout),
-        );
+#[cfg(test)]
+mod index {
+    pub(super) use feathrise_editor_document_session::testing::navigation::index::*;
+    use super::types::{IndexKey, TextIndex};
+
+    pub(super) fn build(key: IndexKey, source: &str) -> TextIndex {
+        (feathrise_editor_documents::content_operations().build_text_index)(key, source)
+    }
+}
+
+#[cfg(test)]
+mod replace {
+    pub(super) use feathrise_editor_document_session::testing::navigation::replace::*;
+    use super::types::{ReplacementRequest, ReplacedContent};
+    use std::sync::Arc;
+
+    pub(super) fn prepare(
+        source: &str, pages: &[Arc<str>], crlf: bool, bom: bool, request: &ReplacementRequest,
+    ) -> Result<Option<ReplacedContent>, String> {
+        prepare_with(feathrise_editor_documents::content_operations(), source, pages, crlf, bom, request)
+    }
 }

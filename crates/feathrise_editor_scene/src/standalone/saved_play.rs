@@ -3,7 +3,6 @@
 use crate::{authoring, resources, ui};
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_editor_animation_model::resources::AnimationEditorState;
-use super::resources::SceneSaveWait;
 
 #[derive(SystemParam)]
 pub(crate) struct PlaySaveInputs<'w> {
@@ -46,17 +45,18 @@ impl super::StandaloneEditorMode {
             || deferred.is_some() && file.is_none();
         let tabs = inputs.tabs.as_deref();
         if waiting_scene && let Some(session) = session {
-            self.waiting_scene_save.get_or_insert_with(|| SceneSaveWait::capture(session, tabs));
+            self.waiting_scene_save.get_or_insert_with(|| session.save_receipt(tabs));
         }
         if let Some(wait) = self.waiting_scene_save.as_mut() {
-            let Some(session) = session.filter(|session| wait.current(editor, session, tabs)) else {
+            let Some(session) = session.filter(|session| session.owns_save(wait, editor, tabs)) else {
                 self.cancel_waiting();
                 editor.status = "原场景保存会话已变化，本次运行已取消".into();
                 return true;
             };
             if waiting_scene {
-                wait.track_pending(session);
-            } else if !wait.succeeded(session) {
+                // 后续提交的场景修改必须等自己的成功回执。
+                wait.before = session.successful_save_sequence;
+            } else if !wait.succeeded(session.successful_save_sequence) {
                 self.cancel_waiting();
                 editor.status = "保存尚未成功，本次运行已取消；作者草稿及历史保留，请确认保存结果".into();
                 return true;

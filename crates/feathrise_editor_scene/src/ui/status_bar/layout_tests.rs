@@ -2,7 +2,7 @@
 
 use super::components::*;
 use super::resources::EditorStatusBarState;
-use super::types::*;
+use super::types::{StatusAction, StatusTextRole};
 use super::*;
 use crate::components::SceneEditorRoot;
 use crate::resources::{SceneEditorState, SceneLoadingRecovery};
