@@ -399,8 +399,6 @@ impl Check {
                 if view.span >= self.start_span { return Ok(None); }
                 crate::standalone::validation_fixture::key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Released);
                 self.zoomed_span = view.span;
-                // 先释放既有夹具的视口指针覆盖，再交给同一真实输入控制器。
-                world.resource_mut::<Pointer>().cursor = None;
                 self.step = FastAway;
             }
             FastAway => {

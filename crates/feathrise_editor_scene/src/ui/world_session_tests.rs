@@ -731,7 +731,8 @@ fn editor_world_viewport_allocates_only_after_scene_entry_and_releases_it_on_exi
         .insert_resource(SceneEditorState { open: true, ..default() })
         .init_resource::<crate::resources::SceneEditorViewMemory>()
         .insert_resource(State::new(ScenePhase::Idle))
-        .add_systems(Update, (setup_editor_viewport, sync_editor_camera_activity).chain())
+        .init_resource::<feathrise_editor_scene_model::viewport::ViewportHosts>()
+        .add_systems(Update, (crate::viewport::instances::capture_hosts, setup_editor_viewport, sync_editor_camera_activity).chain())
         .add_systems(PostUpdate, bind_editor_viewport_camera);
     let node = app.world_mut().spawn((
         SceneEditorViewport, ViewportCanvas(ViewportHost::Scene), ViewportSurface(ViewportHost::Scene),

@@ -2,11 +2,12 @@
 //!
 //! 本模块只建立可供后续作者动作使用的稳定网格选择，不直接修改摆放数据。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
 mod cache; // 展开需求驱动的Scene0强句柄、有界轮询和热更缓存。
 mod cinematic_files;
-pub(crate) mod content; // 场景引用和独立标签共用的 GLB 文件目录与稳定资源身份。
+pub(crate) use feathrise_editor_scene_model::tree::content; // 场景引用和独立标签共用的 GLB 文件目录与稳定资源身份。
 pub(crate) mod mounted;
-pub(crate) mod main_file;
+pub(crate) use feathrise_editor_scene_model::tree::main_file;
 mod demand; // 作者历史结构观察和展开实例到唯一资产路径的纯需求计算。
 mod entries; // 可见场景树按固定操作/输出预算分帧构建并在完成后原子替换。
 mod helpers; // Scene0遍历、稳定引用校验和可见行组合保持为无系统参数的纯逻辑。
@@ -29,9 +30,10 @@ mod tree_range;
 pub(crate) mod tree_branches;
 mod tree_visibility;
 pub(crate) use tree_visibility::{SceneTreeEyeUpdate, TreeEyeInput, TreeEyePress};
-pub(crate) use tree_range::{TreeModifiers, visible_span};
+pub(crate) use tree_range::TreeModifiers;
 pub(crate) use tree_reveal::{SourceTool, TreeReveal, matches_object};
 pub(crate) fn install_tree_navigation(app: &mut App) {
+    app.insert_resource(systems::tree_row_bindings());
     cinematic_files::install(app);
     tree_reveal::install(app);
     tree_search::install(app);
@@ -45,7 +47,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque}; // 路径缓存�
 use bevy::asset::AssetId; // 热更事件按类型化Scene0资产ID直接定位当前强句柄路径。
 use bevy::prelude::*; // Component、Handle、Resource与WorldAsset。
 use bevy::world_serialization::WorldAsset; // 每个唯一GLB路径强持有Scene0句柄。
-use feathrise_scene_content::ScenePlacementAssetTarget;
 
 use entries::BrowserEntriesBuild; // 资源只持有可中断的分帧行构建状态。
 use retirement::BrowserRetirement; // 关闭和换代只转移所有权，深容器由后续Update逐项释放。
@@ -57,8 +58,10 @@ pub(super) fn gltf_browser_panel() -> impl Scene {
 }
 pub(crate) use cache::refresh_gltf_browser_cache; // Tasks阶段只处理展开需求和固定加载预算。
 pub(crate) use helpers::{asset_file_name, mesh_index_from_primitive_label, primitive_label_indices, stable_mesh_reference}; // 视口点击复用Scene0稳定网格身份规则。
+#[cfg(test)]
+pub(crate) use systems::tree_row_bindings;
 pub(crate) use systems::{
-    handle_gltf_browser_input, present_scene_properties, spawn_gltf_browser_rows, sync_gltf_browser_rows,
+    handle_gltf_browser_input, present_scene_properties, sync_gltf_browser_rows,
 }; // lib.rs按Input与Presentation阶段显式注册。
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use systems::validation_entry_top;
@@ -75,40 +78,9 @@ pub(super) const MAX_GLTF_ASSET_POLLS_PER_FRAME: usize = 8;
 pub(super) const MAX_GLTF_SIGNATURE_PLACEMENTS_PER_FRAME: usize = 256;
 /// 每帧签名构建最多复制的字符串字节近似量，覆盖实例 ID、目录和资产路径。
 pub(super) const MAX_GLTF_SIGNATURE_STRING_BYTES_PER_FRAME: usize = 128 * 1024;
-/// 每帧场景树构建最多执行的根和网格步骤数。
-pub(super) const MAX_GLTF_ENTRY_OPERATIONS_PER_FRAME: usize = 512;
-/// 每帧场景树草稿最多新增的拥有型行数，限制节点路径和网格名字符串复制峰值。
-pub(super) const MAX_GLTF_ENTRY_ROWS_PER_FRAME: usize = 256;
-/// 每帧可见行物化最多遍历/复制的节点路径段；深层网格不能藏在“256行”之内。
-pub(super) const MAX_GLTF_ENTRY_PATH_SEGMENTS_PER_FRAME: usize = 512;
-/// 每帧可见行物化最多复制的字符串字节近似预算；UTF-8名称仍受公共字符硬门保护。
-pub(super) const MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME: usize = 128 * 1024;
+pub(super) use feathrise_editor_scene_model::tree::{MAX_GLTF_ENTRY_OPERATIONS_PER_FRAME, MAX_GLTF_ENTRY_ROWS_PER_FRAME, MAX_GLTF_ENTRY_PATH_SEGMENTS_PER_FRAME, MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME};
 
-/// 场景树、视口和源文件操作共用的网格选择。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct EditorGltfMeshSelection {
-    /// 当前场景摆放记录的稳定实例ID。
-    pub(crate) placement_id: String,
-    /// 从Scene0场景根之后开始的Blender节点Name层级。
-    pub(crate) node_path: Vec<String>,
-    /// Blender/glTF网格名；未命名资产保留空字符串并令引用无效。
-    pub(crate) mesh_name: String,
-    /// glTF内部Mesh索引；无法从primitive子资产标签恢复时为None。
-    pub(crate) mesh_index: Option<u32>,
-    /// 当前已加载 GLB 的 nodes 索引，用于源文件编辑和标准 glTF 动画目标。
-    pub(crate) node_index: Option<usize>,
-    /// false表示只能在浏览器中诊断，任何后续作者动作都必须拒绝采用。
-    pub(crate) valid: bool,
-    /// 源 GLB 中已确认无子节点的作者文件夹，可从所属场景移除。
-    pub(crate) empty_source_folder: bool,
-}
-
-impl EditorGltfMeshSelection {
-    /// 源父节点有节点索引，且不产生 Mesh 标签。
-    pub(crate) fn is_source_folder(&self) -> bool {
-        self.node_index.is_some() && self.mesh_index.is_none() && self.mesh_name.is_empty()
-    }
-}
+pub(crate) use feathrise_editor_scene_model::tree::EditorGltfMeshSelection;
 
 /// 一条固定行可显示的场景树节点类型。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,13 +106,7 @@ pub(crate) enum EditorGltfBrowserEntryKind {
     },
 }
 
-/// 已发布文件夹中各开关打开的成员数，含折叠的后代。
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct GroupToggleSummary {
-    pub(crate) visible: usize,
-    pub(crate) locked: usize,
-    pub(crate) participating: usize,
-}
+pub(crate) use feathrise_editor_scene_model::tree::hierarchy::GroupToggleSummary;
 
 /// 右栏对crate其余作者功能公开的一条扁平场景树记录。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -166,28 +132,7 @@ impl EditorGltfBrowserEntry {
     }
 }
 
-/// 草稿摆放签名只保存影响浏览树身份和展示的字段。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct PlacementSignature {
-    pub(super) editor: std::sync::Arc<feathrise_scene_content::ScenePlacementEditorMetadata>,
-    /// 稳定实例ID。
-    pub(super) placement_id: String,
-    /// Scene0来源路径。
-    pub(super) asset_path: String,
-    /// 文件内目标决定根是否可展开，以及根行显示Scene0还是精确primitive。
-    pub(super) asset_target: ScenePlacementAssetTarget,
-}
-
-impl PlacementSignature {
-    fn is_embedded_in(&self, main_glb_path: Option<&str>) -> bool {
-        // 内置网格尚可处于草稿。Blender 网格由本场景 GLB 中的子资产表示。
-        main_glb_path.is_some_and(|path| {
-            self.asset_target.is_builtin()
-                || (matches!(self.asset_target, ScenePlacementAssetTarget::Primitive { .. } | ScenePlacementAssetTarget::Mesh { .. })
-                    && self.asset_path == path)
-        })
-    }
-}
+pub(super) use feathrise_editor_scene_model::tree::hierarchy::PlacementSignature;
 
 /// 浏览器对作者会话保存的O(1)确定性结构观察，用于识别真正结构变化。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -222,22 +167,6 @@ pub(super) struct BrowserHotReloadSweep {
 pub(super) struct BrowserLoadingTicket {
     pub(super) asset_path: String,
     pub(super) content_revision: u64,
-}
-
-/// 一个Scene0内去重后的Blender节点/网格缓存模板。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct CachedGltfMesh {
-    /// 不含场景根和primitive自动Name的节点层级。
-    pub(crate) node_path: Vec<String>,
-    /// 原始GltfMeshName；缺失时为空。
-    pub(crate) mesh_name: String,
-    /// 从`MeshN/PrimitiveM`恢复的glTF网格索引。
-    pub(crate) mesh_index: Option<u32>,
-    /// Bevy 加载节点的原始 glTF 索引，同一节点的多个 primitive 共用此索引。
-    pub(crate) node_index: Option<usize>,
-    /// 节点和网格名称是否足以形成稳定作者引用。
-    pub(super) valid: bool,
-    pub(super) empty_source_folder: bool,
 }
 
 /// 唯一GLB Scene0缓存的生命周期。
@@ -395,16 +324,6 @@ impl EditorGltfBrowserState {
         if self.main_file.as_ref().map(std::sync::Arc::as_ptr) == file.map(std::sync::Arc::as_ptr) { return false; }
         if let Some(previous) = std::mem::replace(&mut self.main_file, file.cloned()) { self.retirement.retire(previous); }
         true
-    }
-
-    fn builtin_placement(&self, id: &str) -> Option<&PlacementSignature> {
-        self.signature.get(*self.placement_record_indices.get(id)?).filter(|placement|
-            placement.asset_target.is_builtin() && self.main_glb_path.is_some()
-                && !self.placement_hidden_in_tree(id))
-    }
-
-    fn placement_hidden_in_tree(&self, id: &str) -> bool {
-        self.main_file.as_ref().is_some_and(|main| main.placement_hidden(id))
     }
 
     pub(crate) fn reveal_created_builtin(&mut self, id: &str, revision: u64) {
@@ -647,13 +566,9 @@ impl EditorGltfBrowserState {
     } // 无窗口交互夹具只注入已采用的唯一结构索引，签名构建本身另有预算回归。
 }
 
-/// 左侧场景树正文的统一滚动视区。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorGltfBrowserList;
-
-/// 按扁平树长度占位，固定行池只挂在这一层。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorGltfBrowserListContent;
+pub(crate) use feathrise_editor_scene_model::tree::{
+    SceneEditorGltfBrowserList, SceneEditorGltfBrowserListContent, SceneEditorGltfBrowserRowText,
+};
 
 /// 场景树加载和无效引用提示文本。
 #[derive(Component, Clone, Copy, Default)]
@@ -686,9 +601,6 @@ pub(crate) struct SceneEditorGltfBrowserRow {
     pub(crate) main_glb: Option<MainSceneGlbRow>,
 }
 
-/// 场景树行的唯一文本子节点。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorGltfBrowserRowText;
 
 impl SceneEditorGltfBrowserRow {
     pub(crate) fn bound_entry(&self, state: &EditorGltfBrowserState) -> Option<usize> {

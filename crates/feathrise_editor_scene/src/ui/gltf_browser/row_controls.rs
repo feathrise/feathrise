@@ -1,5 +1,6 @@
 //! 场景树与独立 GLB 树共用箭头、开关和虚拟行的释放身份校验。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
 use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, MainSceneGlbRow, SceneEditorGltfBrowserRow, systems::main_glb_draft};
 use crate::{
     authoring::{EditorAuthoringSession, placement_deletion::PlacementDeletionIdentity, placement_participation},

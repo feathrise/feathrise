@@ -57,7 +57,7 @@ use ui::delete_scene_dialog::{configure_delete_scene_dialog_focus, sync_delete_s
 use ui::environment::sync_editor_environment_text; // 天空盒草稿与统一加载阶段回显。
 use ui::gltf_browser::{
     EditorGltfBrowserState, handle_gltf_browser_input, refresh_gltf_browser_cache,
-    spawn_gltf_browser_rows, sync_gltf_browser_rows,
+    sync_gltf_browser_rows,
 }; // 已摆放Scene0树按Input、Tasks、Presentation三阶段保持稳定选择。
 use ui::layer_status::sync_editor_layer_status; // 地表与植被页面分别回显当前作者选择。
 use ui::scene_deletion::handle_scene_deletion_buttons; // 删除按钮执行保护校验，只在目标已退出的稳定世界或空工作台回收。
@@ -126,6 +126,7 @@ fn init_placement_save_runtime_contracts(app: &mut App) {
 
 impl Plugin for SceneEditorPlugin {
     fn build(&self, app: &mut App) {
+        app.init_resource::<feathrise_editor_scene_model::selection::multi::SelectionPresentation>();
         #[cfg(test)]
         if !app.is_plugin_added::<feathrise_editor_scene_browser::SceneBrowserPlugin>() {
             app.add_plugins(feathrise_editor_scene_browser::SceneBrowserPlugin);
@@ -475,7 +476,7 @@ impl Plugin for SceneEditorPlugin {
                 (
                     setup_selected_water_badge, // 中央视口左上角只创建一次当前水域对象身份徽标。
                     setup_selected_portal_badge, // 传送工具复用第一信息位显示当前源点名称和坐标。
-                    (ui::editor_settings::setup_snap_inputs, ui::editor_settings::setup_mesh_lod_inputs, ui::editor_settings::setup_wheel_scroll_input, viewport::multi_select::setup_multi_selection_ui).chain(), // 固定槽初始化不扩大外层系统元组。
+                    (ui::editor_settings::setup_snap_inputs, ui::editor_settings::setup_mesh_lod_inputs, ui::editor_settings::setup_wheel_scroll_input).chain(), // 固定槽初始化不扩大外层系统元组。
                     (
                         frame_selected_scene,
                         viewport::content_framing::frame_content,
@@ -561,9 +562,8 @@ impl Plugin for SceneEditorPlugin {
                 (
                     (
                         (
-                            spawn_dynamic_rows,
-                            spawn_gltf_browser_rows, // BSN容器首次出现时建立固定可见行池。
-                            setup_water_level_input, // BSN槽位只挂载一次公共NumericInput根。
+                            spawn_dynamic_rows.before(feathrise_editor_scene_model::tree::TreeRows),
+                            setup_water_level_input.after(feathrise_editor_scene_model::tree::TreeRows), // BSN槽位只挂载一次公共NumericInput根。
                             setup_water_network_numeric_inputs, // 四个控制点槽位各挂载一次完整公共专业字段。
                             setup_boundary_thickness_input, // 挂载空气墙底部和顶部的公共数值框。
                             setup_environment_numeric_inputs, // 右栏四个天空环境槽位挂载开箱即用公共字段。
@@ -759,15 +759,6 @@ impl Plugin for SceneEditorPlugin {
                 Update,
                 sync_editor_camera_activity.after(SceneEditorSystemSet::Presentation), // 关闭门之后仍执行，作者恢复/切换场景不能遗留活动编辑相机。
             )
-            .add_systems(PostUpdate, (
-                bind_editor_viewport_camera
-                    .after(bevy::ui::UiSystems::Layout)
-                    .before(bevy::ui::widget::update_viewport_render_target_size),
-                sync_editor_viewport_render_size
-                    .after(bevy::ui::widget::update_viewport_render_target_size)
-                    .before(bevy::asset::AssetEventSystems)
-                    .before(bevy::camera::visibility::VisibilitySystems::UpdateFrusta),
-            )) // 暖恢复的相机、RTT 与资源提取使用同一帧布局，空布局不触发目标重分配。
             .add_systems(
                 PostUpdate,
                 (ui::editor_settings::sync_settings_panel, ui::editor_settings::sync_snap_inputs, ui::editor_settings::sync_mesh_lod_inputs, ui::editor_settings::sync_wheel_scroll_input)
@@ -895,7 +886,7 @@ impl Plugin for SceneEditorPlugin {
         ) // 完整候选结果在命中和高亮之前原子采用。
         .add_systems(
             Update,
-            (sync_layer_candidate_ui, viewport::multi_select::sync_multi_selection_ui, viewport::multi_select::draw_multi_selection)
+            (sync_layer_candidate_ui, viewport::multi_select::sync_multi_selection_ui.in_set(feathrise_editor_scene_model::selection::multi::SelectionSample), viewport::multi_select::draw_multi_selection)
                 .in_set(SceneEditorSystemSet::Presentation),
         ); // 候选展开与翻页只影响固定预算UI。
     }

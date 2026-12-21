@@ -1175,7 +1175,8 @@ fn gpu_document_sidebar(
     }
     app.add_plugins((feathrise_editor_ui::EditorButtonInputPlugin,
         feathrise_editor_ui::EditorScrollbarPlugin, feathrise_editor_documents::DocumentsEditorPlugin));
-    // 文档安装分镜时间轴的消费端，离屏夹具为它注册与正式面板相同的消息。
+    // 文档安装分镜时间轴和缩略图消费端，离屏夹具沿用正式相机工厂和面板消息。
+    app.insert_resource(feathrise_editor_viewport_session::OFFSCREEN_CAMERA);
     app.add_message::<feathrise_editor_ui::animation_timeline::panel::PanelInput>();
     super::install(&mut app);
     if with_asset_navigation {
@@ -1303,6 +1304,7 @@ fn gpu_document_sidebar(
             crate::ui::sidebars::right_sidebar(
                 &feathrise_editor_documents::scenes(),
                 &feathrise_editor_weights::scenes(),
+                &feathrise_editor_rigging::scenes(),
                 &feathrise_editor_animation::scenes(),
                 &feathrise_editor_audio::scenes(),
             )

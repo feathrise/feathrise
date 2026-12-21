@@ -19,7 +19,7 @@ fn completed_shading_clicks_only_update_the_editor_camera_and_hidden_events_do_n
             ..default()
         })
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
-        .add_systems(Update, (reset_capture, ui::input, camera::sync).chain());
+        .add_systems(Update, (reset_capture, ui::input, camera::capture, camera::sync).chain());
     let editor = app.world_mut().spawn(SceneEditorCamera).id();
     app.world_mut().spawn((Window::default(), bevy::window::PrimaryWindow));
     app.insert_resource(crate::resources::SceneEditorViewportState {
@@ -120,7 +120,7 @@ fn each_camera_uses_its_own_shading_and_releases_inactive_attachments() {
         viewport::components::{ViewportCamera, ViewportHost}};
     let mut app = App::new();
     app.init_resource::<SceneEditorState>()
-        .add_systems(Update, camera::sync);
+        .add_systems(Update, (camera::capture, camera::sync).chain());
     let scene = app.world_mut().spawn((ViewportCamera(ViewportHost::Scene), Camera3d::default())).id();
     let asset = app.world_mut().spawn((
         ViewportCamera(ViewportHost::Asset), Camera3d::default(), Msaa::Sample4, DepthPrepass,
@@ -164,7 +164,7 @@ fn temporary_solid_and_wire_prepasses_restore_the_original_camera_attachments() 
     use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
     let mut app = App::new();
     app.init_resource::<SceneEditorState>()
-        .add_systems(Update, camera::sync);
+        .add_systems(Update, (camera::capture, camera::sync).chain());
     let camera = app
         .world_mut()
         .spawn((SceneEditorCamera, Msaa::Sample4, DepthPrepass))
@@ -192,7 +192,7 @@ fn wire_prepass_lease_can_move_to_solid_and_restores_a_camera_without_original_p
     use bevy::core_pipeline::prepass::{DepthPrepass, NormalPrepass};
     let mut app = App::new();
     app.init_resource::<SceneEditorState>()
-        .add_systems(Update, camera::sync);
+        .add_systems(Update, (camera::capture, camera::sync).chain());
     let camera = app.world_mut().spawn((SceneEditorCamera, Msaa::Sample4)).id();
     // 在线框与实体之间切换不能重新记录临时附件，否则退出时会把租来的预通道当成原附件。
     for mode in [ShadingMode::Wireframe, ShadingMode::Solid, ShadingMode::Wireframe] {

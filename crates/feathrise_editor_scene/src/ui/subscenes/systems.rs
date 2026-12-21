@@ -1,5 +1,6 @@
 //! 连续虚拟列表回显、引用增删、后台循环校验与源场景文档入口；不复制任何内部资产。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::EditorButtonClick;
 use bevy::{prelude::*, tasks::{IoTaskPool, futures_lite::future}};

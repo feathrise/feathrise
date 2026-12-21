@@ -236,6 +236,7 @@ fn shading_modes_and_axis_use_real_release_clicks_and_keep_game_camera_material_
             super::super::orientation_axis::setup_editor_orientation_axis,
             ui::input,
             super::super::orientation_axis::orientation_axis_input,
+            camera::capture,
             ui::style,
             camera::sync,
             pose,

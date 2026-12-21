@@ -1,0 +1,25 @@
+# 视口选择候选、范围和吸附。
+[package]
+name = "feathrise_editor_selection"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+feathrise_terrain = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+feathrise_editor_surface_model = { workspace = true }
+feathrise_editor_monitor_model = { workspace = true }
+feathrise_portal = { workspace = true }
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_scene_core = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+
+[features]
+validation = []
+test-support = []

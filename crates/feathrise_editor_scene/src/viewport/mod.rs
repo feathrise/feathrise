@@ -7,21 +7,20 @@ mod brush_cursor; // 外圈显示世界米制半径、内圈显示强度，只�
 pub(crate) mod tool_preview; // 原工具发布语义状态，两种视口共用几何生成器。
 pub(crate) mod spatial_brush; // 固定空间笔刷与起终点直线；摆放预览和密度执行分离。
 mod camera_math; // 三维场景取景、正交深度与四种视图姿态的纯数学。
-pub(crate) mod components; // 同一公共视口组件的场景/资产实例身份。
+pub(crate) use feathrise_editor_scene_model::viewport as components; // 同一公共视口组件的场景/资产实例身份。
 pub(crate) mod context; // 内容来源与公共视口状态的窄适配。
 pub(crate) mod scene; // 场景和资产直接调用同一画布组件。
 pub(crate) mod navigation; // 三维实例共享完整鼠标手势控制器。
 pub(crate) mod instances; // 同一相机工厂、离屏目标和观察同步。
 pub(crate) use navigation::control_editor_viewport;
-pub(crate) use instances::{bind_editor_viewport_camera, sync_editor_viewport_render_size};
 #[cfg(test)]
-pub(crate) use instances::setup_editor_viewport;
+pub(crate) use instances::{bind_editor_viewport_camera, setup_editor_viewport};
 pub(crate) mod framing; // 聚焦所选/查看全图复用完整选择范围与当前观察轴。
 pub(crate) mod group_focus; // 逻辑组聚焦按成员和实例层级分帧合并真实世界范围。
 pub(crate) mod content_framing; // 按固定预算捕获当前内容，后台统计GPU地形真实范围。
 pub(crate) mod content_selection; // 作者层候选与各类别高亮共享稳定选择身份。
 pub(crate) mod modes; // 全视口选择/移动/编辑模式与固定类别筛选，不隶属于地形工具。
-pub(crate) mod plane_pointer;
+pub(crate) use feathrise_editor_scene_model::viewport::plane_pointer;
 pub(crate) mod orientation_axis; // 场景和模型共用方向轴控件及输入，按实例定位相机。
 pub(crate) mod shading; // 四球控件与着色流程共用，设置只作用于所属视口实例。
 pub(crate) mod selection_outline;
@@ -42,7 +41,6 @@ mod systems; // 场景首次取景与地形光标适配；公共相机与输入�
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use systems::editor_camera_pose; // 离屏验收复用正式视口矩阵，避免测试另造相机而遮蔽拾取偏差。
 pub(crate) mod source_fence; // 父图世界编辑避开只读子场景，完整空间索引由单飞后台构建。
-mod view_memory; // 切换场景按已采用视口身份记忆相机，不依赖旧RTT继续存活。
 pub(crate) use surface_selection::{SurfaceSelectionOverlay, sync_surface_selection_overlay}; // 独立single-flight选中覆盖。
 mod water_selection; // 三类水域对象单击精确高亮、中央徽标和双击相机定位。
 mod water_transform; // 移动工具的静水Y轴手柄复用原水位事务，不重采样XZ遮罩。

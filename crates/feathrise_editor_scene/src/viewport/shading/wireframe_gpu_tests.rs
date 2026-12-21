@@ -57,7 +57,7 @@ fn fixture(
     .insert_resource(RenderErrorHandler(|error, _, _| {
         panic!("穿地线框GPU验证失败：{error:?}")
     }))
-    .add_systems(Update, camera::sync);
+    .add_systems(Update, (camera::capture, camera::sync).chain());
     app.finish();
     app.cleanup();
     let editor_target = image_target(&mut app, SIZE, SIZE);

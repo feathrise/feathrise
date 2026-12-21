@@ -1,7 +1,7 @@
 //! 「交互」的动画触发区。两次点选定义水平底面的对角点，作者可精确指定底面和高度。
 
 mod controls;
-mod handles;
+use feathrise_editor_scene_model::motion::trigger::{self as handles, Dimension, TriggerStage, TriggerView};
 use crate::ui::input_ownership::SidebarInput;
 use super::{GameplaySidebarPage, GameplaySidebarState};
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
         sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState},
     },
     viewport::{
-        SceneEditorBrushGizmos, plane_pointer::PlanePointer as Pointer,
+        plane_pointer::PlanePointer as Pointer,
         modes::{ViewportMode, ViewportModeState},
     },
 };
@@ -40,12 +40,6 @@ enum Action {
     Enter,
     Exit,
 }
-#[derive(Component, Clone, Copy, PartialEq, Eq)]
-enum Dimension {
-    Floor,
-    Height,
-}
-
 #[derive(Clone, PartialEq)]
 struct Binding {
     scene: SceneId,
@@ -85,28 +79,6 @@ impl Default for Tool {
             height: 2.0,
             enter: MotionRegionAction::Play,
             exit: MotionRegionAction::Reverse,
-        }
-    }
-}
-impl MotionRegionAction {
-    fn next(self) -> Self {
-        use MotionRegionAction::*;
-        match self {
-            None => Play,
-            Play => Reverse,
-            Reverse => Pause,
-            Pause => Stop,
-            Stop => None,
-        }
-    }
-    fn label(self) -> &'static str {
-        use MotionRegionAction::*;
-        match self {
-            None => "无",
-            Play => "正向播放",
-            Reverse => "反向播放",
-            Pause => "暂停",
-            Stop => "停止",
         }
     }
 }
@@ -168,25 +140,18 @@ pub(super) fn install(app: &mut App) {
         pages.page == GameplaySidebarPage::MotionTrigger || tool.drawing.is_some() || tool.adjusting
     };
     app.init_resource::<Tool>()
-        .add_systems(
-            Update,
-            (controls::setup.run_if(on_page), input.run_if(needs_input))
-                .chain()
-                .after(super::systems::handle_tabs)
-                .before(crate::SceneEditorSystemSet::Tasks),
-        )
-        .add_systems(
-            Update,
-            (controls::sync, draw)
-                .chain()
-                .run_if(on_page)
-                .run_if(
-                    |editor: Res<SceneEditorState>, sidebar: Res<SceneEditorSidebarState>| {
-                        editor.open && sidebar.tool_page_visible(EditorLeftSidebarTab::Gameplay)
-                    },
-                )
-                .in_set(crate::SceneEditorSystemSet::Presentation),
-        );
+        .init_resource::<TriggerView>()
+        .configure_sets(Update, TriggerStage::Setup.after(super::systems::handle_tabs).run_if(on_page))
+        .add_systems(Update, input.run_if(needs_input)
+            .after(TriggerStage::Setup)
+            .before(crate::SceneEditorSystemSet::Tasks))
+        .configure_sets(Update, TriggerStage::Present
+            .run_if(on_page)
+            .run_if(|editor: Res<SceneEditorState>, sidebar: Res<SceneEditorSidebarState>| {
+                editor.open && sidebar.tool_page_visible(EditorLeftSidebarTab::Gameplay)
+            })
+            .in_set(crate::SceneEditorSystemSet::Presentation))
+        .add_systems(Update, controls::project.in_set(TriggerStage::Present).before(TriggerStage::Paint));
 }
 
 fn change(
@@ -479,40 +444,6 @@ fn cycle(index: usize, count: usize, forward: bool) -> usize {
         (index + 1) % count
     } else {
         (index + count - 1) % count
-    }
-}
-
-fn draw(
-    tool: Res<Tool>,
-    session: Res<EditorAuthoringSession>,
-    pointer: Pointer,
-    mut gizmos: Gizmos<SceneEditorBrushGizmos>,
-) {
-    let area = if let Some(drag) = &tool.drag {
-        Some(drag.preview)
-    } else if let Some(d) = &tool.drawing {
-        d.anchor
-            .zip(pointer.on_plane(tool.floor))
-            .and_then(|(a, b)| tool.box_between(a, b))
-    } else {
-        tool.bound.as_ref().and_then(|b| {
-            session
-                .draft
-                .as_ref()?
-                .motion
-                .clip_regions_at(tool.clip)
-                .get(b.index)
-                .copied()
-        })
-    };
-    if let Some(area) = area {
-        if tool.adjusting {
-            handles::draw(area, &pointer, &mut gizmos);
-        }
-        gizmos.cube(
-            Transform::from_translation(area.center).with_scale(area.half_extents * 2.0),
-            Color::srgb(0.20, 0.86, 0.85),
-        );
     }
 }
 

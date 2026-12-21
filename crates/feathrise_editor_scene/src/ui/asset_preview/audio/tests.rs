@@ -85,6 +85,7 @@ fn wav(frames: usize, rate: u32) -> Vec<u8> {
 
 fn app(fixture: &Fixture, path: &str) -> App {
     let mut app = App::new();
+    app.insert_resource(feathrise_editor_asset_preview::START_PREVIEW);
     app.add_plugins(MinimalPlugins)
         .add_plugins(AudioPreviewPlugin)
         .init_resource::<SceneEditorState>()
@@ -207,6 +208,7 @@ fn empty_workbench_mounts_one_hidden_audio_panel_without_starting_media_services
         .init_asset::<Image>()
         .insert_resource(feathrise_editor_documents::scenes())
         .insert_resource(feathrise_editor_weights::scenes())
+        .insert_resource(feathrise_editor_rigging::scenes())
         .insert_resource(feathrise_editor_animation::scenes())
         .insert_resource(feathrise_editor_audio::scenes())
         .add_plugins(crate::workbench::EmptyWorkbenchPlugin);

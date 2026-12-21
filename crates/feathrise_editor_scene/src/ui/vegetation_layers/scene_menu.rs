@@ -1,5 +1,6 @@
 //! 统一树植被命令只作用于冻结的作者层，参与与锁定复用作者事务，眼睛只写编辑器会话。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use crate::{
     authoring::{EditorAuthoringSession, VegetationBrushStroke, terrain_documents::{TerrainDocumentTask, TreeLayerAction}},
     resources::{SceneEditorNumericScrubMouseGuard, SceneCursorHit, SceneEditorState},

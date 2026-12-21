@@ -2046,6 +2046,7 @@ fn editor_workbench_gpu_snapshot() {
     let root = app.world_mut().spawn_scene(crate::ui::scene::scene_editor_scene(
         &crate::ui::sidebars::test_document_scenes(),
         &feathrise_editor_weights::scenes(),
+        &feathrise_editor_rigging::scenes(),
         &feathrise_editor_animation::scenes(),
         &feathrise_editor_audio::scenes(),
         &feathrise_editor_scene_browser::scenes(),

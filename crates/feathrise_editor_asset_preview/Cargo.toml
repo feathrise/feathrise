@@ -1,0 +1,26 @@
+# 资产会话、内容加载与可见模型的生命周期。
+[package]
+name = "feathrise_editor_asset_preview"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+feathrise_scene_core = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+feathrise_editor_mesh_projection_model = { workspace = true }
+feathrise_editor_thumbnails_model = { workspace = true }
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+
+[dev-dependencies]
+feathrise_editor_mesh_projection = { workspace = true, features = ["test-support"] }
+
+[features]
+validation = []
+test-support = []

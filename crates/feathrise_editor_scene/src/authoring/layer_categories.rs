@@ -106,50 +106,16 @@ pub(crate) fn surface_layer_edit_error(draft: &EditorSceneDraft, id: &str) -> Op
     }
 }
 
-/// 一份参与和显隐输入同时服务着色候选与后台点选。眼睛按会话共享，作者图不进入此快照。
-#[derive(Clone, Default)]
-pub(crate) struct SurfaceLayerVisibility {
-    disabled: Option<Arc<BTreeSet<String>>>,
-    hidden: Option<(LayerEyes, Option<TerrainId>)>,
-}
+pub(crate) use feathrise_editor_scene_model::selection::query::SurfaceLayerVisibility;
 
-impl SurfaceLayerVisibility {
-    pub(crate) fn capture(draft: &EditorSceneDraft, eyes: Option<&LayerCategoryVisibility>) -> Self {
-        let terrain = active_surface_owner(draft);
-        Self {
-            disabled: draft.manifest.surface_disabled_layers(terrain).cloned(),
-            hidden: eyes.and_then(|eyes| eyes.surface_eyes(&draft.scene_id)).and_then(|eyes| {
-                let terrain = surface_layer_owner(terrain).cloned();
-                eyes.contains_key(&terrain).then(|| (eyes.clone(), terrain))
-            }),
-        }
-    }
-
-    pub(crate) fn enabled(&self, id: &str) -> bool {
-        !self.disabled.as_ref().is_some_and(|ids| ids.contains(id))
-    }
-
-    pub(crate) fn visible(&self, id: &str) -> bool {
-        self.enabled(id) && !self.hidden.as_ref().and_then(|(eyes, terrain)| eyes.get(terrain))
-            .is_some_and(|ids| ids.contains(id))
-    }
-
-    pub(crate) fn uses_editor_eyes(&self) -> bool { self.hidden.is_some() }
-
-    pub(crate) fn matches(&self, other: &Self) -> bool {
-        fn same<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
-            match (a, b) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                (None, None) => true,
-                _ => false,
-            }
-        }
-        same(&self.disabled, &other.disabled) && match (&self.hidden, &other.hidden) {
-            (Some((a, terrain)), Some((b, other))) => terrain == other
-                && Arc::ptr_eq(a, b),
-            (None, None) => true,
-            _ => false,
-        }
+pub(crate) fn surface_layer_visibility(draft: &EditorSceneDraft, eyes: Option<&LayerCategoryVisibility>) -> SurfaceLayerVisibility {
+    let terrain = active_surface_owner(draft);
+    SurfaceLayerVisibility {
+        disabled: draft.manifest.surface_disabled_layers(terrain).cloned(),
+        hidden: eyes.and_then(|eyes| eyes.surface_eyes(&draft.scene_id)).and_then(|eyes| {
+            let terrain = surface_layer_owner(terrain).cloned();
+            eyes.contains_key(&terrain).then(|| (eyes.clone(), terrain))
+        }),
     }
 }
 

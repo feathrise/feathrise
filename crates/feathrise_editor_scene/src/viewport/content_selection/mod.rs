@@ -6,7 +6,6 @@
 //! 既有密度覆盖，不尝试选中或高亮某一株实例。静水、河流和瀑布则从统一水面Mesh marker恢复
 //! 类别与稳定ID，选择完整作者对象并复用左栏列表及精确水面高亮。
 
-mod gameplay; // 传送柱体与边界墙段纯几何命中及有界输入快照。
 mod helpers; // 密度采样、作者层锚点和重叠候选循环保持为无ECS系统参数纯逻辑。
 mod layer_apply; // 一个出口同步侧栏与正式作者层。
 mod layer_canvas; // 最近真实网格与其作者画布续接，采样统一转换到源局部坐标。
@@ -28,7 +27,7 @@ pub(crate) use layers::{LayerTarget, ViewportTreeSelection}; // 场景树复用�
 
 pub(crate) use systems::select_editor_viewport_content; // 插件在相机发布本帧光标落点后执行选择。
 
-mod subscenes;
+use feathrise_editor_scene_model::selection::subscenes;
 #[cfg(test)]
 mod layer_tests;
 #[cfg(test)]

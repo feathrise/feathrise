@@ -86,6 +86,7 @@ fn failed_blender_start_keeps_model_and_releases_its_lease() {
     let (mut world, path, _) = file_prompt(false);
     assert!(!path.exists());
     IoTaskPool::get_or_init(TaskPool::new);
+    world.insert_resource(feathrise_editor_blender::BLENDER_IO);
     world.init_resource::<systems::BlenderMeshSession>();
     world.init_resource::<feathrise_editor_core::EditorSettings>();
     let before = model_drafts::inspect(&world, &path).unwrap();

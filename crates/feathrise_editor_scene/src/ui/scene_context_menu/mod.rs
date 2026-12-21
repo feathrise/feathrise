@@ -1,7 +1,7 @@
 //! 场景树右键菜单和双击操作共用冻结的树行身份，作者操作由各自入口处理。
 
 mod batch;
-mod components;
+use feathrise_editor_scene_model::tree::menu as components;
 mod focus;
 mod resources;
 mod scene;
@@ -14,7 +14,7 @@ pub(crate) use focus::select_target as select_target_for_tests; // 保存回归�
 pub use resources::SceneContextMenuState;
 pub(crate) use systems::MenuContext;
 pub use types::SceneMenuAction;
-pub(crate) use types::{FillVegetationPreset, SceneObjectKey, SceneObjectRequest, SceneObjectTarget};
+pub(crate) use types::{SceneObjectAccess, FillVegetationPreset, SceneObjectKey, SceneObjectRequest, SceneObjectTarget};
 
 /// 自有验收从本帧真实地形树行冻结完整目标，再由原菜单分派和唯一选择出口接管模型/地形身份。
 #[cfg(any(test, feature = "validation"))]
@@ -213,10 +213,6 @@ fn install_controls(app: &mut App) {
                 )
                 .in_set(SceneMenuDispatch)
                 .in_set(crate::SceneEditorSystemSet::Input),
-        )
-        .add_systems(
-            Update,
-            scene::setup.in_set(crate::SceneEditorSystemSet::Tasks),
         )
         .add_systems(
             Update,

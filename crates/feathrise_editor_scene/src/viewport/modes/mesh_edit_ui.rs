@@ -226,7 +226,7 @@ pub(super) fn style(
     }
     for (mut root, owner) in &mut roots {
         let owner = owner.copied().unwrap_or(ViewportHost::Scene);
-        let display = if active_host == Some(owner) && !state.as_deref().is_some_and(MeshEditState::uv_expanded) {
+        let display = if active_host == Some(owner) && !state.as_deref().is_some_and(|mesh| mesh.uv_expanded()) {
             Display::Flex
         } else { Display::None };
         if root.display != display { root.display = display; }
@@ -289,14 +289,14 @@ pub(super) fn style(
             || matches!(item, MeshEditInfo::JoinControls) && join.is_some()
             || matches!(item, MeshEditInfo::ModifierControls) && !busy && editing.is_some_and(|s|
                 s.stale_modifiers() || s.modifiers().is_some() || menu_open && s.modifier_available(ModifierAction::Mirror))
-            || matches!(item, MeshEditInfo::InspectionControls) && !busy && editing.is_some_and(MeshEditState::inspecting)
+            || matches!(item, MeshEditInfo::InspectionControls) && !busy && editing.is_some_and(|mesh| mesh.inspecting())
             || matches!(item, MeshEditInfo::AdjustmentControls) && editing.is_some_and(|s| s.adjustment().is_some())
             || matches!(item, MeshEditInfo::TopologyControls) && editing.is_some_and(|s| s.selected_count() > 0)
             || matches!(item, MeshEditInfo::SurfacePreview) && editing.is_some_and(|s| s.surface_open() && !s.paint_open())
             || matches!(item, MeshEditInfo::UvThumbnail) && editing.is_some_and(|s| !s.uv_expanded())
-            || matches!(item, MeshEditInfo::UvTools) && editing.is_some_and(MeshEditState::uv_expanded)
-            || matches!(item, MeshEditInfo::NodePanel) && !busy && editing.is_some_and(MeshEditState::nodes_open)
-            || matches!(item, MeshEditInfo::PaintPanel) && !busy && editing.is_some_and(MeshEditState::paint_open);
+            || matches!(item, MeshEditInfo::UvTools) && editing.is_some_and(|mesh| mesh.uv_expanded())
+            || matches!(item, MeshEditInfo::NodePanel) && !busy && editing.is_some_and(|mesh| mesh.nodes_open())
+            || matches!(item, MeshEditInfo::PaintPanel) && !busy && editing.is_some_and(|mesh| mesh.paint_open());
         let display = if visible { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
         if let (Some(caption), Some(mut text)) = (caption, text) && text.as_str() != caption { **text = caption; }

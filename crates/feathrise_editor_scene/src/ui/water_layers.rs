@@ -1,5 +1,6 @@
 //! F12独立水位图层的新建、复制和删除操作。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use feathrise_editor_ui::EditorButtonClick;
 use std::collections::BTreeMap; // 水层ID到R8 Arc遮罩的确定性快照。
 use std::sync::Arc; // 复制水层共享只读像素，首次绘制时写时复制。

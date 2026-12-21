@@ -121,8 +121,9 @@ pub(crate) fn validation_animation_drag_points(
         viewport::{LayerCandidateState, modes::ViewportMode},
     };
     use feathrise_editor_animation_model::gizmo::{MoveAxis, MoveConstraint, rotation_rings};
-    let node_scale = world.query_filtered::<&ComputedNode, With<SceneEditorViewport>>()
-        .single(world).ok()?.inverse_scale_factor();
+    let (node, layout) = world.query_filtered::<(&ComputedNode, &bevy::ui::UiGlobalTransform), With<SceneEditorViewport>>()
+        .single(world).ok()?;
+    let node_scale = node.inverse_scale_factor();
     let editor = world.resource::<SceneEditorState>();
     let viewport = world.resource::<SceneEditorViewportState>();
     let session = world.resource::<EditorAuthoringSession>();
@@ -142,10 +143,20 @@ pub(crate) fn validation_animation_drag_points(
                 .then_some((from, to))
         }
         ViewportMode::Rotate => {
-            let ring = rotation_rings(*camera, origin).into_iter().flatten()
-                .find(|ring| ring.constraint == MoveConstraint::Y && !ring.edge_on)?;
-            ring.world.into_iter().find_map(|point| {
-                let from = camera.project(point)?;
+            let rings = rotation_rings(*camera, origin);
+            let ring = rings.iter().flatten().find(|ring| ring.constraint == MoveConstraint::Y && !ring.edge_on)?;
+            let logical = camera.size * camera.inverse_scale;
+            let center = camera.project(origin)? * logical;
+            // 圆环交点可能同时命中两个轴。按窗口整像素回投，起点及相邻像素必须只落在 Y 环。
+            let only_y = |pixel| {
+                let Some(at) = node.normalize_point(*layout, pixel) else { return false; };
+                rings.iter().flatten().all(|candidate|
+                    candidate.hit_distance(at * logical, center).is_some() == (candidate.constraint == MoveConstraint::Y))
+            };
+            ring.world.iter().find_map(|&point| {
+                let pixel = (*layout * (camera.project(point)? * node.size())).round();
+                if !(-1..=1).all(|x| (-1..=1).all(|y| only_y(pixel + Vec2::new(x as f32, y as f32)))) { return None; }
+                let from = node.normalize_point(*layout, pixel)?;
                 let to = camera.project(origin + Quat::from_rotation_y(delta.to_radians()) * (point - origin))?;
                 (inside(from) && inside(to) && pick_rotation(camera, origin, from) == Some(MoveHandle::AnimationRotation(MoveConstraint::Y)))
                     .then_some((from, to))

@@ -4,13 +4,7 @@ use crate::types::EditorTool;
 use crate::ui::gltf_browser::EditorGltfMeshSelection;
 use feathrise_scene_content::SceneId;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum SelectedToolPropertiesKind {
-    #[default]
-    Surface,
-    Portal,
-    Boundary,
-}
+pub(crate) use feathrise_editor_scene_model::tree::inspector::SelectedToolPropertiesKind;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum SceneInspectorField {

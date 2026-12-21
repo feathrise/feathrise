@@ -1,0 +1,385 @@
+//! 所有三维宿主共用四球按钮、模式选项、显隐和锚点位置。
+use bevy::{prelude::*,ui::{FocusPolicy, RelativeCursorPosition}};
+use feathrise_editor_ui::{colors, UiInteraction, InteractionButton, DocumentCanvas};
+use feathrise_editor_scene_model::{viewport::{ViewportCanvas, ViewportHost,
+    shading::{components::*, resources::ShadingMenuState, types::*, ShadingInputs}},
+    workbench::{EditorTooltipTarget,TooltipAction}};
+use feathrise_editor_animation_model::media::{AssetPreviewNavigation,AssetPreviewState,AssetPreviewContent,AssetPreviewPhase};
+
+pub fn setup(
+    mut commands: Commands,
+    assets: Res<AssetServer>,
+    viewports: Query<(Entity, &ViewportCanvas), Added<DocumentCanvas>>,
+) {
+    let font: Handle<Font> = feathrise_editor_core::editor_font(&assets, feathrise_editor_core::FONT_PATH);
+    for (viewport, canvas) in &viewports {
+        let host = canvas.0;
+        commands.entity(viewport).with_children(|parent| {
+            spawn_toolbar(parent, &font, host);
+        });
+    }
+}
+
+/// 唯一编辑画布上的四球按钮和下拉项。
+fn spawn_toolbar(
+    parent: &mut ChildSpawnerCommands<'_>,
+    font: &Handle<Font>,
+    host: ViewportHost,
+) {
+    parent
+        .spawn((
+            ViewShadingRoot,
+            ShadingToolbarRoot,
+            host,
+            Name::new("视口着色"),
+            UiInteraction::default(),
+            RelativeCursorPosition::default(),
+            FocusPolicy::Block,
+            ZIndex(28),
+            Node {
+                display: Display::Flex,
+                position_type: PositionType::Absolute,
+                right: px(8),
+                top: px(8),
+                height: px(28),
+                column_gap: px(2),
+                padding: UiRect::all(px(2)),
+                border: UiRect::all(px(1)),
+                border_radius: BorderRadius::all(px(2)),
+                ..default()
+            },
+            BackgroundColor(colors::PANEL_BG_STRONG),
+            BorderColor::all(colors::COPPER_BORDER_WEAK),
+        ))
+        .with_children(|row| {
+            for mode in ShadingMode::ALL {
+                row.spawn((
+                    InteractionButton,
+                    Name::new(mode.label()),
+                    ShadingButton(ShadingAction::Mode(mode)),
+                    host,
+                    EditorTooltipTarget(
+                        TooltipAction::ViewShading(mode),
+                    ),
+                    FocusPolicy::Block,
+                    Node {
+                        width: px(24),
+                        height: px(22),
+                        align_items: AlignItems::Center,
+                        justify_content: JustifyContent::Center,
+                        border_radius: BorderRadius::all(px(2)),
+                        ..default()
+                    },
+                    BackgroundColor(colors::SLOT_BG),
+                ))
+                .with_children(|button| {
+                    // 小球直接由UI圆、半球和高光构成，沿用同一图标尺寸而不依赖字体特殊字符。
+                    button
+                        .spawn((
+                            Pickable::IGNORE,
+                            Node {
+                                width: px(16),
+                                height: px(16),
+                                overflow: Overflow::clip(),
+                                border: UiRect::all(px(1)),
+                                border_radius: BorderRadius::all(percent(50)),
+                                ..default()
+                            },
+                            BorderColor::all(colors::TEXT_PRIMARY),
+                            BackgroundColor(match mode {
+                                ShadingMode::Wireframe => colors::SLOT_BG,
+                                ShadingMode::Solid => Color::srgb(0.62, 0.64, 0.66),
+                                ShadingMode::MaterialPreview => {
+                                    Color::srgb(0.35, 0.38, 0.43)
+                                }
+                                ShadingMode::Rendered => Color::srgb(0.16, 0.18, 0.21),
+                            }),
+                        ))
+                        .with_children(|sphere| {
+                            sphere.spawn((
+                                Pickable::IGNORE,
+                                Node {
+                                    position_type: PositionType::Absolute,
+                                    left: px(2),
+                                    top: px(2),
+                                    width: px(if mode == ShadingMode::Wireframe {
+                                        5.0
+                                    } else {
+                                        8.0
+                                    }),
+                                    height: px(10),
+                                    border: UiRect::all(px(1)),
+                                    border_radius: BorderRadius::all(percent(50)),
+                                    ..default()
+                                },
+                                BorderColor::all(colors::TEXT_PRIMARY),
+                                BackgroundColor(if mode == ShadingMode::Wireframe {
+                                    Color::NONE
+                                } else {
+                                    Color::srgb(0.86, 0.88, 0.9)
+                                }),
+                            ));
+                            if mode == ShadingMode::Wireframe {
+                                sphere.spawn((
+                                    Pickable::IGNORE,
+                                    Node {
+                                        position_type: PositionType::Absolute,
+                                        left: px(1),
+                                        top: px(6),
+                                        width: px(12),
+                                        height: px(1),
+                                        ..default()
+                                    },
+                                    BackgroundColor(colors::TEXT_PRIMARY),
+                                ));
+                            }
+                        });
+                });
+            }
+            row.spawn((
+                InteractionButton,
+                ShadingButton(ShadingAction::Menu),
+                host,
+                Name::new("视口着色选项"),
+                FocusPolicy::Block,
+                Node {
+                    width: px(20),
+                    height: px(22),
+                    align_items: AlignItems::Center,
+                    justify_content: JustifyContent::Center,
+                    ..default()
+                },
+                BackgroundColor(colors::SLOT_BG),
+            ))
+            .with_child((
+                Text::new("▼"),
+                TextFont {
+                    font: font.clone().into(),
+                    font_size: 12.0.into(),
+                    ..default()
+                },
+                TextColor(colors::TEXT_PRIMARY),
+                Pickable::IGNORE,
+            ));
+            row.spawn((
+                ShadingMenu,
+                host,
+                ViewShadingRoot,
+                UiInteraction::default(),
+                RelativeCursorPosition::default(),
+                FocusPolicy::Block,
+                Node {
+                    display: Display::None,
+                    position_type: PositionType::Absolute,
+                    top: px(30),
+                    right: px(0),
+                    width: px(142),
+                    flex_direction: FlexDirection::Column,
+                    row_gap: px(2),
+                    padding: UiRect::all(px(4)),
+                    border: UiRect::all(px(1)),
+                    ..default()
+                },
+                BackgroundColor(colors::PANEL_BG_STRONG),
+                BorderColor::all(colors::COPPER_BORDER_WEAK),
+                ZIndex(40),
+            ))
+            .with_children(|menu| {
+                for action in [
+                    ShadingAction::Xray,
+                    ShadingAction::Cavity,
+                    ShadingAction::Normals,
+                    ShadingAction::Studio,
+                    ShadingAction::Background,
+                ] {
+                    menu.spawn((
+                        InteractionButton,
+                        ShadingButton(action),
+                        host,
+                        FocusPolicy::Block,
+                        Node {
+                            height: px(25),
+                            width: percent(100),
+                            padding: UiRect::horizontal(px(5)),
+                            align_items: AlignItems::Center,
+                            ..default()
+                        },
+                        BackgroundColor(colors::SLOT_BG),
+                    ))
+                    .with_child((
+                        ShadingOptionText(action),
+                        host,
+                        Text::new(""),
+                        TextFont {
+                            font: font.clone().into(),
+                            font_size: 12.0.into(),
+                            ..default()
+                        },
+                        TextColor(colors::TEXT_PRIMARY),
+                        TextLayout::no_wrap(),
+                        Pickable::IGNORE,
+                    ));
+                }
+            });
+        });
+}
+
+/// 预览来源就绪后四球在中央和侧栏均可使用，节点结构不随宿主变化。
+pub fn sync_toolbar_visibility(
+    preview: Option<Res<AssetPreviewState>>,
+    mut roots: Query<(&ViewportHost, &mut Node), With<ShadingToolbarRoot>>,
+) {
+    for (host, mut node) in &mut roots {
+        let visible = *host == ViewportHost::Scene || preview.as_ref().is_some_and(|preview| {
+            preview.embedded_model.is_none() && preview.render_visible && matches!(preview.content, AssetPreviewContent::Model {
+                phase: AssetPreviewPhase::Ready, ..
+            })
+        });
+        let display = if visible { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+    }
+}
+
+fn option(action: ShadingAction, state: &ViewportShading) -> (&'static str, bool, bool) {
+    match action {
+        ShadingAction::Xray => ("穿透线框", state.xray, state.mode == ShadingMode::Wireframe),
+        ShadingAction::Cavity => (
+            "增强凹凸轮廓",
+            state.cavity,
+            state.mode == ShadingMode::Solid,
+        ),
+        ShadingAction::Normals => ("法线颜色", state.normals, state.mode == ShadingMode::Solid),
+        ShadingAction::Studio => (
+            "工作室补光",
+            state.studio,
+            state.mode == ShadingMode::MaterialPreview,
+        ),
+        ShadingAction::Background => ("显示场景背景", state.background, state.mode != ShadingMode::Wireframe),
+        _ => ("", false, true),
+    }
+}
+pub fn style(
+    menu: Res<ShadingMenuState>,
+    inputs: Res<ShadingInputs>,
+    navigation: Option<Res<AssetPreviewNavigation>>,
+    mut menus: Query<(&ViewportHost, &mut Node), (With<ShadingMenu>, Without<ShadingButton>)>,
+    mut buttons: Query<(&ViewportHost, &ShadingButton, &UiInteraction, &mut Node, &mut BackgroundColor), Without<ShadingMenu>>,
+    mut texts: Query<(&ViewportHost, &ShadingOptionText, &mut Text)>,
+) {
+    let settings = |host: &ViewportHost| match host {
+        ViewportHost::Scene => inputs.scene,
+        ViewportHost::Asset => navigation.as_ref().map_or_else(default, |nav| nav.view.shading),
+    };
+    for (host, mut node) in &mut menus {
+        let display = if menu.open_for(*host) {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+    }
+    for (host, button, interaction, mut node, mut bg) in &mut buttons {
+        let state = &settings(host);
+        let selected = match button.0 {
+            ShadingAction::Mode(mode) => state.mode == mode,
+            ShadingAction::Menu => menu.open_for(*host),
+            action => option(action, state).1,
+        };
+        let display = if option(button.0, state).2 {
+            Display::Flex
+        } else {
+            Display::None
+        };
+        if node.display != display {
+            node.display = display;
+        }
+        let color = match (*interaction, selected) {
+            (UiInteraction::Pressed, _) => colors::SELECT_BG_PRESSED,
+            (UiInteraction::Hovered, _) => colors::SELECT_BG_HOVER,
+            (_, true) => colors::SELECT_BG,
+            _ => colors::SLOT_BG,
+        };
+        if bg.0 != color {
+            bg.0 = color;
+        }
+    }
+    for (host, option_text, mut text) in &mut texts {
+        let (label, enabled, _) = option(option_text.0, &settings(host));
+        let prefix = if enabled { "✓ " } else { "   " };
+        if text.as_str().strip_prefix(prefix) != Some(label) {
+            **text = format!("{prefix}{label}");
+        }
+    }
+}
+
+/// 工具条已固定单排横滚；缩窄或缩放不再把观察控件从右上角移到底部。
+pub fn place_overlays(
+    mut shading: Query<
+        &mut Node,
+        (
+            With<ViewShadingRoot>,
+            Without<ShadingMenu>,
+            Without<feathrise_editor_core::viewport::SceneEditorOrientationAxisRoot>,
+        ),
+    >,
+    mut axes: Query<
+        &mut Node,
+        (
+            With<feathrise_editor_core::viewport::SceneEditorOrientationAxisRoot>,
+            Without<ViewShadingRoot>,
+        ),
+    >,
+    mut menus: Query<
+        &mut Node,
+        (
+            With<ShadingMenu>,
+            Without<feathrise_editor_core::viewport::SceneEditorOrientationAxisRoot>,
+        ),
+    >,
+) {
+    // XYZ 与着色栏使用视口自身的绝对锚点，不参与工具条布局，也不侵占底部游戏 HUD。
+    for mut node in &mut shading {
+        if node.position_type != PositionType::Absolute {
+            node.position_type = PositionType::Absolute;
+        }
+        if node.right != px(8) {
+            node.right = px(8);
+        }
+        if node.top != px(8) {
+            node.top = px(8);
+        }
+        if node.bottom != Val::Auto {
+            node.bottom = Val::Auto;
+        }
+    }
+    for mut node in &mut axes {
+        if node.position_type != PositionType::Absolute {
+            node.position_type = PositionType::Absolute;
+        }
+        if node.right != px(8) {
+            node.right = px(8);
+        }
+        if node.top != px(42) {
+            node.top = px(42);
+        }
+        if node.bottom != Val::Auto {
+            node.bottom = Val::Auto;
+        }
+    }
+    for mut node in &mut menus {
+        if node.position_type != PositionType::Absolute {
+            node.position_type = PositionType::Absolute;
+        }
+        if node.right != px(0) {
+            node.right = px(0);
+        }
+        if node.top != px(30) {
+            node.top = px(30);
+        }
+        if node.bottom != Val::Auto {
+            node.bottom = Val::Auto;
+        }
+    }
+}

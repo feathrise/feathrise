@@ -2,11 +2,11 @@
 
 use feathrise_scene_content::ScenePlacementAssetTarget;
 
-pub(crate) const LABEL: &str = "局部风区";
+pub(crate) use feathrise_editor_scene_model::tree::wind::LABEL;
+#[cfg(feature = "validation")]
+pub(crate) use feathrise_editor_scene_model::tree::wind::AVAILABLE;
 pub(crate) const DEFAULT_SIZE: [f32; 3] = [10.0, 4.0, 10.0];
 pub(crate) const DEFAULT_WIND_GRADE: f32 = 6.0;
-
-pub(crate) const AVAILABLE: bool = ScenePlacementAssetTarget::SUPPORTS_WIND_ZONES;
 
 pub(crate) fn new() -> Result<ScenePlacementAssetTarget, String> {
     target(DEFAULT_WIND_GRADE, 1.0)

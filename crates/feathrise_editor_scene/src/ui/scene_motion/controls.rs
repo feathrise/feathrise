@@ -13,7 +13,7 @@ use crate::{
 use super::{Channel, Context, SceneMotionButton, Workbench, keys, overview, preview, tree};
 
 use feathrise_editor_animation_model::{
-    assembly::{SceneCurve, SceneCurveTrack, SceneTimelineHost}, types::AnimationView,
+    assembly::{SceneCurve, SceneTimelineHost}, types::AnimationView,
 };
 #[cfg(feature = "validation")]
 pub(super) use feathrise_editor_animation_model::assembly::{AnimationDock as SceneTimelineDock, AnimationSplitter as SceneTimelineSplitter};
@@ -79,16 +79,6 @@ pub(super) fn install(app: &mut App) {
         .in_set(crate::SceneEditorSystemSet::Presentation));
 }
 
-impl SceneCurveTrack for SceneMotionTrack {
-    fn channel(&self, path: &str) -> Option<&feathrise_editor_animation_model::data::Channel> {
-        self.curve(path)
-    }
-
-    fn sample_xyz(&self, path: &str, time: f32) -> [f32; 3] {
-        let (position, _, scale) = self.sample(f64::from(time), [0.; 3], [0.; 3], [1.; 3]);
-        if path == "translation" { position } else { scale }
-    }
-}
 
 /// 面板在可见区二分关键帧时间；适配器只借用不可变轨道和选区快照。
 struct SceneKeys { track: Arc<SceneMotionTrack>, channel: Channel, selection: keys::Selection }
@@ -173,7 +163,7 @@ pub(super) fn project(
     panel.editable = host.editing && panel.can_seek && !workbench.playing;
     host.can_insert = selected.is_some_and(|(scene, record)| workbench.can_pose(scene, &record.id));
     host.can_reset = host.can_insert && !workbench.draft.is_empty();
-    host.can_step = [false, true].map(|next| view.adjacent_node(&context, &editor, &session, next).is_some());
+    host.can_step = [false, true].map(|next| tree::adjacent_node(&view, &context, &editor, &session, next).is_some());
     host.view.clip_index = motion.active_clip_index().expect("已核对活动片段");
     host.view.clip_count = motion.clip_count();
     host.view.duration = timing.duration_seconds;
@@ -237,7 +227,7 @@ pub(super) fn project(
     panel.viewport = view.viewport;
     panel.row_count = view.len();
     for binding in view.bindings() {
-        let id = binding.id(&context, &session);
+        let id = tree::binding_id(&binding, &context, &session);
         let record = context.placement(&session, &binding.placement);
         let selectable = record.is_some_and(|record| Context::can_target(record)
             && binding.channel.is_none_or(|channel| channel.supported_by(record)));

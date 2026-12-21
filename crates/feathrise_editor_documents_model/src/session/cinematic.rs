@@ -1,6 +1,6 @@
 //! 时间轴固定所属场景和文件身份，共享文档在表单确认之前不允许写盘。
 use super::DocumentState;
-use bevy::{camera::visibility::RenderLayers, prelude::*};
+use bevy::prelude::*;
 use feathrise_editor_core::PresetWorkspaceTab;
 use feathrise_scene_content::SceneId;
 use std::sync::Arc;
@@ -98,12 +98,7 @@ pub struct SceneInputs {
     pub revision: u64,
 }
 
-/// 分镜拍摄使用与场景和 GLB 相同的离屏相机，剔除作者辅助图层。
-#[derive(Resource)]
-pub struct StoryboardCamera {
-    pub brush_layer: usize,
-    pub spawn: fn(&mut Commands, &mut Assets<Image>, UVec2, RenderLayers, bool) -> (Entity, Handle<Image>),
-}
+pub use feathrise_editor_core::viewport::OffscreenCamera as StoryboardCamera;
 
 /// 宿主只得到已校验文档的不可变原字节与当前时刻，嵌入工程按协议呈现真实游戏演员。
 #[derive(Resource, Default)]

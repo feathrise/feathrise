@@ -255,6 +255,36 @@ fn whole_scene_eye_updates_layers_only_when_placement_management_adopts() {
     }
 }
 
+/// 测试也经过正式的分帧版本核对和写回，避免另一套同步回放遗漏重复 ID 或历史栈变更。
+fn replay_metadata(session: &mut EditorAuthoringSession, undoing: bool) -> SceneEditorState {
+    let draft = session.draft.as_ref().unwrap();
+    let batches = draft.placements.placements.len().div_ceil(super::metadata::METADATA_PER_FRAME).max(1);
+    let mut editor = SceneEditorState {
+        open: true, selected_scene_id: Some(draft.scene_id.clone()),
+        undo_requested: undoing, redo_requested: !undoing, ..default()
+    };
+    let mut state = SceneObjectState::default();
+    let browser = EditorGltfBrowserState::default();
+    for _ in 0..batches {
+        state.apply_metadata_history(session, &mut editor, None, undoing);
+        if state.history.is_none() { break; }
+    }
+    for _ in 0..batches {
+        if !state.managing() { break; }
+        state.write_metadata(session, &browser, None);
+    }
+    assert!(!state.busy() && !editor.undo_requested && !editor.redo_requested);
+    editor
+}
+
+fn assert_metadata_history(session: &mut EditorAuthoringSession, before: &feathrise_scene_content::ScenePlacementsAsset) {
+    let after = session.draft.as_ref().unwrap().placements.clone();
+    for (undoing, expected) in [(true, before), (false, &after)] {
+        replay_metadata(session, undoing);
+        assert_eq!(session.draft.as_ref().unwrap().placements.placements, expected.placements);
+    }
+}
+
 #[test]
 fn folder_rename_preserves_members_and_empty_folders_in_one_history() {
     for count in [0, 2] {
@@ -273,13 +303,8 @@ fn folder_rename_preserves_members_and_empty_folders_in_one_history() {
             assert!(draft.placements.placements.iter().all(|record| record.editor.group == name));
         };
         assert_folder(&session, "新文件夹");
-        let mut state = SceneObjectState::default();
-        let browser = EditorGltfBrowserState::default();
         for (undoing, name) in [(true, "旧文件夹"), (false, "新文件夹")] {
-            editor.undo_requested = undoing;
-            editor.redo_requested = !undoing;
-            state.apply_metadata_history(&mut session, &mut editor, None, undoing);
-            while state.managing() { state.write_metadata(&mut session, &browser, None); }
+            replay_metadata(&mut session, undoing);
             assert_folder(&session, name);
         }
     }
@@ -364,19 +389,7 @@ fn group_capture_is_bounded_and_adopts_one_complete_history() {
     assert_eq!(session.undo.len(), 1);
     assert_eq!(session.scene_objects_revision, 1);
     assert_eq!(session.placement_structure_revision, 0);
-    let EditorCommand::SceneObjectsChanged(change) = &session.undo[0] else {
-        panic!("管理差分历史")
-    };
-    let mut restored = session.draft.as_ref().unwrap().placements.clone();
-    change.apply(&mut restored, true).unwrap();
-    assert_eq!(restored.placements, original.placements);
-    change.apply(&mut restored, false).unwrap();
-    assert!(
-        restored
-            .placements
-            .iter()
-            .all(|record| record.editor.group == "村口")
-    );
+    assert_metadata_history(&mut session, &original);
 }
 
 #[test]
@@ -408,13 +421,13 @@ fn stale_capture_and_corrupt_history_never_apply_a_prefix() {
     assert!(advance_management(&mut request, &session).unwrap());
     let mut editor = SceneEditorState::default();
     apply_management(&mut request, &mut session, &mut editor);
-    let EditorCommand::SceneObjectsChanged(change) = &session.undo[0] else {
-        panic!()
-    };
-    let mut placements = session.draft.as_ref().unwrap().placements.clone();
-    placements.placements[1].id = "另一对象".into();
-    assert!(change.apply(&mut placements, true).is_err());
-    assert_eq!(placements.placements[0].editor.group, "村口");
+    // 拒收时通过正式后台槽退休已验证的候选。
+    bevy::tasks::AsyncComputeTaskPool::get_or_init(Default::default);
+    session.draft.as_mut().unwrap().placements.placements[1].id = "另一对象".into();
+    let editor = replay_metadata(&mut session, true);
+    assert_eq!(editor.status, "场景对象历史目标已经变化");
+    assert_eq!(session.undo.len(), 1);
+    assert_eq!(session.draft.as_ref().unwrap().placements.placements[0].editor.group, "村口");
 }
 
 #[test]
@@ -791,10 +804,7 @@ fn scene_context_menu_metadata_uses_only_the_frozen_object_and_one_reversible_hi
             _ => unreachable!(),
         }
         assert_eq!(session.undo.len(), 1);
-        let EditorCommand::SceneObjectsChanged(change) = &session.undo[0] else { panic!("应复用对象元数据历史"); };
-        let mut restored = session.draft.as_ref().unwrap().placements.clone();
-        change.apply(&mut restored, true).unwrap(); assert_eq!(restored.placements, original.placements);
-        change.apply(&mut restored, false).unwrap(); assert_eq!(restored.placements, *records);
+        assert_metadata_history(&mut app.world_mut().resource_mut::<EditorAuthoringSession>(), &original);
     }
 }
 
@@ -1032,9 +1042,5 @@ fn group_metadata_completes_one_reversible_history_after_real_derived_follow_bet
         panic!("跨帧元数据管理应只生成一条完整历史");
     };
     assert_eq!(change.changes.len(), 130);
-    let mut restored = session.draft.as_ref().unwrap().placements.clone();
-    change.apply(&mut restored, true).unwrap();
-    assert_eq!(restored.placements, derived.placements);
-    change.apply(&mut restored, false).unwrap();
-    assert_eq!(restored.placements, *records);
+    assert_metadata_history(&mut app.world_mut().resource_mut::<EditorAuthoringSession>(), &derived);
 }

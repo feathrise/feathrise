@@ -1,5 +1,6 @@
 //! 公共树右键沿用箭头的展开状态；各数据源分别核对文档及已呈现的树行身份。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
 use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, mounted::FileRow, row_controls::BranchTarget,
     MAX_GLTF_SIGNATURE_PLACEMENTS_PER_FRAME, SceneEditorGltfBrowserRow, content::{BranchEdit, BranchOperation, FoldBaseline},
     entries::request_visible_entries_rebuild};
@@ -129,7 +130,7 @@ impl AuthorEdit {
                     let Some(record) = browser.signature.get(*cursor) else { self.phase = Phase::Done; continue; };
                     *cursor += 1;
                     if !matches_scope(&self.scope, &record.editor.group, &record.placement_id, folders)
-                        || browser.placement_hidden_in_tree(&record.placement_id) { continue; }
+                        || browser.hierarchy().placement_hidden_in_tree(&record.placement_id) { continue; }
                     if expand && matches!(self.scope, Scope::Root) && !record.editor.group.is_empty() && !browser.expanded_groups.contains(&record.editor.group) {
                         self.changed |= browser.expanded_groups.insert(record.editor.group.clone());
                     }
@@ -138,7 +139,7 @@ impl AuthorEdit {
                         self.changed |= browser.set_placement_expanded(&id, expand);
                         self.changed |= browser.set_file_baseline(Some(id), baseline);
                     } else if crate::authoring::is_builtin_mesh(&record.asset_target)
-                        && browser.builtin_placement(&record.placement_id).is_some() {
+                        && browser.hierarchy().builtin_placement(&record.placement_id).is_some() {
                         let id = record.placement_id.clone();
                         self.changed |= browser.set_builtin_expanded(&id, expand);
                     }

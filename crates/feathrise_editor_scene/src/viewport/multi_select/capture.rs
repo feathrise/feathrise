@@ -1,6 +1,6 @@
 //! 文档画布上的对象手势。按下、拖动和松手后的分帧捕获使用同一相机及来源。
 
-use super::resources::{SelectedMember, SelectionGesture, SelectionScan, SelectionSource};
+use super::resources::{SelectionScan, SelectionSource};
 use crate::{
     authoring::{EditorAuthoringSession, placement_pose::{is_automatic_volume, placement_record_world_position}},
     resources::{SceneEditorState, SceneEditorViewportState},
@@ -56,55 +56,23 @@ impl SelectionDocument<'_, '_> {
     /// 只适配候选身份和世界原点。框内判断、每帧预算和完整发布时机对两个来源一致。
     pub(super) fn capture(&self, scan: &mut SelectionScan, session: &EditorAuthoringSession,
         objects: Option<&SceneObjectState>) -> Result<bool, String> {
-        let gesture = &scan.gesture;
-        let min = gesture.start.min(gesture.current);
-        let max = gesture.start.max(gesture.current);
-        let model = self.model.as_ref().filter(|_| gesture.source.host() == ViewportHost::Asset);
-        let draft = session.draft.as_ref();
-        let range = if let Some(model) = model {
-            model.rows().ok_or("模型目录已变化，请重新框选")?
-        } else {
-            0..draft.ok_or("场景已关闭")?.placements.placements.len()
-        };
-        let start = scan.cursor.max(range.start);
-        let end = (start + super::CAPTURE_BUDGET).min(range.end);
-        for index in start..end {
-            let (position, placement) = if let Some(model) = model {
-                let Some(position) = model.row_position(index, &self.nodes) else { continue; };
-                if gesture.additive && model.selected_rows().binary_search(&index).is_ok() {
-                    scan.rows.push(index);
-                    continue;
-                }
-                (position, None)
-            } else {
-                let draft = draft.expect("场景范围已核对");
-                let record = &draft.placements.placements[index];
-                if record.building_preset_id.is_some() || is_automatic_volume(record)
-                    || !effective_metadata(objects, session, record).selectable() { continue; }
-                // 贴地对象和独立三维地形保存的是局部记录，始终投影手柄使用的真实世界原点。
-                let Ok(position) = placement_record_world_position(draft, record) else { continue; };
-                (position, Some(record))
-            };
-            if !gesture.camera.project(position).is_some_and(|p| p.cmpge(min).all() && p.cmple(max).all()) {
-                continue;
-            }
-            if let Some(record) = placement {
-                if scan.members.len() == super::MAX_SELECTED {
-                    return Err(format!("框选超过{}个普通资产，请缩小范围；原选择已保留", super::MAX_SELECTED));
-                }
-                scan.members.push(SelectedMember { id: record.id.clone(), index, position });
-            } else {
-                scan.rows.push(index);
-            }
+        use feathrise_editor_scene_model::selection::multi::SelectionPoint;
+        let additive = scan.gesture.additive;
+        if scan.gesture.source.host() == ViewportHost::Asset {
+            let model = self.model.as_ref().ok_or("模型已关闭")?;
+            return scan.advance(model.rows().ok_or("模型目录已变化，请重新框选")?, |index| {
+                let position = model.row_position(index, &self.nodes)?;
+                Some(if additive && model.selected_rows().binary_search(&index).is_ok() {
+                    SelectionPoint::Retain
+                } else { SelectionPoint::Row(position) })
+            });
         }
-        scan.cursor = end;
-        Ok(end == range.end)
-    }
-}
-
-impl SelectionGesture {
-    pub(super) fn matches(&self, source: &SelectionSource, frame: &ViewportPointerFrame, modes: &ViewportModeState) -> bool {
-        &self.source == source && self.filter == modes.filter
-            && self.camera_entity == frame.camera_entity && self.camera == frame.camera
+        let draft = session.draft.as_ref().ok_or("场景已关闭")?;
+        scan.advance(0..draft.placements.placements.len(), |index| {
+            let record = &draft.placements.placements[index];
+            if record.building_preset_id.is_some() || is_automatic_volume(record)
+                || !effective_metadata(objects, session, record).selectable() { return None; }
+            Some(SelectionPoint::Placement(&record.id, placement_record_world_position(draft, record).ok()?))
+        })
     }
 }

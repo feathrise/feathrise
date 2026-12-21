@@ -19,14 +19,14 @@ use std::path::{Path, PathBuf};
 
 pub(crate) mod project_close;
 mod mounted;
-pub(crate) use mounted::AnimatedPlacement;
+pub(crate) use feathrise_editor_animation_model::mounted::AnimatedPlacement;
 mod source_scene;
 pub(crate) use source_scene::OpenSourceMesh;
 pub(crate) use feathrise_editor_animation_model::resources::AnimationEditorState;
 pub(super) use feathrise_editor_animation_model::{
     preview::PreviewRuntime as AnimationPreviewRuntime,
     request::{PreviewRigAnimation, checked_clip_path},
-    resources::{BindingState as WeightBinding, WeightFrame},
+    resources::BindingState as WeightBinding,
 };
 
 #[cfg(feature = "validation")]
@@ -216,13 +216,13 @@ pub(super) fn install(app: &mut App) {
             .in_set(SceneEditorSystemSet::Input))
         .configure_sets(
             Update,
-            AnimationSystems::Drive.before(super::loading::poll_asset_preview_loading),
+            AnimationSystems::Drive.before(feathrise_editor_scene_model::preview::PreviewStage::Poll),
         )
         .configure_sets(
             Update,
             AnimationSystems::Preview
-                .after(super::loading::poll_asset_preview_loading)
-                .before(super::navigation::sync_asset_preview_view),
+                .after(feathrise_editor_scene_model::preview::PreviewStage::Poll)
+                .before(feathrise_editor_scene_model::preview::PreviewStage::View),
         )
         .add_systems(
             Update,
@@ -235,7 +235,7 @@ pub(super) fn install(app: &mut App) {
         .add_systems(
             Update,
             publish_host
-                .after(super::subassets::invalidate_model_hot_reload)
+                .after(feathrise_editor_scene_model::preview::PreviewStage::Invalidate)
                 .after(crate::authoring::poll_draft_save)
                 .before(AnimationSystems::Drive)
                 .in_set(SceneEditorSystemSet::Tasks),
@@ -244,7 +244,7 @@ pub(super) fn install(app: &mut App) {
             Update,
             reload_published_glb
                 .after(AnimationSystems::Drive)
-                .before(super::loading::poll_asset_preview_loading)
+                .before(feathrise_editor_scene_model::preview::PreviewStage::Poll)
                 .in_set(SceneEditorSystemSet::Tasks),
         )
         .add_systems(

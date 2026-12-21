@@ -1,5 +1,6 @@
 //! 场景树的跟随与查找共用一次性定位。先展开真实祖先，再让原行池和滚动区域采用同一个稳定目标。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
 use super::{EditorGltfBrowserEntryKind, EditorGltfBrowserState, EditorGltfMeshSelection, SceneEditorGltfBrowserRow,
     SceneTreePanel, entries::request_visible_entries_rebuild, mounted::FileRow};
 use crate::{SceneEditorSystemSet, authoring::{EditorAuthoringSession, scene_motion::SceneTreeClip}, components::SceneEditorLeftPanelScroll,
@@ -381,7 +382,7 @@ fn placement_file_row(browser: &EditorGltfBrowserState, id: &str, mesh: Option<&
         return if let Some(raw) = main.raw_for_placement(id) {
             Some(FileRow::at(&main.file, None, raw, browser))
         } else {
-            let builtin = browser.builtin_placement(id)?;
+            let builtin = browser.hierarchy().builtin_placement(id)?;
             FileRow::draft_builtin(main.draft_builtin(&builtin.asset_target), id, 0, browser)
         };
     }
@@ -420,7 +421,7 @@ fn open_ancestors(browser: &mut EditorGltfBrowserState, request: &mut Pending) -
                     let id = id.to_owned();
                     let Some(record) = browser.placement_record_indices.get(&id).and_then(|i| browser.signature.get(*i)) else { break; };
                     let group = record.editor.group.clone();
-                    if expand && browser.builtin_placement(&id).is_none() {
+                    if expand && browser.hierarchy().builtin_placement(&id).is_none() {
                         changed |= browser.set_placement_expanded(&id, true);
                     }
                     (!group.is_empty()).then_some(Ancestor::Folder(group))

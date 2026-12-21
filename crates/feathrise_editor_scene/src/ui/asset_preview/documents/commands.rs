@@ -229,7 +229,7 @@ fn glb_status<'a>(
         else { None };
     Some(GlbCommand { tab: animation_target.map(|(id, _)| id), session, mesh_owned: editing.is_some(),
         status: UiDocumentCommandStatus { dirty, undo, redo, saving: busy, blocked, source_changed,
-            mesh_confirming: editing.is_some_and(MeshEditState::confirming) } })
+            mesh_confirming: editing.is_some_and(|mesh| mesh.confirming()) } })
 }
 
 /// 全局控件只读当前作者会话，未安装文档插件的场景仍使用原场景命令。

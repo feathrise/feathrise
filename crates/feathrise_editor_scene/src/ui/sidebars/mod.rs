@@ -45,7 +45,7 @@ pub(crate) fn test_document_scenes() -> feathrise_editor_documents_model::Docume
 
 #[cfg(test)]
 pub(crate) fn test_right_sidebar() -> impl Scene {
-    right_sidebar(&test_document_scenes(), &feathrise_editor_weights::scenes(), &feathrise_editor_animation::scenes(), &feathrise_editor_audio::scenes())
+    right_sidebar(&test_document_scenes(), &feathrise_editor_weights::scenes(), &feathrise_editor_rigging::scenes(), &feathrise_editor_animation::scenes(), &feathrise_editor_audio::scenes())
 }
 
 /// 构造分组右上角问号；入口绝对定位，不再单独占一行说明开关。

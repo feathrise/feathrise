@@ -1,5 +1,6 @@
 //! 外部 GLB 网格节点的四组独立属性，读取和提交都冻结当前源节点身份。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{
     SourceGlbRequest,
     file_node::{FileContext, FileEdit},
@@ -10,29 +11,32 @@ use crate::{
     SceneEditorSystemSet,
     authoring::{
         EditorAuthoringSession,
-        source_glbs::{SourceMeshHeight, SourceMeshProperties},
+        source_glbs::SourceMeshProperties,
     },
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState},
     ui::{
         context_help::section_header, gltf_browser::EditorGltfBrowserState,
         placement_transform::{self, PlacementTransformField as Field, numeric_field_style,
-            property_button_visual, property_column}, scene::FONT_PATH,
+            property_column}, scene::FONT_PATH,
         scene_context_menu::SceneObjectTarget, theme,
     },
 };
 use bevy::{prelude::*, text::FontSourceTemplate, ui::InteractionDisabled};
-use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick,
-    NumericInputCommitOutcome, NumericInputCommitted, NumericInputDisabled, NumericInputSetValue,
-    NumericInputValue, NumericScrubFieldOptions, NumericValue, UiInteraction, metrics,
-    round_to_decimals,
+use feathrise_editor_scene_model::source_glbs::inspector::{
+    GeometrySummary, Height, InspectorStage, Lod, Mode, NumericSlot, Property, PropertyView,
+    ReadStatus, ValueField,
 };
-use feathrise_scene_content::{MeshLodMode, MeshLodPolicy};
+use feathrise_editor_ui::{
+    EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted, NumericInputDisabled,
+    NumericScrubFieldOptions, NumericValue, metrics,
+};
+use feathrise_scene_content::MeshLodPolicy;
 
 pub(super) fn install(app: &mut App) {
-    app.add_systems(
+    app.init_resource::<PropertyView>()
+    .add_systems(
         Update,
-        (setup, sync)
+        (setup, sample.in_set(InspectorStage::Properties))
             .chain()
             .after(AdoptNodeSnapshot)
             .in_set(SceneEditorSystemSet::Presentation),
@@ -47,169 +51,19 @@ pub(super) fn install(app: &mut App) {
     );
 }
 
-#[derive(Component, Clone, Copy)]
-enum Mode {
-    Height(Height),
-    Collision(Option<bool>),
-    DisplayLod(Lod),
-    CollisionLod(Lod),
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Height {
-    Inherit,
-    FollowTerrain,
-    FixedHeight,
-}
-
-impl Height {
-    const ALL: [Self; 3] = [Self::Inherit, Self::FollowTerrain, Self::FixedHeight];
-
-    fn from_source(height: Option<SourceMeshHeight>) -> Self {
-        match height {
-            None => Self::Inherit,
-            // 旧吸附按相同场景地表和零偏移结算，读取时仍保留原节点数据。
-            Some(SourceMeshHeight::FollowTerrain { .. } | SourceMeshHeight::SnapToGround) => {
-                Self::FollowTerrain
-            }
-            Some(SourceMeshHeight::FixedHeight) => Self::FixedHeight,
-        }
-    }
-
-    fn source(self) -> Option<SourceMeshHeight> {
-        match self {
-            Self::Inherit => None,
-            Self::FollowTerrain => Some(SourceMeshHeight::FollowTerrain { offset: 0.0 }),
-            Self::FixedHeight => Some(SourceMeshHeight::FixedHeight),
-        }
+fn transform_field(property: Property) -> Field {
+    match property {
+        Property::HeightOffset => Field::TranslationY,
+        Property::LodScreenError => Field::LodScreenError,
+        Property::LodHysteresis => Field::LodHysteresis,
+        Property::LodSafeNear => Field::LodSafeNear,
+        Property::LodCollisionError => Field::LodCollisionError,
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Lod {
-    Placement,
-    Global,
-    Original,
-    Custom,
+fn value_field(property: Property) -> ValueField {
+    ValueField { property, decimals: transform_field(property).decimals() }
 }
-
-impl Lod {
-    const ALL: [Self; 4] = [Self::Placement, Self::Global, Self::Original, Self::Custom];
-
-    fn from_mode<T>(mode: Option<MeshLodMode<T>>) -> Self {
-        match mode {
-            None => Self::Placement,
-            Some(MeshLodMode::Inherit) => Self::Global,
-            Some(MeshLodMode::Disabled) => Self::Original,
-            Some(MeshLodMode::Override(_)) => Self::Custom,
-        }
-    }
-
-    fn mode<T: Default>(self) -> Option<MeshLodMode<T>> {
-        match self {
-            Self::Placement => None,
-            Self::Global => Some(MeshLodMode::Inherit),
-            Self::Original => Some(MeshLodMode::Disabled),
-            Self::Custom => Some(MeshLodMode::Override(T::default())),
-        }
-    }
-}
-
-impl Mode {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Height(Height::Inherit) => "继承",
-            Self::Height(Height::FollowTerrain) => "跟随地形",
-            Self::Height(Height::FixedHeight) => "固定高度",
-            Self::Collision(None)
-            | Self::DisplayLod(Lod::Placement)
-            | Self::CollisionLod(Lod::Placement) => "继承摆放",
-            Self::Collision(Some(true)) => "开启",
-            Self::Collision(Some(false)) => "关闭",
-            Self::DisplayLod(Lod::Global) | Self::CollisionLod(Lod::Global) => "继承全局",
-            Self::DisplayLod(Lod::Original) | Self::CollisionLod(Lod::Original) => "保持原始",
-            Self::DisplayLod(Lod::Custom) | Self::CollisionLod(Lod::Custom) => "自定义",
-        }
-    }
-
-    fn selected(self, properties: SourceMeshProperties) -> bool {
-        match self {
-            Self::Height(mode) => mode == Height::from_source(properties.height),
-            Self::Collision(mode) => mode == properties.collision,
-            Self::DisplayLod(mode) => mode == Lod::from_mode(properties.display_lod),
-            Self::CollisionLod(mode) => mode == Lod::from_mode(properties.collision_lod),
-        }
-    }
-
-    fn apply(self, properties: &mut SourceMeshProperties) {
-        // 模式已选中时保留用户编辑的偏移或精度。继承摆放只清除当前一项覆盖。
-        if self.selected(*properties) {
-            return;
-        }
-        match self {
-            Self::Height(mode) => properties.height = mode.source(),
-            Self::Collision(mode) => properties.collision = mode,
-            Self::DisplayLod(mode) => properties.display_lod = mode.mode(),
-            Self::CollisionLod(mode) => properties.collision_lod = mode.mode(),
-        }
-    }
-}
-
-#[derive(Component, Clone, Copy)]
-struct ValueField(Field);
-
-impl ValueField {
-    fn label(self) -> &'static str {
-        if self.0 == Field::TranslationY {
-            "离地偏移"
-        } else {
-            self.0.label()
-        }
-    }
-
-    fn slot(self, properties: &mut SourceMeshProperties) -> Option<&mut f32> {
-        if self.0 == Field::TranslationY && properties.height == Some(SourceMeshHeight::SnapToGround) {
-            // 面板读取只操作副本。确认编辑旧吸附的偏移时才改写为标准跟随。
-            properties.height = Height::FollowTerrain.source();
-        }
-        match (
-            self.0,
-            &mut properties.height,
-            &mut properties.display_lod,
-            &mut properties.collision_lod,
-        ) {
-            (Field::TranslationY, Some(SourceMeshHeight::FollowTerrain { offset }), _, _) => {
-                Some(offset)
-            }
-            (Field::LodScreenError, _, Some(MeshLodMode::Override(display)), _) => {
-                Some(&mut display.max_error_pixels)
-            }
-            (Field::LodHysteresis, _, Some(MeshLodMode::Override(display)), _) => {
-                Some(&mut display.hysteresis_ratio)
-            }
-            (Field::LodSafeNear, _, _, Some(MeshLodMode::Override(collision))) => {
-                Some(&mut collision.safe_near_meters)
-            }
-            (Field::LodCollisionError, _, _, Some(MeshLodMode::Override(collision))) => {
-                Some(&mut collision.max_error_meters)
-            }
-            _ => None,
-        }
-    }
-
-    fn value(self, mut properties: SourceMeshProperties) -> Option<f32> {
-        self.slot(&mut properties).copied()
-    }
-}
-
-#[derive(Component, Clone, Copy)]
-struct NumericSlot(ValueField);
-
-#[derive(Component, Clone, Copy, Default)]
-struct ReadStatus;
-
-#[derive(Component, Clone, Copy, Default, PartialEq)]
-struct GeometrySummary(Option<feathrise_editor_animation_model::data::MeshGeometry>);
 
 fn mode_row(modes: impl IntoIterator<Item = Mode>) -> impl Scene {
     let buttons = modes.into_iter().map(mode_button).collect::<Vec<_>>();
@@ -226,8 +80,8 @@ pub(super) fn property_button(label: &'static str, marker: impl Component + Clon
     (placement_transform::property_button(label, marker, metrics::FONT_CONTROL * 4.0 + 10.0), bsn! { InteractionDisabled })
 }
 
-fn numeric_slot(field: Field) -> impl Scene {
-    bsn! { ~{NumericSlot(ValueField(field))}
+fn numeric_slot(field: Property) -> impl Scene {
+    bsn! { ~{NumericSlot(value_field(field))}
     Node { display: Display::None, width: percent(100), min_width: px(0), height: px(24), flex_shrink: 0.0 } }
 }
 
@@ -262,19 +116,19 @@ pub(super) fn panel() -> impl Scene {
         Children [
             @section_header("高度与落点", "继承该 GLB 摆放的高度设置。跟随地形可以调整本节点的离地偏移，零米贴地。固定高度保留源节点姿态。")--
             @mode_row(height_modes)--
-            @numeric_slot(Field::TranslationY)--
+            @numeric_slot(Property::HeightOffset)--
             @crate::ui::asset_preview::source_collision_lod(bsn! { ~{property_column()}
                 Children [
                     @section_header("碰撞", "可只为当前节点启用或关闭碰撞。该设置与碰撞 LOD 分开保存。")--
                     @mode_row(collision_modes)--
                     @section_header("显示 LOD", "继承摆放沿用所属 GLB 实例的策略。继承全局直接使用全局设置，自定义精度仍受全局开关约束。")--
                     @mode_row(display_lod_modes)--
-                    @numeric_slot(Field::LodScreenError)--
-                    @numeric_slot(Field::LodHysteresis)--
+                    @numeric_slot(Property::LodScreenError)--
+                    @numeric_slot(Property::LodHysteresis)--
                     @section_header("碰撞 LOD", "继承摆放沿用所属 GLB 实例的策略。保持原始只关闭碰撞简化，碰撞开关单独控制。")--
                     @mode_row(collision_lod_modes)--
-                    @numeric_slot(Field::LodSafeNear)--
-                    @numeric_slot(Field::LodCollisionError)
+                    @numeric_slot(Property::LodSafeNear)--
+                    @numeric_slot(Property::LodCollisionError)
                 ]
             })
         ]
@@ -292,136 +146,40 @@ fn setup(
     }
     let font = feathrise_editor_core::editor_font(&assets, FONT_PATH);
     for (slot, marker) in &slots {
-        let field = marker.0;
+        let field = transform_field(marker.0.property);
         let options = NumericScrubFieldOptions::new(
-            field.label(),
-            field.0.unit(),
+            if marker.0.property == Property::HeightOffset { "离地偏移" } else { field.label() },
+            field.unit(),
             NumericValue::F32(0.0),
-            field.0.spec(None, false),
-            field.0.scrub_config(&settings, None, false),
+            field.spec(None, false),
+            field.scrub_config(&settings, None, false),
         ).with_style(numeric_field_style(false));
-        placement_transform::TransformInputs::Source.mount(&mut commands, slot, field, font.clone(), options, false);
+        placement_transform::TransformInputs::Source.mount(&mut commands, slot, marker.0, font.clone(), options, false);
     }
 }
 
-fn sync(
+fn sample(
     editor: Res<SceneEditorState>,
     browser: Res<EditorGltfBrowserState>,
     session: Res<EditorAuthoringSession>,
     state: Res<Inspector>,
-    active: Res<ActiveNumericInput>,
-    scrub: Res<ActiveNumericInputScrub>,
-    mut commands: Commands,
-    mut buttons: Query<(
-        Entity,
-        &Mode,
-        &UiInteraction,
-        Has<InteractionDisabled>,
-        &mut BackgroundColor,
-        &mut BorderColor,
-        &mut EditorButtonClick,
-    )>,
-    mut slots: Query<(&NumericSlot, &mut Node), Without<ReadStatus>>,
-    mut status: Query<(&mut Text, &mut Node), With<ReadStatus>>,
-    mut geometry: Query<(&mut Text, &mut GeometrySummary), Without<ReadStatus>>,
-    fields: Query<(
-        Entity,
-        &ValueField,
-        &NumericInputValue,
-        Has<NumericInputDisabled>,
-    )>,
-    mut values: MessageWriter<NumericInputSetValue>,
+    mut view: ResMut<PropertyView>,
 ) {
     let properties = state.mesh_properties;
     let enabled = properties.is_some()
         && !session.source_glb_busy
         && state.editable_target(&browser, &editor, &session).is_some();
-    for (entity, mode, hover, disabled, mut background, mut border, mut click) in &mut buttons {
-        if state.selection_changed {
-            click.invalidate(); // 固定面板重绑节点时，按在旧节点上的按钮不能在新节点上松手生效。
-        }
-        if enabled == disabled {
-            if enabled {
-                commands.entity(entity).remove::<InteractionDisabled>();
-            } else {
-                commands.entity(entity).insert(InteractionDisabled);
-            }
-        }
-        let selected = properties.is_some_and(|properties| mode.selected(properties));
-        let interaction = if enabled { *hover } else { UiInteraction::None };
-        let (next_background, next_border) = property_button_visual(interaction, selected);
-        background.set_if_neq(next_background);
-        border.set_if_neq(next_border);
-    }
-    for (slot, mut node) in &mut slots {
-        let has_value = properties
-            .and_then(|properties| slot.0.value(properties))
-            .is_some();
-        let display = if has_value {
-            Display::Flex
-        } else {
-            Display::None
-        };
-        if node.display != display {
-            node.display = display;
-        }
-    }
-    for (entity, field, current, disabled) in &fields {
-        let value = properties.and_then(|properties| field.value(properties));
-        let field_enabled = enabled && value.is_some() && !state.selection_changed
-            && (!disabled || scrub.entity != Some(entity));
-        if field_enabled == disabled {
-            if field_enabled {
-                commands.entity(entity).remove::<NumericInputDisabled>();
-            } else {
-                commands.entity(entity).insert(NumericInputDisabled);
-            }
-        }
-        // 待加载或继承时保留显示值，也要撤销旧字段尚未提交的文本。
-        let next = value.map_or(current.0, |value| NumericValue::F32(round_to_decimals(value, field.0.decimals())));
-        if state.selection_changed
-            || (value.is_some()
-                && active.entity != Some(entity)
-                && scrub.entity != Some(entity)
-                && current.0 != next)
-        {
-            values.write(NumericInputSetValue {
-                entity,
-                value: next,
-                cancel_edit: true,
-            });
-        }
-    }
     let notice = if state.file.is_some() || state.joint.is_some() || properties.is_some() {
         state.space_notice
     } else {
         state.read_error.as_deref().unwrap_or("正在读取源网格属性…")
     };
-    for (mut text, mut summary) in &mut geometry {
-        if !summary.set_if_neq(GeometrySummary(state.geometry)) {
-            continue; // 数据随后台快照换代，不在稳定帧重复格式化尺寸。
-        }
-        text.0 = state.geometry.map_or_else(|| "暂无几何数据".to_owned(), |mesh| {
-            let mut summary = format!("顶点 {} · 三角面 {}", mesh.vertices, mesh.triangles);
-            if let Some(size) = mesh.size {
-                use std::fmt::Write;
-                let _ = write!(summary, "\n尺寸  X {:.3} m  Y {:.3} m  Z {:.3} m", size.x, size.y, size.z);
-            }
-            summary
-        });
-    }
-    for (mut text, mut node) in &mut status {
-        if text.as_str() != notice {
-            text.0 = notice.to_owned();
-        }
-        let display = if notice.is_empty() {
-            Display::None
-        } else {
-            Display::Flex
-        };
-        if node.display != display {
-            node.display = display;
-        }
+    view.mesh_properties = properties;
+    view.enabled = enabled;
+    view.selection_changed = state.selection_changed;
+    view.geometry = state.geometry;
+    if view.notice != notice {
+        notice.clone_into(&mut view.notice);
     }
 }
 
@@ -429,7 +187,11 @@ fn sync(
 mod tests {
     use super::*;
     use crate::ui::{gltf_browser::EditorGltfMeshSelection, scene_context_menu::SceneObjectKey};
-    use feathrise_editor_ui::NumericInputCommitSource;
+    use feathrise_editor_scene_model::source_glbs::SourceMeshHeight;
+    use feathrise_editor_ui::{
+        ActiveNumericInput, ActiveNumericInputScrub, NumericInputCommitSource, NumericInputSetValue, NumericInputValue,
+    };
+    use feathrise_scene_content::MeshLodMode;
 
     #[test]
     fn mesh_property_modes_preserve_other_overrides_and_custom_precision() {
@@ -448,9 +210,9 @@ mod tests {
         ] {
             mode.apply(&mut properties);
         }
-        let offset = ValueField(Field::TranslationY);
-        let display_error = ValueField(Field::LodScreenError);
-        let collision_error = ValueField(Field::LodCollisionError);
+        let offset = value_field(Property::HeightOffset);
+        let display_error = value_field(Property::LodScreenError);
+        let collision_error = value_field(Property::LodCollisionError);
         *offset.slot(&mut properties).unwrap() = 0.625;
         *display_error.slot(&mut properties).unwrap() = 3.5;
         *collision_error.slot(&mut properties).unwrap() = 0.0002;
@@ -480,7 +242,7 @@ mod tests {
         let mut properties: SourceMeshProperties =
             serde_json::from_value(serde_json::json!({"height":legacy})).unwrap();
         let follow = Mode::Height(Height::FollowTerrain);
-        let offset = ValueField(Field::TranslationY);
+        let offset = value_field(Property::HeightOffset);
         assert_eq!(
             Height::ALL.map(|height| Mode::Height(height).label()),
             ["继承", "跟随地形", "固定高度"]
@@ -553,7 +315,7 @@ mod tests {
             world.insert_resource(snapshot(world, "最初源版本"));
             let run_input = world.register_system(input);
             let offset = world.spawn(PoseControl(Field::TranslationY)).id();
-            let display_error = world.spawn((ValueField(Field::LodScreenError), NumericInputValue(NumericValue::F32(1.5)))).id();
+            let display_error = world.spawn((value_field(Property::LodScreenError), NumericInputValue(NumericValue::F32(1.5)))).id();
             let collision_button = world
                 .spawn((Mode::Collision(Some(false)), EditorButtonClick::default()))
                 .id();
@@ -592,11 +354,14 @@ mod tests {
                     world.resource::<EditorGltfBrowserState>(), world.resource::<SceneEditorState>(),
                     world.resource::<EditorAuthoringSession>(),
                 ).is_none(), "同节点重载当帧已经不能使用旧数值");
-                let run_sync = world.register_system(sync);
+                world.init_resource::<PropertyView>();
+                let sample_view = world.register_system(sample);
+                let run_sync = world.register_system(feathrise_editor_source_glb::sync_properties);
                 let mut loading = Inspector::default();
                 loading.selection_changed = true;
                 world.insert_resource(loading);
                 world.resource_mut::<ActiveNumericInput>().entity = Some(display_error);
+                world.run_system(sample_view).unwrap();
                 world.run_system(run_sync).unwrap();
                 let reset = world.resource_mut::<Messages<NumericInputSetValue>>().drain().next().unwrap();
                 assert_eq!(reset.entity, display_error);
@@ -604,6 +369,7 @@ mod tests {
                 assert!(reset.cancel_edit, "新快照还没读到值也应取消旧文本");
                 world.insert_resource(snapshot(world, "重载后版本"));
                 world.resource_mut::<ActiveNumericInputScrub>().entity = Some(display_error);
+                world.run_system(sample_view).unwrap();
                 world.run_system(run_sync).unwrap();
                 assert!(world.get::<NumericInputDisabled>(display_error).is_some(), "旧鼠标捕获结束前不得启用同一控件");
             }
@@ -648,7 +414,7 @@ mod tests {
             assert_eq!(expected_hash, "最初源版本");
             assert_eq!(pose.translation.y, 1.5);
             assert_eq!(
-                ValueField(Field::LodScreenError).value(properties),
+                value_field(Property::LodScreenError).value(properties),
                 Some(2.75)
             );
             assert_eq!(properties.collision, (!switch_node).then_some(false));

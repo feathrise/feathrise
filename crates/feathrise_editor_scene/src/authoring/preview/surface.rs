@@ -36,7 +36,7 @@ impl LegacySurfacePreview for SurfaceCraterResponse {}
 fn visibility_snapshot(editor: &SceneEditorState, session: &EditorAuthoringSession,
     eyes: Option<&LayerCategoryVisibility>) -> SurfaceLayerVisibility {
     session.draft.as_ref().map_or_else(SurfaceLayerVisibility::default, |draft|
-        SurfaceLayerVisibility::capture(draft, eyes.filter(|_| editor.open)))
+        crate::authoring::layer_categories::surface_layer_visibility(draft, eyes.filter(|_| editor.open)))
 }
 
 /// 预热和辅助显示共用同一个完整对象来源；体素首块只供顶点布局预热。

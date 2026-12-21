@@ -1,5 +1,6 @@
 //! 子场景菜单冻结引用行；名称集合在唯一CPU槽准备后进入原子图引用历史。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{
     components::Row,
     resources::{RenamePending, SubsceneEditorState},

@@ -24,16 +24,15 @@ mod resources;
 use feathrise_editor_mesh_model::selection;
 #[cfg(test)]
 mod selection_tests;
-mod selection_geometry;
-mod box_selection;
+use feathrise_editor_scene_model::mesh_session::selection_geometry;
 use feathrise_editor_mesh_model::quality;
-mod modeling;
+#[cfg(test)]
+#[path = "modifiers/tests.rs"]
 mod modifiers;
 pub(crate) use quality::Issue as MeshIssue;
 pub(crate) use types::ModifierAction;
-mod jobs;
+use feathrise_editor_scene_model::mesh_session::jobs;
 mod types;
-mod operation_preview; // 不同建模操作共享冻结记录及预览参数计算。
 #[cfg(feature = "validation")]
 pub(crate) mod validation_pick; // 验收目标按帧预算发现，实际选择仍走公共拾取与窗口输入。
 

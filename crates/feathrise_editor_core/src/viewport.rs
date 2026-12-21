@@ -542,3 +542,10 @@ mod tests {
         }
     }
 }
+
+/// 交互画布、分镜和天空卡片共享离屏工厂，拍摄时按需排除作者辅助图层。
+#[derive(Resource)]
+pub struct OffscreenCamera {
+    pub brush_layer: usize,
+    pub spawn: fn(&mut Commands, &mut Assets<Image>, UVec2, bevy::camera::visibility::RenderLayers, bool) -> (Entity, Handle<Image>),
+}

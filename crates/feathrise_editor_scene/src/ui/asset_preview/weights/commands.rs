@@ -1,43 +1,15 @@
-//! 顶栏保存和历史命令按模型文档分派，与动画、网格共用文件历史。
-
-use feathrise_editor_animation_model::{data::AnimationDocument, resources::{Edit, ModelDocumentAction, ModelEditOwner, StructureOrigin}};
-use super::{
-    super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState, animation::AnimationEditorState},
-    resources::{Commit, Key, Session, WeightEditor},
-    systems::{Gate, Target, matches_key, source_conflict},
-};
+//! 顶栏命令沿用场景输入裁决，交由同一权重会话核验来源并写入动画历史。
+use super::super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState, animation::AnimationEditorState};
+use feathrise_editor_animation_model::resources::{ModelDocumentAction, ModelEditOwner};
+use feathrise_editor_weights_model::{host::{matches_key, source_conflict}, session::{Key, Session, WeightEditor}};
+pub(in crate::ui) use feathrise_editor_weights_model::host::RequestWeightCommand;
+#[cfg(all(test, feature = "validation"))]
+pub(super) use feathrise_editor_weights::test_support::weight_history;
 use feathrise_editor_core::PresetWorkspaceState;
-use crate::{
-    resources::{SceneEditorLayoutState, SceneEditorState},
-    types::EditorAction,
-    ui::{
-        sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-    },
-};
+use crate::{resources::SceneEditorLayoutState, types::EditorAction, ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}};
 use bevy::{ecs::system::SystemParam, prelude::*};
-use std::sync::{Arc, Weak};
-
+use std::sync::Arc;
 use feathrise_editor_scene_model::input::WeightCommandStatus;
-
-/// 只认同一共享历史中的权重条目，普通结构修改不能继承问题帧。
-pub(super) fn weight_history(history: &[Edit], cursor: usize, action: ModelDocumentAction)
-    -> Option<(bool, Weak<AnimationDocument>, Weak<AnimationDocument>)>
-{
-    let undo = match action { ModelDocumentAction::Undo => true, ModelDocumentAction::Redo => false,
-        ModelDocumentAction::Save => return None };
-    let index = if undo { cursor.checked_sub(1)? } else { cursor };
-    let Edit::Structure { before, after, origin: StructureOrigin::Weights } = history.get(index)? else { return None };
-    Some((undo, Arc::downgrade(before), Arc::downgrade(after)))
-}
-
-#[derive(Message)]
-pub(in crate::ui) struct RequestWeightCommand {
-    action: EditorAction,
-    key: Key,
-    owner: ModelEditOwner,
-    revision: u64,
-    source: Weak<AnimationDocument>,
-}
 
 /// 场景命令面板可以独立使用，未安装资产预览时保留原场景资格。
 #[derive(SystemParam)]
@@ -126,67 +98,16 @@ impl WeightCommands<'_> {
         }
         let session = self.session()?;
         Some(RequestWeightCommand {
-            action,
+            action: match action {
+                EditorAction::Save => ModelDocumentAction::Save,
+                EditorAction::Undo => ModelDocumentAction::Undo,
+                EditorAction::Redo => ModelDocumentAction::Redo,
+                _ => return None,
+            },
             key: session.key.clone(),
             owner: session.owner,
             revision: session.weights_revision(),
             source: Arc::downgrade(&session.source),
         })
     }
-}
-
-pub(super) fn receive(
-    mut requests: MessageReader<RequestWeightCommand>,
-    mut state: ResMut<WeightEditor>,
-    target: Target,
-    gate: Gate,
-    editor: Res<SceneEditorState>,
-    sidebar: Res<SceneEditorSidebarState>,
-    mut animation: Option<ResMut<AnimationEditorState>>,
-) {
-    let Some(request) = requests.read().last() else {
-        return;
-    };
-    if state.busy()
-        || !gate.can_press(&editor)
-        || !gate.source_available(&request.key)
-        || sidebar.right != EditorRightSidebarTab::Weights
-        || !target.matches(&request.key)
-        || !target.preview.model_document_visible()
-        || target.preview.external_preview.is_some()
-        || target.preview.selected_path.as_deref() != Some(request.key.path.as_str())
-    {
-        return;
-    }
-    let Some(session) = state
-        .session
-        .as_ref()
-        .filter(|session| session.key == request.key && !session.stale
-            && !session.dirty() && session.owner == request.owner && session.weights_revision() == request.revision
-            && Arc::as_ptr(&session.source) == request.source.as_ptr()
-            && target.projection_ready(session) && !source_conflict(animation.as_deref(), session))
-    else {
-        return;
-    };
-    let action = match request.action {
-        EditorAction::Save => ModelDocumentAction::Save,
-        EditorAction::Undo => ModelDocumentAction::Undo,
-        EditorAction::Redo => ModelDocumentAction::Redo,
-        _ => return,
-    };
-    let Some(animation) = animation.as_deref_mut() else { return; };
-    let source = session.source.clone();
-    let key = session.key.clone();
-    let path = key.root.join(&key.path);
-    let history = animation.sessions.get(&path).and_then(|model|
-        weight_history(&model.history, model.cursor, action)
-            .map(|(undo, before, after)| (model.cursor, undo, before, after)));
-    match animation.queue_model_document_action(&path, &source, session.owner, action) {
-        Ok(()) => if let Some((cursor, undo, before, after)) = history {
-            // 必须等待原文档系统确认同一条历史，不能把点击当成撤销成功。
-            state.commit = Some(Commit::History { key, source, cursor, undo, before, after });
-        },
-        Err(error) => state.notice = error,
-    }
-    state.bump();
 }

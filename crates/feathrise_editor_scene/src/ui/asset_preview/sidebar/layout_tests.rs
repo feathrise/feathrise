@@ -116,6 +116,7 @@ fn page() -> (App, Entity) {
             let details = super::super::scene::asset_properties_page(
                 &feathrise_editor_documents::scenes(),
                 &feathrise_editor_weights::scenes(),
+                &feathrise_editor_rigging::scenes(),
                 &feathrise_editor_animation::scenes(),
                 &feathrise_editor_audio::scenes(),
             );

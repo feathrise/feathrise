@@ -4,7 +4,7 @@ use bevy::prelude::Color;
 use std::path::Path;
 
 pub const GLB: &str = "icons/editor/tree_glb.png";
-pub const MESH: &str = "icons/editor/tree_mesh.png";
+pub use feathrise_editor_scene_model::tree::icons::{MESH, folder};
 pub const REFRESH: &str = "icons/editor/tool_refresh.png";
 pub const PARENT_DIRECTORY_GLYPH: &str = "↑";
 
@@ -15,10 +15,6 @@ pub fn tint(icon: &str, fallback: Color) -> Color {
 
 pub fn is_glb(path: impl AsRef<Path>) -> bool {
     path.as_ref().extension().is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
-}
-
-pub fn folder(expanded: bool) -> &'static str {
-    if expanded { "icons/editor/tree_root.png" } else { "icons/editor/tree_folder.png" }
 }
 
 pub fn file_row(path: impl AsRef<Path>, directory: bool) -> &'static str {

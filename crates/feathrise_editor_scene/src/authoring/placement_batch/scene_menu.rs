@@ -1,5 +1,6 @@
 //! 场景菜单冻结单个完整摆放，进入原复制/删除捕获槽及唯一后台事务。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{
     resources::PlacementBatchState,
     systems::{BatchEnvironment, content},

@@ -1,5 +1,5 @@
 //! 全图取景读取当前驻留内容；有界捕获真实网格包围盒，稀疏地形在单飞后台统计高度。
-use super::{sparse, types::*};
+use super::types::*;
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::{EditorAuthoringSession, WaterNetworkEditState},
@@ -410,12 +410,13 @@ pub(crate) fn frame_content(world: &mut World, mut state: Local<ContentFraming>)
         apply(world, scan.bounds, state.refocus);
         return;
     }
+    let compute = world.resource::<SparseBounds>().0;
     state.running = Some(scan.identity);
     let root = crate::authoring::workspace_asset_root();
     state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
         let mut bounds = scan.bounds;
         for source in scan.sources {
-            Bounds::merge(&mut bounds, sparse::bounds(&root, source)?);
+            Bounds::merge(&mut bounds, compute(&root, source)?);
         }
         Ok(bounds)
     }));

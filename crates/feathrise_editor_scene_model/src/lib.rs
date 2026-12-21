@@ -7,6 +7,15 @@ pub mod collision;
 pub mod external_files;
 pub mod scene_identity;
 pub mod sessions;
+pub mod viewport;
+pub mod rigging;
+pub mod preview;
+pub mod selection;
+pub mod tree;
+pub mod motion;
+pub mod source_glbs;
+pub mod placement_folders;
+pub mod mesh_session;
 pub mod sidebars;
 pub mod terrain_ground;
 

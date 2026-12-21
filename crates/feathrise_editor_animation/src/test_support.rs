@@ -121,3 +121,8 @@ pub fn install_ui(app: &mut App) {
             .chain(),
     );
 }
+
+/// 场景缩小夹具复用生产挂载与保存，不再自行拼接空操作。
+pub fn operations() -> feathrise_editor_animation_model::assembly::AnimationOperations {
+    crate::operations()
+}

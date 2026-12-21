@@ -1,7 +1,7 @@
 //! GLB浏览器可见行池、滚动范围、展开选择与样式同步。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
 use feathrise_editor_ui::UiInteraction;
-use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::EditorButtonClick;
 use feathrise_editor_animation_model::request::GlbTreeRow;
 use bevy::prelude::*; // ECS系统参数、UI组件和字体。
@@ -12,13 +12,10 @@ use crate::authoring::scene_motion::SceneTreeClip;
 use crate::resources::{
     EditorViewportSelectionState, SceneEditorNumericScrubMouseGuard, SceneEditorState,
 }; // 场景树点击同时结束查看工具中的植被整层选择。
-use crate::ui::continuous_list::{content_height, first_visible, pool_capacity, scroll_content_top};
+use crate::ui::continuous_list::{content_height, first_visible, scroll_content_top};
 use crate::ui::asset_icons;
-use crate::ui::list_layout::{SCENE_OBJECT_DEFAULT_VIEWPORT_HEIGHT, SCENE_OBJECT_ROW_PITCH, visible_delta};
-use crate::ui::scene_sidebar::{
-    TREE_BRANCH_GAP, TREE_CAPTION_GAP, TreeRowToggle, tree_object_branch_button, tree_parent_guide_x, tree_row_colors, tree_row_left,
-    tree_toggle_button, tree_toggle_icon,
-};
+use crate::ui::list_layout::{SCENE_OBJECT_ROW_PITCH, visible_delta};
+use crate::ui::scene_sidebar::{tree_parent_guide_x, tree_row_colors, tree_row_left};
 use crate::viewport::placement_move::PlacementMoveState;
 use crate::viewport::SelectedPlacementViewportState;
 use crate::ui::asset_preview::gltf_tree::{Slot as AssetSlot, TreeInput, TreeView};
@@ -34,11 +31,7 @@ use super::{
 #[path = "input_tests.rs"]
 mod input_tests;
 
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct GltfRowCaption;
-
-#[derive(Component)]
-pub(crate) struct GltfRowGuide;
+pub(crate) use feathrise_editor_scene_model::tree::{GltfRowCaption, GltfRowGuide};
 
 pub(super) fn main_glb_draft<'a>(
     editor: &SceneEditorState, session: &'a EditorAuthoringSession,
@@ -50,11 +43,6 @@ pub(super) fn main_glb_draft<'a>(
     })
 }
 
-/// 固定行池只根据唯一滚动区的真实栏高分配，隐藏时保留已生成的槽位。
-fn scene_tree_viewport_height(node: &ComputedNode) -> Option<f32> {
-    let height = node.size().y * node.inverse_scale_factor();
-    (height.is_finite() && height > 0.0).then_some(height)
-}
 
 /// 内置验收从已绑定的树行取得动画前缀，再按真实布局换算到统一滚动坐标。
 #[cfg(any(test, feature = "validation"))]
@@ -125,88 +113,16 @@ impl EditorGltfBrowserState {
     }
 }
 
-/// 可见行池只随视口尺寸调整，展开模型继续复用现有行实体。
-pub(crate) fn spawn_gltf_browser_rows(
-    mut commands: Commands,
-    lists: Query<(Entity, Option<&Children>), With<SceneEditorGltfBrowserListContent>>,
-    tree: Query<&ComputedNode, With<SceneEditorGltfBrowserList>>,
-    asset_server: Res<AssetServer>, // 统一加载项目中文字体。
-) {
-    let height = tree.single().ok().and_then(scene_tree_viewport_height);
-    let capacity = pool_capacity(height.unwrap_or(SCENE_OBJECT_DEFAULT_VIEWPORT_HEIGHT), 1, SCENE_OBJECT_ROW_PITCH);
-    for (container, children) in &lists {
-        let existing = children.map_or(0, |children| children.len());
-        if height.is_none() && existing > 0 { continue; } // 隐藏页尚未测量，保留原行池。
-        if let Some(children) = children {
-            for row in children.iter().skip(capacity) {
-                commands.entity(row).despawn();
-            }
+pub(crate) fn tree_row_bindings() -> feathrise_editor_scene_model::tree::TreeRowBindings {
+    feathrise_editor_scene_model::tree::TreeRowBindings(|commands, parts| {
+        commands.entity(parts.row).insert(SceneEditorGltfBrowserRow {
+            slot: parts.slot, entry_index: None, entries_revision: 0, main_glb: None,
+        });
+        commands.entity(parts.branch).insert(PlacementTreeExpander::default());
+        for (kind, button) in parts.toggles {
+            commands.entity(button).insert(PlacementTreeToggle::new(kind));
         }
-        if existing >= capacity { continue; }
-        let font = feathrise_editor_core::editor_font(&asset_server, "fonts/open_source/noto_sans/cjk/NotoSansCJKsc-VF.otf");
-        for slot in existing..capacity {
-            let row = commands.spawn((
-                ChildOf(container),
-                InteractionButton,
-                crate::ui::tooltips::EditorTooltipTarget(crate::ui::tooltips::TooltipAction::SceneTreeName),
-                bevy::ui::RelativeCursorPosition::default(),
-                SceneEditorGltfBrowserRow { slot, entry_index: None, entries_revision: 0, main_glb: None },
-                AssetSlot::default(),
-                Node {
-                    display: Display::None,
-                    position_type: PositionType::Absolute, // 内容层布局保留完整树，行按实际索引定位。
-                    width: percent(100),
-                    min_width: px(0),
-                    height: px(feathrise_editor_ui::metrics::ROW_HEIGHT),
-                    flex_shrink: 0.0,
-                    align_items: AlignItems::Center,
-                    padding: UiRect { left: tree_row_left(0), right: px(5), ..UiRect::ZERO },
-                    column_gap: px(TREE_BRANCH_GAP),
-                    border_radius: BorderRadius::all(px(2)),
-                    overflow: Overflow::clip_x(),
-                    ..default()
-                },
-                BackgroundColor(colors::PANEL_BG),
-                BorderColor::all(colors::COPPER_BORDER_WEAK),
-            )).id();
-            // 引导线画在父级缩进内，箭头与类型图标共用原行，保留名称的命中区。
-            commands.spawn((ChildOf(row), GltfRowGuide, Pickable::IGNORE, Visibility::Hidden,
-                Node { position_type: PositionType::Absolute, left: px(0), top: px(0),
-                    width: px(1), height: px(SCENE_OBJECT_ROW_PITCH), ..default() },
-                UiTransform::default(), BackgroundColor(colors::COPPER_BORDER_WEAK)));
-            commands.spawn_scene(tree_object_branch_button()).insert((
-                ChildOf(row), PlacementTreeExpander::default(),
-                bevy::ui::InteractionDisabled, Visibility::Hidden, Pickable::IGNORE,
-            ));
-            // 单独裁切图标和文字区，为三个行内按钮保留固定宽度。
-            let caption = commands.spawn((ChildOf(row), GltfRowCaption, Node {
-                flex_grow: 1.0, flex_basis: px(0), min_width: px(0),
-                align_items: AlignItems::Center, column_gap: px(TREE_CAPTION_GAP),
-                overflow: Overflow::clip_x(), ..default()
-            }, Pickable::IGNORE)).id();
-            commands.spawn_scene(super::scene::gltf_row_icon()).insert(ChildOf(caption));
-            commands.spawn((
-                ChildOf(caption),
-                SceneEditorGltfBrowserRowText,
-                crate::ui::tooltips::SceneTreeName,
-                Text::new(""),
-                TextFont {
-                    font: font.clone().into(),
-                    font_size: feathrise_editor_ui::metrics::FONT_CONTROL.into(),
-                    ..default()
-                },
-                TextColor(colors::TEXT_PRIMARY),
-                TextLayout::no_wrap(),
-                Node { min_width: px(0), ..default() },
-                Pickable::IGNORE,
-            ));
-            for kind in TreeRowToggle::ALL {
-                let button = commands.spawn_scene(tree_toggle_button(kind))
-                    .insert((ChildOf(row), PlacementTreeToggle::new(kind), bevy::ui::InteractionDisabled)).id();
-                commands.spawn_scene(tree_toggle_icon()).insert(ChildOf(button));
-            }
-        }
-    }
+    })
 }
 
 /// 分支行由箭头和类型图标开合，名称区由整行负责选择。
@@ -533,7 +449,7 @@ pub(crate) fn sync_gltf_browser_rows(
         if content.display != display { content.display = display; }
 
         let mut position = ScrollPosition(Vec2::new(scroll.x, if scene_changed { 0.0 } else { scroll.y }));
-        if let Some(view_height) = scene_tree_viewport_height(viewport) {
+        if let Some(view_height) = feathrise_editor_scene_model::tree::style::measured_height(viewport) {
             let maximum = (viewport.content_size().y - viewport.size().y).max(0.0) * viewport.inverse_scale_factor();
             position.y = position.y.clamp(0.0, maximum);
             // 靠一次真实布局取得工具分组的高度。待加入布局的目标保留定位请求，下一帧再露出。

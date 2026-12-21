@@ -105,7 +105,7 @@ struct State {
 pub(in crate::ui::asset_preview) fn install(app: &mut App) {
     app.init_resource::<State>()
         .add_systems(Update, update
-            .after(super::super::loading::poll_asset_preview_loading)
+            .after(feathrise_editor_scene_model::preview::PreviewStage::Poll)
             .in_set(SceneEditorSystemSet::Tasks))
         .add_systems(Update, present.in_set(SceneEditorSystemSet::Presentation));
 }

@@ -11,11 +11,11 @@ use super::{
     SceneEditorGltfBrowserRow, SceneEditorGltfBrowserRowText, SceneEditorGltfBrowserStatusText,
     systems::GltfRowCaption,
 };
-use crate::components::SceneEditorGltfBrowserRowGlyph;
+use feathrise_editor_scene_model::tree::style::gltf_row_icon;
 use crate::ui::scene_context_menu::SceneObjectRow;
 use crate::ui::scene::FONT_PATH; // 复用主编辑器字体常量。
 use crate::ui::scene_sidebar::{
-    TREE_BRANCH_GAP, TREE_CAPTION_GAP, TREE_ICON_SIZE, TREE_ROOT_BORDER, tree_object_branch_button, tree_root_row_left,
+    TREE_BRANCH_GAP, TREE_CAPTION_GAP, TREE_ROOT_BORDER, tree_object_branch_button, tree_root_row_left,
     TreeRowToggle, tree_toggle_button, tree_toggle_icon,
 };
 use super::PlacementTreeToggle;
@@ -30,11 +30,6 @@ pub(crate) struct SceneTreeContents;
 #[derive(Component, Clone, Default)]
 pub(crate) struct SceneOnlyTreeContent;
 
-/// 类型图标不独占输入，由树行或其展开控件接收点击。
-pub(super) fn gltf_row_icon() -> impl Scene {
-    bsn! { SceneEditorGltfBrowserRowGlyph ImageNode::default() Pickable::IGNORE
-        Node { width: px(TREE_ICON_SIZE), height: px(TREE_ICON_SIZE), flex_shrink: 0.0 } }
-}
 
 /// 主场景 GLB 复用窄箭头槽，固定在可滚动子树上方。
 pub(crate) fn scene_tree_root_row() -> impl Scene {

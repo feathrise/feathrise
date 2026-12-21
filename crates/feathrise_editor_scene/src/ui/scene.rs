@@ -199,6 +199,7 @@ pub(super) fn viewport_panel(
 fn body(
     scenes: &feathrise_editor_documents_model::DocumentScenes,
     weight_scenes: &WeightPanelScenes,
+    rig_scenes: &feathrise_editor_scene_model::rigging::RigScenes,
     animation_scenes: &AnimationScenes,
     audio_scenes: &AudioScenes,
 ) -> impl Scene + use<> {
@@ -208,7 +209,7 @@ fn body(
         Box::new(pane_splitter(EditorPane::Content)),
         Box::new(viewport_panel(scenes, animation_scenes)),
         Box::new(pane_splitter(EditorPane::Inspector)),
-        Box::new(right_sidebar(scenes, weight_scenes, animation_scenes, audio_scenes)),
+        Box::new(right_sidebar(scenes, weight_scenes, rig_scenes, animation_scenes, audio_scenes)),
     ];
     bsn! {
         Node {
@@ -225,6 +226,7 @@ fn body(
 pub(crate) fn scene_editor_scene(
     scenes: &feathrise_editor_documents_model::DocumentScenes,
     weight_scenes: &WeightPanelScenes,
+    rig_scenes: &feathrise_editor_scene_model::rigging::RigScenes,
     animation_scenes: &AnimationScenes,
     audio_scenes: &AudioScenes,
     browser: &BrowserScenes,
@@ -250,7 +252,7 @@ pub(crate) fn scene_editor_scene(
         Children [
             @header()--
             @super::sidebars::tool_module_bar()--
-            @body(scenes, weight_scenes, animation_scenes, audio_scenes)--
+            @body(scenes, weight_scenes, rig_scenes, animation_scenes, audio_scenes)--
             @super::status_bar::footer()--
             @create_scene--
             @delete_scene--
@@ -272,12 +274,13 @@ pub(crate) fn scene_editor_scene(
 pub(crate) fn spawn_scene_editor_scene(world: &mut World) -> bevy::ecs::error::Result {
     let scenes = *world.resource::<feathrise_editor_documents_model::DocumentScenes>();
     let weight_scenes = *world.resource::<WeightPanelScenes>();
+    let rig_scenes = *world.resource::<feathrise_editor_scene_model::rigging::RigScenes>();
     let browser = *world.resource::<BrowserScenes>();
     let animation_scenes = *world.resource::<AnimationScenes>();
     let audio_scenes = *world.resource::<AudioScenes>();
     let build_optimization = cfg!(windows)
         && (world.contains_resource::<crate::standalone::StandaloneEditorMode>()
             || world.contains_resource::<crate::workbench::WorkbenchModel>());
-    world.spawn_scene(scene_editor_scene(&scenes, &weight_scenes, &animation_scenes, &audio_scenes, &browser, build_optimization))?;
+    world.spawn_scene(scene_editor_scene(&scenes, &weight_scenes, &rig_scenes, &animation_scenes, &audio_scenes, &browser, build_optimization))?;
     Ok(())
 }

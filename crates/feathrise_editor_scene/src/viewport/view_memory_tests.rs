@@ -62,7 +62,8 @@ fn fixture(recreate_camera: bool) -> (App, SceneId, SceneId) {
             .insert_resource(ActiveDynamicScene {
                 scene_id: Some(a.clone()),
             })
-            .add_systems(Update, (setup_editor_viewport, frame_selected_scene).chain());
+            .init_resource::<feathrise_editor_scene_model::viewport::ViewportHosts>()
+        .add_systems(Update, (crate::viewport::instances::capture_hosts, setup_editor_viewport, frame_selected_scene).chain());
         app.world_mut().spawn((SceneEditorViewport, ViewportCanvas(ViewportHost::Scene), ViewportSurface(ViewportHost::Scene)));
     } else {
         let (yaw, pitch) = orbit_angles_from_view(EditorView::Perspective);

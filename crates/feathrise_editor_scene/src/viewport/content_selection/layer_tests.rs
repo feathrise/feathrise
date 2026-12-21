@@ -22,6 +22,7 @@ fn transform_modes_lock_selection_and_return_to_select_restores_candidate_input(
     let mut modes = ViewportModeState::default();
     modes.filter = SelectionFilter::Water;
     let mut app = App::new();
+    app.add_plugins(feathrise_editor_selection::SelectionPlugin);
     app.insert_resource(SceneEditorState { open: true, placement_transform_enabled: true, selected_scene_id: Some(map.clone()), ..default() })
         .insert_resource(EditorAuthoringSession { draft: Some(draft), revision: 7, ..default() })
         .init_resource::<SceneInteractionState>().init_resource::<SceneEditorNumericScrubMouseGuard>()
@@ -85,6 +86,7 @@ fn subscene_document_selection_restores_in_move_mode_and_is_scoped_to_parent() {
     assert_eq!(state.identity.as_ref().unwrap().scene_id, map);
     state.restore_subscene(&id, &session, 0, SelectionFilter::All);
     let mut app = App::new();
+    app.add_plugins(feathrise_editor_selection::SelectionPlugin);
     let mut modes = ViewportModeState::default(); modes.mode = ViewportMode::Move;
     app.insert_resource(session).insert_resource(state).init_resource::<SceneInteractionState>()
         .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(map), ..default() })
@@ -104,7 +106,8 @@ fn candidate_hover_preserves_selection_and_confirm_cancels_old_query() {
     // 防止hover误选和旧后台抢回。
     let selected = LayerTarget::Surface("soil-a".into()); // 正式地表选择。
     let target = LayerTarget::Vegetation("grass-b".into()); // 同点第二个类型。
-    let mut app = App::new(); // 只测试作者交互。
+    let mut app = App::new();
+    app.add_plugins(feathrise_editor_selection::SelectionPlugin); // 只测试作者交互。
     app.init_resource::<ViewportModeState>()
         .insert_resource(LayerCandidateState {
             selected: Some(selected.clone()),
@@ -202,7 +205,8 @@ fn placement_candidate_hover_and_click_use_the_unified_ui() {
         LayerTarget::Boundary("outer".into()),          // 空气墙路径同样不能穿透点击。
     ] {
         let selected = LayerTarget::Surface("soil".into()); // 重叠地表保持正式选择。
-        let mut app = App::new(); // 使用真实交互系统而非模拟按钮逻辑。
+        let mut app = App::new();
+    app.add_plugins(feathrise_editor_selection::SelectionPlugin); // 使用真实交互系统而非模拟按钮逻辑。
         app.init_resource::<ViewportModeState>()
             .insert_resource(LayerCandidateState {
                 selected: Some(selected.clone()), // 悬停不能覆盖正式选择。

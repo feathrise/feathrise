@@ -142,7 +142,7 @@ fn selected_forms_preserve_one_wall_inspector_and_reparent_other_controls() {
     app.update();
     let world = app.world_mut();
     let homes = world.query::<(Entity, &SelectedToolProperties, &ChildOf)>().iter(world)
-        .map(|(entity, form, parent)| (entity, form.kind, parent.parent())).collect::<Vec<_>>();
+        .map(|(entity, form, parent)| (entity, form.kind(), parent.parent())).collect::<Vec<_>>();
     assert_eq!(homes.len(), 3);
     let names = world.query_filtered::<Entity, (With<bevy::text::EditableText>, With<crate::ui::text_input::EditorTextInput>)>()
         .iter(world).filter_map(|entity| {

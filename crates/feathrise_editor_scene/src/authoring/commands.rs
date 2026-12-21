@@ -288,22 +288,6 @@ impl SceneObjectFolderRename {
     }
 }
 
-impl SceneObjectBatchChange {
-    pub fn apply(&self, placements: &mut feathrise_scene_content::ScenePlacementsAsset, undoing: bool) -> Result<(), String> {
-        for change in &self.changes {
-            let record = placements.placements.get(change.index).filter(|record| record.id == change.id)
-                .ok_or("场景对象历史目标已经变化")?;
-            let expected = if undoing { &change.after } else { &change.before };
-            if &record.editor != expected { return Err("场景对象历史版本已经变化".into()); }
-            (if undoing { &change.before } else { &change.after }).validate()?;
-        }
-        for change in &self.changes {
-            placements.placements[change.index].editor = if undoing { change.before.clone() } else { change.after.clone() };
-        }
-        Ok(())
-    }
-}
-
 /// 每份摆放的元数据差分，稳定ID与下标共同阻止重排后误改另一对象。
 #[derive(Clone)]
 pub struct SceneObjectChange {

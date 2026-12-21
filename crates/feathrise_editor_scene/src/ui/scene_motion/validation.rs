@@ -15,15 +15,16 @@ use bevy::{
 };
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_animation_model::data::AnimationDocument;
-use feathrise_editor_ui::{EditorUiSystemSet, NumericInputCommitOutcome, NumericInputCommitSource,
+use feathrise_editor_ui::{NumericInputCommitOutcome, NumericInputCommitSource,
     NumericInputCommitted, NumericInputDisabled, NumericInputDisplayText, NumericInputValue, NumericValue, UiInteraction};
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 use crate::{
-    SceneEditorSystemSet, authoring::{EditorAuthoringSession, scene_motion::{SCENE_ANIMATION_DRAFT_EXTRA, SceneMotionTiming}},
+    authoring::{EditorAuthoringSession, scene_motion::{SCENE_ANIMATION_DRAFT_EXTRA, SceneMotionTiming}},
     components::SceneEditorViewport,
     resources::{SceneEditorState, SceneEditorViewportState},
     standalone::{author_status, preview_ready_for, request_open_scene,
+        validation_fixture::{canvas_sampled_cursor, key_state},
         scene_format_validation::{action_button, tree_branch_arrow, tree_icon_offset, tree_row_glyph, visible_placement_row}},
     types::{EditorAction, EditorView},
     ui::{
@@ -36,7 +37,7 @@ use crate::{
             SceneEditorSidebarHelpButton, SceneEditorSidebarState, SceneEditorSidebarTabButton},
     },
     viewport::{modes::{ViewportMode, ViewportModeState, validation_press_mode},
-        placement_move::{validation_animation_drag_active, validation_animation_drag_points}},
+        placement_move::{MoveAxis, MoveHandle, PlacementMoveState, validation_animation_drag_active, validation_animation_drag_points}},
 };
 pub use super::{SceneMotionButton, SceneMotionField};
 use super::{Channel, Workbench};
@@ -65,7 +66,7 @@ enum Step {
     PickOverviewPlacement, OverviewPlacementSelected, CollapseTimelineGroup, ExpandTimelineGroup, TimelineGroupExpanded,
     Select, FoldSelected, UnfoldSelected, SelectedRowVisible, Properties, Length, Loop, PingPong, AutoPlay, ManualKeys,
     KeyOrigin, SeekLow, KeyLow, SeekPeak, MoveTool, BeginMove, Move, ReleaseMove, PositionTrack, KeyPosition,
-    RotateTool, BeginTurn, Turn, ReleaseTurn, EditRotationProperty, RestoreRotationProperty,
+    RotateTool, BeginTurn, Turn, ReleaseTurn, ReleaseAngleSnap, EditRotationProperty, RestoreRotationProperty,
     RotationTrack, KeyRotation, Undo, Redo, ScaleTrack, ScaleOrigin, KeyScaleOrigin, SeekScalePeak,
     ScaleTool, BeginScale, DragScale, ReleaseScale, KeyScale,
     First, Play, Playback, Review, Verify, Material, SharedTimeline, Triggers, Walls, Save, ReleaseSave, Receipt, Capture, Finish, FailureImage,
@@ -84,7 +85,7 @@ struct Run {
     ui_click: Option<(Entity, bool)>,
     menu_click: Option<MenuClick>,
     menu_observed: Option<String>,
-    drag_end: Vec2,
+    drag: Option<HandleDrag>,
     save_before: u64,
     clip_to_rename: &'static str,
     clip_rename_id: Option<String>,
@@ -100,10 +101,15 @@ struct Run {
     report: Value,
 }
 
-#[derive(Resource, Default)]
-struct Pointer {
-    cursor: Option<Vec2>,
-    edge: Option<bool>,
+#[derive(Debug, Clone, Copy)]
+struct HandleDrag {
+    window: Entity,
+    handle: MoveHandle,
+    captured: Option<MoveHandle>,
+    rotation: Option<[f32; 3]>,
+    ctrl_at_end: bool,
+    start: DVec2,
+    end: DVec2,
 }
 
 #[derive(Resource)]
@@ -117,33 +123,61 @@ pub fn install(app: &mut App, directory: PathBuf, reopen: bool) {
     app.insert_resource(Run {
         directory, reopen, started: Instant::now(), step: Step::Enter, click: None, ui_click: None,
         menu_click: None, menu_observed: None,
-        drag_end: Vec2::ZERO, save_before: 0, clip_to_rename: CLIP_NAME, clip_rename_id: None,
+        drag: None, save_before: 0, clip_to_rename: CLIP_NAME, clip_rename_id: None,
         scene_glb_tree: None, checked_tracks: 0, property_pose_verified: false, material: default(),
         timeline: default(), timeline_proof: None,
         triggers: default(), walls: default(), wall_baseline: None,
         report: Value::Null,
-    }).init_resource::<Pointer>()
+    })
         .add_systems(PreUpdate, fixture_focus.before(bevy::ui::UiSystems::Focus))
-        .add_systems(Update, inject_pointer.after(EditorUiSystemSet::NumericInput).before(SceneEditorSystemSet::Input))
         .add_systems(Last, drive);
 }
 
-/// 只提供原视口的坐标和按键边沿，实际姿态、插帧及保存全部由原编辑系统处理。
-fn inject_pointer(
-    mut planned: ResMut<Pointer>,
-    mut viewports: Query<&mut RelativeCursorPosition, With<SceneEditorViewport>>,
-    mut buttons: ResMut<ButtonInput<MouseButton>>,
-) {
-    let Some(normalized) = planned.cursor else { return; };
-    for mut viewport in &mut viewports {
-        viewport.cursor_over = true;
-        viewport.normalized = Some(normalized);
+/// 使用画布实际布局转换到窗口物理像素，让侧栏、浮层和视口读到同一个指针。
+fn begin_drag(world: &mut World, run: &mut Run, mode: ViewportMode, handle: MoveHandle, delta: f32) -> Result<bool, String> {
+    if world.resource::<ViewportModeState>().mode != mode { return Ok(false); }
+    let Some((from, to)) = validation_animation_drag_points(world, mode, delta) else { return Ok(false); };
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
+    let (node, transform) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<SceneEditorViewport>>()
+        .single(world).map_err(|e| e.to_string())?;
+    let physical = |p: Vec2| (*transform * (node.size() * p)).as_dvec2();
+    let (start, end) = (physical(from), physical(to));
+    run.drag = Some(HandleDrag { window, handle, start, end, captured: None, rotation: None, ctrl_at_end: false });
+    // 只重发未采到的移动。等正式拾取高亮目标手柄，再发唯一一次按下。
+    if !canvas_sampled_cursor::<SceneEditorViewport>(world, window, start) {
+        move_cursor(world, window, start);
+        return Ok(false);
     }
-    match planned.edge.take() {
-        Some(true) => buttons.press(MouseButton::Left),
-        Some(false) => { buttons.release(MouseButton::Left); planned.cursor = None; }
-        None => {}
-    }
+    let movement = world.resource::<PlacementMoveState>();
+    if movement.active_or_hovered_handle() != Some(handle) || movement.owns_mouse()
+        || world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked()
+        || world.resource::<ButtonInput<MouseButton>>().any_pressed([MouseButton::Left, MouseButton::Right, MouseButton::Middle])
+    { return Ok(false); }
+    // 在窗口事件流中也把该坐标紧贴按下发送，避免拾取沿用上次控件的事件位置。
+    move_cursor(world, window, start);
+    crate::ui::file_manager_validation::mouse(world, window, ButtonState::Pressed);
+    Ok(true)
+}
+
+fn drag_observed(world: &mut World, run: &Run) -> Value {
+    let sampled = world.query_filtered::<&RelativeCursorPosition, With<SceneEditorViewport>>().single(world).ok()
+        .map(|cursor| (cursor.cursor_over(), cursor.normalized));
+    let movement = world.resource::<PlacementMoveState>();
+    json!({
+        "mode": format!("{:?}", world.resource::<ViewportModeState>().mode),
+        "selected": world.resource::<EditorGltfBrowserState>().selected_placement_id,
+        "start": run.drag.map(|drag| drag.start), "end": run.drag.map(|drag| drag.end),
+        "handle": format!("{:?}", run.drag.map(|drag| drag.handle)),
+        "captured": format!("{:?}", run.drag.and_then(|drag| drag.captured)),
+        "rotation_degrees_before_release": run.drag.and_then(|drag| drag.rotation),
+        "ctrl_before_release": run.drag.map(|drag| drag.ctrl_at_end),
+        "hover": format!("{:?}", movement.active_or_hovered_handle()),
+        "physical": run.drag.and_then(|drag| world.get::<Window>(drag.window)?.physical_cursor_position()),
+        "viewport": sampled, "owns_mouse": movement.owns_mouse(),
+        "guard_blocked": world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked(),
+        "pressed": world.resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left),
+        "ctrl": world.resource::<ButtonInput<KeyCode>>().pressed(KeyCode::ControlLeft)
+    })
 }
 
 fn drive(world: &mut World) {
@@ -157,6 +191,7 @@ fn drive(world: &mut World) {
             Err(error) => {
                 let focused = world.query_filtered::<&Window, With<PrimaryWindow>>().single(world)
                     .ok().map(|window| window.focused);
+                let drag = drag_observed(world, &run);
                 let preview = world.get_resource::<crate::ui::asset_preview::AssetPreviewState>();
                 let mut failed = json!({"passed":false,"reopened":run.reopen,"placement_id":PLATFORM,
                     "phase":format!("{:?}",run.step),"timeline_step":format!("{:?}",run.timeline),
@@ -164,7 +199,7 @@ fn drive(world: &mut World) {
                     "window_focused":focused,"preview_status":preview.map(|p| p.status.as_str()),
                     "preview_visible":preview.map(|p| p.render_visible),
                     "ui_click":format!("{:?}",run.ui_click), "menu_click":format!("{:?}",run.menu_click),
-                    "menu_observed":run.menu_observed,
+                    "menu_observed":run.menu_observed, "drag":drag,
                     "document_clip":world.resource::<EditorAuthoringSession>().draft.as_ref().and_then(|draft| draft.motion.active_clip_id()),
                     "workbench_clip":world.resource::<Workbench>().clip_id.as_deref(),
                     "trigger_step":format!("{:?}",run.triggers),"wall_step":format!("{:?}",run.walls),"error":error,"observed":probe(world,PLATFORM)});
@@ -622,26 +657,51 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             validation_press_mode(world, ViewportMode::Rotate)?;
             run.step = BeginTurn;
         }
-        BeginMove | BeginTurn => {
-            let moving = matches!(run.step, BeginMove);
-            let (mode, delta) = if moving { (ViewportMode::Move, HEIGHT) } else { (ViewportMode::Rotate, TURN) };
-            if world.resource::<ViewportModeState>().mode == mode
-                && let Some((from, to)) = validation_animation_drag_points(world, mode, delta)
-            {
-                run.drag_end = to;
-                let mut pointer = world.resource_mut::<Pointer>();
-                pointer.cursor = Some(from);
-                pointer.edge = Some(true);
-                run.step = if moving { Move } else { Turn };
-            }
+        BeginMove | BeginTurn | BeginScale => {
+            use feathrise_editor_animation_model::gizmo::{MoveConstraint, SCALE_DOUBLE_LOGICAL_PIXELS};
+            let (mode, handle, delta, next) = match run.step {
+                BeginMove => (ViewportMode::Move, MoveHandle::Axis(MoveAxis::Y), HEIGHT, Move),
+                BeginTurn => (ViewportMode::Rotate, MoveHandle::AnimationRotation(MoveConstraint::Y), TURN, Turn),
+                _ => (ViewportMode::Transform, MoveHandle::AxisScale(MoveAxis::X),
+                    SCALE_DOUBLE_LOGICAL_PIXELS * END_SCALE_X.log2(), DragScale),
+            };
+            if begin_drag(world, run, mode, handle, delta)? { run.step = next; }
         }
-        Move | Turn => if validation_animation_drag_active(world) {
-            world.resource_mut::<Pointer>().cursor = Some(run.drag_end);
-            run.step = if matches!(run.step, Move) { ReleaseMove } else { ReleaseTurn };
-        },
-        ReleaseMove | ReleaseTurn => {
-            world.resource_mut::<Pointer>().edge = Some(false);
-            run.step = if matches!(run.step, ReleaseMove) { PositionTrack } else { EditRotationProperty };
+        Move | Turn | DragScale => {
+            let drag = run.drag.as_mut().ok_or("场景动画缺少手柄起点")?;
+            drag.captured = world.resource::<PlacementMoveState>().active_or_hovered_handle();
+            if !validation_animation_drag_active(world) || drag.captured != Some(drag.handle) {
+                crate::ui::file_manager_validation::mouse(world, drag.window, ButtonState::Released);
+                return Err(format!("按下 {:?} 未捕获预期动画手柄，实际 {:?}", drag.handle, drag.captured));
+            }
+            if matches!(run.step, Turn) {
+                // 旋转环的整像素落点存在角度误差，使用正式 15° 吸附并保留原属性精度核验。
+                key_state(world, drag.window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
+            }
+            move_cursor(world, drag.window, drag.end);
+            run.step = match run.step { Move => ReleaseMove, Turn => ReleaseTurn, _ => ReleaseScale };
+        }
+        ReleaseMove | ReleaseTurn | ReleaseScale => {
+            let drag = run.drag.as_mut().ok_or("场景动画缺少手柄终点")?;
+            if !validation_animation_drag_active(world) { return Err("移动到终点前丢失场景动画拖动事务".into()); }
+            if !canvas_sampled_cursor::<SceneEditorViewport>(world, drag.window, drag.end) {
+                move_cursor(world, drag.window, drag.end);
+                return Ok(false);
+            }
+            drag.ctrl_at_end = world.resource::<ButtonInput<KeyCode>>().pressed(KeyCode::ControlLeft);
+            drag.rotation = world.resource::<SceneEditorState>().selected_scene_id.as_ref()
+                .and_then(|scene| world.resource::<PlacementMoveState>().animation_pose(scene, PLATFORM))
+                .map(|pose| pose.rotation_degrees);
+            move_cursor(world, drag.window, drag.end);
+            crate::ui::file_manager_validation::mouse(world, drag.window, ButtonState::Released);
+            run.step = match run.step { ReleaseMove => PositionTrack, ReleaseTurn => ReleaseAngleSnap, _ => KeyScale };
+        }
+        ReleaseAngleSnap => {
+            // 松手帧仍要用同一吸附状态确认最终角度，下一帧才归还 Ctrl。
+            let drag = run.drag.ok_or("场景动画缺少旋转手柄")?;
+            key_state(world, drag.window, KeyCode::ControlLeft, Key::Control, ButtonState::Released);
+            if !drag.ctrl_at_end { return Err("旋转松手前未收到 Ctrl 吸附输入".into()); }
+            run.step = EditRotationProperty;
         }
         EditRotationProperty => {
             if validation_animation_drag_active(world) || !at_peak(world, true)
@@ -702,26 +762,6 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             validation_press_mode(world, ViewportMode::Transform)?;
             run.step = BeginScale;
         },
-        BeginScale => {
-            let distance = feathrise_editor_animation_model::gizmo::SCALE_DOUBLE_LOGICAL_PIXELS * END_SCALE_X.log2();
-            if world.resource::<ViewportModeState>().mode == ViewportMode::Transform
-                && let Some((from, to)) = validation_animation_drag_points(world, ViewportMode::Transform, distance)
-            {
-                run.drag_end = to;
-                let mut pointer = world.resource_mut::<Pointer>();
-                pointer.cursor = Some(from);
-                pointer.edge = Some(true);
-                run.step = DragScale;
-            }
-        }
-        DragScale => if validation_animation_drag_active(world) {
-            world.resource_mut::<Pointer>().cursor = Some(run.drag_end);
-            run.step = ReleaseScale;
-        },
-        ReleaseScale => {
-            world.resource_mut::<Pointer>().edge = Some(false);
-            run.step = KeyScale;
-        }
         KeyScale => if !validation_animation_drag_active(world) && at_scale_peak(world)
             && click_button(world, run, Action::InsertKey)? { run.step = First; },
         First => if scale_key_count(world) == 2 && click_button(world, run, Action::First)? { run.step = Play; },

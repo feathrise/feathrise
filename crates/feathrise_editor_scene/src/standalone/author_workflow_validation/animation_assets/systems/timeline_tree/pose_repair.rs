@@ -1,7 +1,7 @@
 //! 在角色通道夹具中从非默认骨骼修权，经原窗口按钮回到同一帧继续编辑。
 
 use super::*;
-use crate::ui::{asset_preview::weights::{PoseTarget, WeightEditor}, file_manager_validation::pointer_drag};
+use crate::ui::{asset_preview::weights::{PoseTarget, WeightEditor, WeightObservation}, file_manager_validation::pointer_drag};
 use feathrise_editor_animation_model::{data::AnimationDocument, media::{AssetPreviewCanvas, AssetPreviewNavigation},
     resources::Edit, view_math::AssetPreviewView};
 use feathrise_editor_weights_model::components::Action as WeightAction;

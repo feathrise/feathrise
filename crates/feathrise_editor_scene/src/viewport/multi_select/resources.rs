@@ -3,58 +3,12 @@
 use crate::authoring::EditorAuthoringSession;
 use crate::ui::scene_objects::{SceneObjectState, effective_metadata};
 use crate::ui::asset_preview::ModelSelectionSource;
-use crate::viewport::{components::ViewportHost, modes::SelectionFilter};
-use crate::viewport::placement_move::MoveCamera;
+use crate::viewport::components::ViewportHost;
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, ScenePlacementRecord};
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
-pub(crate) struct SelectedMember {
-    pub id: String,
-    pub index: usize,
-    pub position: Vec3,
-}
-
-/// 只有文档身份需要适配。按下、松开和分帧投影全过程都核对同一份来源。
-#[derive(PartialEq, Eq)]
-pub(super) enum SelectionSource {
-    Scene {
-        scene_id: SceneId,
-        author_revision: u64,
-        structure_revision: u64,
-        terrain_revision: u64,
-        derived_pose_revision: u64,
-    },
-    Model(ModelSelectionSource),
-}
-
-impl SelectionSource {
-    pub(super) fn host(&self) -> ViewportHost {
-        match self {
-            Self::Scene { .. } => ViewportHost::Scene,
-            Self::Model(_) => ViewportHost::Asset,
-        }
-    }
-}
-
-pub(super) struct SelectionGesture {
-    pub source: SelectionSource,
-    pub camera: MoveCamera,
-    pub camera_entity: Entity,
-    pub filter: SelectionFilter,
-    pub start: Vec2,
-    pub current: Vec2,
-    pub additive: bool,
-    pub dragging: bool,
-}
-
-pub(super) struct SelectionScan {
-    pub gesture: SelectionGesture,
-    pub cursor: usize,
-    pub members: Vec<SelectedMember>,
-    pub rows: Vec<usize>,
-}
+pub(crate) use feathrise_editor_scene_model::selection::multi::{SelectedMember,SelectionSource,SelectionGesture,SelectionScan};
 
 pub(super) struct SelectionRefresh {
     pub revision: u64,

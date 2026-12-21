@@ -1,11 +1,13 @@
 //! 从已呈现场景树冻结源 GLB 和节点，再由单飞后台任务生成完整源文件草稿。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
+use crate::ui::gltf_browser::mounted::MountedRow;
 use crate::{
     SceneEditorSystemSet,
     authoring::{
         EditorAuthoringSession, EditorCommand, EditorSceneDraft,
         source_glbs::{
-            self, PreparedSceneMeshEdit, SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, SourceNodeAddress,
+            PreparedSceneMeshEdit, SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, SourceNodeAddress,
             SourceMeshProperties,
         },
     },
@@ -14,9 +16,11 @@ use crate::{
         SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectTarget,
     },
 };
+#[cfg(test)]
+use bevy::tasks::IoTaskPool;
 use bevy::{
     prelude::*,
-    tasks::{IoTaskPool, Task, futures::check_ready},
+    tasks::{Task, futures::check_ready},
 };
 use feathrise_scene_content::SceneId;
 use std::path::{Path, PathBuf};
@@ -88,7 +92,7 @@ impl SourceGlbRequest {
     }
 }
 
-type Prepared = Result<Option<(SourceGlbEdits, usize)>, String>;
+use feathrise_editor_scene_model::source_glbs::{Prepared, SourceGlbBackend};
 
 struct ReceiptGuard {
     id: u64,
@@ -151,6 +155,10 @@ pub(crate) fn install(app: &mut App) {
 
 /// 网格工作台共用场景历史、回执与投影。场景菜单和姿态入口独立安装。
 pub(crate) fn install_mesh_edit(app: &mut App) {
+    #[cfg(test)]
+    if !app.is_plugin_added::<feathrise_editor_source_glb::SourceGlbPlugin>() {
+        app.add_plugins(feathrise_editor_source_glb::SourceGlbPlugin);
+    }
     app.init_resource::<Editing>()
         .init_resource::<crate::authoring::AuthoringRetirement>()
         .add_message::<SourceGlbRequest>()
@@ -330,6 +338,7 @@ mod receipt_tests {
         use std::{sync::mpsc, time::Duration};
 
         let mut app = App::new();
+        app.add_plugins(feathrise_editor_source_glb::SourceGlbPlugin);
         app.init_resource::<SceneEditorState>().init_resource::<EditorAuthoringSession>()
             .init_resource::<crate::authoring::AuthoringRetirement>()
             .add_message::<SourceGlbRequest>().add_message::<SourceGlbReceipt>()
@@ -394,6 +403,7 @@ mod receipt_tests {
         let scene = draft.scene_id.clone();
         let task = IoTaskPool::get_or_init(TaskPool::new).spawn(async { Err("来源冲突".to_owned()) });
         let mut app = App::new();
+        app.add_plugins(feathrise_editor_source_glb::SourceGlbPlugin);
         app.init_resource::<SceneDocuments>().init_resource::<crate::resources::SceneBrowserDragState>()
             .init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
             .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
@@ -423,6 +433,7 @@ mod receipt_tests {
 }
 
 fn advance(
+    backend: Res<SourceGlbBackend>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut editing: ResMut<Editing>,
@@ -656,8 +667,7 @@ fn advance(
         return;
     }
     let cleaning_materials = matches!(operation, SourceGlbOperation::CleanUnusedMaterials(_));
-    let task = IoTaskPool::get()
-        .spawn(async move { source_glbs::edit_async(&root, &original, source, operation).await });
+    let task = (backend.0)(root, original, source, operation);
     editing.0 = Some(Pending {
         scene: draft.scene_id.clone(),
         revision: session.revision,

@@ -1,7 +1,7 @@
 //! 主场景网格、摆放、动画和文件夹共用实际保存批次的回归。
 
 use std::borrow::Cow;
-use crate::authoring::source_glbs::{NativeChange, surface::{MeshCommitKind, open_node_fixture}};
+use crate::authoring::source_glbs::{NativeChange, surface::{MeshCommitKind, open_node_fixture, SurfaceSession}};
 
 use bevy::gltf::gltf::binary::Glb;
 use feathrise_scene_content::{
@@ -17,7 +17,7 @@ use crate::authoring::scene_motion::{
 
 #[test]
 fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together() {
-    use crate::authoring::{EditorAuthoringSession, source_glbs::{SourceGlbEdits, surface::SurfaceInput}};
+    use crate::authoring::{EditorAuthoringSession, source_glbs::{SourceGlbEdits, surface::{SurfaceInput, SurfaceSession}}};
     use bevy::{math::Mat4, tasks::block_on};
     use feathrise_editor_animation_model::data::{GlbExternalSnapshot, GlbStructure, MeshSurfaceEdit};
     use feathrise_scene_content::ScenePlacementAssetTarget;

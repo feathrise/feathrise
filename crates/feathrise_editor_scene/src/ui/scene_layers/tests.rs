@@ -1,5 +1,6 @@
 //! 使用自建多作者层草稿核对正式树行、末尾滚动与切换场景撤销身份，不读取游戏场景。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::*;
 use crate::{
     authoring::EditorAuthoringSession,
@@ -90,6 +91,7 @@ fn hidden_subscene_eyes_cancel_unconfirmed_viewport_picking() {
         .init_resource::<LayerCandidateState>()
         .init_resource::<ViewportModeState>()
         .init_resource::<SceneInteractionState>()
+        .add_plugins(feathrise_editor_selection::SelectionPlugin)
         .add_systems(Update, crate::viewport::poll_layer_candidates);
     app.update();
     let ticket = app.world().resource::<LayerCandidateState>().selection_ticket();

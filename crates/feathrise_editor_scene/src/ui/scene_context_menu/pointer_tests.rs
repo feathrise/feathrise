@@ -1,5 +1,6 @@
 //! 复用正式网格页和原生UI指针链，检查真实命中、中文输入及确认后的同对象历史。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use feathrise_editor_ui::UiInteraction;
 use super::{SceneContextMenuState, SceneMenuAction, SceneObjectKey, components::*};
 use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState};
@@ -89,6 +90,7 @@ fn scene_context_menu_real_pointer_and_chinese_input_rename_the_right_clicked_me
         .entity_mut(root)
         .insert(crate::components::SceneEditorRoot);
     super::install_controls(&mut app);
+    app.add_systems(Update, feathrise_editor_scene_tree::setup_menu_for_test.in_set(crate::SceneEditorSystemSet::Tasks));
     app.add_systems(
         Update,
         crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard
@@ -249,6 +251,8 @@ fn scene_layers_real_pointer_selects_and_focuses_water_vegetation_and_domain() {
         .init_resource::<crate::authoring::VegetationBrushStroke>()
         .init_resource::<crate::authoring::WaterNetworkEditState>();
     super::install_controls(&mut app);
+    app.add_systems(Update, feathrise_editor_scene_tree::setup_menu_for_test.in_set(crate::SceneEditorSystemSet::Tasks));
+    feathrise_editor_scene_tree::install_layer_visibility_for_test(&mut app);
     crate::ui::scene_layers::install(&mut app);
     app.add_systems(
         Update,

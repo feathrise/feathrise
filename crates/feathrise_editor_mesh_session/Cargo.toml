@@ -1,0 +1,25 @@
+# 三种入口共享的网格选区、手势、候选与确认。
+[package]
+name = "feathrise_editor_mesh_session"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+validation = ["feathrise_editor_scene_model/validation", "feathrise_editor_mesh_model/validation"]
+test-support = []
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_mesh_model = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+feathrise_editor_mesh_model = { workspace = true, features = ["test-support"] }
+feathrise_editor_mesh = { workspace = true, features = ["test-support"] }

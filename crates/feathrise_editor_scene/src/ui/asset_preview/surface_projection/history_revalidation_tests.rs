@@ -204,6 +204,7 @@ fn app_with_real_root(fixture: &Fixture, layout: SceneLayout, mut late_source_re
         .init_resource::<crate::ui::sidebars::SceneEditorSidebarState>()
         .init_resource::<crate::game_authoring::ExternalAssetPreviewRequest>()
         .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
+        .insert_resource(feathrise_editor_asset_preview::START_PREVIEW)
         .add_systems(Update, (super::super::super::loading::sync_asset_preview_selection,
             super::super::super::loading::poll_asset_preview_loading).chain().before(super::super::prepare));
     app.world_mut().resource_mut::<feathrise_editor_core::PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;

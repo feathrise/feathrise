@@ -2,32 +2,9 @@
 
 use feathrise_scene_content::ScenePlacementAssetTarget;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) enum Shape {
-    Point,
-    Spot([f32; 2]), // 内外半角使用弧度。
-    Rect([f32; 2]), // 本地 X/Y 的发光面尺寸，单位为米。
-}
-
-impl Shape {
-    pub(crate) const DEFAULT_SPOT: Self = Self::Spot([0.0, std::f32::consts::FRAC_PI_4]);
-    pub(crate) const DEFAULT_RECT: Self = Self::Rect([1.0; 2]);
-
-    pub(crate) fn available(self) -> bool {
-        match self {
-            Self::Rect(_) => RECT_AVAILABLE,
-            Self::Point | Self::Spot(_) => AVAILABLE,
-        }
-    }
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Point => "点光源",
-            Self::Spot(_) => "聚光灯",
-            Self::Rect(_) => "矩形面光源",
-        }
-    }
-}
+pub(crate) use feathrise_editor_scene_model::tree::lights::Shape;
+#[cfg(any(test, feature = "validation"))]
+pub(crate) use feathrise_editor_scene_model::tree::lights::{AVAILABLE, RECT_AVAILABLE};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Parameters {
@@ -39,8 +16,6 @@ pub(crate) struct Parameters {
 
 #[allow(dead_code)]
 trait LegacyLighting {
-    const SUPPORTS_LOCAL_LIGHTS: bool = false;
-    const SUPPORTS_RECT_LIGHTS: bool = false;
     fn from_local_light(_: [f32; 3], _: f32, _: Option<f32>, _: Option<[f32; 2]>) -> Result<Self, String> where Self: Sized {
         Err("当前 SDK 尚不支持场景局部灯光".into())
     }
@@ -51,9 +26,6 @@ trait LegacyLighting {
     fn rect_light_parameters(&self) -> Option<([f32; 3], f32, f32, f32, f32)> { None }
 }
 impl LegacyLighting for ScenePlacementAssetTarget {}
-
-pub(crate) const AVAILABLE: bool = ScenePlacementAssetTarget::SUPPORTS_LOCAL_LIGHTS;
-pub(crate) const RECT_AVAILABLE: bool = ScenePlacementAssetTarget::SUPPORTS_RECT_LIGHTS;
 
 pub(crate) fn parameters(target: &ScenePlacementAssetTarget) -> Option<Parameters> {
     if let Some((color, intensity, range, width, height)) = target.rect_light_parameters() {

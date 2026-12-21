@@ -6,6 +6,13 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+feathrise_terrain = { workspace = true }
+feathrise_environment = { workspace = true, features = ["full"] }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_glb_model = { workspace = true }
+feathrise_editor_mesh_projection_model = { workspace = true }
+feathrise_editor_documents_model = { workspace = true }
+feathrise_editor_weights_model = { workspace = true }
 bevy = { workspace = true }
 feathrise_editor_core = { workspace = true }
 feathrise_scene_core = { workspace = true }
@@ -14,14 +21,17 @@ sha2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 feathrise_editor_assets = { workspace = true }
+feathrise_editor_project_browser_model = { workspace = true }
 feathrise_editor_mesh_model = { workspace = true }
 feathrise_editor_ui = { workspace = true }
 feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
 avian3d = { workspace = true, optional = true }
 
 [features]
+test-support = []
 validation = []
 runtime_test_support = ["dep:avian3d"]
 
 [dev-dependencies]
+feathrise_editor_animation_model = { workspace = true, features = ["runtime_test_support"] }
 avian3d = { workspace = true }

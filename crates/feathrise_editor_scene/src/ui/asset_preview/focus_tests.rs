@@ -64,6 +64,7 @@ fn publish_fixture_preview(
 
 fn fixture(model: Option<&str>) -> (App, Entity, Entity, Entity, Entity, PresetWorkspaceTab) {
     let mut app = App::new(); // 单帧选择与挂载可以无窗口验证。
+    app.insert_resource(feathrise_editor_asset_preview::START_PREVIEW);
     app.add_plugins((TaskPoolPlugin::default(), AssetPlugin::default())) // 后台加载请求使用正式AssetServer。
         .init_asset::<Gltf>()
         .init_asset::<WorldAsset>()

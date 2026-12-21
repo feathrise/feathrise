@@ -1,5 +1,6 @@
 //! 真实悬停延迟、只读阻塞条件和布局后避让；不注册动作、焦点或鼠标捕获。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use feathrise_editor_ui::{UiInteraction, animation_timeline::panel::IconHint};
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;

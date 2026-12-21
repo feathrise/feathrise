@@ -1,5 +1,7 @@
 //! 场景树命令先同步冻结对象的唯一正式选择；聚焦继续走原相机取景入口。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{SceneContextMenuState, SceneMenuAction, SceneObjectKey};
 use crate::{
     authoring::{EditorAuthoringSession, terrain_documents::TreeLayerAction},

@@ -144,6 +144,7 @@ fn page_with_input(width: f32, scale: f32, dpi: f32, tool: EditorTool, domain_br
         let root = world.spawn_scene(crate::ui::scene::scene_editor_scene(
             &crate::ui::sidebars::test_document_scenes(),
             &feathrise_editor_weights::scenes(),
+            &feathrise_editor_rigging::scenes(),
             &feathrise_editor_animation::scenes(),
             &feathrise_editor_audio::scenes(),
             &feathrise_editor_scene_browser::scenes(),
@@ -322,6 +323,8 @@ fn narrow_map_toolbar_wraps_all_visible_controls_and_returns_to_one_row() {
     let mut app = page(450.0, 1.0, 1.0, EditorTool::Raise, false);
     // 公共工具栏输入系统复用场景导航门，夹具也需提供同一个鼠标占用状态。
     app.init_resource::<SceneEditorNumericScrubMouseGuard>();
+    // 正式装配由视口插件提供折行系统，简化布局夹具也需接入。
+    super::wrapping::install(&mut app);
     super::install(&mut app);
     for _ in 0..3 {
         tick(&mut app);

@@ -1,5 +1,6 @@
 //! 右键冻结可见行或场景树空白的根级目标，关闭后经静默门分派。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use feathrise_editor_ui::UiInteraction;
 use super::{components::*, resources::SceneContextMenuState, types::*};
 use crate::{

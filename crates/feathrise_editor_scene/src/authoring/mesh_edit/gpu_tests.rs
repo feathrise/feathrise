@@ -1,5 +1,6 @@
 //! 使用正式PBR网格、元素Gizmo和中文视口工具栏验收点边面编辑，不启动原生窗口或读写作者场景。
 
+use feathrise_editor_mesh_session::test_support::SelectElements;
 use feathrise_editor_ui::InteractionButton;
 use super::{mesh_geometry::{native_edit_mesh, record_parts}, resources::MeshEditState, selection::MeshSelection, types::*};
 use crate::{

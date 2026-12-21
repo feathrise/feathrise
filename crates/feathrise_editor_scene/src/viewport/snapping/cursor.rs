@@ -1,5 +1,7 @@
 //! 普通GLB/高度场吸附的有界后台补查；原主光标不变，只有点放和重定位消费结果。
-use super::{resources::MeshSnapCursor, surface, types::{MeshSnapKey, ObjectSnapIdentity}};
+use feathrise_editor_scene_model::selection::snapping::{
+    CursorFrame, MeshSnapCursor, MeshSnapKey, ObjectSnapIdentity, SnapOperations, SnapSurface, TerrainHeight,
+};
 use crate::{
     authoring::{EditorAuthoringSession, PlacementTerrainSampler},
     components::SceneEditorViewport,
@@ -10,22 +12,11 @@ use crate::{
 };
 use bevy::{
     prelude::*,
-    tasks::{AsyncComputeTaskPool, futures::check_ready},
+    tasks::futures::check_ready,
     ui::RelativeCursorPosition,
 };
-use feathrise_scene::ClipmapGroundHit;
 use feathrise_editor_core::EditorSettings;
 use std::sync::Arc;
-
-/// 旧图保留作者网格路线；独立对象冻结同一份实际采用的查询，不借用当前画布网格。
-enum SnapSurface {
-    Legacy {
-        mesh: Arc<feathrise_terrain::TerrainMeshInput>,
-        index: Arc<feathrise_terrain::TerrainEditingIndex>,
-        sampler: Option<PlacementTerrainSampler>,
-    },
-    Object(feathrise_scene::TerrainObjectRaySnapshot),
-}
 
 pub(crate) fn update_mesh_cursor(
     mut state: ResMut<MeshSnapCursor>,
@@ -42,6 +33,7 @@ pub(crate) fn update_mesh_cursor(
     ui: (
         Option<Res<crate::resources::SceneEditorSettingsState>>,
         Option<Res<feathrise_editor_core::PresetWorkspaceState>>,
+        Res<SnapOperations>,
     ),
     ownership: (
         Res<crate::resources::SceneEditorNumericScrubMouseGuard>,
@@ -151,7 +143,7 @@ pub(crate) fn update_mesh_cursor(
                 let bounds = [source.world_min[0], source.world_min[1], source.world_max[0], source.world_max[1]];
                 let mesh_identity = Arc::as_ptr(&mesh) as usize;
                 let index_identity = Arc::as_ptr(&index) as usize;
-                (SnapSurface::Legacy { mesh, index, sampler: PlacementTerrainSampler::from_draft(draft).ok() },
+                (SnapSurface::Legacy { mesh, index },
                     None, mesh_identity, index_identity, bounds)
             };
         let (target, origin) = if let Some((map, record_index, id, structure, author)) =
@@ -224,109 +216,24 @@ pub(crate) fn update_mesh_cursor(
         };
         Some((key, source))
     })();
-    let Some((mut current, source)) = key_and_source else {
+    let Some((current, source)) = key_and_source else {
         state.cancel();
         return;
     };
-    // 原始Collider尚无hover也能捕获单击；补查完成后使用按下时Ctrl，而不是松键后的当前语义。
-    let raw_object_snap = (current.object.is_some() && cursor_hit.ground_click_world.is_some())
+    let ground_clicked = cursor_hit.ground_click_world.is_some();
+    let raw_object_snap = (current.object.is_some() && ground_clicked)
         .then(|| terrain_cursor.as_ref().and_then(|cursor| cursor.click_snap)).flatten();
-    if let Some(snap) = raw_object_snap {
-        current.snap = snap;
-        if !snap.active() {
-            state.cancel(); // 新点击临时关闭吸附时，旧active pending不能把它挡在补查等待中。
-        }
-    }
-    // 独立对象原始射线也在后台；先保留按下时Ctrl，再等待真实点击点，不能提交旧悬停点。
-    let frozen_object_snap = state.pending.as_ref().filter(|key| key.scene_id == current.scene_id
-        && key.target == current.target && key.author == current.author && key.terrain == current.terrain
-        && key.camera == current.camera && key.camera_pose == current.camera_pose
-        && key.view == current.view && key.projection == current.projection
-        && key.render_size == current.render_size && key.snap.same_preferences(current.snap))
-        .map(|key| key.snap);
-    if state
-        .pending
-        .as_ref()
-        .is_some_and(|pending| !pending.same_scope(&current))
-        || state
-            .completed
-            .as_ref()
-            .is_some_and(|(key, _)| !key.same_scope(&current))
-    {
-        state.cancel();
-    }
-    state.requires_query = current.snap.active();
-    let hovered =
-        nodes.single().is_ok_and(|cursor| cursor.cursor_over()) && cursor_hit.cursor_world.is_some();
-    if mouse.just_pressed(MouseButton::Left) && hovered && current.snap.active() {
-        state.pending = Some(current.clone());
-        state.awaiting_object_hit = current.object.is_some();
-        state.completed = None;
-        state.last_started = None;
-    }
-    if current.object.is_some() && cursor_hit.ground_click_world.is_some()
-        && raw_object_snap.or(frozen_object_snap).unwrap_or(current.snap).active()
-    {
-        let mut confirmed = current.clone();
-        confirmed.snap = raw_object_snap.or(frozen_object_snap).unwrap_or(current.snap);
-        state.pending = Some(confirmed);
-        state.awaiting_object_hit = false;
-        state.accepted = None;
-        state.completed = None;
-        state.last_started = None;
-    }
-    if let Some((key, hit)) = completion.filter(|(key, _)| key.same_scope(&current)) {
-        state.accepted = Some((key, hit));
-    }
-    if !state.awaiting_object_hit
-        && let Some(pending) = &state.pending
-        && let Some((key, hit)) = &state.accepted
-        && key == pending
-    {
-        state.completed = Some((key.clone(), *hit));
-        state.pending = None;
-    }
-    let desired = state
-        .pending
-        .clone()
-        .or_else(|| (hovered && current.snap.active()).then_some(current.clone()));
-    if let Some(key) = desired
-        && state.task.is_none()
-        && state.last_started.as_ref() != Some(&key)
-    {
-        state.last_started = Some(key.clone());
-        state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-            let point = Vec3::from_array(key.point.map(f32::from_bits));
-            let bounds = key.bounds.map(f32::from_bits);
-            let inside = key.snap.horizontal(point.to_array()).is_some_and(|point| {
-                point[0] >= bounds[0]
-                    && point[2] >= bounds[1]
-                    && point[0] <= bounds[2]
-                    && point[2] <= bounds[3]
-            });
-            let hit = match source {
-                SnapSurface::Object(query) => surface::object_hit(&query, point, key.snap),
-                SnapSurface::Legacy { mesh, index, sampler } if inside =>
-                    surface::mesh_hit(&mesh, &index, point, key.snap, sampler.as_ref()),
-                SnapSurface::Legacy { .. } => ClipmapGroundHit::Miss,
-            };
-            (key, hit)
-        })); // 只移动Arc，完整BVH补查不在主帧执行。
-    }
-    let visible = state
-        .pending
-        .as_ref()
-        .and_then(|pending| state.accepted.as_ref().filter(|(key, _)| key == pending))
-        .or_else(|| {
-            state.accepted.as_ref().filter(|(key, _)| {
-                hovered
-                    && current.snap.active()
-                    && key.same_scope(&current)
-                    && key.snap == current.snap
-            })
-        });
-    state.preview = visible.and_then(|(_, hit)| match hit {
-        ClipmapGroundHit::Hit(point) => Some(*point),
-        _ => None,
+    let hovered = nodes.single().is_ok_and(|cursor| cursor.cursor_over()) && cursor_hit.cursor_world.is_some();
+    (ui.2.advance)(&mut state, CursorFrame {
+        current, source, completion, raw_object_snap, ground_clicked, hovered, pressed: mouse.just_pressed(MouseButton::Left),
+    }, &|| {
+        let sampler = PlacementTerrainSampler::from_draft(session.draft.as_ref()?).ok()?;
+        Some(Box::new(sampler))
     });
+}
+
+impl TerrainHeight for PlacementTerrainSampler {
+    fn sample(&self, x: f32, z: f32) -> Result<f32, String> {
+        PlacementTerrainSampler::sample(self, x, z)
+    }
 }

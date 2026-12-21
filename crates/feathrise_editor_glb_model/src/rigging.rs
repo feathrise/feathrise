@@ -1,5 +1,9 @@
 //! 人形绑骨的任务入口、检测回执与待发布结果。
 
+pub mod types;
+pub mod resources;
+pub mod manual;
+
 use crate::GlbTask;
 use bevy::prelude::Resource;
 use std::{

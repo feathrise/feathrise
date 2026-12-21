@@ -22,7 +22,8 @@ fn newly_created_editor_viewport_keeps_its_clear_color_for_final_output() {
             scene_id: Some(feathrise_scene_content::SceneId::parse("SCENE-cold-viewport").unwrap()),
         })
         .insert_resource(ClearColor(Color::srgb(0.5, 0.7, 1.0)))
-        .add_systems(Update, setup_editor_viewport);
+        .init_resource::<feathrise_editor_scene_model::viewport::ViewportHosts>()
+        .add_systems(Update, (crate::viewport::instances::capture_hosts, setup_editor_viewport).chain());
     app.world_mut().spawn((SceneEditorViewport, ViewportCanvas(ViewportHost::Scene), ViewportSurface(ViewportHost::Scene)));
     app.update();
 
@@ -48,7 +49,8 @@ fn shared_factory_creates_asset_without_scene_and_keeps_it_when_scene_closes() {
         .init_resource::<Assets<Image>>()
         .init_resource::<SceneEditorState>()
         .init_resource::<AssetPreviewState>()
-        .add_systems(Update, setup_editor_viewport);
+        .init_resource::<feathrise_editor_scene_model::viewport::ViewportHosts>()
+        .add_systems(Update, (crate::viewport::instances::capture_hosts, setup_editor_viewport).chain());
     let canvas = app.world_mut().spawn((crate::viewport::components::DocumentCanvas, ViewportCanvas(ViewportHost::Scene))).id();
     let scene_surface = app.world_mut().spawn((SceneEditorViewport, ViewportSurface(ViewportHost::Scene), ChildOf(canvas))).id();
     let asset_canvas = app.world_mut().spawn((AssetPreviewCanvas, ViewportCanvas(ViewportHost::Asset))).id();

@@ -207,6 +207,7 @@ fn scene_glb_delete_holds_animation_writes_until_physical_receipt() {
 
     isolated(concat!(module_path!(), "::scene_glb_delete_holds_animation_writes_until_physical_receipt"), |root| {
         let (mut app, _, _) = editor(root, true);
+        app.add_plugins(feathrise_editor_source_glb::SourceGlbPlugin);
         let source = root.join("disposable.glb");
         std::fs::write(&source, b"frozen source for the permanent GLB deletion transaction").unwrap();
         let deletion = GlbDeletion::capture(root, "removed-placement".into(), "disposable.glb".into()).unwrap();
@@ -225,6 +226,7 @@ fn scene_glb_delete_holds_animation_writes_until_physical_receipt() {
             .insert_resource(AnimationOperations {
                 select: |_, _, _| panic!("未请求选择动作"),
                 save: |_, _, _| panic!("场景文件占用期间不能启动原动画保存"),
+                ..feathrise_editor_animation::test_support::operations()
             });
         app.world_mut().resource_mut::<SceneEditorState>().dirty = true;
         app.world_mut().resource_mut::<SaveAfterControls>().0 = true;

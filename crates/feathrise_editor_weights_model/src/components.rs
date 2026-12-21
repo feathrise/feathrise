@@ -70,3 +70,16 @@ pub struct Entry(pub Action);
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct EditControls;
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Amount,
+    Radius,
+    Strength,
+}
+
+#[derive(Component, Clone, Copy, Default)]
+pub struct ParameterToolbar;
+
+#[derive(Component, Clone, Copy)]
+pub struct Slot(pub Field);

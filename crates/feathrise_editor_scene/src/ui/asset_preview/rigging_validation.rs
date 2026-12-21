@@ -1072,7 +1072,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
         }
         Phase::ExtrudeJoint => {
             let path = world.resource::<DocumentState>().asset_root().join(OUTPUT);
-            if gltf_tree::validation_file_index(world, &path).is_none() { return Ok(None); }
+            // 自动绑骨后目录可能先于完整草稿根就绪。等同一路径的换代复验完成，
+            // 才向实际绑定该文档的手动面板按下挤出，避免把一次被忙碌门拒绝的点击当成提交。
+            let animation = world.resource::<super::AnimationEditorState>();
+            let Some(model) = animation.sessions.get(&path) else { return Ok(None); };
+            let preview = world.resource::<AssetPreviewState>();
+            let Some(shown) = preview.displayed_model_document(&model.document) else { return Ok(None); };
+            if animation.busy() || model.source_changed || animation.author_path() != Some(path.as_path())
+                || !animation.model_generation.as_ref().is_some_and(|(file, generation)| file == &path && *generation == shown.generation)
+                || gltf_tree::validation_file_index(world, &path).is_none()
+            { return Ok(None); }
             if !click(world, run, window, RigAction::Manual(ManualAction::Extrude)) { return Ok(None); }
             Phase::SaveJoint
         }

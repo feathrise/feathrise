@@ -1,5 +1,6 @@
 //! 采样本帧的可编辑来源、冻结进入意图并准备工作网格。输入只消费同一版画面与文档。
 
+use crate::authoring::source_glbs::surface::SurfaceSession;
 use super::*;
 use crate::authoring::source_glbs::surface::SurfaceInput;
 use crate::ui::asset_preview::DocumentState;
@@ -95,7 +96,7 @@ impl SessionFrame {
         }
         state.confirmed_overlay.is_some() && frame.world == target.world && frame.node == target.node
             && target.origin.same_target(&frame.origin)
-            && (self.file_adopted || target.pending_commit.as_ref().is_some_and(|commit| commit.matches_frame(frame)))
+            && (self.file_adopted || target.pending_commit.as_ref().is_some_and(|commit| frame.matches_commit(commit)))
     }
 }
 
@@ -282,13 +283,6 @@ pub(in crate::authoring::mesh_edit) fn sample(mut native: SessionView,
         }
     }
     result
-}
-
-impl crate::authoring::source_glbs::surface::SurfaceDraft {
-    fn origin(&self) -> NativeOrigin {
-        NativeOrigin::Scene { object: self.input.object.clone(), source: self.source.clone(),
-            edits: self.input.edits().clone(), hash: self.hash.clone() }
-    }
 }
 
 impl MeshEditState {

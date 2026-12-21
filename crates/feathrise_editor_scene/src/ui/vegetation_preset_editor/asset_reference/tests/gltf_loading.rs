@@ -18,7 +18,7 @@ fn app() -> App {
         AssetPlugin {
             file_path: concat!(
                 env!("CARGO_MANIFEST_DIR"),
-                "/tests/fixtures/asset_reference"
+                "/../../tests/fixtures/asset_reference"
             )
             .to_owned(), // 仅能读取本回归的固定测试目录。
             ..default() // 沿用正式AssetServer异步IO与缓存。

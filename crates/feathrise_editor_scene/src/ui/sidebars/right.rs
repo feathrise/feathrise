@@ -70,9 +70,11 @@ pub(crate) fn scene_page(file_details: impl Scene, material_slots: impl Scene) -
 pub(crate) fn right_sidebar(
     scenes: &feathrise_editor_documents_model::DocumentScenes,
     weight_scenes: &WeightPanelScenes,
+    rig_scenes: &feathrise_editor_scene_model::rigging::RigScenes,
     animation_scenes: &feathrise_editor_animation_model::assembly::AnimationScenes,
     audio_scenes: &feathrise_editor_scene_model::audio::AudioScenes,
 ) -> impl Scene + use<> {
+    let rig_page = (rig_scenes.sidebar_page)();
     bsn! {
         SceneEditorPane(EditorPane::Inspector)
         Node {
@@ -115,7 +117,7 @@ pub(crate) fn right_sidebar(
             --
             crate::viewport::content_selection::LayerCandidateSlot
                 Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }--
-            @scene_page(asset_properties_page(scenes, weight_scenes, animation_scenes, audio_scenes), (animation_scenes.material_slots)())--
+            @scene_page(asset_properties_page(scenes, weight_scenes, rig_scenes, animation_scenes, audio_scenes), (animation_scenes.material_slots)())--
             @super::left::tools_page()--
             SceneEditorSidebarPage(EditorSidebarTab::Right(EditorRightSidebarTab::Surface))
             SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default()
@@ -125,7 +127,7 @@ pub(crate) fn right_sidebar(
                 flex_grow: 1.0, flex_basis: px(0), flex_direction: FlexDirection::Column,
                 overflow: Overflow::scroll_y(),
             }--
-            @super::super::asset_preview::rigging::scene::sidebar_page()--
+            @rig_page--
             @super::super::asset_preview::weights::panel::sidebar_page(weight_scenes)--
             @crate::ui::asset_preview::documents::cinematic::properties_page()--
             @crate::ui::scene_sidebar::scene_properties_page()--

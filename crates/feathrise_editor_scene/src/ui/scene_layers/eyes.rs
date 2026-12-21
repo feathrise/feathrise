@@ -1,5 +1,6 @@
 //! 场景树根和独显只更改作者眼睛，按当前地图身份发布完整地形集合。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use bevy::{prelude::*, tasks::AsyncComputeTaskPool};
 use feathrise_scene_content::{SceneWaterAsset, TerrainId};
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};

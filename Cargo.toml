@@ -125,6 +125,15 @@ feathrise_editor_scene_browser = { path = "crates/feathrise_editor_scene_browser
 feathrise_editor_file_manager = { path = "crates/feathrise_editor_file_manager" }
 feathrise_editor_file_manager_model = { path = "crates/feathrise_editor_file_manager_model" }
 feathrise_editor_document_session = { path = "crates/feathrise_editor_document_session" }
+feathrise_editor_viewport_session = { path = "crates/feathrise_editor_viewport_session" }
+feathrise_editor_selection = { path = "crates/feathrise_editor_selection" }
+feathrise_editor_scene_tree = { path = "crates/feathrise_editor_scene_tree" }
+feathrise_editor_asset_preview = { path = "crates/feathrise_editor_asset_preview" }
+feathrise_editor_source_glb = { path = "crates/feathrise_editor_source_glb" }
+feathrise_editor_mesh_session = { path = "crates/feathrise_editor_mesh_session" }
+feathrise_editor_rigging = { path = "crates/feathrise_editor_rigging" }
+feathrise_editor_blender = { path = "crates/feathrise_editor_blender" }
+feathrise_editor_scene_motion = { path = "crates/feathrise_editor_scene_motion" }
 feathrise_editor_project_search = { path = "crates/feathrise_editor_project_search" }
 feathrise_editor_project_rules = { path = "crates/feathrise_editor_project_rules" }
 feathrise_editor_cinematic = { path = "crates/feathrise_editor_cinematic" }

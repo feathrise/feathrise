@@ -5,7 +5,7 @@
 //! GLB/GLTF 的子项来自左侧公共文件树，右侧呈现当前项。单图元沿用原材质并按顶点预算兜底取景。
 //! 图片导航保留独立二维适配；模型的相机和输入由公共视口实例管理。
 
-use bevy::camera::visibility::VisibilitySystems; // Scene0取景必须等待Bevy补齐Mesh Aabb。
+use feathrise_editor_scene_model::preview::PreviewStage as Stage;
 use bevy::clipboard::Clipboard; // 子资产完整引用复制复用项目唯一系统剪贴板。
 use super::vegetation_preset_editor::VegetationPresetEditorState;
 use bevy::prelude::*; // App、PostUpdate与系统排序。
@@ -36,7 +36,11 @@ pub(crate) mod documents; // 文本、源码、配置与Markdown连续排版，�
 pub(crate) mod gltf_tree; // 中央 GLB 标签的左栏结构，数据只读并在后台解析。
 pub(in crate::ui) mod humanoid;
 pub(crate) mod structure_edits; // 独立 GLB 按现有文档历史提交结构编辑。
-mod model; // 模型专层隔离、固定预算包围盒扫描和自适应取景。
+mod model {
+    pub(super) use feathrise_editor_scene_model::preview::model::*;
+    #[cfg(test)]
+    pub(super) use feathrise_editor_asset_preview::testing::{advance_asset_preview_bounds, observe_asset_preview_world_ready, reveal_asset_preview};
+}
 pub(crate) mod draft_projection; // 草稿沿用同一隐藏 Scene0 与范围扫描，完整后原子换代。
 pub(crate) mod surface_projection; // 独立文件与场景实例共用同一候选资产及图元换代。
 pub(in crate::ui) mod tree_eyes;
@@ -52,10 +56,13 @@ pub(crate) mod sidebar; // 目录与所选资源留在侧栏，唯一预览面�
 #[cfg(feature = "validation")]
 pub(crate) use sidebar::{validation_item_fields, validation_object_info_toggle};
 mod subasset_presentation; // 同步选中场景或图元的预览操作与引用。
-mod subassets; // 根元数据有界枚举、热更新失效和单primitive加载。
+mod subassets {
+    pub(super) use feathrise_editor_scene_model::preview::subassets::*;
+    #[cfg(test)]
+    pub(super) use feathrise_editor_asset_preview::testing::advance_model_catalog;
+}
 pub(crate) use crate::ui::mesh_projection::subassets::scene0;
 pub(crate) mod types; // 预览状态、阶段和专用marker。
-mod view_math; // 二维图片数学与公共三维取景的缩略图适配。
 mod file_tabs;
 mod workspace; // 图片/模型中央页只迁移唯一画布，切标签保留轻量观察状态。
 mod tab_menu; // 文件标签右键批量关闭，草稿和作者预设仍由原会话维护。
@@ -114,6 +121,15 @@ pub(crate) fn install_project_browser_test_documents(app: &mut App) {
 
 /// 把预览生命周期安装到F12既有输入、任务与表现阶段。
 pub(crate) fn install(app: &mut App) {
+    #[cfg(test)]
+    if !app.is_plugin_added::<feathrise_editor_asset_preview::AssetPreviewPlugin>() {
+        app.add_plugins(feathrise_editor_asset_preview::AssetPreviewPlugin);
+    }
+    app.configure_sets(Update, (Stage::Input, Stage::ImageGesture)
+        .in_set(AssetPreviewInputSet)
+        .before(super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard));
+    app.configure_sets(Update, crate::game_authoring::AssetPreviewLoading
+        .after(crate::asset_catalog::poll_asset_scan).after(crate::game_authoring::AssetPreviewPrepare));
     compatible_texture::install(app);
     audio::install(app);
     animation::install(app);
@@ -155,34 +171,15 @@ pub(crate) fn install(app: &mut App) {
                 .chain() // 同帧primitive选择不能被旧模型导航继续应用。
                 .after(AssetTabMenuInputSet) // 文件菜单先消费关闭点击，预览不能抢同一次手势。
                 .after(crate::scene_browser::handle_scene_browser_input) // 先让文件夹模态和场景拖动完成本帧判定。
-                .before(
-                    super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,
-                ) // 同帧把捕获发布到场景、按钮与世界笔刷共用的鼠标门。
-                .in_set(AssetPreviewInputSet)
-                .in_set(SceneEditorSystemSet::Input), // 必须先于外层滚动和场景相机导航。
+                .in_set(Stage::Input),
         ) // 原始事件每帧消费，不使用run_if积压输入。
-        .add_systems(
-            Update,
-            (
-                workspace::sync_activity, // 离开中央标签前冻结轻量观察状态，唯一视图随后可借给作者工作台。
-                workspace::restore_navigation, // 先恢复同身份的完整目标，随后由唯一加载系统计算本帧渲染资格。
-                // 轻量工作台可以只安装文件预览。植被组合预览的三个系统只在对应会话存在时运行。
-                mesh_assembly::invalidate_sources.run_if(resource_exists::<VegetationPresetEditorState>),
-                loading::sync_asset_preview_selection,
-                subassets::invalidate_model_hot_reload,     // 旧编号、材质和单体实体共同换代。
-                subassets::advance_model_catalog,           // 根就绪后每帧最多推进64项元数据。
-                mesh_assembly::advance_preview.run_if(resource_exists::<VegetationPresetEditorState>),
-                embedded::advance_embedded_target,         // 作者指定的图元也走同一个加载和取景目标。
-                loading::poll_asset_preview_loading,
-                subassets::advance_primitive_preview, // 原材质与完整边界就绪后原子生成一个实体。
-                navigation::sync_asset_preview_view, // 只更新二维图片矩阵，模型相机由公共视口同步。
-            )
-                .chain()
-                .after(crate::asset_catalog::poll_asset_scan) // 成功定位先发布浏览意图，加载来源与面板位置在同帧收敛。
-                .after(crate::game_authoring::AssetPreviewPrepare)
-                .in_set(crate::game_authoring::AssetPreviewLoading)
-                .in_set(SceneEditorSystemSet::Tasks),
-        )
+        .add_systems(Update, (
+            workspace::sync_activity.in_set(Stage::Activity),
+            (mesh_assembly::invalidate_sources.run_if(resource_exists::<VegetationPresetEditorState>),
+                loading::sync_asset_preview_selection).chain().in_set(Stage::Source),
+            (mesh_assembly::advance_preview.run_if(resource_exists::<VegetationPresetEditorState>),
+                embedded::advance_embedded_target).chain().in_set(Stage::Embedded),
+        ))
         .add_systems(
             Update,
             (
@@ -195,17 +192,5 @@ pub(crate) fn install(app: &mut App) {
                 .chain()
                 .in_set(SceneEditorSystemSet::Presentation), // 文案与视图使用同一帧最终导航状态。
         )
-        .add_systems(
-            PostUpdate,
-            (
-                // 取景读取已发布包围盒，下一帧再在可见性传播前公开完整模型。
-                model::advance_asset_preview_bounds
-                    .after(VisibilitySystems::CalculateBounds)
-                    .after(VisibilitySystems::VisibilityPropagate),
-                model::reveal_asset_preview.before(VisibilitySystems::VisibilityPropagate),
-                model::position_scene_model.after(model::reveal_asset_preview).before(TransformSystems::Propagate),
-            ),
-        )
-        .add_systems(Last, (model::reclaim_external_preview_roots, mesh_assembly::retire_parts))
-        .add_observer(model::observe_asset_preview_world_ready);
+        .add_systems(Last, mesh_assembly::retire_parts);
 }

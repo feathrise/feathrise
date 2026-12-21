@@ -1,6 +1,8 @@
 //! 场景和普通 GLB 共用查询、发布和定位，数据来源只提供稳定对象身份。
 
-use super::{EditorGltfBrowserState, MAX_GLTF_ENTRY_ROWS_PER_FRAME, MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME,
+use crate::ui::gltf_browser::mounted::MountedRow;
+use feathrise_editor_scene_model::tree::file_search::{FileSearch, Match, SearchFrame};
+use super::{EditorGltfBrowserState, MAX_GLTF_ENTRY_ROWS_PER_FRAME,
     content::{Index, Kind}, mounted::FileRow,
     tree_reveal::{TreeReveal, TreeTarget, main_clip}};
 use crate::{SceneEditorSystemSet, authoring::{EditorAuthoringSession, EditorSceneDraft},
@@ -38,10 +40,8 @@ enum Step { Continue, NextFrame, Finish }
 struct Search {
     revision: u64,
     scope: Scope,
-    needle: String,
+    file: FileSearch,
     index: usize,
-    name_row: Option<usize>,
-    name_offset: usize,
     stage: Stage,
     rows: Arc<Vec<SceneTreeSearchRow>>,
     targets: Vec<TreeTarget>,
@@ -50,51 +50,21 @@ struct Search {
 
 impl Search {
     fn new(revision: u64, scope: Scope, needle: String) -> Self {
-        Self { revision, scope, needle, index: 0, name_row: None, name_offset: 0, stage: Stage::default(),
+        Self { revision, scope, file: FileSearch::new(needle), index: 0, stage: Stage::default(),
             rows: Arc::new(Vec::new()), targets: Vec::new(), published: false }
-    }
-
-    fn matches(&self, value: &str) -> bool {
-        value.contains(&self.needle) || value.to_lowercase().contains(&self.needle)
-    }
-
-    fn matches_extended_name(&mut self, lowercase: &str, remaining: &mut usize) -> Option<bool> {
-        let start = &mut self.name_offset;
-        let end = lowercase.floor_char_boundary(start.saturating_add(*remaining).min(lowercase.len()));
-        // 额外比较一个查询长度内的重叠区，避免漏掉横跨分帧边界的 UTF-8 名称片段。
-        let scan_end = lowercase.ceil_char_boundary(end.saturating_add(self.needle.len().saturating_sub(1)).min(lowercase.len()));
-        let matched = lowercase[*start..scan_end].contains(&self.needle);
-        *remaining = remaining.saturating_sub(scan_end - *start);
-        *start = end;
-        (matched || end == lowercase.len()).then_some(matched)
     }
 
     fn file_root(&mut self, path: &str, target: impl FnOnce() -> TreeTarget) {
         let name = std::path::Path::new(path).file_name().and_then(|name| name.to_str()).unwrap_or(path);
-        if self.matches(path) { self.add(name.to_owned(), path.to_owned(), target()); }
+        if self.file.matches(path) { self.add(name.to_owned(), path.to_owned(), target()); }
     }
 
-    /// 目录行的标题、原名、所挂网格和父路径共用一个游标。精简显示隐藏网格行时仍能定位所属对象。
     fn file_step(&mut self, index: &Index, path: &str, frame: &mut SearchFrame, target: impl FnOnce(usize) -> TreeTarget) -> Step {
-        let raw = self.index;
-        let label = index.search_label(raw, frame.locale).expect("调用方已确认目录行可见");
-        let mut matched = self.matches(&label);
-        let mut cursor = self.name_row.or(Some(raw));
-        while !matched && let Some(i) = cursor {
-            self.name_row = Some(i);
-            if frame.path_segments == 0 || frame.string_bytes < 4 { return Step::NextFrame; }
-            frame.path_segments -= 1;
-            matched = if let Some(name) = index.extended_search_name(i) {
-                let Some(hit) = self.matches_extended_name(name, &mut frame.string_bytes) else { return Step::NextFrame; };
-                hit
-            } else {
-                i != raw && index.full_name(i).is_some_and(|name| self.matches(name))
-            };
-            self.name_offset = 0;
-            cursor = index.next_search_alias(raw, i);
+        match self.file.scan(index, self.index, path, frame) {
+            Match::Pending => return Step::NextFrame,
+            Match::Found(row) => self.add(row.label, row.path, target(self.index)),
+            Match::Skip => {}
         }
-        self.name_row = None;
-        if matched { self.add(label, file_location(path, index, raw), target(raw)); }
         self.index += 1;
         Step::Continue
     }
@@ -107,8 +77,7 @@ impl Search {
     fn next_stage(&mut self, stage: Stage) {
         self.stage = stage;
         self.index = 0;
-        self.name_row = None;
-        self.name_offset = 0;
+        self.file.reset();
     }
 
     fn scene_step(&mut self, draft: &EditorSceneDraft, browser: &EditorGltfBrowserState, frame: &mut SearchFrame,
@@ -117,8 +86,8 @@ impl Search {
             Stage::Placements => {
                 let Some(record) = browser.signature.get(self.index) else { self.next_stage(Stage::Folders(None)); return Step::Continue; };
                 let name = if record.editor.name.is_empty() { &record.placement_id } else { &record.editor.name };
-                if !browser.placement_hidden_in_tree(&record.placement_id)
-                    && [name, &record.asset_path, &record.placement_id].iter().any(|value| self.matches(value)) {
+                if !browser.hierarchy().placement_hidden_in_tree(&record.placement_id)
+                    && [name, &record.asset_path, &record.placement_id].iter().any(|value| self.file.matches(value)) {
                     let path = if record.editor.group.is_empty() { record.asset_path.clone() }
                         else { format!("{} / {}", record.editor.group, record.asset_path) };
                     self.add(name.clone(), path, TreeTarget::Placement { id: record.placement_id.clone(), mesh: None });
@@ -134,7 +103,7 @@ impl Search {
                     return Step::Continue;
                 };
                 *after = Some(name.to_owned());
-                if self.matches(name) {
+                if self.file.matches(name) {
                     self.add(name.to_owned(), String::new(), TreeTarget::Folder(name.to_owned()));
                 }
             }
@@ -145,13 +114,13 @@ impl Search {
                     None => None,
                 };
                 let Some((id, name)) = entry else { self.next_stage(Stage::Subscenes); return Step::Continue; };
-                if self.matches(name) || self.matches(id.as_str()) {
+                if self.file.matches(name) || self.file.matches(id.as_str()) {
                     self.add(name.to_owned(), "地形".into(), TreeTarget::Object(SceneObjectKey::Terrain { index: self.index, id }));
                 }
             }
             Stage::Subscenes => {
                 let Some(object) = draft.manifest.subscenes.get(self.index) else { self.next_stage(Stage::Layers(0)); return Step::Continue; };
-                if self.matches(&object.label) || self.matches(object.id.as_str()) || self.matches(object.source_scene_id.as_str()) {
+                if self.file.matches(&object.label) || self.file.matches(object.id.as_str()) || self.file.matches(object.source_scene_id.as_str()) {
                     let name = if object.label.is_empty() { object.source_scene_id.as_str() } else { &object.label };
                     self.add(name.into(), "子场景".into(),
                         TreeTarget::Object(SceneObjectKey::Subscene { index: self.index, id: object.id.clone() }));
@@ -163,7 +132,7 @@ impl Search {
                     self.next_stage(if list < LayerList::ALL.len() { Stage::Layers(list) } else { Stage::Animations });
                     return Step::Continue;
                 };
-                if self.matches(&row.name) || self.matches(&label) {
+                if self.file.matches(&row.name) || self.file.matches(&label) {
                     self.add(row.name, label, TreeTarget::Object(row.key));
                 }
             }
@@ -176,7 +145,7 @@ impl Search {
                     return Step::Continue;
                 };
                 let (key, name) = main_clip(clip);
-                if self.matches(name) || matches!(&key, SceneObjectKey::MainSceneAnimation(id) if self.matches(id)) {
+                if self.file.matches(name) || matches!(&key, SceneObjectKey::MainSceneAnimation(id) if self.file.matches(id)) {
                     self.add(name.to_owned(), "主场景 / 场景动画".into(),
                         TreeTarget::MainAnimation { key, index: self.index });
                 }
@@ -187,7 +156,7 @@ impl Search {
                     let Some(record) = browser.signature.get(i) else { self.stage = Stage::Done; return Step::Finish; };
                     // 仅查询已采用的文件。查找不加载关闭的冷引用，同一文件的不同摆放仍各自定位。
                     let file = (record.asset_target.is_scene0() && !record.is_embedded_in(browser.main_glb_path.as_deref())
-                        && !browser.placement_hidden_in_tree(&record.placement_id)
+                        && !browser.hierarchy().placement_hidden_in_tree(&record.placement_id)
                         && !browser.duplicate_placement_ids.contains(&record.placement_id))
                         .then(|| browser.mounted_file(&record.asset_path)).flatten();
                     (file, Some(&record.placement_id), record.asset_path.as_str())
@@ -215,7 +184,7 @@ impl Search {
                         self.index = file.index.subtree_end(raw).unwrap_or(raw + 1);
                         return Step::Continue;
                     }
-                    if self.matches(&row.name) && record.is_some_and(|record| row.name == record.editor.name || row.name == record.placement_id) {
+                    if self.file.matches(&row.name) && record.is_some_and(|record| row.name == record.editor.name || row.name == record.placement_id) {
                         self.index += 1; // 相同的摆放名称已由场景索引列出，子资源仍逐项查找。
                         return Step::Continue;
                     }
@@ -228,23 +197,6 @@ impl Search {
         self.index += 1;
         Step::Continue
     }
-}
-
-struct SearchFrame {
-    locale: EditorLocale,
-    string_bytes: usize,
-    path_segments: usize,
-}
-
-impl SearchFrame {
-    fn new(locale: EditorLocale) -> Self {
-        Self { locale, string_bytes: MAX_GLTF_ENTRY_STRING_BYTES_PER_FRAME, path_segments: super::MAX_GLTF_ENTRY_PATH_SEGMENTS_PER_FRAME }
-    }
-}
-
-fn file_location(path: &str, file: &Index, raw: usize) -> String {
-    let child = file.search_path(raw).unwrap_or_default();
-    if child.is_empty() { path.to_owned() } else { format!("{path} / {child}") }
 }
 
 pub(super) fn install(app: &mut App) {
@@ -417,14 +369,5 @@ mod tests {
             assert!(matches!(&asset.targets[..], [TreeTarget::Asset { raw, .. }] if *raw == owner));
             assert_eq!(scene.rows[0].label, asset.rows[0].label);
         }
-    }
-
-    #[test]
-    fn long_asset_name_search_resumes_at_unicode_boundaries() {
-        let mut search = Search::new(0, Scope::Asset("model.glb".into(), 0, false), "丁戊".into());
-        search.next_stage(Stage::AssetRows);
-        let name = "甲乙丙丁戊己";
-        assert_eq!(search.matches_extended_name(name, &mut 7), None);
-        assert_eq!(search.matches_extended_name(name, &mut 7), Some(true));
     }
 }

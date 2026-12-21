@@ -1,5 +1,6 @@
 //! 根眼、对象独显与普通 GLB 的显示按钮使用同一命中和静默门，业务留在各作者来源。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::SceneTreeRootRow;
 use crate::{
     SceneEditorSystemSet, authoring::EditorAuthoringSession,

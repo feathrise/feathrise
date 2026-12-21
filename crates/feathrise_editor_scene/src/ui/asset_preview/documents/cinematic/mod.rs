@@ -12,11 +12,11 @@ use crate::{
     authoring::EditorAuthoringSession,
     resources::{SceneEditorState, SceneEditorViewportState},
     ui::{gltf_browser::EditorGltfBrowserState, sidebars::SceneEditorSidebarState},
-    viewport::{self, SCENE_EDITOR_BRUSH_RENDER_LAYER, instances},
+    viewport,
 };
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_documents_model::session::{
-    DocumentStage, cinematic::{CinematicStage, SavedMotion, SceneCinematic, SceneInputs, StoryboardCamera, matches_scene},
+    DocumentStage, cinematic::{CinematicStage, SavedMotion, SceneCinematic, SceneInputs, matches_scene},
 };
 use feathrise_scene_content::SceneId;
 
@@ -62,10 +62,6 @@ pub(crate) fn open_file(
 pub(super) fn install(app: &mut App) {
     app.init_resource::<SceneInputs>()
         .init_resource::<CinematicPreview>()
-        .insert_resource(StoryboardCamera {
-            brush_layer: SCENE_EDITOR_BRUSH_RENDER_LAYER,
-            spawn: instances::spawn_offscreen_camera,
-        })
         .add_systems(Update, scene_inputs.in_set(DocumentStage::Entry).in_set(SceneEditorSystemSet::Input))
         // 本帧刚打开或换代的场景与离屏相机必须在试播前刷新，不能沿用输入时的旧视口。
         .add_systems(Update, scene_inputs.after(viewport::sync_editor_viewport_camera)

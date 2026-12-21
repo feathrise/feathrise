@@ -220,7 +220,7 @@ pub(super) fn install(app: &mut App) {
         .add_systems(PostUpdate, scan
             .after(VisibilitySystems::CalculateBounds)
             .after(VisibilitySystems::VisibilityPropagate))
-        .add_systems(PostUpdate, adopt.before(model::position_scene_model).before(VisibilitySystems::VisibilityPropagate));
+        .add_systems(PostUpdate, adopt.before(feathrise_editor_scene_model::preview::PreviewStage::Position).before(VisibilitySystems::VisibilityPropagate));
 }
 
 /// 候选使用临时资产路径，仍须保留源 GLB 句柄观察磁盘换代。
@@ -404,7 +404,7 @@ pub(super) fn prepare(
     }
     // 临时表面保持原节点和文档根，手势完成前不能采用新的完整根。
     if !surface.quiescent() || editor.mesh_geometry_transition.is_some()
-        || mesh.as_deref().and_then(MeshEditState::native_surface_candidate).is_some() { return; }
+        || mesh.as_deref().and_then(|mesh| mesh.native_surface_candidate()).is_some() { return; }
     let wanted = wanted(&preview, &workspace, &editor, &host, weights.as_deref());
     let tick = worlds.last_changed();
     let expired_failure = projection.failed.as_ref().is_some_and(|failed| {

@@ -1,5 +1,6 @@
 //! 建模整合的实际输入回归：布局身份、框选确认、真实面标记及工具栏即时拓扑候选。
 
+use feathrise_editor_mesh_session::test_support::SelectElements;
 use feathrise_editor_mesh::OPERATIONS;
 use super::*;
 use bevy::ui::RelativeCursorPosition;

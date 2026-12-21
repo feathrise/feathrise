@@ -5,7 +5,9 @@
 
 use bevy::gltf::GltfMeshName; // Scene0网格最终身份使用Blender导出的Mesh datablock名称。
 use bevy::prelude::*; // Entity、Query、层级组件和资产句柄。
-use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget};
+use feathrise_scene_content::SceneId;
+#[cfg(test)]
+use feathrise_scene_content::ScenePlacementAssetTarget;
 use feathrise_scene::{ScenePlacementInstance, ScenePlacementPrimitiveVisual}; // 活动根与直接子资产可视标记共同恢复稳定记录。
 
 use crate::resources::{EditorViewportSelectionState, SceneEditorState}; // 选择摆放时撤销植被单选并发布底栏状态。
@@ -16,17 +18,7 @@ use crate::ui::gltf_browser::{
 use crate::ui::sidebars::SceneEditorSidebarState; // 命中后显式发布右侧对象属性意图。
 use crate::viewport::SelectedPlacementViewportState; // 视口选择会撤回上一目标的待定位请求。
 
-/// 中央视口命中的两种显式摆放语义。
-#[derive(Clone)] // 后台候选只携带稳定身份，不持有ECS实体借用。
-pub(super) enum PlacementViewportHit {
-    /// 完整Scene0中的真实Blender网格，按节点路径恢复精确高亮身份。
-    SceneMesh(EditorGltfMeshSelection),
-    /// 直接primitive只选中所属完整摆放记录，不制造不存在的场景节点身份。
-    Primitive {
-        placement_id: String,            // 资产变换、复制和删除使用稳定记录ID。
-        target: ScenePlacementAssetTarget, // 状态栏回显确切MeshN/PrimitiveN目标。
-    },
-}
+pub(super) use feathrise_editor_scene_model::selection::query::PlacementViewportHit;
 
 fn selection_label(selection: &EditorGltfMeshSelection) -> String {
     if selection.mesh_name.is_empty() && let Some(index) = selection.mesh_index {

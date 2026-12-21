@@ -7,6 +7,7 @@ pub mod documents;
 pub mod mounts;
 pub mod sidebars;
 pub mod scene_interaction;
+pub mod layer_query;
 pub mod project_save;
 
 #[derive(Message)]

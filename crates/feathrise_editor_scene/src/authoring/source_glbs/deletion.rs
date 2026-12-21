@@ -1,149 +1,23 @@
-//! 红色删除绑定摆放及源字节。只在场景保存成功后永久删除实际 GLB。
-
-use super::{source_path, verify_source_hash};
+//! 当前作者会话向同一保存事务提供冻结源文件和停放场景的未保存引用。
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
-use crate::authoring::{EditorSceneDraft, files::{
-    asset_path_collision_key, read_scene_catalog, read_scene_manifest_for_reference_check, safe_asset_path,
-}};
+use crate::authoring::{EditorSceneDraft, files::asset_path_collision_key};
 use crate::ui::scene_documents::SceneDocuments;
-use feathrise_scene_content::{SceneId, ScenePlacementRecord, read_scene_placements};
-use feathrise_scene_content::authoring_io::file_hash;
-use feathrise_editor_project_browser_model::file_operations::{FileSources, platform_path};
-use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}, sync::Arc};
+use feathrise_scene_content::SceneId;
+use feathrise_editor_project_browser_model::file_operations::FileSources;
+use std::{collections::BTreeSet, path::Path, sync::Arc};
+pub(crate) use feathrise_editor_scene_model::source_glbs::deletion::{
+    GlbDeletion, GlbDeletions, GlbDeletionReceipt, GlbDeletionBackend,
+};
+use feathrise_editor_scene_model::source_glbs::deletion::{DeletionDraft, GlbDeletionSources};
 
-#[derive(Clone)]
-pub(crate) struct GlbDeletion {
-    pub(crate) placement_id: String,
-    relative: String,
-    expected_hash: String,
-}
-
-impl GlbDeletion {
-    /// 捕获点只读取文件。异步结果由单行摆放事务再次核对后才进入草稿。
-    pub(crate) fn capture(root: &Path, placement_id: String, relative: String) -> Result<Self, String> {
-        let path = source_path(root, &relative)?;
-        if !path.is_file() { return Err(format!("源 GLB 不是普通文件：{relative}")); }
-        Ok(Self {
-            placement_id,
-            relative,
-            expected_hash: file_hash(&path)?,
-        })
-    }
-
-    pub(crate) fn relative(&self) -> &str { &self.relative }
-
-    pub(crate) fn heap_bytes(&self) -> usize {
-        self.placement_id.capacity() + self.relative.capacity() + self.expected_hash.capacity()
-    }
-
-    fn verify_path(&self, root: &Path) -> Result<PathBuf, String> {
-        let path = source_path(root, &self.relative)?;
-        verify_source_hash(&path, &self.expected_hash)?;
-        Ok(path)
-    }
-}
-
-pub(crate) type GlbDeletions = Arc<BTreeMap<String, GlbDeletion>>;
-
-#[derive(Default)]
-pub(crate) struct GlbDeletionReceipt {
-    pub(crate) removed: BTreeSet<PathBuf>,
-    pub(crate) failures: Vec<String>,
-}
-
-impl GlbDeletionReceipt {
-    pub(crate) fn removed_source(&self, path: &Path) -> bool {
-        self.removed.contains(&platform_path(path))
-    }
-}
-
-/// 只在正常保存的已有后台事务中读取项目目录及摆放。失败发生在开始写入前。
-pub(crate) fn preflight<'a>(root: &Path, draft: &'a EditorSceneDraft) -> Result<Vec<&'a GlbDeletion>, String> {
+pub(crate) fn preflight<'a>(root: &Path, draft: &'a EditorSceneDraft, backend: Option<GlbDeletionBackend>)
+    -> Result<Vec<&'a GlbDeletion>, String> {
     if draft.glb_deletions.is_empty() { return Ok(Vec::new()); }
-    let mut targets = BTreeMap::<_, &GlbDeletion>::new();
-    for deletion in draft.glb_deletions.values() {
-        let key = asset_path_collision_key(Path::new(deletion.relative()));
-        let previous = targets.entry(key).or_insert(deletion);
-        if previous.expected_hash != deletion.expected_hash {
-            return Err(format!("同一源 GLB 的待删除版本不同：{}", deletion.relative()));
-        }
-    }
-    for deletion in targets.values() { deletion.verify_path(root)?; }
-    let key = |path: &str| asset_path_collision_key(Path::new(path));
-    let shared = |scene: &SceneId, relative: &str| format!("源 GLB「{relative}」仍被场景 {scene} 使用；请移除引用或撤销文件删除");
-    let verify_records = |scene: &SceneId, records: &[ScenePlacementRecord]| {
-        for record in records {
-            if let Some(target) = targets.get(&key(&record.asset_path)) {
-                return Err(shared(scene, target.relative()));
-            }
-        }
-        Ok(())
-    };
-    let verify_path = |scene: &SceneId, path: &str| {
-        targets.get(&key(path)).map_or(Ok(()), |target| Err(shared(scene, target.relative())))
-    };
-    verify_records(&draft.scene_id, &draft.placements.placements)?;
-    verify_path(&draft.scene_id, &draft.placements_path())?;
-    for path in draft.source_glb_edits.paths() {
-        verify_path(&draft.scene_id, path)?;
-    }
-    verify_path(&draft.scene_id, &draft.manifest.terrain.glb_path)?;
-    for terrain in draft.manifest.terrains.as_deref().into_iter().flatten() {
-        verify_path(&draft.scene_id, &terrain.terrain.glb_path)?;
-    }
-    let catalog = read_scene_catalog(root)
-        .map_err(|error| format!("核对 GLB 引用时场景目录不可用：{error}"))?;
-    for entry in catalog.scenes.iter().filter(|entry| entry.id != draft.scene_id) {
-        let relative = entry.placements_path();
-        verify_path(&entry.id, &relative)?;
-        let path = safe_asset_path(root, &relative)?;
-        let bytes = std::fs::read(&path).map_err(|error| format!("读取场景 {} 摆放以核对 GLB 引用失败：{error}", entry.id))?;
-        let placements = read_scene_placements(&bytes, &relative)?;
-        if placements.scene_id != entry.id {
-            return Err(format!("场景 {} 摆放身份不一致，无法核对 GLB 引用", entry.id));
-        }
-        verify_records(&entry.id, &placements.placements)?;
-        let manifest = read_scene_manifest_for_reference_check(root, entry)?;
-        verify_path(&entry.id, &manifest.terrain.glb_path)?;
-        for terrain in manifest.terrains.as_deref().into_iter().flatten() {
-            verify_path(&entry.id, &terrain.terrain.glb_path)?;
-        }
-    }
-    Ok(targets.into_values().collect())
-}
-
-/// 场景已持久化且作者锁仍在。文件失败时保留源，报告实际的部分完成结果。
-pub(crate) fn finish(root: &Path, deletions: Vec<&GlbDeletion>) -> GlbDeletionReceipt {
-    let mut receipt = GlbDeletionReceipt::default();
-    for deletion in deletions {
-        let result = deletion.verify_path(root).and_then(|path| {
-            std::fs::remove_file(&path).map_err(|error| format!("永久删除源 GLB 失败：{error}"))?;
-            Ok(platform_path(&path))
-        });
-        match result {
-            Ok(path) => { receipt.removed.insert(path); }
-            Err(error) => receipt.failures.push(format!("「{}」{error}", deletion.relative)),
-        }
-    }
-    receipt
-}
-
-struct GlbDeletionSources {
-    root: PathBuf,
-    pending: GlbDeletions,
-    files: FileSources,
-    relative_keys: BTreeSet<String>,
-}
-
-impl GlbDeletionSources {
-    fn build(root: PathBuf, pending: GlbDeletions) -> Self {
-        let mut relative_keys = BTreeSet::new();
-        let files = pending.values().map(|deletion| {
-            relative_keys.insert(asset_path_collision_key(Path::new(deletion.relative())));
-            root.join(deletion.relative())
-        }).collect::<Vec<_>>().into();
-        Self { root, pending, files, relative_keys }
-    }
+    let backend = backend.ok_or("源 GLB 删除事务尚未安装")?;
+    (backend.preflight)(root, DeletionDraft {
+        scene: &draft.scene_id, placements: &draft.placements.placements, path: draft.placements_path(),
+        edits: &draft.source_glb_edits, manifest: &draft.manifest, pending: &draft.glb_deletions,
+    })
 }
 
 /// 删除源文件的预检先在后台索引冻结路径，主线程只分帧核对当前动画草稿。
@@ -186,7 +60,7 @@ impl GlbAuthorPreflight {
         self.parked.advance(documents, &index.relative_keys)
     }
 
-    pub(crate) fn advance(&mut self, root: &Path, pending: &GlbDeletions,
+    pub(crate) fn advance(&mut self, root: &Path, pending: &GlbDeletions, backend: GlbDeletionBackend,
         authors: &crate::ui::file_manager::ExternalFileAuthors,
         retirement: Option<&mut crate::authoring::AuthoringRetirement>,
     ) -> Result<bool, String> {
@@ -197,7 +71,7 @@ impl GlbAuthorPreflight {
         self.retire_index(retirement);
         if self.task.is_none() {
             let (root, pending) = (root.to_owned(), pending.clone());
-            self.task = Some(AsyncComputeTaskPool::get().spawn(async move { GlbDeletionSources::build(root, pending) }));
+            self.task = Some(AsyncComputeTaskPool::get().spawn(async move { (backend.index)(root, pending) }));
         }
         Ok(false)
     }
@@ -246,12 +120,13 @@ mod tests {
 
     #[test]
     fn parked_glb_references_resume_and_recheck_a_changed_snapshot() {
-        let deletion = GlbDeletion {
-            placement_id: "pending".into(), relative: "model.glb".into(), expected_hash: String::new(),
-        };
-        let pending = Arc::new(BTreeMap::from([(deletion.placement_id.clone(), deletion)]));
+        let path = "skinned_rig.glb";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../feathrise_editor_animation/tests/fixtures/animation_preview")
+            .canonicalize().unwrap();
+        let deletion = GlbDeletion::capture(&root, "pending".into(), path.into()).unwrap();
+        let pending = Arc::new(std::collections::BTreeMap::from([(deletion.placement_id.clone(), deletion)]));
         let mut preflight = GlbAuthorPreflight {
-            ready: Some(GlbDeletionSources::build(PathBuf::from("assets"), pending)),
+            ready: Some((feathrise_editor_source_glb::deletion_backend().index)(root, pending)),
             ..Default::default()
         };
         let scene = SceneId::parse("PARKED-GLB-REFERENCE").unwrap();
@@ -272,9 +147,9 @@ mod tests {
 
         // 同一记录数量和作者修订下，改动已检查过的引用也必须重新检查。
         let parked = documents.parked.get_mut(&scene).unwrap();
-        parked.session.draft.as_mut().unwrap().placements.placements[0].asset_path = "MODEL.glb".into();
+        parked.session.draft.as_mut().unwrap().placements.placements[0].asset_path = "SKINNED_RIG.glb".into();
         let error = preflight.advance_parked(&documents).unwrap_err();
-        assert!(error.contains(scene.as_str()) && error.contains("MODEL.glb"), "{error}");
+        assert!(error.contains(scene.as_str()) && error.contains("SKINNED_RIG.glb"), "{error}");
 
         documents.parked.remove(&scene).unwrap();
         assert!(preflight.advance_parked(&documents).unwrap());

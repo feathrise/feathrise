@@ -1,10 +1,10 @@
 //! 共用建模工作台的 UV 与材质入口。面号、图元、工程、文档及贴图选择都绑定同一次作者操作。
 
 use super::{
-    NodeAction, material_nodes::{Graph, NodePanel},
-    MeshEditState, MeshElementKind, MeshSurfaceAction, UvAction, UvMode,
-    jobs::{JobKind, Prepared}, mesh_geometry::WorldMesh, native_source::{NativeOrigin, NativeSource},
-    selection::MeshSelection, types::EditTarget,
+    NodeAction,
+    MeshEditState, MeshSurfaceAction, UvAction,
+    jobs::{JobKind, Prepared}, native_source::NativeOrigin,
+    types::EditTarget,
 };
 use crate::{
     authoring::EditorAuthoringSession,
@@ -12,11 +12,14 @@ use crate::{
         asset_preview::{DocumentState, structure_edits},
         file_manager::{FileManagerState, PickedMeshTexture, TextureTarget},
     },
-
 };
-use bevy::{prelude::*, tasks::IoTaskPool};
-use feathrise_editor_animation_model::data::{AnimationDocument, MeshSurfaceEdit};
-use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}}};
+use bevy::tasks::IoTaskPool;
+#[cfg(test)]
+use super::{MeshElementKind, selection::MeshSelection};
+#[cfg(test)]
+use bevy::prelude::*;
+use feathrise_editor_animation_model::data::AnimationDocument;
+use std::{path::PathBuf, sync::{Arc, atomic::AtomicBool}};
 
 #[path = "surface_entry.rs"]
 mod entry;
@@ -24,91 +27,18 @@ mod entry;
 pub(crate) use feathrise_editor_mesh_model::surface::SWATCHES;
 use feathrise_editor_mesh_model::surface::SurfaceOperations;
 
-struct TexturePick {
-    ticket: u64,
-    source: Arc<NativeSource>,
-    selected: MeshSelection,
-    path: Option<String>,
-}
+use feathrise_editor_scene_model::mesh_session::surface::TexturePick;
 
-#[derive(Default)]
-pub(super) struct SurfacePanel {
-    pub inspection: super::uv_preview::Inspection,
-    pub view: super::uv_preview::UvViewport,
-    pub canvas: super::uv_input::Canvas,
-    pub nodes: NodePanel,
-    pub paint: super::paint::PaintPanel,
-    pub open: bool,
-    palette: bool,
-    material: usize,
-    picker: Option<TexturePick>,
-
-}
-
-impl SurfacePanel {
+impl MeshEditState {
     // 文件面板可在网格输入暂停时返回。先保存匹配的路径，恢复输入后再核对来源、选区并读取图片。
     pub(super) fn collect_texture(&mut self, picked: &PickedMeshTexture) {
-        if let Some(picker) = self.picker.as_mut().filter(|picker| picker.ticket == picked.ticket) {
+        if let Some(picker) = self.surface.picker.as_mut().filter(|picker| picker.ticket == picked.ticket) {
             picker.path = Some(picked.path.clone());
         }
     }
 }
 
-// 烘焙也在原结构写入任务内执行，提交前不在主线程生成任何贴图。
-enum SurfaceChange {
-    Direct(MeshSurfaceEdit),
-    Bake(Arc<Graph>),
-    Seams { marked: bool, edges: Option<MeshSelection> },
-}
-
 impl MeshEditState {
-    pub(crate) fn uv_expanded(&self) -> bool {
-        self.surface_active() && self.surface.canvas.expanded
-    }
-
-    pub(super) fn surface_mesh(&self) -> Option<&Arc<WorldMesh>> {
-        self.world_mesh.as_ref()
-    }
-
-    pub(super) fn surface_source(&self) -> Option<&Arc<NativeSource>> {
-        let EditTarget::Native(target) = self.target.as_ref()? else { return None; };
-        target.source.as_ref().filter(|source| target.pending_commit.is_none()
-            && source.node == target.node && source.origin.same_version(&target.origin))
-    }
-
-    pub(super) fn surface_document(&self) -> Option<&Arc<AnimationDocument>> {
-        if let Some(scene) = self.scene_document.as_ref() {
-            return self.surface_source().map(|_| &scene.document);
-        }
-        let NativeOrigin::Asset { document, .. } = &self.surface_source()?.origin else { return None; };
-        Some(document)
-    }
-
-    /// 保存、撤销和材质分配会短暂卸下图元，工具页在此期间仍属于当前网格。
-    pub(crate) fn surface_active(&self) -> bool {
-        self.surface.open && self.kind == MeshElementKind::Face && self.active()
-    }
-
-    pub(crate) fn surface_open(&self) -> bool {
-        self.surface_active() && self.surface_document().is_some()
-    }
-
-    pub(crate) fn surface_path(&self) -> Option<&str> {
-        match &self.surface_source()?.origin {
-            NativeOrigin::Boundary(_) => None,
-            NativeOrigin::Scene { source, .. } => Some(&source.path),
-            NativeOrigin::Asset { binding, .. } => Some(&binding.path),
-        }
-    }
-
-    pub(crate) fn surface_color(&self) -> [u8; 3] {
-        self.surface.paint.color
-    }
-
-    pub(crate) fn set_surface_channel(&mut self, channel: usize, value: u8) {
-        self.surface.paint.color[channel] = value;
-    }
-
     pub(crate) fn surface_available(&self, action: MeshSurfaceAction) -> bool {
         use MeshSurfaceAction::*;
         match action {
@@ -159,163 +89,12 @@ impl MeshEditState {
         Some(format!("{} / {count}  {name}", index + 1))
     }
 
-    /// 完整根的材质、图元数量和内嵌资源可能变化，沿用文档结构事务及整根草稿重载。
-    pub(super) fn surface_action(&mut self, ops: &'static SurfaceOperations, action: MeshSurfaceAction, image: Option<Arc<[u8]>>,
-        session: &EditorAuthoringSession, documents: Option<&DocumentState>,
-        files: Option<&mut FileManagerState>) -> Result<&'static str, String>
-    {
-        use MeshSurfaceAction::*;
-        let source = self.surface_source().cloned().ok_or("当前网格尚未就绪")?;
-        let count = self.surface_document().ok_or("材质所属文档已变化")?.material_count();
-        if matches!(action, Toggle | Nodes(NodeAction::Toggle) | Paint(super::PaintAction::Toggle)) {
-            self.surface.inspection.open = false;
-            self.surface.canvas.expanded = false;
-            self.surface.view.cancel_pick();
-            self.cancel_uv_drag();
+    pub(super) fn pick_texture(&mut self, files: Option<&mut FileManagerState>, pick: TexturePick) -> Result<(), String> {
+        if !files.is_some_and(|files| files.open_texture_picker(TextureTarget::Mesh(pick.ticket), None)) {
+            return Err("图片选择窗口暂时不可用".into());
         }
-        match action {
-            Uv(UvAction::Expand) => {
-                self.surface.canvas.expanded = !self.surface.canvas.expanded;
-                self.surface.view.cancel_pick();
-                self.cancel_uv_drag();
-                return Ok(if self.uv_expanded() { "单击或框选，Shift 多选，中键平移，滚轮缩放" }
-                    else { "已返回三维视口，保留 UV 选区" });
-            }
-            Uv(UvAction::Mode(mode)) => {
-                self.surface.view.cancel_pick();
-                self.surface.view.mode = mode;
-                return Ok(match mode {
-                    UvMode::Island => "选取整座 UV 岛，Shift 多选",
-                    UvMode::Face => "选择多边面，可标记选区边界",
-                    UvMode::Edge => "点选或框选 UV 边，再标记或清除接缝",
-                    UvMode::Move => "在画布拖动选面 UV，松开确认，Esc 取消",
-                });
-            }
-            Uv(UvAction::Fit) => {
-                self.surface.view.fit();
-                return Ok("已适配 UV 视图");
-            }
-            Uv(UvAction::Zoom(step)) => {
-                self.surface.view.zoom(Vec2::splat(0.5), 1.25_f32.powi(step as i32));
-                return Ok("已缩放 UV 视图");
-            }
-            Check(command) => return self.check_uv(command),
-            Paint(command) => return self.paint_action(ops, command),
-            Nodes(command) if command != NodeAction::Apply => {
-                self.surface.picker = None;
-                let slot = self.surface.material.min(count.saturating_sub(1));
-                return self.node_action(command, source, slot, self.surface_color());
-            }
-            Toggle => {
-                self.sculpt.active = None;
-                self.surface.paint.close();
-                self.surface.nodes.open = false;
-                if self.kind != MeshElementKind::Face {
-                    self.kind = MeshElementKind::Face;
-                    self.selected = MeshSelection::default();
-                    self.pivot = None;
-                    self.surface.open = false;
-                }
-                self.surface.open = !self.surface.open;
-                self.surface.picker = None;
-                return Ok(if self.surface.open { "选面或按 A 全选，UV 和材质操作只应用到选面" } else { "已收起 UV 与材质" });
-            }
-            Palette => {
-                self.surface.palette = !self.surface.palette;
-                return Ok(if self.surface.palette { "拖动滑杆或输入 0–255 的 RGB 色值" } else { "已收起调色" });
-            }
-            Color(index) if index < SWATCHES.len() => {
-                self.surface.paint.color = SWATCHES[index];
-                if self.paint_open() { return Ok("已选择绘制颜色"); }
-                if self.nodes_open() { return Ok("点「写入颜色」修改当前颜色节点，或点「＋颜色」新增节点"); }
-                return Ok("已选择新材质的基础色");
-            }
-            StepMaterial(step) if count > 0 => {
-                self.surface.material = self.surface.material.min(count - 1).wrapping_add_signed(step as isize);
-                if self.surface.material == usize::MAX { self.surface.material = count - 1; }
-                self.surface.material %= count;
-                return Ok(if self.nodes_open() { "点「读取节点」载入所选材质的配方" } else { "点击「分配」应用到选面" });
-            }
-            StepMaterial(_) | Assign if count == 0 => return Err("请先创建材质".into()),
-            _ => {}
-        }
-        if self.surface.view.picking() { return Err("请等待 UV 选区更新".into()); }
-        let operation = if let Uv(UvAction::Mark(marked)) = action {
-            let edges = (self.surface.view.mode == UvMode::Edge).then(|| self.surface.view.edges.clone());
-            if edges.as_ref().unwrap_or(&self.selected).is_empty() {
-                return Err(if edges.is_some() { "请先选择 UV 边" } else { "请先选择要处理边界的面" }.into());
-            }
-            SurfaceChange::Seams { marked, edges }
-        } else if self.kind != MeshElementKind::Face || self.selected.is_empty() {
-            return Err("请先选择要编辑的面".into());
-        } else if action == Nodes(NodeAction::Apply) && self.nodes_open() {
-            SurfaceChange::Bake(self.surface.nodes.graph.clone())
-        } else { SurfaceChange::Direct(match action {
-            Unwrap => MeshSurfaceEdit::Unwrap,
-            Uv(UvAction::UnwrapSeams) => MeshSurfaceEdit::UnwrapSeams,
-            Uv(UvAction::Pack) => MeshSurfaceEdit::Pack,
-            Uv(UvAction::CommitMove) => MeshSurfaceEdit::Transform {
-                offset: std::mem::take(&mut self.surface.view.offset), angle: 0., scale: 1.,
-            },
-            Translate(x, y) => MeshSurfaceEdit::Transform { offset: Vec2::new(x as f32, y as f32) * 0.05, angle: 0., scale: 1. },
-            Rotate(step) => MeshSurfaceEdit::Transform { offset: Vec2::ZERO, angle: (step as f32 * 15.).to_radians(), scale: 1. },
-            Scale(step) => MeshSurfaceEdit::Transform { offset: Vec2::ZERO, angle: 0., scale: 1.1_f32.powi(step as i32) },
-            Assign => MeshSurfaceEdit::Assign(self.surface.material.min(count - 1)),
-            NewMaterial => {
-                let [r, g, b] = self.surface_color();
-                MeshSurfaceEdit::Create { color: bevy::prelude::Color::srgb_u8(r, g, b).to_linear().to_f32_array(), image: None }
-            }
-            Texture if image.is_some() => MeshSurfaceEdit::Create { color: [1.; 4], image },
-            Texture => {
-                static NEXT: AtomicU64 = AtomicU64::new(1);
-                let ticket = NEXT.fetch_add(1, Ordering::Relaxed);
-                if !files.is_some_and(|files| files.open_texture_picker(TextureTarget::Mesh(ticket), None)) {
-                    return Err("图片选择窗口暂时不可用".into());
-                }
-                self.surface.picker = Some(TexturePick { ticket, source, selected: self.selected.clone(), path: None });
-                return Ok("选择工程内的 PNG 或 JPEG，将创建带基础色贴图的材质并分配到选面");
-            }
-            _ => return Err("无效的材质或 UV 选项".into()),
-        }) };
-        let mesh = self.surface_mesh().cloned().ok_or("网格选区尚未就绪")?;
-        let (node, expected_mesh) = (source.node, source.mesh);
-        let selected = self.selected.clone();
-        self.queue_surface_edit(session, documents, move |draft, cancel, assigned| {
-            let mut chosen = Vec::new();
-            let edit = match operation {
-                SurfaceChange::Seams { marked, edges } => {
-                    // 选面时只标区域外轮廓。显式选边时保留区域内部的切口。
-                    let mut corners = Vec::new();
-                    for edge in 0..mesh.edges().len() {
-                        if cancel.load(Ordering::Relaxed) { return Err("已取消接缝编辑".into()); }
-                        if edges.as_ref().map_or_else(
-                            || mesh.edge_faces(edge).filter(|&f| selected.contains(f)).count() == 1,
-                            |edges| edges.contains(edge)) {
-                            corners.extend(mesh.edge_corners(edge));
-                        }
-                    }
-                    if corners.is_empty() { return Err("选区没有边界，请切换到边模式选取接缝".into()); }
-                    MeshSurfaceEdit::Seams { edges: corners, marked }
-                }
-                SurfaceChange::Direct(edit) => edit,
-                SurfaceChange::Bake(graph) => (ops.bake)(&graph, cancel)?,
-            };
-            if !matches!(edit, MeshSurfaceEdit::Seams { .. }) {
-                for face in selected.iter() {
-                    if cancel.load(Ordering::Relaxed) { return Err("已取消表面编辑".into()); }
-                    // 多边面按整体操作，图元写入器仍按三角号处理属性角。
-                    let sources = mesh.face_sources(face).ok_or("选面已变化")?;
-                    chosen.extend(sources.iter().map(|face| (face.primitive, face.triangle)));
-                }
-            }
-            let mut mapped = std::collections::HashSet::new();
-            let changed = draft.edit_mesh_surface_mapped(node, expected_mesh, &chosen, edit, cancel, Some(&mut mapped))?;
-            if !mapped.is_empty() { let _ = assigned.set(mapped); }
-            Ok(changed)
-        })?;
-        if matches!(action, NewMaterial | Texture | Nodes(NodeAction::Apply)) { self.surface.material = count; }
-        self.surface.picker = None;
-        Ok("正在更新所选面的 UV 与材质")
+        self.surface.picker = Some(pick);
+        Ok(())
     }
 
     pub(super) fn start_picked_texture(&mut self, ops: &'static SurfaceOperations, documents: Option<&DocumentState>) -> Result<(), String> {
@@ -340,8 +119,6 @@ impl MeshEditState {
         });
         Ok(())
     }
-
-
 }
 
 fn read_image(root: PathBuf, relative: String, cancel: &AtomicBool) -> Result<Vec<u8>, String> {

@@ -492,8 +492,9 @@ fn mesh_box_uses_the_document_rectangle_and_live_selection_color() {
     use feathrise_editor_core::{EditorSelectionColor, EditorSettings};
     let (mut app, _, node) = app();
     app.init_asset::<Font>().init_resource::<PlacementSelectionSet>()
-        .add_systems(Update, multi_select::setup_multi_selection_ui)
-        .add_systems(PostUpdate, multi_select::sync_multi_selection_ui);
+        .init_resource::<feathrise_editor_scene_model::selection::multi::SelectionPresentation>()
+        .add_systems(Update, feathrise_editor_selection::multi::setup_multi_selection_ui)
+        .add_systems(PostUpdate, (multi_select::sync_multi_selection_ui, feathrise_editor_selection::multi::present).chain());
     enter_empty(&mut app, node);
     request(&mut app, MeshEditAction::BoxSelect);
     fixture::step(&mut app, node, Vec2::ZERO);

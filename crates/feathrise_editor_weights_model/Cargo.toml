@@ -5,5 +5,14 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
+[features]
+validation = []
+test-support = []
+
 [dependencies]
 bevy = { workspace = true }
+feathrise_editor_glb_model = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_project_browser_model = { workspace = true }
+feathrise_editor_documents_model = { workspace = true }

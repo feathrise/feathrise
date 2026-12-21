@@ -1,12 +1,12 @@
 //! 完整摆放实例的右栏属性面板与公共数值输入槽。
 
-use feathrise_editor_ui::{InteractionButton, UiInteraction};
+use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::metrics as ui_metrics;
 use crate::ui::theme as colors;
 use bevy::prelude::*; // BSN静态场景、Commands和字体资产。
 use bevy::text::FontSourceTemplate; // 静态标题与按钮沿用项目中文字体。
 use feathrise_editor_ui::{
-    NumericScrubFieldOptions, NumericScrubFieldStyle, NumericSlot, NumericValue, spawn_numeric_property,
+    NumericScrubFieldOptions, NumericSlot, NumericValue, spawn_numeric_property,
 }; // 一次复用字符输入、左右拖动、进度填充和统一水墨控件视觉。
 
 use super::{
@@ -17,9 +17,8 @@ use super::{
 }; // 当前功能域静态marker、字段和动作。
 use crate::ui::scene::FONT_PATH;
 
-const NUMERIC_CONTROL_WIDTH: f32 = 164.0; // 公共builder的初始像素基准；创建帧将根改为整栏百分比宽度。
-const NUMERIC_FIELD_HEIGHT: f32 = 24.0; // 数值行沿用原命中高度，不随26px动作按钮改变输入树。
-const NUMERIC_FIELD_FONT_SIZE: f32 = 9.5; // 紧凑作者栏仍保持数值清晰可读。
+pub(in crate::ui) use feathrise_editor_scene_model::viewport::numeric_field_style;
+use feathrise_editor_scene_model::viewport::NUMERIC_FIELD_HEIGHT;
 
 pub(in crate::ui) fn property_column() -> Node {
     Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
@@ -132,20 +131,7 @@ fn action_button(label: &str, action: PlacementTransformAction) -> impl Scene {
     property_button(label, SceneEditorPlacementTransformActionButton(action), 0.0)
 }
 
-pub(in crate::ui) fn property_button_visual(interaction: UiInteraction, selected: bool) -> (BackgroundColor, BorderColor) {
-    let background = match (interaction, selected) {
-        (UiInteraction::Pressed, _) => colors::BUTTON_DEV_SMALL_PRESSED,
-        (UiInteraction::Hovered, _) => colors::BUTTON_DEV_SMALL_HOVERED,
-        (UiInteraction::None, true) => colors::SELECT_BG,
-        (UiInteraction::None, false) => colors::BUTTON_DEV_SMALL_NORMAL,
-    };
-    let border = if selected || interaction != UiInteraction::None {
-        colors::COPPER_BORDER
-    } else {
-        colors::COPPER_BORDER_WEAK
-    };
-    (BackgroundColor(background), BorderColor::all(border))
-}
+pub(in crate::ui) use feathrise_editor_scene_model::viewport::property_button_visual;
 
 /// 所有对象共用这九个数值框。场景与源文件只提供各自的静态属性和写回目标。
 pub(in crate::ui) fn placement_transform_panel(material_slots: impl Scene) -> impl Scene {
@@ -287,18 +273,6 @@ pub(in crate::ui) fn placement_transform_panel(material_slots: impl Scene) -> im
                 ]
 
         ]
-    }
-}
-
-pub(in crate::ui) fn numeric_field_style(axis: bool) -> NumericScrubFieldStyle {
-    NumericScrubFieldStyle {
-        width: NUMERIC_CONTROL_WIDTH, // 建立公共控件壳，根宽度随后跟随检查器。
-        height: NUMERIC_FIELD_HEIGHT,
-        border_radius: 2.0,
-        column_gap: if axis { 1.0 } else { 3.0 },
-        label_font_size: NUMERIC_FIELD_FONT_SIZE,
-        value_font_size: NUMERIC_FIELD_FONT_SIZE,
-        unit_font_size: 9.0,
     }
 }
 

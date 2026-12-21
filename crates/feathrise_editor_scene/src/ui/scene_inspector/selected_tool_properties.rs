@@ -1,6 +1,7 @@
 //! 空气墙属性固定在检查器，地表与传送沿用各自已有的单一表单。
 
 use bevy::prelude::*;
+use feathrise_editor_scene_model::tree::inspector::ToolPropertyForms;
 use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_ui::EditorButtonClick;
 use feathrise_scene_content::{SceneSurfaceLayer, SurfacePresetRegistry};
@@ -85,50 +86,24 @@ fn selected_properties<'a>(
 
 /// 在正式点选/作者采用之后运行；工具页重新打开、清选或切换场景时，原表单回到各自工具宿主。
 pub(crate) fn sync_selected_tool_properties(
-    mut commands: Commands,
+    mut forms: ToolPropertyForms,
     editor: Option<Res<SceneEditorState>>,
     session: Option<Res<EditorAuthoringSession>>,
     selection: Option<Res<LayerCandidateState>>,
     sidebar: Option<Res<SceneEditorSidebarState>>,
     workspace: Option<Res<PresetWorkspaceState>>,
     registry: Option<Res<SurfacePresetRegistry>>,
-    mut hosts: Query<(Entity, &mut Node), (With<SelectedToolPropertiesHost>, Without<SelectedToolProperties>)>,
-    mut forms: Query<(Entity, &mut SelectedToolProperties, &ChildOf, &mut Node), Without<SelectedToolPropertiesHost>>,
     mut preset_rows: Query<(&mut SelectedSurfacePreset, &mut Node, &Children),
         (Without<SelectedToolProperties>, Without<SelectedToolPropertiesHost>)>,
     mut row_children: Query<(Option<&mut EditorButtonClick>, Option<&mut Text>)>,
 ) {
-    let Ok((host, mut host_node)) = hosts.single_mut() else { return; };
     let selected = editor.as_deref().zip(session.as_deref()).zip(selection.as_deref())
         .and_then(|((editor, session), selection)| {
             (sidebar.as_deref()?.right == EditorRightSidebarTab::Scene).then_some(())?;
             Some((selected_properties(editor, session, selection)?, (session.revision, selection.selection_revision)))
         });
     let kind = selected.as_ref().map(|(target, _)| target.kind());
-    let mut mounted = false;
-    for (entity, mut form, parent, mut node) in &mut forms {
-        let home = if let Some(home) = form.home { home } else {
-            let home = parent.parent(); form.home = Some(home); home
-        };
-        let show = kind == Some(form.kind);
-        if form.in_inspector != show { form.in_inspector = show; }
-        if home == host {
-            // 其它作者表单也可使用这个宿主，固定的空气墙属性需要单独隐藏。
-            let display = if show { Display::Flex } else { Display::None };
-            if node.display != display { node.display = display; }
-        }
-        let target = if show { host } else { home };
-        if parent.parent() != target {
-            commands.entity(entity).insert(ChildOf(target));
-        }
-        if show {
-            mounted = true;
-            if node.display != Display::Flex { node.display = Display::Flex; }
-            // 原工具页的折叠祖先不再决定所选对象属性的显隐。
-        }
-    }
-    let display = if mounted { Display::Flex } else { Display::None };
-    if host_node.display != display { host_node.display = display; }
+    let Some(mounted) = forms.mount(kind) else { return; };
 
     let preset = selected.and_then(|(target, revisions)| {
         let SelectedProperties::Surface(layer) = target else { return None; };

@@ -11,4 +11,5 @@ feathrise_editor_project_browser_model = { workspace = true }
 feathrise_scene_content = { workspace = true }
 
 [features]
+validation = []
 test-support = []

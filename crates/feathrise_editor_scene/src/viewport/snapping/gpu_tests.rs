@@ -705,6 +705,7 @@ fn verify_solid_grid(app: &mut App, target: &Handle<Image>, camera: Entity, grou
 #[ignore = "显式执行网格GPU回归；不启动系统窗口或改动场景和设置"]
 fn gpu_grid_is_visible_and_close_restores_the_same_resident_scene() {
     let mut app = App::new();
+    app.insert_resource(feathrise_editor_selection::snapping::OPERATIONS);
     app.add_plugins(
         DefaultPlugins
             .build()

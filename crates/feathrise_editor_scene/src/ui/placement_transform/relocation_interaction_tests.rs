@@ -80,6 +80,7 @@ fn fixture(enabled: bool) -> (App, Entity, TerrainId) {
     app.insert_resource(settings)
         .init_resource::<AssetPreviewState>()
         .init_resource::<VegetationGroundCursor>()
+        .insert_resource(feathrise_editor_selection::snapping::OPERATIONS)
         .init_resource::<MeshSnapCursor>()
         .init_resource::<TerrainGroundCursor>()
         .add_systems(Update, (update_mesh_cursor, apply_selected_placement_relocation).chain()

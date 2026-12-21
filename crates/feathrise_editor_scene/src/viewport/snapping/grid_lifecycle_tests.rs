@@ -20,6 +20,7 @@ use feathrise_editor_core::EditorSnapSettings;
 use feathrise_editor_core::EditorSnapMode;
 
 fn grid_resources(app: &mut App) {
+    app.insert_resource(feathrise_editor_selection::snapping::OPERATIONS);
     app.add_plugins(GizmoPlugin)
         .init_gizmo_group::<EditorGridGizmos>()
         .init_gizmo_group::<EditorGridOutlineGizmos>()

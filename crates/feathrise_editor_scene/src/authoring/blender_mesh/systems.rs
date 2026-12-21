@@ -5,7 +5,7 @@ mod targets;
 
 pub(super) use targets::{LaunchTarget, SavedSource, collect_file_requests, collect_scene_requests};
 pub(super) use super::files::PreparedLaunch;
-use super::files::{BlenderProcess, DirectPoll, Export, LaunchGate, MainSceneProcess, PublishedMesh};
+use super::files::{BlenderIo, BlenderProcess, DirectPoll, Export, Finished, Launch, LaunchGate, LaunchSource, MainSceneProcess, PublishedMesh};
 use adoption::{Author, Reload, adopt_direct, adopt_mesh};
 use crate::{
     authoring::{EditorSceneDraft, blender_mesh::scene_drafts::HistoryPreparation, load::{MainSceneGlb, read_main_scene_glb}},
@@ -109,20 +109,12 @@ struct Job {
 
 enum Phase {
     Working(Task<Finished>),
+    ReadMain(Task<(MainSceneProcess, Result<MainSceneGlb, String>)>),
     Placement(BlenderProcess),
     Direct(MainSceneProcess),
     LoadMesh(BlenderProcess, bool, PublishedMesh, Handle<WorldAsset>),
     AdoptMain(MainSceneProcess, Option<MainSceneGlb>, HistoryPreparation),
     Reload(MainSceneProcess, Reload),
-}
-
-enum Finished {
-    Opened(Result<Phase, String>),
-    MeshPolled(BlenderProcess, bool, Result<Export, String>, Option<u64>),
-    MeshPublished(BlenderProcess, bool, Result<PublishedMesh, String>),
-    DirectPolled(MainSceneProcess, Result<DirectPoll, String>, Option<u64>),
-    MainRead(MainSceneProcess, Result<MainSceneGlb, String>),
-    Cleaned,
 }
 
 pub(super) fn prepare_handoff(world: &mut World, target: LaunchTarget, lease: Arc<()>) -> Result<PreparedLaunch, String> {
@@ -148,38 +140,27 @@ fn start_job(world: &mut World, mut target: LaunchTarget, lease: Arc<()>, handof
     {
         return Err("该场景对象已在 Blender 编辑".into());
     }
-    let executable = world.resource::<EditorSettings>().blender_executable.clone();
-    // 保存回执可能持有整份 GLB，只让启动任务持有它，进程运行期间保留身份和路径。
-    let version = std::mem::take(&mut target.version);
-    let mut frozen = target.clone();
-    frozen.version = version;
-    let starting_lease = lease.clone();
-    let phase = work(move || {
-        let _permit = starting_lease;
-        let result = start(&frozen, executable.as_deref(), handoff.clone());
-        if let Err(error) = &result && let Some(gate) = handoff { gate.fail(error.clone()); }
-        Finished::Opened(result)
-    });
+    let source = match &target.kind {
+        TargetKind::Placement(placement) => LaunchSource::Placement {
+            root: target.root.clone(), folder: placement.scene.folder.clone(), record: placement.basis.clone(),
+        },
+        TargetKind::Main => {
+            let main = target.main.as_ref().ok_or("主场景来源无效")?;
+            LaunchSource::Scene { root: target.root.clone(), id: main.scene.id.as_str().to_owned(), relative: main.relative.clone() }
+        }
+        TargetKind::File => LaunchSource::File(target.path.clone()),
+    };
+    // 保存回执可能持有整份 GLB。启动任务消费它，保留在场景内的会话只持有来源与许可。
+    let phase = Phase::Working((world.resource::<BlenderIo>().0)(Launch {
+        source, version: std::mem::take(&mut target.version),
+        executable: world.resource::<EditorSettings>().blender_executable.clone(),
+        handoff, lease: lease.clone(),
+    }));
     report(world, &target, "正在打开 Blender".into());
     world.resource_mut::<BlenderMeshSession>().jobs.push(Job {
         target, lease, phase: Some(phase), next_poll: Instant::now(), close_probe: None, preserve_files: false,
     });
     Ok(())
-}
-
-fn start(target: &LaunchTarget, executable: Option<&Path>, handoff: Option<Arc<LaunchGate>>) -> Result<Phase, String> {
-    match &target.kind {
-        TargetKind::Placement(placement) => BlenderProcess::start(
-            target.root.clone(), placement.scene.folder.clone(), &placement.basis, &target.version, executable, handoff,
-        ).map(Phase::Placement),
-        TargetKind::Main => {
-            let main = target.main.as_ref().ok_or("主场景来源无效")?;
-            MainSceneProcess::start(&target.root, main.scene.id.as_str(), &main.relative, &target.version, executable, handoff)
-                .map(Phase::Direct)
-        }
-        TargetKind::File => MainSceneProcess::start_file(target.path(), &target.version, executable, handoff)
-            .map(Phase::Direct),
-    }
 }
 
 pub(super) fn update(world: &mut World, author: &mut SystemState<Author<'static, 'static>>) {
@@ -199,21 +180,21 @@ impl Job {
                 Some(done) => self.adopt_reply(world, close, done),
                 None => Some(Phase::Working(task)),
             },
-            Phase::Placement(mut process) if Instant::now() >= self.next_poll => {
+            Phase::ReadMain(mut task) => match check_ready(&mut task) {
+                None => Some(Phase::ReadMain(task)),
+                Some((process, Ok(file))) => Some(Phase::AdoptMain(process, Some(file), HistoryPreparation::default())),
+                Some((process, Err(error))) => {
+                    self.fail(world, close, process.directory(), error);
+                    None
+                }
+            },
+            Phase::Placement(process) if Instant::now() >= self.next_poll => {
                 self.next_poll = Instant::now() + Duration::from_millis(180);
-                let ticket = close.ticket();
-                Some(work(move || {
-                    let (ended, result) = process.poll();
-                    Finished::MeshPolled(process, ended, result, ticket)
-                }))
+                Some(Phase::Working(process.probe(close.ticket())))
             }
-            Phase::Direct(mut process) if Instant::now() >= self.next_poll => {
+            Phase::Direct(process) if Instant::now() >= self.next_poll => {
                 self.next_poll = Instant::now() + Duration::from_millis(500);
-                let ticket = close.ticket();
-                Some(work(move || {
-                    let result = process.poll(ticket.is_some());
-                    Finished::DirectPolled(process, result, ticket)
-                }))
+                Some(Phase::Working(process.probe(close.ticket())))
             }
             Phase::LoadMesh(mut process, ended, output, handle) => {
                 let result = adoption::mesh_loaded(world, &handle).and_then(|loaded| {
@@ -270,17 +251,20 @@ impl Job {
 
     fn adopt_reply(&mut self, world: &mut World, close: &mut CloseCheck, reply: Finished) -> Option<Phase> {
         match reply {
-            Finished::Opened(Ok(phase)) => {
-                let status = match &self.target.kind {
-                    TargetKind::Placement(_) => "Blender 启动后，保存即可更新模型".into(),
-                    TargetKind::Main => "已启动 Blender。保存主场景并退出 Blender 后，编辑器读取最终版本".into(),
-                    TargetKind::File => format!("已启动 Blender 导入 {}；保存 Blend 时自动导出同名 GLB",
-                        self.target.path().display()),
+            Finished::Placement(process) => {
+                report(world, &self.target, "Blender 启动后，保存即可更新模型".into());
+                Some(Phase::Placement(process))
+            }
+            Finished::Direct(process) => {
+                let status = if matches!(self.target.kind, TargetKind::Main) {
+                    "已启动 Blender。保存主场景并退出 Blender 后，编辑器读取最终版本".into()
+                } else {
+                    format!("已启动 Blender 导入 {}；保存 Blend 时自动导出同名 GLB", self.target.path().display())
                 };
                 report(world, &self.target, status);
-                Some(phase)
+                Some(Phase::Direct(process))
             }
-            Finished::Opened(Err(error)) => {
+            Finished::Failed(error) => {
                 report_failure(world, &self.target, close, format!("用 Blender 打开失败：{error}"));
                 None
             }
@@ -293,10 +277,7 @@ impl Job {
                         self.fail(world, close, process.directory(), error);
                         return self.mesh_ready(process, ended);
                     }
-                    Some(work(move || {
-                        let result = process.publish(result);
-                        Finished::MeshPublished(process, ended, result)
-                    }))
+                    Some(Phase::Working(process.publish(result, ended)))
                 }
                 Ok(Export::Idle) => {
                     self.close_probe = ticket;
@@ -332,21 +313,21 @@ impl Job {
                 }
                 Ok(DirectPoll::Exited(Ok(None))) => {
                     report(world, &self.target, "Blender 已退出，无新出件".into());
-                    Some(clean_direct(process))
+                    Some(Phase::Working(process.cleanup()))
                 }
                 Ok(DirectPoll::Exited(Ok(Some(digest)))) => {
                     self.close_probe = None;
                     if let Some(main) = &self.target.main {
                         let source = self.target.root().join(&main.relative);
                         let relative = main.relative.clone();
-                        Some(Phase::Working(IoTaskPool::get().spawn(async move {
+                        Some(Phase::ReadMain(IoTaskPool::get().spawn(async move {
                             let result = async {
                                 let mut file = read_main_scene_glb(source, relative).await?;
                                 if file.digest != digest { return Err("读取主场景时 GLB 已换代".into()); }
                                 file.prepare_adoption().await;
                                 Ok(file)
                             }.await;
-                            Finished::MainRead(process, result)
+                            (process, result)
                         })))
                     } else {
                         self.refresh_direct(world, close, process)
@@ -359,13 +340,6 @@ impl Job {
                 Err(error) => {
                     self.fail(world, close, process.directory(), error);
                     Some(Phase::Direct(process))
-                }
-            },
-            Finished::MainRead(process, result) => match result {
-                Ok(file) => Some(Phase::AdoptMain(process, Some(file), HistoryPreparation::default())),
-                Err(error) => {
-                    self.fail(world, close, process.directory(), error);
-                    None
                 }
             },
             Finished::Cleaned => None,
@@ -385,15 +359,12 @@ impl Job {
 
     fn mesh_ready(&self, process: BlenderProcess, ended: bool) -> Option<Phase> {
         if !ended { return Some(Phase::Placement(process)); }
-        (!self.preserve_files).then(|| work(move || {
-            process.cleanup();
-            Finished::Cleaned
-        }))
+        (!self.preserve_files).then(|| Phase::Working(process.cleanup()))
     }
 
     fn direct_ready(&self, world: &mut World, process: MainSceneProcess) -> Phase {
         report(world, &self.target, "已读取 Blender 保存的 GLB".into());
-        clean_direct(process)
+        Phase::Working(process.cleanup())
     }
 
     fn fail(&mut self, world: &mut World, close: &mut CloseCheck, directory: &Path, error: String) {
@@ -401,17 +372,6 @@ impl Job {
         self.preserve_files = true;
         report_failure(world, &self.target, close, format!("Blender 模型更新失败：{error}。工作文件位于 {}", directory.display()));
     }
-}
-
-fn work(run: impl FnOnce() -> Finished + Send + 'static) -> Phase {
-    Phase::Working(IoTaskPool::get().spawn(async move { run() }))
-}
-
-fn clean_direct(process: MainSceneProcess) -> Phase {
-    work(move || {
-        process.cleanup();
-        Finished::Cleaned
-    })
 }
 
 fn report(world: &mut World, target: &LaunchTarget, message: String) {
@@ -461,7 +421,7 @@ mod tests {
             jobs: vec![Job {
                 target: LaunchTarget { project: None, root: "fixture".into(), path: "fixture/model.glb".into(),
                     version: SourceVersion::Current, kind: TargetKind::File, main: None },
-                lease: Arc::new(()), phase: Some(work(|| Finished::Cleaned)), next_poll: Instant::now(),
+                lease: Arc::new(()), phase: Some(Phase::Working(IoTaskPool::get().spawn(async { Finished::Cleaned }))), next_poll: Instant::now(),
                 close_probe: None, preserve_files: false,
             }],
             ..default()

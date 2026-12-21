@@ -1,8 +1,9 @@
 //! 场景视口的同排视图切换与上下文参数；原动作和数值输入桥仍是唯一业务入口。
 
-mod components;
+use feathrise_editor_scene_model::viewport::toolbar as components;
 mod scene;
-mod wrapping;
+#[cfg(test)]
+use feathrise_editor_viewport_session::wrapping;
 mod presentation;
 mod input;
 mod selection_color;
@@ -15,7 +16,6 @@ pub(super) use components::ViewportToolbarExpandButton;
 pub(crate) use scene::{control_group, control_surface, control_text, viewport_toolbar};
 pub(crate) use components::ViewportToolbarShell;
 pub(crate) fn install(app: &mut bevy::prelude::App) {
-    wrapping::install(app);
     selection_color::install(app);
     app.add_systems(Update, input::handle.in_set(crate::SceneEditorSystemSet::Input)
         .after(feathrise_editor_ui::update_editor_button_clicks)

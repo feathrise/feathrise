@@ -1,0 +1,25 @@
+# 场景源文件的后台准备、受检编辑和发布。
+[package]
+name = "feathrise_editor_source_glb"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+feathrise_editor_assets = { workspace = true }
+feathrise_editor_project_browser_model = { workspace = true }
+feathrise_editor_mesh_model = { workspace = true }
+feathrise_editor_mesh_projection_model = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+validation = []
+test-support = []

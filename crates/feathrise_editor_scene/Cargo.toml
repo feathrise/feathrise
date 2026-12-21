@@ -7,11 +7,14 @@ license = "MIT OR Apache-2.0"
 
 [features]
 # 有限验收工作流不进入普通发行构建；真实作者校验仍属于常规功能。
-validation = ["dep:feathrise_editor_animation_controller", "feathrise_editor_animation_controller/validation", "feathrise_editor_file_manager_model/validation", "feathrise_editor_documents_model/validation", "feathrise_editor_thumbnails_model/validation", "feathrise_editor_scene_model/validation", "feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_scene_core/validation"]
+validation = ["feathrise_editor_blender/validation", "feathrise_editor_mesh_session/validation", "feathrise_editor_file_access/validation", "dep:feathrise_editor_rigging", "feathrise_editor_rigging/validation", "dep:feathrise_editor_weights", "feathrise_editor_weights/validation", "dep:feathrise_editor_animation_controller", "feathrise_editor_animation_controller/validation", "feathrise_editor_file_manager_model/validation", "feathrise_editor_documents_model/validation", "feathrise_editor_thumbnails_model/validation", "feathrise_editor_scene_model/validation", "feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_scene_core/validation"]
 # 作者工具测试使用中性场景夹具。
 runtime_test_support = ["feathrise_editor_scene_model/runtime_test_support"]
 
 [dependencies]
+# 内置验收访问专用工具的实际控件，普通工作台只持有模型契约。
+feathrise_editor_weights = { workspace = true, optional = true }
+feathrise_editor_rigging = { workspace = true, optional = true }
 feathrise_editor_animation_controller = { workspace = true, optional = true } # 仅内置验收驱动需要访问专用面板。
 feathrise_editor_file_manager_model = { workspace = true }
 feathrise_editor_preset_workspace = { workspace = true }
@@ -61,6 +64,15 @@ sha2 = { workspace = true } # 保存前后比较terrain.glb精确摘要，阻止
 regex = "=1.13.1" # 复用已锁定引擎，仅后台处理转义后的字面查询、Unicode大小写及全词边界。
 
 [dev-dependencies]
+feathrise_editor_viewport_session = { workspace = true, features = ["test-support"] }
+feathrise_editor_selection = { workspace = true, features = ["test-support"] }
+feathrise_editor_scene_tree = { workspace = true, features = ["test-support"] }
+feathrise_editor_asset_preview = { workspace = true, features = ["test-support"] }
+feathrise_editor_source_glb = { workspace = true, features = ["test-support"] }
+feathrise_editor_mesh_session = { workspace = true, features = ["test-support"] }
+feathrise_editor_rigging = { workspace = true, features = ["test-support"] }
+feathrise_editor_blender = { workspace = true, features = ["test-support"] }
+feathrise_editor_scene_motion = { workspace = true, features = ["test-support"] }
 feathrise_editor_project_search = { workspace = true, features = ["test-support"] }
 feathrise_editor_project_rules = { workspace = true, features = ["test-support"] }
 feathrise_editor_cinematic = { workspace = true, features = ["test-support"] }
@@ -77,7 +89,7 @@ feathrise_editor_mesh_projection = { workspace = true, features = ["test-support
 feathrise_editor_thumbnails = { workspace = true, features = ["test-support"] }
 feathrise_editor_monitor = { workspace = true, features = ["test-support"] }
 feathrise_editor_audio = { workspace = true, features = ["test-support"] }
-feathrise_editor_scene_model = { workspace = true, features = ["runtime_test_support"] }
+feathrise_editor_scene_model = { workspace = true, features = ["runtime_test_support", "test-support"] }
 feathrise_editor_mesh_model = { workspace = true, features = ["test-support"] }
 feathrise_editor_mesh = { workspace = true, features = ["test-support"] }
 feathrise_editor_viewport = { workspace = true }
@@ -87,7 +99,7 @@ feathrise_editor_project_browser = { workspace = true }
 feathrise_editor_animation = { workspace = true, features = ["runtime_test_support"] }
 feathrise_runtime = { workspace = true }
 feathrise_editor_documents = { workspace = true } # 测试注入真实内容操作与布局工厂，生产只依赖model契约。
-feathrise_editor_weights = { workspace = true } # 布局夹具安装正式权重页面工厂。
+feathrise_editor_weights = { workspace = true, features = ["test-support"] } # 布局夹具安装正式权重页面工厂。
 feathrise_editor_glb = { workspace = true } # 测试安装实际 GLB 后台操作。
 feathrise_scene = { workspace = true, features = ["runtime_test_support"] } # 真实属性/手柄回归复用场景身份表，不在编辑器伪造TerrainObjectQueries结果。
 feathrise_editor_core = { workspace = true, features = ["runtime_test_support"] } # 独立进程的真实创建回归只写隔离作者目录。

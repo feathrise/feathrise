@@ -8,7 +8,7 @@ mod properties_scene;
 mod resources;
 mod scene;
 mod systems;
-mod tree_style;
+use feathrise_editor_scene_model::tree::style as tree_style;
 mod types;
 
 pub(crate) use components::{SceneSidebarActionBinding, ScenePropertiesEditBinding};

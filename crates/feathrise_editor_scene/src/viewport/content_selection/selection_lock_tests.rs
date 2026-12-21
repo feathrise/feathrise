@@ -23,6 +23,7 @@ fn app() -> App {
     let map = draft.scene_id.clone();
     let hash = draft.adopted_domain_hash().to_owned();
     let mut app = App::new();
+    app.add_plugins(feathrise_editor_selection::SelectionPlugin);
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(SceneEditorState {

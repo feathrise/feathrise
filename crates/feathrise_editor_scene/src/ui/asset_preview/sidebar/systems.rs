@@ -1,5 +1,6 @@
 //! 目录完成反馈与所选文件只读同步；显式复制核验按钮绑定，不启动资源任务。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use feathrise_editor_ui::UiInteraction;
 use bevy::clipboard::Clipboard;
 use bevy::prelude::*;

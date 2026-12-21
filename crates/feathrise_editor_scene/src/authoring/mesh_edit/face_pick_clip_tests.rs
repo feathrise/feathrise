@@ -1,5 +1,6 @@
 //! 面拾取复用正式作者相机的裁剪范围；不可见远面拒选，部分可见面与原遮挡规则保留。
 
+use feathrise_editor_mesh_session::test_support::{SelectElements, BoxSelectionTools};
 use feathrise_editor_mesh::OPERATIONS;
 use super::*;
 use crate::resources::SceneEditorViewportState;
@@ -338,7 +339,7 @@ fn heavy_hover_caches_misses_but_click_and_camera_changes_keep_their_own_identit
     }
     assert_eq!(TRIANGLE_TESTS.get(), 0, "大网格不能在输入线程同步求交");
     assert!(state.selected.is_empty());
-    assert_eq!(state.waiting_pick.unwrap().proposed, MeshSelection::single(1));
+    assert_eq!(state.waiting_pick.as_ref().unwrap().proposed, MeshSelection::single(1));
 }
 
 #[test]
@@ -363,7 +364,7 @@ fn shared_vertices_do_not_hide_triangle_work_from_click_or_box_budget() {
         let mut state = MeshEditState::default();
         state.world_mesh = Some(mesh.clone());
         TRIANGLE_TESTS.set(0);
-        assert_eq!(state.jobs.hover(OPERATIONS.input.pick, &mesh, state.kind, camera, Vec2::ZERO, true), None);
+        assert_eq!(state.core.jobs.hover(OPERATIONS.input.pick, &mesh, state.core.kind, camera, Vec2::ZERO, true), None);
         state.begin_box(camera);
         assert!(state.update_box(OPERATIONS.input, camera, &pointer, &mut ButtonInput::default(), Some(MeshEditAction::Confirm),
             Some(-Vec2::splat(0.4)), Some(Vec2::splat(0.4))).is_some());

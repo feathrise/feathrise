@@ -45,6 +45,7 @@ fn app() -> (App, Entity) {
     draft.manifest.terrains = Some(Arc::from([first, second]));
     let map = draft.scene_id.clone();
     let mut app = App::new();
+    app.add_plugins(feathrise_editor_selection::SelectionPlugin);
     app.add_plugins(MinimalPlugins)
         .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(SceneEditorState {

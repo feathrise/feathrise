@@ -1,24 +1,9 @@
 //! 植被作者层到所属组和固定正式运行时层的选择映射。
 
-use feathrise_scene_content::SceneVegetationAsset;
-use std::collections::BTreeSet;
 
 use super::resources::EditorSceneDraft; // 当前完整草稿拥有作者描述与像素表。
 
-/// 只过滤预览副本中的作者贡献，由同一组规则重新决定其他层的实际密度。
-pub(crate) fn hide_layers_in_preview(vegetation: &mut SceneVegetationAsset, hidden: &BTreeSet<String>) -> bool {
-    let mut changed = false;
-    if let Some(authoring) = &mut vegetation.authoring {
-        for layer in &mut authoring.layers {
-            if layer.enabled && hidden.contains(&layer.id) {
-                layer.enabled = false;
-                changed = true;
-            }
-        }
-    }
-    changed
-}
-
+pub(crate) use feathrise_editor_scene_model::selection::query::hide_layers_in_preview;
 pub(crate) use feathrise_editor_monitor_model::SelectedVegetationLayer;
 
 /// 按UI索引解析作者层、所属组和正式输出；任一悬空引用都返回None。

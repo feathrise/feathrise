@@ -1,5 +1,6 @@
 //! 已呈现树行冻结完整实例、精确网格或组。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
 use super::*;
 use crate::{
     authoring::EditorAuthoringSession,

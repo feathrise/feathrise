@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet; // 网格去重与重复摆放ID诊断使用确定性集合。
 
-use feathrise_scene_content::is_generated_gltf_node_name;
+pub(crate) use feathrise_editor_scene_model::tree::stable_mesh_reference;
 
 use super::{EditorGltfBrowserState, EditorGltfMeshSelection}; // 浏览器状态和稳定选择集中定义在模块入口。
 
@@ -23,22 +23,6 @@ pub(crate) fn primitive_label_indices(label: &str) -> Option<(&str, &str)> {
         return None; // 含后缀、负号或空索引的自定义标签不是Bevy稳定格式。
     }
     Some((mesh_index, primitive_index))
-}
-
-/// 当前节点路径和网格元数据是否足够构成跨热更稳定引用。
-pub(crate) fn stable_mesh_reference(
-    node_path: &[String],    // 只包含Blender节点Name层级。
-    mesh_name: &str,         // 直接来自GltfMeshName，缺失时为空。
-    mesh_index: Option<u32>, // 直接来自Mesh3d句柄的primitive标签。
-    path_names_valid: bool,  // 遍历阶段记录缺失Name，避免占位文字冒充真实名称。
-) -> bool {
-    path_names_valid
-        && !node_path.is_empty()
-        && node_path
-            .iter()
-            .all(|name| !name.is_empty() && !is_generated_gltf_node_name(name))
-        && !mesh_name.trim().is_empty()
-        && mesh_index.is_some() // 四项身份缺一不可，后续作者动作无需再猜测。
 }
 
 /// 返回路径最后一段，兼容资产统一使用的正斜杠。

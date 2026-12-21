@@ -15,6 +15,7 @@ fn model_tabs_show_the_filename_without_preview_prefix() {
 
 fn fixture() -> (App, Entity, Entity, Entity) {
     let mut app = App::new();
+    app.insert_resource(feathrise_editor_asset_preview::START_PREVIEW);
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_resource::<SceneEditorState>()
         .init_resource::<SceneEditorSidebarState>()
@@ -797,7 +798,7 @@ fn asset_center_can_select_a_real_primitive_after_scene0_fails() {
 
     let path = "isolated-primitive.glb";
     let mut source: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../tests/fixtures/asset_reference/reference.gltf"
+        "../../../../../tests/fixtures/asset_reference/reference.gltf"
     ))
     .unwrap();
     // 第零场景合法但没有网格；真实静态图元仍可从文件目录加载。
@@ -823,6 +824,7 @@ fn asset_center_can_select_a_real_primitive_after_scene0_fails() {
     assets.insert_asset(Path::new(path), bytes);
 
     let mut app = App::new();
+    app.insert_resource(feathrise_editor_asset_preview::START_PREVIEW);
     app.register_asset_source(
         AssetSourceId::Default,
         AssetSourceBuilder::new(move || {

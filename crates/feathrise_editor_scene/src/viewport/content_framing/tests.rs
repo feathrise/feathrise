@@ -1,11 +1,13 @@
 //! 内容取景回归：越过旧矩形、空图、对象姿态、有界收集以及换代/导航取消。
 use super::*;
+use feathrise_editor_selection::sparse;
 use feathrise_scene_core::residency::ResidentSceneToken;
 use std::sync::Arc;
 
 fn fixture() -> App {
     AsyncComputeTaskPool::get_or_init(Default::default);
     let mut app = App::new();
+    app.add_plugins(feathrise_editor_selection::SelectionPlugin);
     let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
     draft.manifest.terrain = feathrise_scene_content::SceneTerrainDescriptor::empty();
     draft.manifest.terrains = Some(Arc::from([]));

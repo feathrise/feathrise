@@ -25,7 +25,7 @@ use crate::{
 
 pub(super) use controls::entry;
 pub(in crate::ui) use name::{ClipNameHeading, clip_name_row};
-const FPS: u32 = 30;
+use feathrise_editor_scene_model::motion::timeline::{BuildTimeline, FPS};
 
 /// 动画选中身份独立于工作台仍需使用的摆放姿势目标。
 pub(super) fn selected_clip_name<'a>(browser: &EditorGltfBrowserState, draft: &'a EditorSceneDraft) -> Option<&'a str> {
@@ -50,54 +50,7 @@ pub use feathrise_editor_animation_model::assembly::ClipFrameField as SceneMotio
 #[derive(Message)]
 pub(super) struct OpenSceneAnimation(pub(super) super::scene_context_menu::SceneObjectTarget);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Channel { Position, Rotation, Scale, MaterialColor, MaterialRoughness }
-
-impl Channel {
-    const COUNT: usize = 5;
-    const ALL: [Self; Self::COUNT] =
-        [Self::Position, Self::Rotation, Self::Scale, Self::MaterialColor, Self::MaterialRoughness];
-
-    fn index(self) -> usize {
-        self as usize
-    }
-
-    fn is_material(self) -> bool {
-        matches!(self, Self::MaterialColor | Self::MaterialRoughness)
-    }
-
-    fn supported_by(self, record: &ScenePlacementRecord) -> bool {
-        !self.is_material() || supports_material(record)
-    }
-
-    fn path(self) -> &'static str {
-        match self {
-            Self::Position => "translation",
-            Self::Rotation => "rotation",
-            Self::Scale => "scale",
-            Self::MaterialColor => "baseColorFactor",
-            Self::MaterialRoughness => "roughnessFactor",
-        }
-    }
-
-    fn keys(self, track: &SceneMotionTrack) -> &[SceneMotionKey] {
-        match self {
-            Self::Position => &track.position, Self::Rotation => &track.rotation, Self::Scale => &track.scale,
-            Self::MaterialColor => &track.material.color, Self::MaterialRoughness => &track.material.roughness,
-        }
-    }
-
-    fn keys_mut(self, track: &mut SceneMotionTrack) -> &mut Vec<SceneMotionKey> {
-        match self {
-            Self::Position => &mut track.position, Self::Rotation => &mut track.rotation, Self::Scale => &mut track.scale,
-            Self::MaterialColor => &mut track.material.color, Self::MaterialRoughness => &mut track.material.roughness,
-        }
-    }
-}
-
-fn supports_material(record: &ScenePlacementRecord) -> bool {
-    !SceneMotionMaterialSample::base(&record.asset_target).is_empty()
-}
+use feathrise_editor_scene_model::motion::keys::{Channel, supports_material};
 
 #[derive(Clone, PartialEq, Eq)]
 struct Target {
@@ -465,10 +418,9 @@ pub(crate) fn install(app: &mut App) {
         app.add_plugins(feathrise_editor_ui::animation_timeline::TimelineDockInputPlugin);
     }
     app.init_resource::<Workbench>()
-        .init_resource::<tree::SceneTimeline>()
         .init_resource::<feathrise_editor_animation_model::assembly::SceneTimelineHost>()
         .init_resource::<bevy::clipboard::Clipboard>()
-        .add_systems(Update, (keys::finish, tree::build, controls::project).chain()
+        .add_systems(Update, (keys::finish, tree::request.before(BuildTimeline), controls::project.after(BuildTimeline)).chain()
             .before(feathrise_editor_animation_model::assembly::AnimationSystems::ProjectTimeline)
             .in_set(feathrise_editor_ui::animation_timeline::TimelineViewInputSet::Prepare)
             .in_set(SceneEditorSystemSet::Input))

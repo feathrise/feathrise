@@ -1,5 +1,6 @@
 //! GLB浏览器可见树行的固定预算分帧构建与原子发布。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
 mod status; // 稳定态摘要与深行构建游标分离，避免主实现越过模块拆分阈值。
 
 use crate::ui::asset_icons;
@@ -198,7 +199,7 @@ fn append_main_step(state: &EditorGltfBrowserState, cursor: &mut MainRows, depth
 
 fn main_file_entry(state: &EditorGltfBrowserState, row: FileRow, depth: usize, budget: &mut EntryBuildFrameBudget) -> Option<EditorGltfBrowserEntry> {
     let data = row.file.index.get(row.raw)?;
-    let bytes = row.builtin.as_ref().and_then(|(id, _)| state.builtin_placement(id))
+    let bytes = row.builtin.as_ref().and_then(|(id, _)| state.hierarchy().builtin_placement(id))
         .map_or(data.name.len(), |placement| placement.editor.name.len() + placement.placement_id.len());
     if !budget.try_charge(0, bytes) { return None; }
     Some(EditorGltfBrowserEntry { display_name: row.label(state, Default::default()).0,
@@ -274,7 +275,7 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
         state.retirement.enqueue_normal_reserved(retired);
         build = BrowserEntriesBuild::new(state);
     }
-    if !build.projection.advance(state) { state.entries_build = Some(build); return false; }
+    if !build.projection.advance(&state.hierarchy()) { state.entries_build = Some(build); return false; }
     let mut rows = 0usize; // 实际字符串/路径复制另受更紧的行预算。
     let mut copy_budget = EntryBuildFrameBudget::default(); // 深路径和字符串不能藏在单行额度内。
     let mut completed = false; // 完整根及其展开行读取完毕后发布。
@@ -356,7 +357,7 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
             Some((main, main.raw_for_placement(&placement.placement_id)?)));
         match build.stage {
             BrowserEntryBuildStage::Placement => {
-                if let Some(main) = &state.main_file && state.builtin_placement(&placement.placement_id).is_some() {
+                if let Some(main) = &state.main_file && state.hierarchy().builtin_placement(&placement.placement_id).is_some() {
                     // 逻辑文件夹重排同一对象；保持原属文件的目录选择与子层级。
                     if let Some((_, raw)) = native {
                         build.main_placement = main.subtree(raw);
@@ -472,7 +473,7 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
             BrowserEntryBuildStage::MainPlacement => {
                 let before = build.entries.len();
                 let mut cursor = build.main_placement;
-                let builtin = state.builtin_placement(&placement.placement_id).is_some();
+                let builtin = state.hierarchy().builtin_placement(&placement.placement_id).is_some();
                 let own_id = builtin.then_some(placement.placement_id.as_str());
                 let Some(done) = append_main_step(state, &mut cursor, group_depth + usize::from(!builtin), own_id,
                     &mut copy_budget, |entry| build.push_object(state, entry)) else { break };

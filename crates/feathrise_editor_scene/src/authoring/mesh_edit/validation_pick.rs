@@ -189,7 +189,8 @@ mod tests {
         let points = vec![Vec3::new(-1.0, -1.0, 0.0), Vec3::new(1.0, -1.0, 0.0),
             Vec3::new(1.0, 1.0, 0.0), Vec3::new(-1.0, 1.0, 0.0)];
         let mesh = native_world_mesh(&[(points, vec![0, 1, 2, 0, 2, 3])], Mat4::IDENTITY).unwrap();
-        let state = MeshEditState { world_mesh: Some(Arc::new(mesh)), ..default() };
+        let mut state = MeshEditState::default();
+        state.world_mesh = Some(Arc::new(mesh));
         let viewport = SceneEditorViewportState { _image: default(), camera: Entity::PLACEHOLDER,
             center: Vec3::ZERO, scene_center: Vec3::ZERO, scene_half_extents: Vec3::splat(10.0),
             extent: 8.0, yaw: 0.0, pitch: 0.0, framed_scene_id: None, render_size: UVec2::new(800, 600) };

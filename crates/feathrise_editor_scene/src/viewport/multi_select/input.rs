@@ -50,7 +50,7 @@ pub(crate) fn handle_multi_select_pointer(
     let sample = document.frame(&editor, &session, &modes, &context)
         .filter(|_| !move_state.owns_mouse());
     let (mut gesture, frame) = if let Some(gesture) = selection.gesture.take() {
-        let Some((_, frame)) = sample.filter(|(source, frame)| !escaped && !interrupted && gesture.matches(source, frame, &modes))
+        let Some((_, frame)) = sample.filter(|(source, frame)| !escaped && !interrupted && gesture.matches(source, frame, modes.filter))
         else {
             selection.owns_mouse = true;
             keyboard.clear();
@@ -130,7 +130,7 @@ pub(crate) fn advance_multi_selection(
     if let Some(mut scan) = selection.scan.take() {
         let (context, document) = ui.p0();
         if move_state.owns_mouse() || !document.frame(&editor, &session, &modes, &context)
-            .is_some_and(|(source, frame)| scan.gesture.matches(&source, &frame, &modes)) { return; }
+            .is_some_and(|(source, frame)| scan.gesture.matches(&source, &frame, modes.filter)) { return; }
         match document.capture(&mut scan, &session, objects.as_deref()) {
             Err(error) => { editor.status = error; return; }
             Ok(false) => { selection.scan = Some(scan); return; }

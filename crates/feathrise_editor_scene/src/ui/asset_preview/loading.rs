@@ -1,51 +1,16 @@
 //! 资产选择、异步加载和离屏视图生命周期。
 
-use bevy::asset::{DependencyLoadState, LoadState, RecursiveDependencyLoadState}; // Scene0完整依赖失败诊断。
-use bevy::gltf::Gltf;
 use bevy::prelude::*; // ECS、UI、相机、灯光与资产类型。
-use bevy::world_serialization::{WorldAsset, WorldAssetRoot}; // Scene0按需生成。
 
 use super::resources::AssetPreviewNavigation; // 换资产时清除前一个预览的缩放与视角。
-use super::compatible_texture::{CompatiblePreviewTexture, retry_capacity, sample_compatible};
 use super::types::*; // 预览状态、阶段和全部专用marker。
-use crate::components::SceneEditorOwnedEntity; // 资源审计可识别预览相机、灯光和Scene0根。
 use crate::resources::SceneEditorState; // 当前F12显隐与所选资产路径。
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}; // 非资产页停止额外3D渲染。
-
-/// Scene0本体或任一依赖失败时返回作者可读的确定原因。
-fn scene_load_failure(asset_server: &AssetServer, handle: &Handle<WorldAsset>) -> Option<String> {
-    let (direct, dependencies, recursive) = asset_server.get_load_states(handle.id())?;
-    match direct {
-        LoadState::Failed(error) => Some(format!("Scene0加载失败：{error}")),
-        _ if matches!(dependencies, DependencyLoadState::Failed(_)) => {
-            Some("Scene0直接依赖加载失败，请检查模型引用的纹理或缓冲文件".to_owned())
-        }
-        _ if matches!(recursive, RecursiveDependencyLoadState::Failed(_)) => {
-            Some("Scene0递归依赖加载失败，请检查模型引用链".to_owned())
-        }
-        _ => None,
-    }
-}
-
-/// 纯动作可以没有Scene0，但根文件或依赖失败仍须报告，不能被旧缓存元数据掩盖。
-fn gltf_source_load_failure(asset_server: &AssetServer, handle: &Handle<Gltf>) -> Option<String> {
-    let (direct, dependencies, recursive) = asset_server.get_load_states(handle.id())?;
-    match direct {
-        LoadState::Failed(error) => Some(format!("GLTF源文件加载失败：{error}")),
-        _ if matches!(dependencies, DependencyLoadState::Failed(_)) => {
-            Some("GLTF源文件直接依赖加载失败，请检查纹理或缓冲文件".to_owned())
-        }
-        _ if matches!(recursive, RecursiveDependencyLoadState::Failed(_)) => {
-            Some("GLTF源文件递归依赖加载失败，请检查资源引用链".to_owned())
-        }
-        _ => None,
-    }
-}
 
 /// 所选路径变化或F12关闭时，只切换当前一个强句柄并精确回收旧Scene0根。
 pub(super) fn sync_asset_preview_selection(
     mut commands: Commands,
-    asset_server: Res<AssetServer>,
+    (asset_server, start): (Res<AssetServer>, Res<feathrise_editor_scene_model::preview::StartPreview>),
     editor: Res<SceneEditorState>,
     sidebar_layout: (
         Res<SceneEditorSidebarState>,
@@ -220,85 +185,14 @@ pub(super) fn sync_asset_preview_selection(
         state.external_preview = wanted_identity;
         state.external_constructed = preview_active && external.constructed;
         state.external_title = if preview_active { external.title.clone() } else { None };
-        state.content = AssetPreviewContent::None;
-        state.texture_preview = None;
-        state.display_image = None;
-        state.status.clear();
-        if let Some(source) = &combination {
+        let assembly = combination.as_ref().map(|source| {
             let root = commands.spawn(super::mesh_assembly::root_bundle(
                 source, feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER,
             )).id();
             commands.entity(root).insert(AssetPreviewModelRoot);
-            let generation = state.allocate_model_generation();
-            state.content = AssetPreviewContent::Model { handle: Handle::default(), root, phase: AssetPreviewPhase::Loading };
-            state.model = Some(AssetPreviewModelSession::new(generation, Handle::default()));
-            state.status = "正在组装当前档的模型部件与材质".into();
-        } else if let Some(root) = embedded_root.or_else(|| external.root.filter(|_| preview_active && external.constructed)) {
-            // 正文和领域应用提交的实体沿用公共范围扫描，不必提供虚构的 GLB 路径。
-            commands.entity(root).try_insert((AssetPreviewModelRoot, SceneEditorOwnedEntity));
-            let generation = state.allocate_model_generation();
-            state.content = AssetPreviewContent::Model {
-                handle: Handle::default(), root, phase: AssetPreviewPhase::Loading,
-            };
-            state.model = Some(AssetPreviewModelSession::new(generation, Handle::default()));
-            if embedded_root.is_some() {
-                state.begin_external_bounds_scan(root);
-                state.status = "正在准备样块取景".into();
-            } else {
-                state.status = "正在本地准备完整作者模型、附件与动画".into();
-            }
-        } else if let Some((path, _)) = primitive {
-            let generation = state.allocate_model_generation();
-            state.content = AssetPreviewContent::Model {
-                handle: Handle::default(), root: Entity::PLACEHOLDER, phase: AssetPreviewPhase::Loading,
-            };
-            state.model = Some(AssetPreviewModelSession::new(generation, asset_server.load(path.to_owned())));
-            state.status = "正在加载所选档位的 GLTF 图元".into();
-        } else if let Some(path) = wanted_path {
-            match preview_file_kind(&path) {
-                AssetPreviewFileKind::Image => {
-                    state.texture_preview = Some(asset_server.load(path.clone())); // 画面和元数据始终来自同一私有安全发布。
-                    state.content = AssetPreviewContent::Image {
-                        handle: Handle::default(), // 不再额外请求原Image；采用后记录同一安全label供原会话使用。
-                        phase: AssetPreviewPhase::Loading,
-                    };
-                    state.status = format!("正在异步加载图片 assets/{path}");
-                }
-                AssetPreviewFileKind::Model => {
-                    let generation = state.allocate_model_generation(); // Scene、目录和单体加载共享同一换代身份。
-                    let gltf: Handle<Gltf> = asset_server.load(path.clone()); // 根元数据只异步加载一次并保活全部子资产。
-                    let root = if let Some(root) = external.root.filter(|_| preview_active) {
-                        root // 应用只提交已冻结完整来源的展示根，生命周期、扫描与唯一RTT仍由本预览接管。
-                    } else {
-                        super::model::spawn_scene0(&mut commands, &path, None)
-                    };
-                    state.content = AssetPreviewContent::Model {
-                        handle: Handle::default(), // 只在真实 GLTF 根目录中认领 Scene0 后设置。
-                        root,
-                        phase: AssetPreviewPhase::Loading,
-                    };
-                    state.model = Some(AssetPreviewModelSession::new(generation, gltf)); // 默认Scene0，同时后台枚举全部primitive。
-                    state.status = format!("正在异步加载模型Scene0 assets/{path}");
-                }
-                AssetPreviewFileKind::Audio => {
-                    state.content = AssetPreviewContent::Audio { phase: AssetPreviewPhase::Loading };
-                    state.status = format!("正在异步加载音频 assets/{path}"); // 只发布来源；试听模块按同一身份准备完整音频。
-                }
-                AssetPreviewFileKind::Data => {
-                    state.content = AssetPreviewContent::Data;
-                    state.status =
-                        "作者数据文件不提供图形画面；当前只显示所选路径与格式".to_owned();
-                }
-                AssetPreviewFileKind::Document => {
-                    state.content = AssetPreviewContent::Document; // 独立后台IO读文档，不要求AssetServer注册文本加载器。
-                    state.status.clear(); // 文档自己的工具栏回显读取、草稿和保存状态。
-                }
-                AssetPreviewFileKind::Unsupported => {
-                    state.content = AssetPreviewContent::Unsupported;
-                    state.status = "当前文件格式没有可视预览器".to_owned();
-                }
-            }
-        }
+            root
+        });
+        (start.0)(&mut commands, &asset_server, &mut state, assembly, external.root.filter(|_| preview_active));
     }
 
     let model_ready = matches!(
@@ -353,164 +247,5 @@ pub(super) fn sync_asset_preview_selection(
     }
 }
 
-/// 每帧只轮询当前一个图片或Scene0句柄；加载失败不阻塞，文件热更后仍可恢复。
-pub(super) fn poll_asset_preview_loading(
-    mut commands: Commands,
-    asset_server: Res<AssetServer>,
-    scene_roots: Query<&WorldAssetRoot>,
-    images: Res<Assets<Image>>,
-    previews: Option<Res<Assets<CompatiblePreviewTexture>>>,
-    animation: Option<Res<super::animation::AnimationEditorState>>,
-    skeleton: Option<Res<super::animation::AnimationPreviewRuntime>>,
-    gltfs: Option<Res<Assets<Gltf>>>,
-    mut state: ResMut<AssetPreviewState>,
-    mut model_roots: Query<&mut Visibility, With<AssetPreviewModelRoot>>,
-) {
-    enum PollResult {
-        Waiting(String),
-        Ready(String),
-        Failed(String),
-    }
-
-    let previewing_scene = !state.is_embedded() && state.model.as_ref().is_some_and(|model| {
-        model.target == AssetPreviewModelTarget::Scene0 // 单体模式由独立子资产状态机诊断，不拿Scene句柄覆盖它。
-    });
-    // 合法纯动画可没有 Scene0 或 Mesh。只有源文档成功、GLTF根真实就绪、完整骨架已经发布时，
-    // 才让骨架接管这一种预览；带网格的依赖损坏仍沿原失败诊断，不能被动画草稿遮掩。
-    let animation_only_ready = animation.as_ref().zip(skeleton.as_ref()).is_some_and(|(animation, skeleton)| {
-        skeleton.document_ready(animation, &state)
-            && state.model.as_ref().filter(|model| asset_server.is_loaded_with_dependencies(model.catalog.gltf.id()))
-                .and_then(|model| gltfs.as_ref().and_then(|gltfs| gltfs.get(&model.catalog.gltf)))
-                .is_some_and(|gltf| gltf.scenes.is_empty() || gltf.meshes.is_empty())
-    });
-    // 初载只请求 GLTF 根。实际目录和依赖完整后才挂入 Scene0，来源无此场景时仍允许纯动画接管。
-    let mut scene_error = None;
-    if !state.is_embedded() && !state.external_constructed && !animation_only_ready
-        && let AssetPreviewContent::Model { handle, root, phase: AssetPreviewPhase::Loading | AssetPreviewPhase::Failed } = &state.content
-        && *handle == Handle::default()
-        && let Some((model, gltfs)) = state.model.as_ref().zip(gltfs.as_deref())
-        && model.catalog.gltf != Handle::default() {
-        match super::scene0(&asset_server, gltfs, &model.catalog.gltf) {
-            Ok(Some(scene)) => {
-                if scene_roots.get(*root).is_err() {
-                    commands.entity(*root).try_insert(WorldAssetRoot(scene.clone()));
-                }
-                if let AssetPreviewContent::Model { handle, .. } = &mut state.content { *handle = scene; }
-            }
-            Ok(None) => {}
-            Err(error) => scene_error = Some(error),
-        }
-    }
-    // Ready仍须复验；主图只采用私有label，原图热更不会把整数纹理直接塞进UI绑定。
-    let image_source = match &state.content {
-        AssetPreviewContent::Image { handle, phase } => Some((handle.clone(), *phase)),
-        _ => None,
-    };
-    let result = if let Some((_source, _phase)) = image_source {
-        if state.texture_preview.is_none() && let Some(path) = state.selected_path.clone() {
-            state.texture_preview = Some(asset_server.load(path));
-        }
-        state.texture_preview.clone().map(|handle| match asset_server.load_state(handle.id()) {
-            LoadState::Failed(error) => {
-                let diagnostic = error.to_string();
-                if retry_capacity(&asset_server, &handle, &diagnostic) {
-                    PollResult::Waiting("正在等待兼容预览后台槽".to_owned())
-                } else { PollResult::Failed(format!("图片兼容预览失败：{diagnostic}")) }
-            }
-            LoadState::Loaded => {
-                if let Some(preview) = previews.as_ref().and_then(|assets| assets.get(&handle)) {
-                    if let Some(failure) = &preview.failure {
-                        PollResult::Failed(format!("{} · {failure}", preview.description))
-                    } else if images.get(&preview.image).is_some_and(sample_compatible) {
-                        let display = Some(preview.image.clone());
-                        if state.display_image != display { state.display_image = display; }
-                        if let AssetPreviewContent::Image { handle, .. } = &mut state.content
-                            && *handle != preview.image { *handle = preview.image.clone(); }
-                        PollResult::Ready(preview.description.clone())
-                    } else {
-                        PollResult::Waiting("图片已解码，正在采用安全预览".to_owned())
-                    }
-                } else { PollResult::Waiting("图片已解码，正在采用安全预览".to_owned()) }
-            }
-            LoadState::NotLoaded | LoadState::Loading => PollResult::Waiting("正在后台准备图片预览".to_owned()),
-        })
-    } else { match &state.content {
-        AssetPreviewContent::Model {
-            handle,
-            root,
-            phase,
-        } if !matches!(
-            phase,
-            AssetPreviewPhase::Scanning | AssetPreviewPhase::RevealPending
-        ) && previewing_scene =>
-        {
-            if animation_only_ready {
-                None // 骨架已采用；不在每帧把同一个合法纯动作重新置为Scene0失败。
-            } else if let Some(error) = state.model.as_ref()
-                .and_then(|model| gltf_source_load_failure(&asset_server, &model.catalog.gltf))
-                .or(scene_error).or_else(|| scene_load_failure(&asset_server, handle)) {
-                if let Ok(mut visibility) = model_roots.get_mut(*root) {
-                    *visibility = Visibility::Hidden; // 热更失败也不留下与新文件不一致的旧画面。
-                }
-                Some(PollResult::Failed(error))
-            } else if *phase == AssetPreviewPhase::Failed
-                && state.model.as_ref().is_some_and(|model| !model.scene_ready)
-            {
-                // Scene0 已实例化时，空网格等扫描失败须保留，等真实热更新或显式选择后再扫描。
-                Some(PollResult::Waiting(
-                    "模型文件已更新，正在重新加载Scene0".to_owned(),
-                ))
-            } else {
-                None // WorldInstanceReady是完整模型可用的唯一成功门。
-            }
-        }
-        _ => None,
-    }};
-
-    let Some(result) = result else {
-        return;
-    };
-    match result {
-        PollResult::Waiting(status) => {
-            if state.display_image.is_some() { state.display_image = None; }
-            if matches!(&state.content, AssetPreviewContent::Image { phase: AssetPreviewPhase::Loading, .. }) && state.status == status { return; }
-            match &mut state.content {
-                AssetPreviewContent::Image { phase, .. }
-                | AssetPreviewContent::Model { phase, .. } => *phase = AssetPreviewPhase::Loading,
-                _ => return,
-            }
-            state.status = status;
-        }
-        PollResult::Ready(status) => {
-            if matches!(&state.content, AssetPreviewContent::Image { phase: AssetPreviewPhase::Ready, .. }) && state.status == status { return; }
-            if let AssetPreviewContent::Image { phase, .. } = &mut state.content {
-                *phase = AssetPreviewPhase::Ready;
-                state.status = status;
-            }
-        }
-        PollResult::Failed(status) => {
-            if state.display_image.is_some() { state.display_image = None; }
-            let already_reported = matches!(
-                &state.content,
-                AssetPreviewContent::Image {
-                    phase: AssetPreviewPhase::Failed,
-                    ..
-                } | AssetPreviewContent::Model {
-                    phase: AssetPreviewPhase::Failed,
-                    ..
-                }
-            ) && state.status == status;
-            if already_reported {
-                return; // 持续失败也是稳定状态，不每帧唤醒整块预览UI。
-            }
-            match &mut state.content {
-                AssetPreviewContent::Image { phase, .. }
-                | AssetPreviewContent::Model { phase, .. } => *phase = AssetPreviewPhase::Failed,
-                _ => return,
-            }
-            state.bounds_scan = None;
-            state.model_bounds = None;
-            state.status = status;
-        }
-    }
-}
+#[cfg(test)]
+pub(super) use feathrise_editor_asset_preview::testing::poll_asset_preview_loading;

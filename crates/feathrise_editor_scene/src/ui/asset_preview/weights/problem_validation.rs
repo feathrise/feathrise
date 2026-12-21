@@ -1,5 +1,6 @@
 //! 沈照雪问题帧验收。计时从权重页已载入同一行走帧开始，通过真实窗口输入执行修权。
 
+use feathrise_editor_animation_model::view_math::AssetPreviewView;
 use feathrise_editor_glb_model::weights::{Geometry, Tool, VertexWeights};
 use super::{
     super::{
@@ -10,7 +11,6 @@ use super::{
         rigging::RigAction,
         rigging_validation::{AnimationPickerStep, animation_picker_button},
         types::{AssetPreviewCamera, AssetPreviewCanvas},
-        view_math::AssetPreviewView,
     },
     panel::Action,
     preview::{self, WeightPreview},

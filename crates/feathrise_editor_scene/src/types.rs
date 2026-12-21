@@ -1,6 +1,5 @@
 //! F12编辑器工具、视图、资产、虚拟场景文件夹和异步阶段普通类型。
 
-use bevy::prelude::Vec3;
 use feathrise_scene_content::{SceneId, SceneSkyMode, SceneTerrainKind}; // 编辑器与运行时共享场景ID、天空模式和地形类型。
 
 pub(crate) use feathrise_editor_core::{EditorStatusKind, EditorStatusOperation, EditorStatusTarget};
@@ -29,17 +28,8 @@ pub use feathrise_editor_scene_model::EditorTool;
 /// 独立编辑视口的方向快捷键；投影由正交开关独立决定。
 pub use feathrise_editor_core::viewport::EditorView;
 
-/// 单个场景离开时的观察状态；只记会话视角，不包含世界实体、纹理或作者草稿。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct SceneEditorViewSnapshot {
-    pub(crate) shading: feathrise_editor_core::viewport::ViewportShading,
-    pub(crate) view: EditorView,
-    pub(crate) orthographic: bool,
-    pub(crate) center: Vec3,
-    pub(crate) extent: f32,
-    pub(crate) yaw: f32,
-    pub(crate) pitch: f32,
-}
+#[cfg(test)]
+pub(crate) use feathrise_editor_scene_model::viewport::SceneEditorViewSnapshot;
 
 /// F12植被覆盖图显示作者源、最终运行时结果或组内冲突。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -137,16 +127,7 @@ impl NewSceneInputField {
     }
 }
 
-/// F12左栏水域对象列表中的作者对象类别；只属于当前编辑会话，不写入场景文件。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum WaterAuthoringFeatureKind {
-    /// 拥有独立R8覆盖与世界Y水位的水平静水体。
-    StillWater,
-    /// 按上游到下游保存控制点的河流或急流样条。
-    River,
-    /// 显式连接上下游端点的瀑布水幕。
-    Waterfall,
-}
+pub(crate) use feathrise_editor_scene_model::tree::WaterAuthoringFeatureKind;
 
 pub(crate) use feathrise_editor_scene_model::sessions::{SceneSwitchConfirmation, SceneSwitchStage};
 

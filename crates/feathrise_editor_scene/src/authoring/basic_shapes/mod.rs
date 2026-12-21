@@ -15,9 +15,7 @@ pub(crate) use feathrise_editor_animation_model::media::CUBOID_SELECTION;
 
 pub(crate) fn creation_label(target: &feathrise_scene_content::ScenePlacementAssetTarget) -> &'static str {
     if let Some(label) = super::builtin_effect_label(target) { return label; }
-    if matches!(target, feathrise_scene_content::ScenePlacementAssetTarget::EditableMesh { geometry, .. } if geometry.is_open()) {
-        "平面"
-    } else { "立方体" }
+    feathrise_editor_scene_model::source_glbs::primitive::mesh_label(target)
 }
 
 /// 新对象还未进入后台生成的树索引。直接把刚追加的作者记录发布给树和视口，避免旧选集复核时抢回属性栏。

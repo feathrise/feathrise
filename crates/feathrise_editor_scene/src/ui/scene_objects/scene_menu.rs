@@ -1,5 +1,6 @@
 //! 树菜单按已确认的对象身份排队，显隐、锁定与归类共用原管理事务。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{
     SceneObjectState,
     components::ObjectAction,

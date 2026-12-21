@@ -1,176 +1,30 @@
-//! 在正式绘制实体上叠加编辑器眼睛，退役、参与和物理仍由 SDK 持有。
+//! 场景视图只投影活动场景的眼睛状态，实际实体显隐由树插件在可见性传播前统一执行。
 
-use bevy::{camera::visibility::VisibilitySystems, ecs::{entity_disabling::Disabled, query::Allow}, prelude::*};
-use feathrise_scene::{DynamicSceneTerrainPrimitive, PaintedWaterSurface, SubsceneActive, SubsceneInstance, WaterSurfaceKind};
-use feathrise_scene_content::{ActiveDynamicScene, SceneId, TerrainId};
-use feathrise_scene_core::residency::{SceneInstanceDetached, SceneInstanceOwner};
-use std::{collections::BTreeMap, ops::Bound::{Excluded, Unbounded}};
-
+use bevy::prelude::*;
 use super::LayerCategoryVisibility;
 use crate::resources::SceneEditorState;
-
-enum Source {
-    SplineWater(SceneId),
-    Subscene(SceneId),
-    Terrain,
-}
-
-struct DrawRoot {
-    source: Source,
-    previous: Option<(Visibility, u32)>,
-}
-
-#[derive(Resource, Default)]
-pub(in crate::ui) struct DrawRoots {
-    index: BTreeMap<Entity, DrawRoot>,
-    cursor: Option<Entity>,
-    covered: usize,
-}
-
-impl DrawRoots {
-    pub(in crate::ui) fn restored(&self) -> bool { self.covered == 0 }
-
-    fn track(&mut self, entity: Entity, source: Source) {
-        if let Some(root) = self.index.get_mut(&entity) {
-            root.source = source;
-        } else {
-            self.index.insert(entity, DrawRoot { source, previous: None });
-        }
-    }
-
-    fn remove(&mut self, entity: Entity) -> Option<DrawRoot> {
-        let root = self.index.remove(&entity)?;
-        self.covered -= usize::from(root.previous.is_some());
-        Some(root)
-    }
-}
+pub(in crate::ui) use feathrise_editor_scene_model::tree::layers::DrawRoots;
+use feathrise_editor_scene_model::tree::layers::{ApplyLayerVisibility, LayerMask};
 
 pub(super) fn install(app: &mut App) {
-    app.init_resource::<DrawRoots>()
-        .add_observer(register_spline)
-        .add_observer(register_subscene)
-        .add_observer(register_terrain)
-        .add_observer(remove_spline)
-        .add_observer(remove_subscene)
-        .add_observer(remove_terrain)
-        .add_systems(PostUpdate, sync.before(VisibilitySystems::VisibilityPropagate));
+    app.add_systems(PostUpdate, project.before(ApplyLayerVisibility));
 }
 
-fn register_spline(event: On<Insert<PaintedWaterSurface>>, water: Query<&PaintedWaterSurface, Allow<Disabled>>,
-    mut index: ResMut<DrawRoots>, mut visibility: Query<&mut Visibility, Allow<Disabled>>) {
-    if let Ok(surface) = water.get(event.entity) && surface.kind != WaterSurfaceKind::Still {
-        index.track(event.entity, Source::SplineWater(surface.scene_id.clone()));
-    } else {
-        release(&mut index, &mut visibility, event.entity);
-    }
-}
-
-fn register_subscene(event: On<Insert<SubsceneInstance>>, instances: Query<&SubsceneInstance, Allow<Disabled>>,
-    mut index: ResMut<DrawRoots>, mut visibility: Query<&mut Visibility, Allow<Disabled>>) {
-    if let Ok(instance) = instances.get(event.entity)
-        && instance.path.instances.len() == 1 && instance.path.terrain_id.is_none()
-    {
-        index.track(event.entity, Source::Subscene(instance.path.root_scene_id.clone()));
-    } else {
-        release(&mut index, &mut visibility, event.entity);
-    }
-}
-
-fn register_terrain(event: On<Add<DynamicSceneTerrainPrimitive>>, mut index: ResMut<DrawRoots>) {
-    index.track(event.entity, Source::Terrain);
-}
-
-fn remove_spline(event: On<Remove<PaintedWaterSurface>>, mut index: ResMut<DrawRoots>,
-    mut visibility: Query<&mut Visibility, Allow<Disabled>>) {
-    release(&mut index, &mut visibility, event.entity);
-}
-
-fn remove_subscene(event: On<Remove<SubsceneInstance>>, mut index: ResMut<DrawRoots>,
-    mut visibility: Query<&mut Visibility, Allow<Disabled>>) {
-    release(&mut index, &mut visibility, event.entity);
-}
-
-fn remove_terrain(event: On<Remove<DynamicSceneTerrainPrimitive>>, mut index: ResMut<DrawRoots>,
-    mut visibility: Query<&mut Visibility, Allow<Disabled>>) {
-    release(&mut index, &mut visibility, event.entity);
-}
-
-fn release(index: &mut DrawRoots, visibility: &mut Query<&mut Visibility, Allow<Disabled>>, entity: Entity) {
-    if let Some(mut root) = index.remove(entity) && let Ok(mut visibility) = visibility.get_mut(entity) {
-        apply(&mut root.previous, &mut visibility, false);
-    }
-}
-
-fn apply(ticket: &mut Option<(Visibility, u32)>, visibility: &mut Mut<Visibility>, hidden: bool) {
-    if ticket.is_some_and(|(_, tick)| visibility.last_changed().get() != tick) {
-        *ticket = None; // 外部在遮罩期间更新了底值，原显隐只能按最新意图归还。
-    }
-    if hidden && **visibility != Visibility::Hidden {
-        let old = **visibility;
-        **visibility = Visibility::Hidden;
-        *ticket = Some((old, visibility.last_changed().get()));
-    } else if !hidden && let Some((old, _)) = ticket.take() {
-        **visibility = old;
-    }
-}
-
-fn sync(editor: Res<SceneEditorState>, eyes: Res<LayerCategoryVisibility>, mut roots: ResMut<DrawRoots>,
-    mut visible: Query<&mut Visibility, Allow<Disabled>>,
-    instances: Query<&SubsceneInstance>, active_batches: Query<(), With<SubsceneActive>>,
-    terrain_owners: Query<Option<&SceneInstanceOwner>, (Without<SceneInstanceDetached>, Allow<Disabled>)>,
-    active_scene: Option<Res<ActiveDynamicScene>>) {
+fn project(editor: Res<SceneEditorState>, eyes: Res<LayerCategoryVisibility>, mut mask: ResMut<LayerMask>) {
     let scene = editor.selected_scene_id.as_ref().filter(|_| editor.open && !editor.close_requested
         && !editor.scene_transition_in_progress);
-    let water = scene.is_some_and(|scene| eyes.still_only(scene));
-    let subscenes = scene.is_some_and(|scene| eyes.subscenes_hidden(scene));
-    let terrain = scene.filter(|_| !editor.terrain_hidden.is_empty());
-    if !water && !subscenes && terrain.is_none() && roots.covered == 0 { return; }
-    let legacy_scene = active_scene.as_ref().and_then(|active| active.scene_id.as_ref());
-    let legacy_terrain = terrain.filter(|scene| Some(*scene) == legacy_scene)
-        .is_some_and(|_| editor.terrain_hidden.contains(&TerrainId::legacy()));
-    let roots = &mut *roots;
-    // 只查增量登记的可视根，限制单帧数值更新并在热替换后重新捕获正式意图。
-    for _ in 0..64 {
-        let next = match roots.cursor {
-            Some(entity) => roots.index.range_mut((Excluded(entity), Unbounded)).next(),
-            None => roots.index.iter_mut().next(),
-        };
-        let Some((&entity, root)) = next else { roots.cursor = None; break; };
-        roots.cursor = Some(entity);
-        let Ok(mut visibility) = visible.get_mut(entity) else {
-            // 正式组件可能在退役时先消失，已经没有可归还的显隐票据。
-            roots.covered -= usize::from(root.previous.take().is_some());
-            continue;
-        };
-        let hidden = match &root.source {
-            Source::SplineWater(map) => water && Some(map) == scene,
-            Source::Subscene(map) => subscenes && Some(map) == scene && instances.get(entity)
-                .is_ok_and(|instance| active_batches.contains(instance.batch)),
-            Source::Terrain if terrain.is_some() => {
-                // 地形容器同时承载水域和植被。仅遮罩网格，并保留正式批次与父级变换。
-                match terrain_owners.get(entity) {
-                    Ok(Some(owner)) => instances.get(owner.0).is_ok_and(|instance| {
-                        terrain == Some(&instance.path.root_scene_id) && instance.path.instances.is_empty()
-                            && active_batches.contains(instance.batch) && instance.path.terrain_id.as_ref()
-                                .is_some_and(|id| editor.terrain_hidden.contains(id))
-                    }),
-                    Ok(None) => legacy_terrain,
-                    Err(_) => false, // 离屏预热实体需要进入 GPU 管线，不受眼睛控制。
-                }
-            }
-            Source::Terrain => false,
-        };
-        let covered = root.previous.is_some();
-        apply(&mut root.previous, &mut visibility, hidden);
-        if root.previous.is_some() != covered {
-            if covered { roots.covered -= 1; } else { roots.covered += 1; }
-        }
-    }
+    if mask.scene.as_ref() != scene { mask.scene = scene.cloned(); }
+    mask.water = scene.is_some_and(|scene| eyes.still_only(scene));
+    mask.subscenes = scene.is_some_and(|scene| eyes.subscenes_hidden(scene));
+    mask.terrain_hidden = std::sync::Arc::downgrade(&editor.terrain_hidden);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feathrise_scene::{DynamicSceneTerrainPrimitive, PaintedWaterSurface, SubsceneActive, SubsceneInstance, WaterSurfaceKind};
+    use feathrise_scene_content::{SceneId, TerrainId};
+    use feathrise_scene_core::residency::{SceneInstanceDetached, SceneInstanceOwner};
     use feathrise_scene::PaintedWaterPurpose;
     use feathrise_scene_content::{SceneInstanceId, SceneInstancePath};
     use std::sync::Arc;
@@ -185,6 +39,7 @@ mod tests {
             .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene.clone()),
                 terrain_hidden: Arc::new([terrain.clone()].into_iter().collect()), ..default() })
             .init_resource::<LayerCategoryVisibility>();
+        feathrise_editor_scene_tree::install_layer_visibility_for_test(&mut app);
         install(&mut app);
 
         let world = app.world_mut();
@@ -207,6 +62,7 @@ mod tests {
         app.update();
 
         let world = app.world();
+        assert_eq!(Arc::strong_count(&world.resource::<SceneEditorState>().terrain_hidden), 1, "图层投影不能跨帧持有旧地形集合");
         assert!(!world.get::<InheritedVisibility>(ground).unwrap().get());
         for layer in [water, vegetation] {
             assert!(world.get::<InheritedVisibility>(layer).unwrap().get());
@@ -240,6 +96,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene.clone()), ..default() })
             .init_resource::<LayerCategoryVisibility>();
+        feathrise_editor_scene_tree::install_layer_visibility_for_test(&mut app);
         install(&mut app);
         let world = app.world_mut();
         let river = world.spawn((PaintedWaterSurface {
@@ -276,6 +133,7 @@ mod tests {
         let mut app = App::new();
         app.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene.clone()), ..default() })
             .init_resource::<LayerCategoryVisibility>();
+        feathrise_editor_scene_tree::install_layer_visibility_for_test(&mut app);
         install(&mut app);
         let world = app.world_mut();
         world.resource_mut::<LayerCategoryVisibility>().set_still_only(&scene, true);

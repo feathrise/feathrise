@@ -1,14 +1,18 @@
 //! 唯一编辑状态机：元素/框选、G/R/S与拓扑预览，完整身份核对后每笔只提交一次。
 
-use feathrise_editor_mesh_model::{MeshOperations, SubdivisionOptions};
+use crate::ui::scene_context_menu::SceneObjectAccess;
+use crate::authoring::source_glbs::surface::SurfaceSession;
+use feathrise_editor_mesh_model::MeshOperations;
+use feathrise_editor_scene_model::mesh_session::input::{DocumentAction, Interaction, Interruption, MeshSessionOps, PickSource};
+#[cfg(test)]
+use crate::viewport::placement_move::pick_placement_handle;
 use super::{
     mesh_geometry::*,
     jobs::{CommitGuard, IMMEDIATE_VERTICES, JobKind, Prepared},
     native_source::{NativeOrigin, main_scene_source},
-    preview::{EditWorld, make_preview_mesh},
+    preview::EditWorld,
     resources::MeshEditState,
     selection::{MeshSelection, SelectionTransfer},
-    selection_geometry::SelectionTransform,
     types::*,
 };
 use crate::{
@@ -18,7 +22,7 @@ use crate::{
     viewport::{
         context::ViewportPointer,
         modes::{ViewportMode, ViewportModeState},
-        placement_move::{MoveInputContext, SourceNodeLookup, pick_placement_handle, selected_record},
+        placement_move::{MoveInputContext, SourceNodeLookup, selected_record},
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
@@ -44,9 +48,7 @@ mod native_save_tests;
 mod session;
 mod entry;
 mod active;
-mod actions;
 mod motion;
-mod picking;
 pub(super) use session::{sample, SessionFrame};
 
 #[derive(SystemParam)]
@@ -99,18 +101,6 @@ const WAIT_NODE: &str = "正在等待选中节点与 GLB 草稿同步，Esc 取�
 const INSTANCE_FAILED: &str = "网格实例不可用：";
 const EDIT_HINT: &str = "编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象";
 
-impl WaitingSourcePick {
-    fn apply(&self, state: &mut MeshEditState) {
-        state.selected = self.proposed.clone();
-        state.pivot = None;
-        #[cfg(feature = "validation")]
-        {
-            state.validation_pick_press_handled = self.serial;
-            state.validation_pick_press_context.push_str("；来源收口后已处理等待中的选择");
-        }
-    }
-}
-
 fn scene_target(session: &EditorAuthoringSession, index: usize, record: feathrise_scene_content::ScenePlacementRecord,
     binding: SceneBinding) -> EditTarget {
     EditTarget::Scene(SceneTarget {
@@ -142,107 +132,11 @@ fn target_is_current(
 }
 
 fn exit(state: &mut MeshEditState, world: &mut EditWorld) {
-    world.restore(state);
-    state.surface = default();
-    state.scene_document = None;
-    state.inspection = None;
-    state.sculpt = default();
-    state.sculpt_pending = None;
-    state.symmetry_x = false; // 对称只属于当前建模会话，不传播给下一个对象或标签。
-    state.proportional = default();
     state.pending_entry = None;
-    state.retire_mesh(world);
-    state.target = None;
-    state.jobs.cancel();
-    state.pivot = None;
-    state.pending_selection = None;
-    if let Some(movement) = state.movement.take() { world.retire(movement); }
-    state.waiting_pick = None;
-    state.box_selection = None;
-    state.hover = None;
-    state.handle_hover = None;
-    state.selected = MeshSelection::default();
-    state.release_capture = true; // 返回对象模式的这次鼠标释放仍属于元素编辑。
-}
-
-fn cancel_move(state: &mut MeshEditState, world: &mut EditWorld) {
-    world.restore(state);
-    state.jobs.cancel();
-    if let Some(movement) = state.movement.take() { world.retire(movement); }
-    state.release_capture = true;
+    state.close(&mut world.preview(None));
 }
 
 impl MeshEditState {
-
-    /// 先处理取消，再判断投影是否可用或收取后台结果，避免等待资产时吞掉一次 Esc。
-    fn cancel_tool(&mut self, world: &mut EditWorld) -> Option<&'static str> {
-        let message = match self.jobs.waiting() {
-            Some(JobKind::Analyze) => "已取消网格分析，保留原选择",
-            Some(JobKind::Texture | JobKind::SurfaceDraft) => {
-                world.restore(self);
-                "已取消网格任务"
-            }
-            Some(JobKind::Commit) => match self.jobs.commit_guard()? {
-                CommitGuard::Modifier => "已取消修改器求值",
-                CommitGuard::SurfaceProjection => "已取消等待显示的表面编辑",
-            },
-            None if self.surface.paint.drawing() => {
-                self.surface.paint.cancel();
-                "已取消本次笔触"
-            }
-            None if self.uv_dragging() || self.surface.view.picking() => {
-                self.surface.view.cancel_pick();
-                self.cancel_uv_drag();
-                "已取消 UV 手势"
-            }
-            _ => return None,
-        };
-        if self.jobs.waiting().is_some() { self.jobs.cancel(); }
-        self.release_capture = true;
-        Some(message)
-    }
-
-    /// 已提交的事务在入口优先收回执，读取文档也有自己的票据。其余输入都属于原显示实例。
-    fn cancel_instance_input(&mut self, world: &mut EditWorld) {
-        if let Some(selection) = self.box_selection.take() { self.selected = selection.before; }
-        if self.jobs.waiting() != Some(JobKind::Enter) && (self.movement.is_some() || self.jobs.waiting().is_some()) {
-            cancel_move(self, world);
-        }
-        self.pending_selection = None;
-        self.waiting_pick = None;
-        self.sculpt_pending = None;
-        self.cancel_uv_drag();
-        self.surface.view.cancel_pick();
-        self.surface.paint.cancel();
-    }
-
-    /// 只有已采用的网格才能替换选区依据。重读尚未完成就再次换代时，仍从同一份原网格映射。
-    fn detach_mesh(&mut self) {
-        if let Some(mesh) = self.world_mesh.take() {
-            self.reload_selection = Some(SelectionTransfer::Reload(mesh, self.kind, self.selected.clone()));
-        }
-        self.scene_document = None;
-        self.inspection = None;
-        self.pivot = None;
-    }
-
-    fn retire_overlay(&mut self, world: &mut EditWorld) {
-        if let Some(overlay) = self.confirmed_overlay.take() { world.retire(overlay); }
-    }
-
-    /// 选区快照可能持有旧网格的最后一份邻接表。重读成功或退出时都交给作者后台统一释放。
-    fn retire_mesh(&mut self, world: &mut EditWorld) {
-        self.retire_overlay(world);
-        let pending = match &mut self.target {
-            Some(EditTarget::Native(target)) => target.pending_commit.take(),
-            _ => None,
-        };
-        if self.world_mesh.is_some() || self.reload_selection.is_some() || pending.is_some() {
-            let old = (self.world_mesh.take(), self.reload_selection.take(), pending);
-            world.retire(old);
-        }
-    }
-
     fn reload(&mut self, session: &EditorAuthoringSession, context: &mut NativeContext,
         editor: &mut SceneEditorState, world: &mut EditWorld) {
         // 拓扑与分配操作返回的选区只适用于本次提交的文档。换文档后只能按来源重新映射。
@@ -321,6 +215,7 @@ fn native_write_blocker(writes: Option<&FileWriteReservations>, origin: &NativeO
 #[derive(SystemParam)]
 pub(super) struct Controls<'w, 's> {
     operations: Res<'w, MeshOperations>,
+    dispatcher: Res<'w, MeshSessionOps>,
     keyboard: ResMut<'w, ButtonInput<KeyCode>>,
     pointer: feathrise_editor_ui::CanvasPointer<'w, 's>,
     uv_pointer: super::uv_input::Pointer<'w, 's>,
@@ -357,7 +252,7 @@ pub(super) fn handle_input(
 fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<MeshEditState>)>,
     editor: &mut SceneEditorState, mut session: ResMut<EditorAuthoringSession>, controls: Controls,
     owners: &mut ParamSet<(MeshEditExternalOwners, NativeContext)>, mut world: EditWorld) {
-    let Controls { operations, mut keyboard, pointer, uv_pointer, viewport, mode, batch, selection, guard, standalone, writes } = controls;
+    let Controls { operations, dispatcher, mut keyboard, pointer, uv_pointer, viewport, mode, batch, selection, guard, standalone, writes } = controls;
     // 公共对象上下文也只读编辑模式状态；先提取常量大小的身份/门，再取得状态写权，避免读写冲突。
     let mouse = &*pointer.buttons;
     let (external_owns_mouse, menu_or_navigation) = {
@@ -422,12 +317,12 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         Some(EditTarget::Native(target)) if scene_selection_current(target));
     state.overlay_blocked = !frame.allows_overlay(&state, editor, waiting_on_scene);
     if let Some(textures) = owners.p1().textures.as_mut() {
-        for picked in textures.read() { state.surface.collect_texture(picked); }
+        for picked in textures.read() { state.collect_texture(picked); }
     }
     // 撤销、重做或换目标可以直接替换待加载的目标。旧回执不再拥有画面。
     if state.confirmed_overlay.is_some() && !state.committing()
         && !matches!(&state.target, Some(EditTarget::Native(target)) if target.pending_commit.is_some()) {
-        state.retire_overlay(&mut world);
+        state.retire_overlay(&mut world.preview(None));
     }
     // 本网格的调色框只暂停工具。场景中改用其他输入框仍结束编辑，文档和选中对象也须继续有效。
     let context_ready = document_ready && (asset_host || !field_owns_input
@@ -468,9 +363,8 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     } else { None };
     // 先识别本帧刚发生的确认，避免松手与保存、切模式恰好落在同帧时先取消变换。
     let accepting = |dragging, over| (operations.input.confirm)(request, &keyboard, mouse, dragging, over);
-    let surface_release = window_focused && mouse.just_released(MouseButton::Left)
-        && (state.releasing_uv_move(&uv_pointer, &pointer) || state.paint_open() && !state.surface.paint.selected(PaintAction::Sample)
-            && (state.surface.paint.drawing() || pointer_over_viewport && press_cursor.is_some() && !release_was_captured));
+    let surface_release = window_focused && state.releasing_surface_edit(&uv_pointer, &pointer,
+        pointer_over_viewport && press_cursor.is_some() && !release_was_captured);
     let protected = state.confirming() || surface_release || window_focused && (
         state.movement.as_ref().is_some_and(|m| accepting(m.gesture.dragging, pointer_over_viewport))
         || state.pending_selection.as_ref().is_some_and(|p| p.transform.is_some())
@@ -517,7 +411,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     }
     let cancel = keyboard.just_pressed(KeyCode::Escape) || request == Some(MeshEditAction::Cancel)
         || mouse.just_pressed(MouseButton::Right);
-    if window_focused && cancel && !field_owns_input && let Some(message) = state.cancel_tool(&mut world) {
+    if window_focused && cancel && !field_owns_input && let Some(message) = (dispatcher.interrupt)(&mut state, world.preview(None), Interruption::Tool) {
         keyboard.clear_just_pressed(KeyCode::Escape);
         editor.status = message.into();
         return;
@@ -578,7 +472,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         });
         if current && !frame.shortcuts.can_defer { return; }
         if current && (asset_host || !editor.save_requested && batch.as_ref().is_none_or(|batch| !batch.busy())) {
-            cancel_move(&mut state, &mut world);
+            world.preview(None).cancel_move(&mut state);
             keyboard.clear_just_pressed(key);
             editor.status = "已取消未确认的元素变换，正在保存此前确认的修改".into();
             state.defer_save();
@@ -642,7 +536,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     // 保存冻结的是已确认草稿，保存期间不接受新手势，也不因磁盘基线换代丢掉选区。
     if state.active() && !asset_host && (session.saving || editor.save_requested)
         && context_ready && mode.mode == ViewportMode::Select {
-        if state.movement.is_some() { cancel_move(&mut state, &mut world); }
+        if state.movement.is_some() { world.preview(None).cancel_move(&mut state); }
         return;
     }
     // 原对象仍选中，结构索引在转换和撤销后异步换代。只等待相同修订的同一对象，期间不接收手势。
@@ -682,12 +576,12 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         let stale = builtin.is_some() && state.scene_document.as_ref().is_some_and(|doc| !doc.input.current(&session));
         if changed || stale {
             let next = builtin.map(|(index, record)| (index, record.clone()));
-            let pending = target.pending_commit.as_ref().filter(|commit| native_frame.is_some_and(|now| commit.matches_frame(now))).cloned();
+            let pending = target.pending_commit.as_ref().filter(|commit| native_frame.is_some_and(|now| now.matches_commit(commit))).cloned();
             // 仅同一笔采用、相同世界姿态能延续松手线框。新实例不能借用旧姿态。
             if pending.is_none() || native_frame.is_some_and(|now| now.world != target.world) {
-                state.retire_overlay(&mut world);
+                state.retire_overlay(&mut world.preview(None));
             }
-            state.cancel_instance_input(&mut world);
+            (dispatcher.interrupt)(&mut state, world.preview(None), Interruption::Instance);
             state.detach_mesh();
             if let Some((index, record)) = next {
                 state.target = Some(scene_target(&session, index, record, SceneBinding::Builtin(None)));
@@ -707,30 +601,13 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         return;
     }
     // 树菜单可直接操作当前网格。与相机导航一样只暂借输入，外部文件菜单和真正的目标失效仍由上面处理。
-    if !window_focused || pause_for_layout || input_borrowed || !protected && (save_pressed || history_pressed) {
+    if window_focused && (pause_for_layout || input_borrowed || !protected && (save_pressed || history_pressed)) {
         state.cancel_uv_drag();
     }
     if !window_focused {
-        state.surface.paint.cancel();
-        state.surface.view.cancel_pick();
-        if state.waiting_pick.take().is_some() {
-            state.release_capture = true;
-            editor.status = "窗口失焦，已取消等待中的元素选择".into();
-        }
-        // 系统切窗只暂停网格输入，保留编辑目标、元素模式和已确认选区。
-        // 先撤销预览，再丢掉失焦时产生的释放和确认，避免回到窗口后采用旧手势。
         keyboard.clear_just_pressed(KeyCode::Tab);
-        if state.movement.is_some() {
-            cancel_move(&mut state, &mut world);
-            editor.status = "窗口失焦，已取消未确认的元素变换".into();
-        } else if state.jobs.waiting() == Some(JobKind::SelectionGeometry) {
-            state.cancel_selection();
-            state.release_capture = true;
-            editor.status = "窗口失焦，已取消等待中的选区操作".into();
-        } else if let Some(selection) = state.box_selection.take() {
-            state.selected = selection.before;
-            state.release_capture = true;
-            editor.status = "已取消框选，保留原选择".into();
+        if let Some(message) = (dispatcher.interrupt)(&mut state, world.preview(None), Interruption::Focus) {
+            editor.status = message.into();
         }
         return;
     }
@@ -763,41 +640,19 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         return;
     }
     let intent = if protected { active::Intent::default() } else { (operations.input.read)(request, &keyboard, modified) };
-    let changing_selection = intent.changes(state.kind);
     let requested_transform = intent.requested_transform;
-    if let Some(pick) = state.waiting_pick.take() {
-        let current = native_frame.is_some_and(|frame| state.matches_frame(frame))
-            && state.kind == pick.kind && state.tool == pick.tool && state.selected.same_snapshot(&pick.original)
-            && state.world_mesh.as_ref().is_some_and(|mesh| Arc::ptr_eq(mesh, &pick.mesh))
-            && camera == Some(pick.camera);
+    if state.waiting_pick.is_some() {
+        let source = match native_frame.filter(|frame| state.matches_frame(frame)) {
+            None => PickSource::Changed,
+            Some(frame) if frame.ready() && !frame.busy => PickSource::Ready,
+            Some(frame) if frame.waiting() && !frame.busy => PickSource::Waiting,
+            Some(_) => PickSource::Busy,
+        };
         let cancel = keyboard.just_pressed(KeyCode::Escape) || request == Some(MeshEditAction::Cancel)
             || mouse.just_pressed(MouseButton::Right) || mouse.just_pressed(MouseButton::Middle);
-        if !current || cancel || changing_selection {
-            state.cancel_selection();
-        }
-        if !current && requested_transform.is_some() {
-            // 失效的点击和紧跟它的变换一起作废，不能退回上一组选区。
-            editor.status = "选区或视口已变化，已取消等待中的元素变换".into();
+        if let Some(message) = (dispatcher.resume_pick)(&mut state, source, camera, intent, cancel, &mut keyboard) {
+            editor.status = message.into();
             return;
-        }
-        if current && cancel {
-            keyboard.clear_just_pressed(KeyCode::Escape);
-            state.release_capture = true;
-            editor.status = "已取消等待中的元素选择".into();
-            return;
-        }
-        if current && changing_selection {
-            state.apply_intent(intent, &pick.mesh);
-            state.release_capture = true;
-            editor.status = "已取消等待中的元素选择并切换工具或选区".into();
-            return;
-        }
-        if current {
-            if native_frame.is_some_and(|frame| frame.ready() && !frame.busy) {
-                pick.apply(&mut state);
-            } else if native_frame.is_some_and(|frame| frame.waiting() && !frame.busy) {
-                state.waiting_pick = Some(pick);
-            }
         }
     }
     let mut starting_while_waiting = false;
@@ -818,7 +673,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
             || surface_release && state.matches_frame(frame) && !frame.busy);
         if !frame.ready() && !waiting_gesture {
             // 进入阶段的后台网格读取不能被就绪门取消；换代后先认领新目标，再等待显示票据。
-            if state.movement.is_some() { cancel_move(&mut state, &mut world); }
+            if state.movement.is_some() { world.preview(None).cancel_move(&mut state); }
             if let Some(selection) = state.box_selection.take() { state.selected = selection.before; }
             if state.pending_selection.as_ref().is_some_and(|pending| pending.boxed())
                 || matches!(frame.projection, Projection::Failed(_)) || keyboard.just_pressed(KeyCode::Escape)
@@ -827,9 +682,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
             }
             if matches!(frame.projection, Projection::Failed(_)) {
                 state.waiting_pick = None;
-                state.cancel_uv_drag();
-                state.surface.view.cancel_pick();
-                state.surface.paint.cancel();
+                state.cancel_surface_input();
             }
             editor.status = frame.projection_message().into();
             return;
@@ -841,7 +694,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         }
     }
     if waiting_for_instance {
-        state.cancel_instance_input(&mut world);
+        (dispatcher.interrupt)(&mut state, world.preview(None), Interruption::Instance);
         editor.status = frame.entry_error.map_or_else(|| WAIT_NODE.into(), |reason| format!("{INSTANCE_FAILED}{reason}"));
         return;
     }
@@ -855,14 +708,35 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         active::accept_entry(&mut state, &session, editor, &mut world, frame.builtin, ready);
         return;
     };
-    active::Interaction {
+    let mut action = DocumentAction::None;
+    let matches_frame = native_frame.is_some_and(|frame| state.matches_frame(frame));
+    let waiting = native_frame.is_some_and(|frame| frame.waiting());
+    let bounds = session.draft.as_ref().filter(|_| state.editing_wall()).and_then(|draft| draft.manifest.world_bounds());
+    (dispatcher.dispatch)(Interaction {
         ops: *operations,
-        state: &mut state, world: &mut world, session: &mut session, editor, keyboard: &mut keyboard,
+        state: &mut state, world: world.preview(bounds), status: &mut editor.status, action: &mut action,
+        matches_frame, waiting, keyboard: &mut keyboard,
         camera, mesh, cursor, press_cursor, pointer_over_viewport, release_was_captured, modified, snapping,
         request, starting_while_waiting, pointer_while_waiting,
         #[cfg(feature = "validation")] validation_move_key,
         #[cfg(feature = "validation")] validation_pick_press,
-    }.dispatch(&mut owners.p1(), &pointer, &uv_pointer, native_frame, intent, ready);
+    }, &pointer, &uv_pointer, intent, ready);
+    // 文档只在来源仍受本帧保护时写入。手势插件不持有场景、外链或文件事务。
+    match action {
+        DocumentAction::None => {}
+        DocumentAction::Surface(edit, completion) => {
+            match state.queue_surface_edit(&session, owners.p1().documents.as_deref(), edit) {
+                Ok(()) => completion.submitted(&mut state),
+                Err(error) => editor.status = error,
+            }
+        }
+        DocumentAction::PickTexture(pick) => {
+            if let Err(error) = state.pick_texture(owners.p1().files.as_deref_mut(), pick) { editor.status = error; }
+        }
+        DocumentAction::Confirm { keep_preview } => {
+            motion::confirm(&mut state, &mut world, &mut session, editor, &mut owners.p1(), keep_preview);
+        }
+    }
     if surface_release {
         if state.surface.view.picking() && !state.committing() {
             // 未达到移动距离的 UV 单击只改变选区，保存仍可交给此前确认的草稿。

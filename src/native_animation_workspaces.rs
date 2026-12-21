@@ -337,21 +337,25 @@ fn play(
         &json!({"pose":pose,"motion":motion}),
     )?;
     prepare_game(project, &sdk)?;
-    // 夹具在编辑器 target 下时 Cargo 会继承祖先配置，显式隔离本轮游戏解析用的锁。
+    // 游戏探针只补齐新增依赖。沿用创建工程时的锁定版本，避免全量重解丢弃已撤回的兼容版本。
+    // 单独指定输出锁，夹具放在编辑器构建目录下时也不会写入祖先配置的锁。
     let game_lock = output.join("Cargo.lock");
-    let mut lock = Command::new("cargo");
-    lock.arg("generate-lockfile")
+    fs::copy(project.root.join("Cargo.lock"), &game_lock)
+        .map_err(|error| format!("无法复制本轮游戏工程锁文件：{error}"))?;
+    let mut lock = Command::new(crate::native_play::cargo_program());
+    lock.args(["fetch", "--offline"])
         .env("CARGO_RESOLVER_LOCKFILE_PATH", &game_lock)
         .current_dir(&project.root);
     let locked = build_process::run(&lock, control, Some(Duration::from_secs(120)), tail)?;
     if locked.exit_code != 0 {
         return Err(format!("独立游戏夹具锁定失败：{}", locked.stderr));
     }
-    let mut command = Command::new("cargo");
+    let mut command = Command::new(crate::native_play::cargo_program());
     command
         .args([
             "run",
             "--locked",
+            "--offline",
             "--no-default-features",
             "--features",
             "validation",

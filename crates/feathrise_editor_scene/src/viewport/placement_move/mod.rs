@@ -21,7 +21,9 @@ mod wall; // 用同一对象手柄修改竖直空气墙轮廓。
 mod transaction; // 单记录高度规则、当前权威恢复和一次撤销。
 mod types; // 轴/平面手柄及冻结拖动身份。
 
-pub(crate) use input::{handle_placement_move, pick_placement_handle};
+pub(crate) use input::handle_placement_move;
+#[cfg(test)]
+pub(crate) use input::pick_placement_handle;
 pub(crate) use input::MoveInputContext; // 框选复用同一套模态、文字焦点与鼠标导航门。
 pub(crate) use input::{selected_placement, selected_record}; // 剪贴板单选沿用同一场景、候选层与稳定下标核对。
 pub(crate) use math::{MoveCamera, scene_move_camera, handle_point, handle_translation, handle_translation_mode}; // 框选和地形手柄使用同一真实相机与吸附相位，避免第二套数学。
@@ -35,7 +37,7 @@ pub(crate) use render::{active_move_color, axis_colors, handle_color, transform_
 pub(crate) use resources::PlacementMoveState;
 pub(crate) use source_node::SourceNodeLookup;
 pub(crate) use rotation::{pick_rotation, rotation_ring, rotation_yaw};
-pub(crate) use types::{MoveAxis, MoveHandle, TransformHandles};
+pub(crate) use types::{MoveAxis, MoveHandle};
 pub(crate) use scale::{pick_scale, group_scale_factor};
 
 use super::modes::{ViewportMode, ViewportModeState};

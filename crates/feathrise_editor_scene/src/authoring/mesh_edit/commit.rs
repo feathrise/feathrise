@@ -1,5 +1,6 @@
 //! 网格候选只提交一次。历史归属和实例投影由来源决定，等待、回执与选区迁移共用一套流程。
 
+use crate::authoring::source_glbs::surface::SurfaceSession;
 use super::*;
 use super::session::NativeFrame;
 use super::super::{jobs::DocumentCommit, native_source::scene_surface_candidate, selection_geometry::SelectionGeometry};
@@ -9,7 +10,7 @@ use crate::ui::asset_preview::documents::RequestDocumentCommand;
 use crate::ui::{mesh_display::MeshDisplayRef, mesh_projection::Gesture};
 use feathrise_editor_animation_model::{
     data::AnimationDocument,
-    resources::{MeshCommitKind, MeshGeometryTarget},
+    resources::MeshCommitKind,
 };
 
 impl MeshEditState {
@@ -74,17 +75,10 @@ impl MeshEditState {
     }
 }
 
-impl NativeTarget {
-    fn geometry_owner(&self) -> Option<MeshGeometryTarget> {
-        let NativeOrigin::Asset { binding, .. } = &self.origin else { return None; };
-        Some(MeshGeometryTarget { tab: binding.tab, entity: self.entity, root: self.root, generation: binding.generation })
-    }
-}
-
-impl PendingCommit {
+impl NativeFrame {
     /// 历史已经接管，画布可能稍后换代。选区只交给本笔历史实际采用的文档。
-    pub(super) fn matches_frame(&self, frame: &NativeFrame) -> bool {
-        match (&self.receipt, &frame.origin) {
+    pub(super) fn matches_commit(&self, commit: &PendingCommit) -> bool {
+        match (&commit.receipt, &self.origin) {
             (CommitReceipt::Scene { request: None, expected }, NativeOrigin::Scene { edits, .. }) =>
                 edits.verify_current(expected).is_ok(),
             (CommitReceipt::File(expected), NativeOrigin::Asset { document, .. }) => Arc::ptr_eq(document, expected),
@@ -122,7 +116,7 @@ impl NativeContext<'_, '_> {
         }
         // 拒收或空操作立即恢复原件。成功时显示持续到同一历史回执的网格接手。
         if !matches!(&state.target, Some(EditTarget::Native(target)) if target.pending_commit.is_some()) {
-            state.retire_overlay(world);
+            state.retire_overlay(&mut world.preview(None));
         }
         state.after_confirmation = default();
     }

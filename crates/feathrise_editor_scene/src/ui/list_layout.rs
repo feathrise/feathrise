@@ -7,10 +7,9 @@ use bevy::prelude::*; // Node、Display、UiRect与像素Val。
 pub(crate) struct SceneObjectListScroll;
 
 /// 八行视区加首尾缓冲共十个实体；池大小不是作者数量上限。
-pub(crate) const SCENE_OBJECT_LIST_ROWS: usize = 10;
-pub(crate) const SCENE_OBJECT_ROW_PITCH: f32 = 27.0;
-pub(crate) const SCENE_OBJECT_DEFAULT_VIEWPORT_HEIGHT: f32 =
-    (SCENE_OBJECT_LIST_ROWS - 2) as f32 * SCENE_OBJECT_ROW_PITCH - 3.0;
+pub(crate) use feathrise_editor_scene_model::tree::style::{
+    SCENE_OBJECT_LIST_ROWS, SCENE_OBJECT_ROW_PITCH, SCENE_OBJECT_DEFAULT_VIEWPORT_HEIGHT,
+};
 
 /// 列表视口和行的实际矩形使用相同的物理像素坐标。
 pub(crate) fn physical_rect(node: &ComputedNode, transform: &UiGlobalTransform) -> Rect {
@@ -42,27 +41,8 @@ pub(crate) fn fit_scene_object_list(
         viewport, content, scroll)
 }
 
-/// 摆放树以实际栏高为上限，窗口留有空间时直接显示八行以后的对象。
-pub(crate) fn fit_scene_object_list_in_height(
-    count: usize, height_limit: f32, reset: bool, reveal: Option<usize>,
-    viewport: &mut Node, content: &mut Node, scroll: &mut ScrollPosition,
-) -> usize {
-    let content_height = (count as f32 * SCENE_OBJECT_ROW_PITCH - 3.0).max(0.0);
-    let viewport_height = content_height.min(height_limit);
-    viewport.display = if count == 0 { Display::None } else { Display::Flex };
-    viewport.height = px(viewport_height);
-    content.height = px(content_height);
-    if reset { scroll.y = 0.0; }
-    if let Some(index) = reveal.filter(|index| *index < count) {
-        let top = index as f32 * SCENE_OBJECT_ROW_PITCH;
-        if top < scroll.y { scroll.y = top; }
-        else if top + 24.0 > scroll.y + viewport_height {
-            scroll.y = top + 24.0 - viewport_height;
-        }
-    }
-    scroll.y = scroll.y.clamp(0.0, content_height - viewport_height);
-    ((scroll.y / SCENE_OBJECT_ROW_PITCH).floor() as usize).saturating_sub(1)
-}
+use feathrise_editor_scene_model::tree::style::fit_scene_object_list_in_height;
+
 
 /// 固定实体池的视觉尺寸；容量限制运行时高度但不改变实体池本身。
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -43,7 +43,6 @@ impl EnvironmentSaveInputs<'_> {
 
 pub(super) mod batch; // 所有JSON、作者源、派生资产与目录先在内存组成一个完成批次。
 mod terrain_documents; // 多地形画布投影与清单最后发布，共用同一次回滚事务。
-pub(crate) use feathrise_editor_file_access::find_blender_executable;
 mod domain_files; // 外部文档版本核对与流式写项，不解释或复制正文。
 mod global; // 仅全局配置脏时绕过全部场景预检的单文件原子保存。
 mod handoff_helpers; // 水域文件事件代次基线保持独立小型纯辅助。
@@ -53,7 +52,7 @@ mod portal_handoff; // 传送图立即发布并在正式新Ready修订前保留�
 mod preflight; // 首次文件写入前完成水网、路径、R8与运行时网格预算的纯预检。
 mod publish; // 保存完成后的小型JSON快照通过唯一Asset句柄立即交还正式热更新链路。
 mod rollback; // 失败事务只为确实受影响的正式水输入建立旧版本缓存恢复门。
-mod scene_native_merge; // 主场景原生网格候选与摆放草稿共用一次保存。
+use feathrise_editor_scene_model::source_glbs::scene_native_merge; // 主场景原生网格候选与摆放草稿共用一次保存。
 mod start; // 保存请求门与单一IO任务启动独立于完成采用路径。
 mod surface_publish; // 地表定义与权重只按后台真实变化证据定向发布。
 pub(crate) mod transaction; // 场景与全局派生目录共享跨文件stage、原子发布和失败逆序回滚。

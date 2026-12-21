@@ -195,7 +195,7 @@ fn recipe_file_enters_native_geometry_before_any_gesture_and_keeps_submillimeter
     let document = Arc::new(AnimationDocument::from_glb_bytes(std::path::Path::new("scene.glb"), bytes.clone()).unwrap());
     let mut state = MeshEditState::default();
     state.set_model_target_for_test(document.clone(), Entity::PLACEHOLDER, 1, Entity::PLACEHOLDER, Mat4::IDENTITY);
-    let Some(EditTarget::Native(target)) = state.target else { unreachable!() };
+    let Some(EditTarget::Native(target)) = state.core.target else { unreachable!() };
     let cancel = Arc::new(AtomicBool::new(false));
     let (source, mesh) = super::super::native_source::NativeSource::from_document(
         &document, target.origin, 1, Mat4::IDENTITY, &cancel).unwrap();

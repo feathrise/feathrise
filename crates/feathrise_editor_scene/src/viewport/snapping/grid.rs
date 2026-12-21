@@ -3,70 +3,22 @@ use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     authoring::EditorAuthoringSession,
     resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
-    types::EditorView,
     ui::{
         gltf_browser::EditorGltfBrowserState,
     },
     viewport::{multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
 };
-use bevy::{camera::visibility::RenderLayers, gizmos::config::GizmoConfigStore, prelude::*};
+use bevy::prelude::*;
+use feathrise_editor_scene_model::selection::snapping::{EditorGridGizmos, EditorGridOutlineGizmos, GridMarker, SnapOperations};
 use feathrise_editor_core::EditorSettings;
-use feathrise_editor_core::EditorSnapMode;
+#[cfg(test)]
+use feathrise_editor_core::{EditorSnapMode, viewport::EditorView};
 use super::super::{components::{ViewportCamera, ViewportHost}, context::Views};
-
-#[derive(Default, Reflect, GizmoConfigGroup)]
-pub struct EditorGridGizmos;
-
-#[derive(Default, Reflect, GizmoConfigGroup)]
-pub struct EditorGridOutlineGizmos;
-
-pub(crate) fn configure_grid(mut store: ResMut<GizmoConfigStore>) {
-    let (config, _) = store.config_mut::<EditorGridGizmos>();
-    config.line.width = 2.0; // 仅保留真实落点十字的清晰芯线；参考网格独立使用GPU细线。
-    config.line.perspective = false;
-    config.depth_bias = -1.0; // 真实落点十字需越过起伏地面前置显示；只改绘制深度，不抬高真实吸附落点。
-    config.render_layers = RenderLayers::layer(super::super::SCENE_EDITOR_BRUSH_RENDER_LAYER);
-    let (outline, _) = store.config_mut::<EditorGridOutlineGizmos>();
-    outline.line.width = 3.5;
-    outline.line.perspective = false;
-    outline.depth_bias = -0.98; // 分离两层深度，正交时也留足间距；配合深度写入稳定常规编辑范围的浅芯与深边。
-    outline.render_layers = RenderLayers::layer(super::super::SCENE_EDITOR_BRUSH_RENDER_LAYER);
-}
-
-/// 一份坐标同时发给两层，芯线必须不透明，避免背景纹理/阴影和组画序改变其辨识度。
-fn outlined_line(core: &mut Gizmos<EditorGridGizmos>, outline: &mut Gizmos<EditorGridOutlineGizmos>, start: Vec3, end: Vec3, color: Color) {
-    outline.line(start, end, Color::srgb(0.035, 0.030, 0.024));
-    core.line(start, end, color);
-}
-
-/// 两个实例统一根据实际投影与朝向生成世界原点参考网格。
-fn reference_grid(view: feathrise_editor_core::viewport::ViewportView, step: f32) -> Option<super::components::GridView> {
-    if !step.is_finite() || step <= 0.0 { return None; }
-    let rotation = view.rotation();
-    let normal = rotation * Vec3::Z;
-    if normal.y.abs() < 0.0001 && (view.orthographic || view.direction(0.0) != EditorView::Perspective) {
-        // 精确轴视统一正负方向的世界平面；任意人物正面仍保持其实际朝向。
-        let (normal, horizontal) = if normal.x.abs() > 0.999_999 {
-            (Vec3::X, Vec3::Z)
-        } else if normal.z.abs() > 0.999_999 {
-            (Vec3::Z, Vec3::X)
-        } else {
-            (normal, rotation * Vec3::X)
-        };
-        Some(super::components::GridView {
-            origin_stride: Vec3::ZERO.extend(step),
-            plane: normal.extend(0.0),
-            axis_u: horizontal.extend(0.0),
-            axis_v: Vec4::Y,
-        }.world_anchored())
-    } else {
-        Some(super::components::GridView::horizontal_world(step))
-    }
-}
 
 /// 网格是公共相机附件；关闭、切标签或来源失效均撤下旧实例。
 pub(crate) fn sync_reference_grid(
     views: Views,
+    operations: Res<SnapOperations>,
     session: Option<Res<EditorAuthoringSession>>,
     mut commands: Commands,
     cameras: Query<(Entity, &ViewportCamera, Option<&super::components::GridView>)>,
@@ -84,7 +36,7 @@ pub(crate) fn sync_reference_grid(
                 })),
         };
         let snap = views.snapping();
-        let grid = if valid && snap.show_grid { views.view(host.0).and_then(|view| reference_grid(view, snap.translation_meters)) } else { None };
+        let grid = if valid && snap.show_grid { views.view(host.0).and_then(|view| (operations.reference)(view, snap.translation_meters)) } else { None };
         if installed.copied() != grid {
             if let Some(grid) = grid { commands.entity(entity).insert(grid); }
             else { commands.entity(entity).remove::<super::components::GridView>(); }
@@ -102,9 +54,10 @@ pub(crate) fn draw_grid(
     selection: Res<PlacementSelectionSet>,
     state: Res<PlacementMoveState>,
     workspace: Res<PresetWorkspaceState>,
-    (mut gizmos, mut outline): (
+    (mut gizmos, mut outline, operations): (
         Gizmos<EditorGridGizmos>,
         Gizmos<EditorGridOutlineGizmos>,
+        Res<SnapOperations>,
     ),
     cursor: Res<super::MeshSnapCursor>,
     batch: Res<crate::authoring::placement_batch::PlacementBatchState>,
@@ -153,26 +106,8 @@ pub(crate) fn draw_grid(
                 .unwrap_or((None, false))
         };
         let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-        let terrain_reference = terrain_transform.as_ref().and_then(|state| state.grid_reference());
-        let (_focus, translation_snap) = if let Some((focus, frozen)) = terrain_reference {
-            (focus, frozen) // 下列原吸附策略只决定真实落点十字大小，不再决定参考网格原点或高度。
-        } else if let Some((_, focus, frozen)) = batch.grid_reference().or_else(|| state.grid_reference(control)) {
-            (focus, frozen) // 已有手势返回真实步长与相位，不能再按当前工具或全局偏好猜测建筑规则。
-        } else {
-            let focus = selected
-                .or(cursor.preview)
-                .or(cursor_hit.cursor_world)
-                .unwrap_or(viewport.center);
-            let mut reference = snap;
-            if (editor.tool == crate::types::EditorTool::Building || selected_building)
-                && (!snap.enabled || !snap.active(control))
-                && controls.grid_step_meters > 0.0
-            {
-                reference.translation_meters = controls.grid_step_meters;
-                reference.mode = EditorSnapMode::WorldGrid;
-            } // 落点十字保留建筑原步长；手柄移动则以上面的本笔实际策略为准。
-            (focus, reference.translation_snap(control, selected.unwrap_or(Vec3::ZERO).to_array()))
-        };
+        let frozen = terrain_transform.as_ref().and_then(|state| state.grid_reference()).map(|(_, snap)| snap)
+            .or_else(|| batch.grid_reference().or_else(|| state.grid_reference(control)).map(|(_, _, snap)| snap));
         if let Some(point) = cursor.preview.or_else(|| {
             (!cursor.requires_query()
                 && (editor.tool == crate::types::EditorTool::PlaceAsset
@@ -180,10 +115,11 @@ pub(crate) fn draw_grid(
             .then_some(cursor_hit.cursor_world)
             .flatten()
         }) {
-            let radius = (translation_snap.step() * 0.2).clamp(0.05, 0.5);
-            let color = Color::srgb(0.92, 0.72, 0.40);
-            outlined_line(&mut gizmos, &mut outline, point - Vec3::X * radius, point + Vec3::X * radius, color);
-            outlined_line(&mut gizmos, &mut outline, point - Vec3::Z * radius, point + Vec3::Z * radius, color);
+            (operations.marker)(GridMarker {
+                snap, frozen, selected, control, point,
+                building: editor.tool == crate::types::EditorTool::Building || selected_building,
+                building_step: controls.grid_step_meters,
+            }, &mut gizmos, &mut outline);
         }
         Some(())
     })();
@@ -195,31 +131,8 @@ mod tests {
     fn grid(direction: EditorView, step: f32) -> Option<super::super::components::GridView> {
         let mut view = feathrise_editor_core::viewport::ViewportView::default();
         view.set_direction(direction, 0.0);
-        reference_grid(view, step)
+        (feathrise_editor_selection::snapping::OPERATIONS.reference)(view, step)
     }
-    #[test]
-    fn grid_keeps_world_origin_and_uses_the_configured_display_step() {
-        let top_grid = grid(EditorView::Top, 0.5).unwrap();
-        assert_eq!(top_grid.origin_stride, Vec4::new(0.0, 0.0, 0.0, 0.5));
-        assert_eq!(top_grid.plane, Vec3::Y.extend(0.0));
-        for step in [0.1, 1.0, 100.0] {
-            let grid = grid(EditorView::Top, step).unwrap();
-            assert_eq!(grid.origin_stride.truncate(), Vec3::ZERO);
-            assert_eq!(grid.origin_stride.w, step);
-            assert_eq!(grid.plane.w, 0.0);
-        }
-    }
-    #[test]
-    fn grid_supports_front_side_and_rejects_invalid_inputs() {
-        let front = grid(EditorView::Front, 1.0).unwrap();
-        let side = grid(EditorView::Side, 1.0).unwrap();
-        assert!(front.plane.truncate().abs().distance(Vec3::Z) < 0.0001);
-        assert!(side.plane.truncate().abs().distance(Vec3::X) < 0.0001);
-        for step in [f32::NAN, f32::INFINITY, 0.0, -1.0] {
-            assert!(grid(EditorView::Top, step).is_none());
-        }
-    }
-
     #[test]
     fn world_reference_grid_does_not_change_real_building_or_relative_drag_snapping() {
         use crate::viewport::placement_move::interaction_tests::{app, camera, step};

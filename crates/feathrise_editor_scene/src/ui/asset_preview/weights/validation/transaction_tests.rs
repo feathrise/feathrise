@@ -1,9 +1,11 @@
 //! 真实权重后台计算与动画文档历史的交错回归；显示票据只在轻量夹具中模拟发布。
 
+use feathrise_editor_weights_model::{capture::Bookmark, host::{WeightStage, WeightHost}};
+use feathrise_editor_weights::test_support;
 use super::super::{
     commands::{self, RequestWeightCommand, WeightCommands},
     preview::WeightPreview,
-    posed::Bookmark,
+
     resources::{Key, PoseReturn, Reason, Session, WeightEditor},
     systems,
 };
@@ -84,8 +86,11 @@ pub(super) fn model_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Enti
     feathrise_editor_animation::test_support::install_document_drive(&mut app);
     feathrise_editor_animation::test_support::install_binding_ready(&mut app);
     app.world_mut().resource_mut::<SceneEditorState>().open = true;
-    app.add_systems(Update, commands::receive);
-    app.add_systems(PostUpdate, systems::poll);
+    app.add_systems(Update, super::super::sample.before(WeightStage::Input));
+    super::super::install_command_gate(&mut app);
+    test_support::install_commands(&mut app);
+    app.init_resource::<WeightHost>().add_systems(PostUpdate, super::super::sample.before(WeightStage::Poll));
+    test_support::install_poll(&mut app);
     let model = AnimationSession::new(AnimationDocument::load(&path).unwrap());
     let source = model.document.clone();
     let operations = *app.world().resource::<WeightOperations>();
@@ -349,6 +354,22 @@ fn pose_bookmark_follows_own_weight_commit_and_rejects_other_changes() {
     until(&mut app, "普通权重撤销就绪", |world|
         !world.resource::<WeightEditor>().busy() && !world.resource::<AnimationEditorState>().busy());
     let mut commands = SystemState::<WeightCommands>::new(app.world_mut());
+    // 输入开始时允许撤销，随后同帧发起关闭。拒收的消息在下一帧取消关闭后也不能重放。
+    let request = commands.get(app.world()).unwrap().request(EditorAction::Undo).unwrap();
+    app.world_mut().write_message(request);
+    app.add_systems(Update, (|host: Res<WeightHost>, mut editor: ResMut<SceneEditorState>| {
+        assert!(host.can_edit);
+        editor.request_close();
+    }).in_set(WeightStage::Input).run_if(run_once));
+    app.update();
+    assert!(app.world().resource::<SceneEditorState>().close_requested);
+    assert!(app.world().resource::<WeightEditor>().commit.is_none());
+    app.world_mut().resource_mut::<SceneEditorState>().cancel_close_request("取消关闭");
+    app.update();
+    let animation = app.world().resource::<AnimationEditorState>();
+    assert!(animation.sessions[&path].cursor == 1 && !animation.busy());
+    assert!(app.world().resource::<WeightEditor>().commit.is_none());
+
     let request = commands.get(app.world()).unwrap().request(EditorAction::Undo).unwrap();
     app.world_mut().write_message(request);
     until(&mut app, "普通权重撤销", |world| {
@@ -497,7 +518,8 @@ fn actual_weight_history_survives_delayed_display_undo_redo_and_external_change(
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<SceneEditorState>().init_resource::<WeightPreview>().init_resource::<Assets<Mesh>>();
     feathrise_editor_animation::test_support::install_document_drive(&mut app);
-    app.add_systems(PostUpdate, systems::poll);
+    app.init_resource::<WeightHost>().add_systems(PostUpdate, super::super::sample.before(WeightStage::Poll));
+    test_support::install_poll(&mut app);
 
     let operations = *app.world().resource::<WeightOperations>();
     let model = AnimationSession::new(AnimationDocument::load(&path).unwrap());

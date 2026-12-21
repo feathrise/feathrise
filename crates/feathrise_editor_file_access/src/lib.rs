@@ -4,6 +4,7 @@ use feathrise_editor_project_browser_model::file_operations::{ConflictPolicy, Fi
 use feathrise_scene_content::SceneId;
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}, sync::{Arc, Mutex, Weak}};
 
+pub mod blender;
 mod blender_executable;
 pub use blender_executable::find_blender_executable;
 

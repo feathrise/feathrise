@@ -1,5 +1,6 @@
 //! 场景树新建或选择独立 GLB。文件工作完成后，向冻结的场景与文件夹加入摆放。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{EditorGltfBrowserState, folder};
 use crate::{
     authoring::{

@@ -49,6 +49,7 @@ pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     authoring_retirement: Option<ResMut<'w, crate::authoring::AuthoringRetirement>>, // 独立保存工具缺省时由捕获槽承担有界后台退役。
     file_writes: Option<ResMut<'w, crate::ui::file_manager::FileWriteReservations>>,
     external_file_authors: crate::ui::file_manager::ExternalFileAuthors<'w>,
+    glb_backend: Option<Res<'w, crate::authoring::source_glbs::deletion::GlbDeletionBackend>>,
     glb_author_preflight: Local<'s, crate::authoring::source_glbs::deletion::GlbAuthorPreflight>,
     parked_documents: Option<Res<'w, crate::ui::scene_documents::SceneDocuments>>,
     boundary_numeric: Option<Res<'w, crate::authoring::boundary::BoundaryThicknessInputState>>, // 两个墙面高度字段共享收口门。
@@ -128,7 +129,12 @@ pub(crate) fn start_draft_save(
     }
     if let Some(draft) = session.draft.as_ref().filter(|draft| !draft.glb_deletions.is_empty()) {
         let root = crate::authoring::workspace_asset_root();
-        match readiness.glb_author_preflight.advance(&root, &draft.glb_deletions,
+        let Some(backend) = readiness.glb_backend.as_deref().copied() else {
+            editor.save_requested = false;
+            editor.cancel_close_with_error("源 GLB 删除事务尚未安装");
+            return;
+        };
+        match readiness.glb_author_preflight.advance(&root, &draft.glb_deletions, backend,
             &readiness.external_file_authors, readiness.authoring_retirement.as_deref_mut()) {
             Ok(true) => {}
             Ok(false) => {
@@ -471,11 +477,12 @@ pub(crate) fn start_draft_save(
     let volume_files = readiness.volume.as_ref().map_or_else(Vec::new, |state| state.save_files());
     let file_access = readiness.file_writes.as_deref_mut().map(|files| files.begin_scene_save());
     if let Some(access) = &file_access { readiness.external_file_authors.observe_scene_save(access); }
+    let glb_backend = readiness.glb_backend.as_deref().copied();
     save.task = Some(IoTaskPool::get().spawn(async move {
         (
             ticket,
             revision,
-            super::batch::save_draft_with_volumes(draft, global_environment_snapshot.as_ref(), &volume_files, file_access).await, // 自动GLB与placements同批发布，失败共同回滚。
+            super::batch::save_draft_with_volumes(draft, global_environment_snapshot.as_ref(), &volume_files, file_access, glb_backend).await, // 自动GLB与placements同批发布，失败共同回滚。
         )
     }));
     // 高度作者源由分页事务保存；场景模型继续使用既有scene.glb保存，不派生旧地形GLB/Blend。

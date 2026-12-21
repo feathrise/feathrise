@@ -1,5 +1,6 @@
 //! 场景视口跟随与树查找在两个同源摆放之间保留各自的文件行和折叠状态。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
 use super::*;
 use super::super::{CachedGltfAsset, EditorGltfBrowserEntry, PlacementSignature};
 

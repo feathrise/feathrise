@@ -9,7 +9,7 @@ use crate::{
     resources::{SceneEditorLayoutState, SceneEditorState},
     ui::{
         gltf_browser::{SourceTool, TreeReveal},
-        scene_context_menu::{SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectTarget},
+        scene_context_menu::{SceneObjectAccess, SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectTarget},
         sidebars::SceneEditorSidebarState,
     },
 };
@@ -42,7 +42,7 @@ pub(super) fn open(
     mut animation: ResMut<AnimationEditorState>,
     mut layout: Option<ResMut<SceneEditorLayoutState>>,
     mut reveal: ResMut<TreeReveal>,
-    material: (
+    source: (
         Option<Res<crate::ui::scene_source_glb::SourceNodeInspector>>,
         Option<Res<crate::ui::gltf_browser::EditorGltfBrowserState>>,
         Query<&feathrise_editor_ui::EditorButtonClick, (
@@ -52,12 +52,14 @@ pub(super) fn open(
         Option<Res<crate::resources::SceneEditorNumericScrubMouseGuard>>,
         super::mounted::Roots,
         MessageReader<OpenSourceMesh>,
+        Res<super::AnimationOperations>,
     ),
 ) {
+    let (inspector, browser, slots_clicked, guard, roots, mut mesh_opens, operations) = source;
     let slots = (sidebar.right == crate::ui::sidebars::EditorRightSidebarTab::Scene
-        && !material.3.as_ref().is_some_and(|guard| guard.blocked())
-        && material.2.iter().any(|click| click.is_clicked()))
-        .then(|| material.0.as_deref()?.editable_target(material.1.as_deref()?, &editor, &session))
+        && !guard.as_ref().is_some_and(|guard| guard.blocked())
+        && slots_clicked.iter().any(|click| click.is_clicked()))
+        .then(|| inspector.as_deref()?.editable_target(browser.as_deref()?, &editor, &session))
         .flatten().filter(|target| target.allows(SceneMenuAction::EditSourceGlb));
     let clicked = tree_opens.read().map(|event| &event.0).find(|target| {
         matches!(target.key, SceneObjectKey::MainFileAnimation(_) | SceneObjectKey::MainSceneAnimation(_))
@@ -75,10 +77,9 @@ pub(super) fn open(
             && request.target.current(&editor, &session))
     {
         // 先释放源动画对停靠区的占用，本次打开由主场景原有系统继续处理。
-        super::mounted::release(&mut media, &mut animation);
+        (operations.release)(&mut media, &mut animation);
         return;
     }
-    let mut mesh_opens = material.5;
     let mesh = mesh_opens.read().last().map(|event| &event.0)
         .filter(|target| target.allows(SceneMenuAction::EditSourceGlb) && !target.hidden);
     let mut tool = None;
@@ -140,7 +141,7 @@ pub(super) fn open(
                 editor.status = "请先插入或还原临时姿势".into();
                 return;
             }
-            mount = material.4.target(target, &path, &session, &documents,
+            mount = roots.target(target, &path, &session, &documents,
                 media.scene_animation.as_ref().map(|active| active.root), tool.is_some());
             if mount.is_none() {
                 editor.status = "请等待场景中的源 GLB 实例就绪后再编辑".into();
@@ -173,29 +174,14 @@ pub(super) fn open(
         editor.status = reason.into();
         return;
     }
-    let tab = if let Some(mut target) = mount {
-        if let Some(active) = media.scene_animation.as_ref().filter(|active|
-            active.scene == target.scene && active.instance == target.instance && active.root == target.root && active.model_tool == target.model_tool
-                && active.path == target.path && active.asset_root == target.asset_root)
-        {
-            // 已在预览的原件会被动画容器暂时隐藏，切片段时继续使用同一实例和草稿。
-            active.id
-        } else {
-            super::mounted::release(&mut media, &mut animation);
-            media.next_tab = media.next_tab.wrapping_add(1).max(1);
-            target.id = media.next_tab;
-            media.scene_animation = Some(target);
-            // 同源的不同摆放也需要隔离投影、输入和异步回执。
-            animation.source_revision = animation.source_revision.wrapping_add(1).max(1);
-            animation.changed();
-            media.next_tab
-        }
+    let tab = if let Some(target) = mount {
+        (operations.mount)(&mut media, &mut animation, target)
     } else {
         if let Err(error) = workspace::expand(&mut media, &mut workspaces, &path, &preview, &navigation) {
             editor.status = error;
             return;
         }
-        super::mounted::release(&mut media, &mut animation);
+        (operations.release)(&mut media, &mut animation);
         let tab = media.expanded.as_mut().expect("已激活源模型标签");
         tab.target = AssetPreviewModelTarget::Scene0;
         tab.id
@@ -297,6 +283,7 @@ mod tests {
             .init_resource::<PresetWorkspaceState>()
             .init_resource::<SceneEditorSidebarState>()
             .init_resource::<AnimationEditorState>()
+            .insert_resource(feathrise_editor_animation::test_support::operations())
             .add_message::<crate::ui::scene_motion::OpenSceneAnimation>()
             .add_message::<OpenSourceMesh>()
             .add_systems(Update, open);

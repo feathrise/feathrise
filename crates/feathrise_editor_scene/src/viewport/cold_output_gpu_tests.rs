@@ -144,7 +144,9 @@ fn gpu_cold_scene_output_keeps_the_editor_background() {
         UiTargetCamera(ui_camera),
     )).id();
     app.world_mut()
-        .run_system_once(setup_editor_viewport)
+        .init_resource::<feathrise_editor_scene_model::viewport::ViewportHosts>();
+    app.world_mut().run_system_once(crate::viewport::instances::capture_hosts).unwrap();
+    app.world_mut().run_system_once(setup_editor_viewport)
         .unwrap();
     let viewport = app.world().resource::<SceneEditorViewportState>();
     let (camera, target) = (viewport.camera, viewport._image.clone());

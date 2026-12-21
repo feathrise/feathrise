@@ -26,7 +26,7 @@ struct Fixture {
 fn fixture(image: bool) -> Fixture {
     let mut app = App::new(); // 不添加Winit或Render插件。
     app.add_plugins(feathrise_editor_viewport::ViewportPlugin);
-    app.init_resource::<SceneEditorState>() // 只读作者会话。
+    app.init_resource::<feathrise_editor_scene_model::preview::ImageInput>().init_resource::<SceneEditorState>() // 只读作者会话。
         .init_resource::<SceneEditorSidebarState>() // 资产页显隐。
         .init_resource::<SceneEditorNumericScrubMouseGuard>() // 真实和弦释放门。
         .init_resource::<ActiveNumericInputScrub>() // 共享 UI 控件公共拖动身份。
@@ -43,7 +43,7 @@ fn fixture(image: bool) -> Fixture {
         .add_systems(
             Update,
             (
-                control_asset_preview,                         // 先发布预览手势及滚轮所有权。
+                control_asset_preview, image_gesture,                         // 先发布预览手势及滚轮所有权。
                 crate::viewport::control_editor_viewport,      // 三维宿主共用的真实控制器。
                 update_scene_editor_numeric_scrub_mouse_guard,   // 同帧阻止其他作者鼠标。
                 crate::ui::systems::scroll_editor_side_panels, // 真实外层滚动消费者。
@@ -298,6 +298,7 @@ fn image_adapter_does_not_clear_model_input_ownership() {
         navigation.wheel_captured = true;
     }
     test.app.world_mut().run_system_once(control_asset_preview).unwrap();
+    test.app.world_mut().run_system_once(image_gesture).unwrap();
     let navigation = test.app.world().resource::<AssetPreviewNavigation>();
     assert_eq!(navigation.drag, Some(AssetPreviewDrag::ModelOrbit));
     assert!(navigation.mouse_captured && navigation.wheel_captured);
@@ -392,7 +393,7 @@ fn asset_center_model_drag_keeps_scene_camera_unchanged() {
     test.app.world_mut().write_message(MouseMotion { delta: Vec2::new(30.0, 12.0) });
     step(&mut test.app);
     let view = test.app.world().resource::<AssetPreviewNavigation>().view;
-    assert_ne!(view.yaw, super::super::view_math::AssetPreviewView::default().yaw);
+    assert_ne!(view.yaw, feathrise_editor_animation_model::view_math::AssetPreviewView::default().yaw);
     assert!(test.app.world().resource::<AssetPreviewNavigation>().dragging());
     test.app.world_mut().get_mut::<RelativeCursorPosition>(test.canvas).unwrap().cursor_over = false;
     test.app.world_mut().write_message(MouseMotion { delta: Vec2::new(15.0, 0.0) });

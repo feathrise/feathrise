@@ -14,7 +14,7 @@ use crate::{authoring::{
     placement_deletion::PreparedPlacementDeletions,
     resources::PlacementPreviewHandoffSnapshot,
     save::PlacementSaveCapture,
-    source_glbs::{SourceData, SourceGlbEdits, SourceGlbSave},
+    source_glbs::{SourceGlbEdits, SourceGlbSave},
     water_handoff::WaterFileHandoff,
 }, resources::SceneEditorState, ui::scene_documents::SceneDocuments};
 
@@ -69,7 +69,7 @@ struct Owner {
 struct FileVersion {
     scene: SceneId,
     document: Option<Arc<()>>,
-    data: Option<Arc<SourceData>>,
+    data: Option<feathrise_editor_scene_model::source_glbs::SourceGlbVersion>,
     // 主文件还承载摆放、文件夹和场景动画，需要防止采用分帧捕获之后的旧版本。
     main: Option<(u64, u64, u64, String)>,
 }
@@ -80,7 +80,7 @@ impl FileVersion {
         let document = world.get_resource::<SceneDocuments>().and_then(|docs| docs.sessions.identity(&draft.scene_id));
         Self {
             scene: draft.scene_id.clone(), document: document.cloned(),
-            data: draft.source_glb_edits.version(path).map(|v| v.data.clone()),
+            data: draft.source_glb_edits.version(path).cloned(),
             main: main_file.then(|| (session.revision, session.placement_structure_revision,
                 session.placement_derived_pose_revision, draft.placement_glb_hash.clone().unwrap())),
         }
@@ -89,7 +89,11 @@ impl FileVersion {
     fn matches(&self, current: &Self) -> bool {
         self.scene == current.scene && self.main == current.main
             && same_identity(self.document.as_ref(), current.document.as_ref())
-            && same_identity(self.data.as_ref(), current.data.as_ref())
+            && match (&self.data, &current.data) {
+                (Some(a), Some(b)) => a.same_revision(b),
+                (None, None) => true,
+                _ => false,
+            }
     }
 }
 

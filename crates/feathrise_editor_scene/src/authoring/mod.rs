@@ -60,7 +60,7 @@ pub(crate) mod placement_pose; // 摆放记录的所属源框架与精确世界�
 pub(crate) mod placement_preview_ownership; // 独立作者预览定向遮蔽正式候选，精确保存或冷载后归还。
 pub(crate) mod placement_deletion; // 文档持有删除票据，约束旧保存迟到Add及精确撤销/保存确认。
 pub(crate) mod placement_participation;
-pub(crate) mod placement_folders; // 场景树外层空文件夹的作者数据，与已摆放实例同一次保存。
+pub(crate) use feathrise_editor_scene_model::placement_folders; // 场景树外层空文件夹的作者数据，与已摆放实例同一次保存。
 mod portal_direction; // 传送箭头按当前主区域边界最近线段点自动派生。
 #[path = "preview/mod.rs"]
 mod preview; // 地表综合色与正式多档Mesh植被按职责拆分的有界后台预览。
@@ -83,7 +83,6 @@ mod vegetation_defaults; // 新场景和旧草稿迁移共用六个正式密度�
 pub(crate) use vegetation_defaults::migrated_author_layer_id;
 mod vegetation_layers; // 作者层选择到正式profile、所属组和R8画布的唯一映射入口。
 mod vegetation_editor_visibility;
-pub(crate) use vegetation_layers::hide_layers_in_preview;
 mod vegetation_load; // 正式输出与独立作者R8在IO任务中按兼容规则完整装载。
 mod vegetation_paint; // 独立作者R8笔刷、写时复制和撤销差分收口。
 pub(crate) mod vegetation_paint_scope; // 场景级绘制组与跨网格整笔事务。
@@ -173,7 +172,6 @@ pub(crate) use resources::{
     WaterMaskMaterializeTask, WaterNetworkEditState, WaterPreviewState,
 };
 pub(crate) use save::transaction::commit_owned_files; // 全局目录和数组必须作为一批stage并可逆发布。
-pub(crate) use save::find_blender_executable; // 建模和本地 Blender 绑骨共享个人偏好及程序发现顺序。
 pub(crate) use save::{
     EnvironmentSaveInputs, PortalPreviewHandoff, cleanup_saved_portal_previews,
     poll_draft_save, poll_global_environment_save,

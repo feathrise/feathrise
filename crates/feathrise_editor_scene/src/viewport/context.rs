@@ -1,7 +1,7 @@
 //! 同一三维视口控制器的数据适配：场景和模型只各持有自己的观察快照。
 
-use bevy::{ecs::system::SystemParam, prelude::*, ui::RelativeCursorPosition, window::PrimaryWindow};
-use feathrise_editor_ui::UiInteraction;
+use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
+
 use feathrise_editor_core::{EditorSelectionColor, EditorSettings, EditorSnapSettings, viewport::ViewportView};
 use feathrise_editor_animation_model::{
     media::{AssetPreviewModelBounds, AssetPreviewModelTarget, AssetPreviewSceneNode},
@@ -9,10 +9,9 @@ use feathrise_editor_animation_model::{
     resources::{AnimationEditorState, BindingState},
 };
 
-use super::{components::{DocumentCanvas, ViewportCamera, ViewportCanvas, ViewportHost}, placement_move::MoveCamera, shading};
+use super::components::{ViewportCanvas, ViewportHost};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
-    components::SceneEditorOrientationAxisRoot,
     resources::{SceneEditorLayoutState, SceneEditorState, SceneEditorViewportState},
     types::EditorViewportFraming,
     ui::{
@@ -22,119 +21,7 @@ use crate::{
     },
 };
 
-/// 内容层换挂和标签切换可能不在同一系统。只有二者相符，工作台才接受该文档的工具。
-#[derive(SystemParam)]
-pub(crate) struct ActiveDocument<'w, 's> {
-    canvas: Query<'w, 's, &'static ViewportCanvas, With<DocumentCanvas>>,
-    workspace: Option<Res<'w, PresetWorkspaceState>>,
-}
-
-impl ActiveDocument<'_, '_> {
-    pub(crate) fn host(&self) -> Option<ViewportHost> {
-        let host = self.canvas.single().ok()?.0;
-        let tab = match host {
-            ViewportHost::Scene => PresetWorkspaceTab::Scene,
-            ViewportHost::Asset => PresetWorkspaceTab::AssetPreview,
-        };
-        self.workspace.as_ref().is_none_or(|workspace| workspace.active_tab == tab).then_some(host)
-    }
-}
-
-pub(crate) fn scene_document(document: ActiveDocument) -> bool {
-    document.host() == Some(ViewportHost::Scene)
-}
-
-/// 共用实际画布和相机取样；来源身份由调用方核对，拖动期间可继续读取画布外光标。
-#[derive(SystemParam)]
-pub(crate) struct ViewportPointer<'w, 's> {
-    scene: Option<Res<'w, SceneEditorViewportState>>,
-    asset: Option<Res<'w, AssetPreviewState>>,
-    document: ActiveDocument<'w, 's>,
-    canvases: Query<'w, 's, (&'static ViewportCanvas, &'static ComputedNode, &'static RelativeCursorPosition, &'static UiInteraction)>,
-    cameras: Query<'w, 's, (&'static ViewportCamera, &'static Projection, &'static GlobalTransform, &'static Transform)>,
-    controls: Query<'w, 's, (&'static ViewportHost, &'static Node, &'static RelativeCursorPosition),
-        Or<(With<SceneEditorOrientationAxisRoot>, With<feathrise_editor_ui::viewport_tools::ToolRail>)>>,
-    shading: shading::Pointer<'w, 's>,
-    windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct ViewportPointerFrame {
-    pub(crate) camera_entity: Entity,
-    pub(crate) camera: MoveCamera,
-    pub(crate) transform: GlobalTransform,
-    pub(crate) cursor: Option<Vec2>,
-    pub(crate) cursor_over: bool,
-    pub(crate) hovered: bool,
-}
-
-impl ViewportPointer<'_, '_> {
-    /// 编辑手势和高亮跟随唯一文档画布，不能用同屏的文件预览推断当前对象。
-    pub(crate) fn document_host(&self) -> Option<ViewportHost> {
-        self.document.host()
-    }
-
-    /// 对象手柄和网格编辑共用文档画布，浮层只阻挡起手，捕获后仍可读到画布外光标。
-    pub(crate) fn document_input(&self, host: ViewportHost) -> Option<ViewportPointerFrame> {
-        if self.document_host()? != host { return None; }
-        let mut frame = self.current_frame(host)?;
-        frame.hovered &= !self.over_controls(host);
-        Some(frame)
-    }
-
-    pub(crate) fn frame(&self, host: ViewportHost) -> Option<ViewportPointerFrame> {
-        self.sample(host, false)
-    }
-
-    /// 两个编辑相机都是无父根，表现阶段可直接取本帧姿态，避免标记跟随视角延迟一帧。
-    pub(crate) fn current_frame(&self, host: ViewportHost) -> Option<ViewportPointerFrame> {
-        self.sample(host, true)
-    }
-
-    fn sample(&self, host: ViewportHost, current: bool) -> Option<ViewportPointerFrame> {
-        let camera = match host {
-            ViewportHost::Scene => self.scene.as_ref()?.camera,
-            ViewportHost::Asset => self.asset.as_ref()?.camera?,
-        };
-        let mut canvases = self.canvases.iter().filter(|(canvas, _, _, _)| canvas.0 == host);
-        let (_, node, cursor, interaction) = canvases.next()?;
-        if canvases.next().is_some() { return None; } // 身份不唯一时不得把输入投到另一画布。
-        let (owner, projection, global, local) = self.cameras.get(camera).ok()?;
-        if owner.0 != host { return None; }
-        let transform = if current { GlobalTransform::from(*local) } else { *global };
-        Some(ViewportPointerFrame {
-            camera_entity: camera,
-            camera: MoveCamera::from_projection(projection, &transform, node.size(), node.inverse_scale_factor())?,
-            transform,
-            cursor: cursor.normalized.filter(|position| position.is_finite()),
-            cursor_over: cursor.cursor_over(),
-            hovered: cursor.cursor_over() && *interaction != UiInteraction::None,
-        })
-    }
-
-    pub(crate) fn focused(&self) -> bool {
-        self.windows.single().is_ok_and(|window| window.focused)
-    }
-
-    /// 浮层和焦点只阻止开始手势，已捕获的拖动仍使用 frame 继续追踪。
-    pub(crate) fn accepts(&self, host: ViewportHost) -> bool {
-        self.focused() && !self.over_controls(host)
-    }
-
-    fn over_controls(&self, host: ViewportHost) -> bool {
-        self.shading.cursor_over_host(host)
-            || self.controls.iter().any(|(owner, node, cursor)| *owner == host
-                && node.display != Display::None && cursor.cursor_over())
-    }
-
-    pub(crate) fn ray(&self, host: ViewportHost) -> Option<(Ray3d, Vec2)> {
-        if !self.accepts(host) { return None; }
-        let frame = self.current_frame(host)?;
-        if !frame.hovered { return None; }
-        let cursor = frame.cursor?;
-        Some((frame.camera.ray(cursor)?, cursor))
-    }
-}
+pub(crate) use feathrise_editor_scene_model::viewport::{ActiveDocument, ViewportPointer, ViewportPointerFrame, scene_document};
 
 /// 只在来源、可见性和全局模态都有效时接收视口输入；捕获中的拖动不会挡住自己。
 #[derive(SystemParam)]
@@ -422,6 +309,10 @@ impl Views<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::ui::RelativeCursorPosition;
+    use feathrise_editor_ui::UiInteraction;
+    use feathrise_editor_core::viewport::SceneEditorOrientationAxisRoot;
+    use super::super::components::{DocumentCanvas, ViewportCamera};
     use crate::{resources::{SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState}, viewport::navigation::NavigationGate};
     use feathrise_editor_ui::ActiveNumericInput;
 

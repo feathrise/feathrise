@@ -93,6 +93,7 @@ pub(super) fn media_gpu_app(root: &std::path::Path, selected: &str) -> App {
         feathrise_editor_glb::GlbEditorPlugin,
         feathrise_editor_project_browser::ProjectBrowserPlugin,
     ));
+    app.insert_resource(feathrise_editor_scene_tree::asset_projection_for_test());
     super::install(&mut app); // 使用完整生产预览系统，包括模型异步加载、专层隔离、取景和唯一挂载。
     // 动画IO使用正式宿主发布的工程资产根，与AssetServer读取同一份临时模型。
     app.world_mut()
@@ -100,16 +101,6 @@ pub(super) fn media_gpu_app(root: &std::path::Path, selected: &str) -> App {
         .set_asset_root_for_tests(root.to_owned());
     crate::viewport::instances::install(&mut app); // 真实公共相机工厂、控制器和视图同步。
     app.add_systems(Update, crate::viewport::sync_editor_camera_activity.in_set(crate::SceneEditorSystemSet::Cursor));
-    app.add_systems(PostUpdate, (
-        crate::viewport::bind_editor_viewport_camera.after(bevy::ui::UiSystems::Layout)
-            .before(bevy::ui::widget::update_viewport_render_target_size),
-        crate::viewport::sync_editor_viewport_render_size.after(bevy::ui::widget::update_viewport_render_target_size)
-            .before(bevy::asset::AssetEventSystems)
-            .before(bevy::camera::visibility::VisibilitySystems::UpdateFrusta),
-    ));
-    app.world_mut()
-        .resource_mut::<SceneEditorSidebarState>()
-        .right = EditorRightSidebarTab::Assets;
     app.add_plugins(feathrise_editor_viewport::ViewportPlugin);
     app
 }
@@ -146,6 +137,8 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     std::fs::write(root.join("数值索引.ktx2"), indices).unwrap();
     write_model(&root);
     let mut app = media_gpu_app(&root, "预览图片.png");
+    // 展开按钮属于资产侧栏。先进入它实际可见的页，再通过正式动作迁移唯一画布。
+    app.world_mut().resource_mut::<SceneEditorSidebarState>().right = EditorRightSidebarTab::Assets;
     app.finish();
     app.cleanup();
     let target = app.world_mut().resource_mut::<Assets<Image>>().add({

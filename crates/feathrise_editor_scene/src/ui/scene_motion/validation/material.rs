@@ -32,7 +32,6 @@ pub(super) fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> 
     let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|error| error.to_string())?;
     match run.material {
         SeekFirst => {
-            world.resource_mut::<Pointer>().cursor = None;
             if commit(world, SceneMotionField::Frame, 0.0) { run.material = ColorTrack; }
         }
         ColorTrack => {

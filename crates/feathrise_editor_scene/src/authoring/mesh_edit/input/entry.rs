@@ -1,5 +1,6 @@
 //! 先保留当前作者选择，待同一模型的相机、显示实体和文档就绪后再启动网格编辑。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::*;
 use crate::ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget};
 use feathrise_scene_content::{SceneBoundaryPath, ScenePlacementAssetTarget, ScenePlacementRecord};

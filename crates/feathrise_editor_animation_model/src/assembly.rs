@@ -1,6 +1,6 @@
 //! 根应用并列安装场景和动画，两边只通过原调度阶段、场景工厂和显式操作交接。
 
-use crate::{host::AnimationProjectIdentity, request::PreviewRigAnimation, resources::AnimationEditorState, types::AnimationView};
+use crate::{media::{AssetPreviewWorkspace, SceneAnimationTarget}, host::AnimationProjectIdentity, request::PreviewRigAnimation, resources::AnimationEditorState, types::AnimationView};
 use bevy::prelude::*;
 use std::path::{Path, PathBuf};
 
@@ -94,9 +94,12 @@ pub struct AnimationTimelineClose;
 #[derive(Component, Clone, Copy, Default)]
 pub struct AnimationCreateClipMenu;
 
-/// 仅在同帧确认动作来源和关工程保存时调用正式实现。
+/// 场景解析放置实体和工作台归属，动画插件统一处理目标代次、动作选择和保存。
 #[derive(Resource, Clone, Copy)]
 pub struct AnimationOperations {
+    pub mount: fn(&mut AssetPreviewWorkspace, &mut AnimationEditorState, SceneAnimationTarget) -> u64,
+    pub release: fn(&mut AssetPreviewWorkspace, &mut AnimationEditorState),
+    pub rebind: fn(&mut AssetPreviewWorkspace, &mut AnimationEditorState, Entity, Mat4),
     pub select: fn(&mut AnimationEditorState, PreviewRigAnimation, PathBuf),
     pub save: fn(&mut AnimationEditorState, &Path, Option<&AnimationProjectIdentity>) -> Result<(), String>,
 }

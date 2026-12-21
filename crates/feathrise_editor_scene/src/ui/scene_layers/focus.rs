@@ -1,5 +1,6 @@
 //! 作者树聚焦复用水域范围和角色缓存；整层角色包围盒在唯一后台槽合并，迟到不抢镜头。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{
     resources::LayerFocusState,
     types::{CameraIdentity, PendingFocus},

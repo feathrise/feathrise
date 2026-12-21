@@ -1,109 +1,35 @@
-//! 逐帧捕获选中场景实例中对应的真实 GLB 节点。
+//! 借用当前场景的作者快照与根索引。实际节点扫描由源 GLB 插件按原帧预算推进。
+use bevy::prelude::*;
+use std::collections::LinkedList;
+use feathrise_editor_mesh_projection_model::instance_scan::SceneWatch;
+use feathrise_editor_scene_model::{
+    source_glbs::instance::{MainContext, SourceInstanceScan, SourceInstanceBackend, compatible_draft, same_baseline_node},
+    tree::main_file::MainSceneNode,
+};
+pub(super) use feathrise_editor_scene_model::source_glbs::instance::CapturedInstance;
+use crate::{authoring::{EditorAuthoringSession, mesh_edit::SceneNativeEntry}, ui::placement_instances::PlacementInstanceIndex};
 
-use std::{collections::LinkedList, sync::Arc};
-use bevy::{asset::AssetId, prelude::*, world_serialization::{InstanceId, WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner}};
-use feathrise_scene::{AuthoringVersion, ScenePlacementInstance};
-use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget};
-use crate::{authoring::{EditorAuthoringSession, mesh_edit::SceneNativeEntry,
-        source_glbs::{SourceGlbEdits, SourceGlbGeometryProjection, SourceNodeAddress}},
-    ui::{gltf_browser::main_file::{MainFile, MainSceneNode}, placement_instances::PlacementInstanceIndex}};
-use crate::ui::mesh_projection::instance_scan::{CapturedNode, InstanceNodeScan, SceneWatch};
-
-struct CurrentRoot {
-    identity: RootIdentity,
-    scanner: InstanceNodeScan,
+fn current_main(world: &World, path: &str, id: &str, node: &MainSceneNode, context: &MainContext) -> bool {
+    let Some(draft) = world.get_resource::<EditorAuthoringSession>().and_then(|session| session.draft.as_ref()) else { return false; };
+    draft.scene_id == context.scene
+        && draft.placements_path() == path && draft.placement_glb_hash.as_deref() == Some(context.hash.as_str())
+        && compatible_draft(&draft.source_glb_edits, path, &context.hash, &context.baseline_content)
+        // 旧目录和完整来源地址在首次扫描时已同时冻结并校验。
+        && context.file.scene_node(id) == Some(node)
+        && draft.motion.main_file().and_then(|file| file.scene_node(id))
+            .is_some_and(|current| same_baseline_node(node, current))
 }
 
-/// 来源路径相同不代表实例同代；活动门、作者快照及实际 World 都需要保持一致。
-pub(super) struct RootIdentity {
-    entity: Entity,
-    scene: SceneId,
-    placement: String,
-    author: AuthoringVersion,
-    kind: RootKind,
-    active: bool,
-    pending: bool,
-}
-
-enum RootKind {
-    World { asset: AssetId<WorldAsset>, instance: InstanceId },
-    Direct { target: ScenePlacementAssetTarget, node: MainSceneNode, context: MainContext },
-}
-
-#[derive(Clone)]
-struct MainContext {
-    scene: SceneId,
-    hash: String,
-    baseline_content: String,
-    file: Arc<MainFile>,
-    source: SourceNodeAddress,
-}
-
-/// 实例属于打开时的磁盘基线；几何草稿可以换代，其他结构变更必须走完整根重载。
-fn compatible_draft(edits: &SourceGlbEdits, path: &str, file_hash: &str, baseline_content: &str) -> bool {
-    edits.verify_scene(path, Some(file_hash)).is_ok()
-        && edits.scene_content_hash(path).as_deref() == Some(baseline_content)
-        && edits.version(path).is_none_or(|version| version.original_hash == file_hash
-            && matches!(version.geometry_projection, SourceGlbGeometryProjection::Geometry { .. }))
-}
-
-/// 同一磁盘摘要的目录可重新构建；Indexed 路径的 Arc 不同时不能仅凭指针否定来源。
-fn same_baseline_node(a: &MainSceneNode, b: &MainSceneNode) -> bool {
-    a.scene == b.scene && a.index == b.index && a.mesh == b.mesh
-}
-
-pub(super) struct CapturedInstance {
-    pub root: RootIdentity,
-    pub node: CapturedNode,
-}
-
-impl RootIdentity {
-    pub fn matches(&self, world: &World, path: &str) -> bool {
-        let Some(placement) = world.get::<ScenePlacementInstance>(self.entity) else { return false; };
-        let same = placement.scene_id() == &self.scene && placement.id() == self.placement
-            && placement.asset_path() == path && placement.authoring_version() == self.author
-            && placement.is_active() == self.active && placement.is_pending() == self.pending;
-        if !same { return false; }
-        match &self.kind {
-            RootKind::World { asset, instance } =>
-                matches!(placement.asset_target(), ScenePlacementAssetTarget::Scene { .. })
-                    && world.get::<WorldAssetRoot>(self.entity).is_some_and(|value| value.0.id() == *asset)
-                    && world.get::<WorldInstance>(self.entity).is_some_and(|value| **value == *instance)
-                    && world.get_resource::<WorldInstanceSpawner>()
-                        .is_some_and(|spawner| spawner.instance_is_ready(*instance)),
-            RootKind::Direct { target, node, context } => {
-                let Some(draft) = world.get_resource::<EditorAuthoringSession>().and_then(|session| session.draft.as_ref()) else { return false; };
-                placement.asset_target() == *target && draft.scene_id == context.scene
-                    && draft.placements_path() == path && draft.placement_glb_hash.as_deref() == Some(context.hash.as_str())
-                    && compatible_draft(&draft.source_glb_edits, path, &context.hash, &context.baseline_content)
-                    // 旧目录和完整来源地址在首次扫描时已同时冻结并校验。
-                    && context.file.scene_node(placement.id()) == Some(node)
-                    && draft.motion.main_file().and_then(|file| file.scene_node(placement.id()))
-                        .is_some_and(|current| same_baseline_node(node, current))
-            }
-        }
-    }
-}
-
-/// 每个任务只逐帧捕获一个实例，所选实例和其他同源摆放复用这个过程。
 pub(super) struct InstanceBatch {
-    watch: SceneWatch,
-    scene: SceneId,
-    path: String,
-    node: usize,
-    primitive_count: usize,
-    selected_root: Entity,
-    selected_node: Entity,
-    main: Option<MainContext>,
     root_revision: u64,
-    current: Option<CurrentRoot>,
+    scan: SourceInstanceScan,
 }
 
 impl InstanceBatch {
     /// 仅用于实窗超时诊断，不推进实例扫描或修改来源票据。
     #[cfg(feature = "validation")]
     pub fn validation_status(&self) -> String {
-        format!("目标图元 {}，扫描器已启动 {}", self.primitive_count, self.current.is_some())
+        format!("目标图元 {}，扫描器已启动 {}", self.scan.primitive_count, self.scan.current.is_some())
     }
 
     pub fn new(world: &World, index: &PlacementInstanceIndex, entry: &SceneNativeEntry,
@@ -121,93 +47,35 @@ impl InstanceBatch {
             }
             Some(MainContext { scene: draft.scene_id.clone(), hash, baseline_content,
                 file: draft.motion.main_file().cloned().ok_or("主场景源目录尚未就绪")?,
-                source })
+                source, current: current_main })
         } else { None };
         let (node, selected_root, selected_node) = (entry.node, entry.root, entry.entity);
         let root_revision = index.root_revision(selected_root).ok_or("所选场景实例未登记")?;
         let scene = entry.object.scene_id.clone();
-        Ok(Self { watch, scene, path, node, primitive_count, selected_root, selected_node, main,
-            root_revision, current: None })
+        Ok(Self { root_revision, scan: SourceInstanceScan { watch, scene, path, node, primitive_count,
+            selected_root, selected_node, main, current: None } })
     }
 
     /// 一帧最多遍历给定数量的节点；等待 WorldInstance 就绪不伪造空实例证明。
     pub fn advance(&mut self, world: &mut World, budget: usize) -> Result<Option<LinkedList<CapturedInstance>>, String> {
         {
             let index = world.get_resource::<PlacementInstanceIndex>().ok_or("场景实例索引不可用")?;
-            if index.root_revision(self.selected_root) != Some(self.root_revision) {
+            if index.root_revision(self.scan.selected_root) != Some(self.root_revision) {
                 return Err("所选场景实例已换代".into());
             }
         }
-        if self.current.is_none() { self.current = self.capture_root(world)?; }
-        let Some(current) = &mut self.current else { return Ok(None); };
-        if !current.identity.matches(world, &self.path) {
-            return Err("场景实例来源或加载代次已改变".into());
-        }
-        let Some(captured) = current.scanner.advance(world, budget)? else { return Ok(None); };
-        if captured.root != self.selected_root || captured.entity != self.selected_node {
-            return Err("所选实例的源节点已变化".into());
-        }
-        let current = self.current.take().expect("当前根仍被扫描器持有");
-        Ok(Some(LinkedList::from([CapturedInstance { root: current.identity, node: captured }])))
-    }
-
-    fn capture_root(&self, world: &World) -> Result<Option<CurrentRoot>, String> {
-        let root = self.selected_root;
-        let placement = world.get::<ScenePlacementInstance>(root).ok_or("场景实例身份已失效")?;
-        if placement.scene_id() != &self.scene || placement.asset_path() != self.path {
-            return Err("场景实例来源已变化".into());
-        }
-        if !placement.is_active() {
-            return Err("所选场景实例不再活动".into());
-        }
-        let target = placement.asset_target();
-        let (kind, scanner) = match &target {
-            ScenePlacementAssetTarget::Scene { .. } => {
-                if self.main.as_ref().is_some_and(|main| main.source.scene != 0) {
-                    return Err("所选 Scene0 与主场景默认场景不同".into());
-                }
-                let Some(asset) = world.get::<WorldAssetRoot>(root) else { return Ok(None); };
-                let Some(instance) = world.get::<WorldInstance>(root) else { return Ok(None); };
-                let Some(spawner) = world.get_resource::<WorldInstanceSpawner>() else { return Ok(None); };
-                if !spawner.instance_is_ready(**instance) { return Ok(None); }
-                (RootKind::World { asset: asset.0.id(), instance: **instance },
-                    InstanceNodeScan::new(self.watch, root, self.node, self.primitive_count))
-            }
-            ScenePlacementAssetTarget::Primitive { mesh, .. } | ScenePlacementAssetTarget::Mesh { mesh, .. } => {
-                let Some(main) = self.main.as_ref() else {
-                    // 独立 Mesh/Primitive 只记网格编号，不记源节点；相同网格的归属仍须另行证明。
-                    return Err("外部文件的直接图元尚未完成来源认领".into());
-                };
-                let source = main.file.scene_node(placement.id()).ok_or("主场景摆放缺少唯一源节点")?;
-                if source.scene != main.source.scene || source.index != self.node {
-                    return Err("所选主场景源节点已变化".into());
-                }
-                if placement.scene_id() != &main.scene { return Err("同源直接图元属于其他场景".into()); }
-                if source.path != main.source.path || source.mesh != main.source.mesh || source.mesh != Some(*mesh) {
-                    return Err("主场景摆放的源路径或网格已变化".into());
-                }
-                let scanner = match &target {
-                    ScenePlacementAssetTarget::Primitive { primitive, .. } =>
-                        InstanceNodeScan::new_direct(self.watch, root, self.node, *primitive as usize, self.primitive_count),
-                    ScenePlacementAssetTarget::Mesh { materials, .. } =>
-                        InstanceNodeScan::new_direct_mesh(self.watch, root, self.node, self.primitive_count, materials.clone()),
-                    _ => unreachable!(),
-                };
-                (RootKind::Direct { target: target.clone(), node: source.clone(), context: main.clone() },
-                    scanner)
-            }
-            _ => return Err("同源实例不是可认领的原生图元".into()),
-        };
-        let identity = RootIdentity { entity: root, scene: placement.scene_id().clone(),
-            placement: placement.id().to_owned(), author: placement.authoring_version(),
-            kind, active: placement.is_active(), pending: placement.is_pending() };
-        Ok(Some(CurrentRoot { identity, scanner }))
+        let advance = world.get_resource::<SourceInstanceBackend>().ok_or("场景源实例扫描尚未安装")?.0;
+        advance(world, &mut self.scan, budget)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feathrise_editor_scene_model::{source_glbs::{SourceGlbEdits, SourceNodeAddress}, tree::main_file::MainFile};
+    use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget};
+    use feathrise_scene::ScenePlacementInstance;
+
     use crate::authoring::source_glbs::{self, NativeChange, SourceGlbOperation, SourceGlbTarget,
         SourcePrimitivePositionEdit, surface::{MeshCommitKind, open_node_fixture}};
     use crate::ui::gltf_browser::mounted::MountedFile;
@@ -226,7 +94,8 @@ mod tests {
             terrain_offset: 0.0, yaw_degrees: 0.0, scale: [1.0; 3],
         };
         let mut app = App::new();
-        app.init_resource::<PlacementInstanceIndex>()
+        app.add_plugins(feathrise_editor_source_glb::SourceGlbPlugin)
+            .init_resource::<PlacementInstanceIndex>()
             .add_observer(register_placement_instance_root)
             .add_observer(unregister_placement_instance_root);
         // 其他同源根故意不能认领；选中根等待自己的 World 加载，不应触碰其他实例。
@@ -235,9 +104,9 @@ mod tests {
         let selected = app.world_mut().spawn(ScenePlacementInstance::new(&scene, &record("selected",
             ScenePlacementAssetTarget::default()))).id();
         let index = app.world().resource::<PlacementInstanceIndex>();
-        let mut scan = InstanceBatch { watch: SceneWatch::Foreground, scene: scene.clone(), path: "gltf/shared.glb".into(), node: 0,
+        let mut scan = InstanceBatch { root_revision: index.root_revision(selected).unwrap(), scan: SourceInstanceScan { watch: SceneWatch::Foreground, scene: scene.clone(), path: "gltf/shared.glb".into(), node: 0,
             primitive_count: 1, selected_root: selected, selected_node: selected, main: None,
-            root_revision: index.root_revision(selected).unwrap(), current: None };
+            current: None } };
         assert!(scan.advance(app.world_mut(), 1).unwrap().is_none());
         app.world_mut().despawn(other);
         assert!(scan.advance(app.world_mut(), 1).unwrap().is_none());

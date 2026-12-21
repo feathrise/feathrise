@@ -29,34 +29,7 @@ pub(in crate::ui) enum LayerList {
     DomainObjects,
 }
 
-/// 场景树的固定作者分类。分类选择不绑定任何成员的作者画布。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AuthorLayerCategory {
-    Water,
-    Vegetation,
-    Surface,
-    Boundary,
-}
-
-impl AuthorLayerCategory {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            Self::Water => "水域",
-            Self::Vegetation => "植被图层",
-            Self::Surface => "地表作者层",
-            Self::Boundary => "空气墙",
-        }
-    }
-
-    pub(super) fn icon(self) -> &'static str {
-        match self {
-            Self::Water => "icons/editor/tree_water.png",
-            Self::Vegetation => "icons/editor/tree_leaf.png",
-            Self::Surface => "icons/editor/tree_image.png",
-            Self::Boundary => "icons/editor/tree_object.png",
-        }
-    }
-}
+pub(crate) use feathrise_editor_scene_model::tree::AuthorLayerCategory;
 
 impl LayerList {
     pub(in crate::ui) const ALL: [Self; 6] = [

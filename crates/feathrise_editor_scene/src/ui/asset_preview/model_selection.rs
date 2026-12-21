@@ -9,23 +9,9 @@ use feathrise_editor_core::PresetWorkspaceState;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_editor_animation_model::{media::AssetPreviewSceneNode, surface::SurfaceIdentity};
 
-/// 冻结文档、目录和显示目标。切标签、重载、换图元或改选树行均应取消尚未发布的框选。
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) struct ModelSelectionSource {
-    pub(crate) revision: u64,
-    tab: u64,
-    generation: u64,
-    target: AssetPreviewModelTarget,
-    root: Entity,
-    selection: u64,
-    visibility: u64,
-}
+pub(crate) use feathrise_editor_scene_model::selection::multi::ModelSelectionSource;
 
-#[derive(Clone, Copy)]
-pub(super) enum MeshTarget {
-    SceneNode(usize),
-    Primitive(usize),
-}
+pub(super) use feathrise_editor_scene_model::tree::asset::MeshTarget;
 
 /// 树行和视口拾取只认领当前标签实际显示的模型。动作发布后，原 Scene0 已经隐藏。
 #[derive(SystemParam)]

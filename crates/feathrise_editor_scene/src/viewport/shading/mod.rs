@@ -1,9 +1,10 @@
 //! Blender四球视图着色：正式按钮、相机专属显示和保留原顶点着色器的线框管线。
 mod camera;
-mod components;
+use feathrise_editor_scene_model::viewport::shading::{components, resources, ApplyShading};
+#[cfg(test)]
+use feathrise_scene::author_view::PrepassLease;
 mod render;
-mod resources;
-pub(crate) mod types;
+pub(crate) use feathrise_editor_scene_model::viewport::shading::types;
 mod ui;
 pub(crate) use components::ViewShadingRoot;
 #[cfg(feature = "validation")]
@@ -11,7 +12,7 @@ pub(crate) use components::ShadingToolbarRoot;
 #[cfg(any(test, feature = "validation"))]
 use super::components::ViewportHost;
 pub(crate) use resources::ModelSurfaceDisplay;
-pub(crate) use ui::Pointer;
+pub(crate) use feathrise_editor_scene_model::viewport::ShadingPointer as Pointer;
 
 /// 单测与显式窗口验收转发原可见四球按钮的点击协议，不直接改视图设置。
 #[cfg(any(test, feature = "validation"))]
@@ -75,7 +76,7 @@ mod tests;
 pub(crate) fn install_grid_gpu_validation(app: &mut App) {
     app.init_resource::<crate::resources::SceneEditorState>()
         .add_plugins(render::ShadingRenderPlugin)
-        .add_systems(Update, camera::sync);
+        .add_systems(Update, (camera::capture, camera::sync).chain());
 }
 
 use bevy::prelude::*;
@@ -88,6 +89,7 @@ pub(crate) fn install_snapshot_controls(app: &mut App) {
         (
             ui::setup,
             super::orientation_axis::setup_editor_orientation_axis,
+            camera::capture,
             ui::style,
             super::orientation_axis::sync_editor_orientation_axis,
             ui::place_overlays,
@@ -100,10 +102,6 @@ pub(crate) fn install(app: &mut App) {
     app.init_resource::<resources::ShadingMenuState>()
         .init_resource::<ModelSurfaceDisplay>()
         .add_plugins(render::ShadingRenderPlugin)
-        .add_systems(Update, ui::setup)
-        .add_systems(Update, camera::sync_source_environment
-            .after(feathrise_atmosphere::WorldTimeSystemSet::ApplyLighting)
-            .after(crate::SceneEditorSystemSet::Presentation))
         .add_systems(
             Update,
             ui::close_menu_escape
@@ -121,8 +119,8 @@ pub(crate) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            (ui::sync_toolbar_visibility, ui::style, ui::place_overlays, crate::ui::placement_transform::sync_lod_preview_request, camera::sync)
-                .chain()
+            (crate::ui::placement_transform::sync_lod_preview_request, camera::capture)
+                .chain().before(ApplyShading)
                 .in_set(crate::SceneEditorSystemSet::Presentation),
         );
 }

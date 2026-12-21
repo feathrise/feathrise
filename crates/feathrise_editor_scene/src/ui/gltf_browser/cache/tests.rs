@@ -1,4 +1,5 @@
 //! 通过正式文件目录和完成票验证热更、失败回退与关闭时的选择生命周期。
+use crate::ui::gltf_browser::mounted::MountedRow;
 use std::collections::BTreeSet;
 use bevy::world_serialization::WorldAsset;
 use super::*;

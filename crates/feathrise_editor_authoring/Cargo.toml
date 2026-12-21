@@ -10,6 +10,15 @@ bevy = { workspace = true }
 feathrise_editor_mesh = { workspace = true }
 feathrise_editor_mesh_projection = { workspace = true }
 feathrise_editor_viewport = { workspace = true }
+feathrise_editor_viewport_session = { workspace = true }
+feathrise_editor_selection = { workspace = true }
+feathrise_editor_scene_tree = { workspace = true }
+feathrise_editor_asset_preview = { workspace = true }
+feathrise_editor_source_glb = { workspace = true }
+feathrise_editor_mesh_session = { workspace = true }
+feathrise_editor_rigging = { workspace = true }
+feathrise_editor_blender = { workspace = true }
+feathrise_editor_scene_motion = { workspace = true }
 feathrise_editor_water = { workspace = true }
 feathrise_editor_building = { workspace = true }
 feathrise_editor_external_files = { workspace = true }
@@ -35,6 +44,15 @@ feathrise_editor_glb = { workspace = true }
 
 [features]
 validation = ["feathrise_editor_viewport/validation", "feathrise_editor_thumbnails/validation",
+    "feathrise_editor_viewport_session/validation",
+    "feathrise_editor_selection/validation",
+    "feathrise_editor_scene_tree/validation",
+    "feathrise_editor_asset_preview/validation",
+    "feathrise_editor_source_glb/validation",
+    "feathrise_editor_mesh_session/validation",
+    "feathrise_editor_rigging/validation",
+    "feathrise_editor_blender/validation",
+    "feathrise_editor_scene_motion/validation",
     "feathrise_editor_project_search/validation",
     "feathrise_editor_project_rules/validation",
     "feathrise_editor_cinematic/validation",

@@ -79,13 +79,17 @@ pub(super) fn saved_weights_match(document: &gltf::Gltf, surface: &SurfaceInfo, 
     }))
 }
 
-impl WeightEditor {
-    pub(crate) fn active_tool(&self) -> Option<Tool> {
-        self.session.as_ref().map(|session| session.tool)
-    }
+pub(crate) trait WeightObservation {
+    fn pose_repair_diagnostic(&self, world: &World, time: f32) -> Value;
+    fn pose_repair_drawn(&self, world: &World) -> bool;
+    fn pose_repair_observation(&self) -> Option<(usize, usize, usize)>;
+    fn pose_repair_selected_vertex(&self) -> Option<u32>;
+}
+
+impl WeightObservation for WeightEditor {
 
     /// 只记录本轮真实模型、书签和显示姿态，定位换代时哪一项身份失效。
-    pub(crate) fn pose_repair_diagnostic(&self, world: &World, time: f32) -> Value {
+    fn pose_repair_diagnostic(&self, world: &World, time: f32) -> Value {
         use super::super::animation::{AnimationPreviewRuntime, WeightBinding};
         let animation = world.resource::<AnimationEditorState>();
         let runtime = world.resource::<AnimationPreviewRuntime>();
@@ -140,7 +144,7 @@ impl WeightEditor {
     }
 
     /// 只在当前已显示的动作容器核对其 Mesh3d 实际使用的草稿网格。
-    pub(crate) fn pose_repair_drawn(&self, world: &World) -> bool {
+    fn pose_repair_drawn(&self, world: &World) -> bool {
         use super::super::animation::{AnimationPreviewRuntime, WeightBinding};
         self.session.as_ref().and_then(|session| {
             world.get_resource::<AnimationPreviewRuntime>()?
@@ -149,7 +153,7 @@ impl WeightEditor {
     }
 
     /// 角色动作实窗夹具只读当前图元，核对选中的关节、顶点和真正改为该骨骼独占的权重。
-    pub(crate) fn pose_repair_observation(&self) -> Option<(usize, usize, usize)> {
+    fn pose_repair_observation(&self) -> Option<(usize, usize, usize)> {
         let session = self.session.as_ref().filter(|session| !session.stale && !self.busy())?;
         let surface = session.doc.surface(session.surface);
         let draft = &session.drafts[session.surface];
@@ -162,7 +166,7 @@ impl WeightEditor {
     }
 
     /// 验收只读业务系统实际提交的单点选择，不通过验收状态制造选区。
-    pub(crate) fn pose_repair_selected_vertex(&self) -> Option<u32> {
+    fn pose_repair_selected_vertex(&self) -> Option<u32> {
         let session = self.session.as_ref().filter(|session| !session.stale && !self.busy())?;
         match session.drafts[session.surface].selection.as_ref() { [vertex] => Some(*vertex), _ => None }
     }

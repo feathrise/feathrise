@@ -6,6 +6,7 @@
 
 use std::collections::HashSet;
 
+#[cfg(test)]
 use bevy::camera::primitives::Aabb; // glTF加载器已经为每个primitive提供局部包围盒。
 use bevy::prelude::*; // Resource、Handle、GlobalTransform与三维数学类型。
 use bevy::world_serialization::InstanceId; // World热重载通过不可伪造实例票据精确失效旧解析。
@@ -142,37 +143,7 @@ impl PlacementMeshLookup {
     }
 }
 
-/// 一组局部Aabb经过完整GlobalTransform后的世界轴对齐范围。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PlacementSelectionFrame {
-    pub(super) center: Vec3, // 全部匹配primitive联合世界中心。
-    pub(super) size: Vec3,   // 联合世界轴对齐完整尺寸。
-}
-
-/// 一个primitive的世界轴对齐极值。
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct PlacementWorldBounds {
-    minimum: Vec3, // 经过包含潜在剪切的Affine3A后逐轴最小值。
-    maximum: Vec3, // 经过包含潜在剪切的Affine3A后逐轴最大值。
-}
-
-impl PlacementWorldBounds {
-    /// 合并另一个primitive范围，生成完整选中网格联合边界。
-    pub(super) fn merge(self, other: Self) -> Self {
-        Self {
-            minimum: self.minimum.min(other.minimum), // 每轴保留更小世界极值。
-            maximum: self.maximum.max(other.maximum), // 每轴保留更大世界极值。
-        }
-    }
-
-    /// 转为相机和Gizmo共用的中心与完整尺寸。
-    pub(super) fn frame(self) -> PlacementSelectionFrame {
-        PlacementSelectionFrame {
-            center: (self.minimum + self.maximum) * 0.5, // 联合范围几何中心。
-            size: self.maximum - self.minimum,           // 不伪造局部旋转或缩放。
-        }
-    }
-}
+pub(super) use feathrise_editor_scene_model::selection::projection::{PlacementSelectionFrame, PlacementWorldBounds, transformed_placement_bounds};
 
 /// 当前Scene0网格选择在中央视口中的有限缓存与交互请求。
 #[derive(Resource, Default)]
@@ -410,35 +381,6 @@ fn displayed_mesh_selection<'a>(
         }; // 离开候选后自然重新使用正式选择。
     }
     selected // 普通场景树和编辑模式沿用原身份与双击行为。
-}
-
-/// 把局部Aabb八角经过完整世界仿射变换后重新汇总，保留非均匀缩放与父级剪切。
-pub(super) fn transformed_placement_bounds(
-    global_transform: &GlobalTransform,
-    aabb: &Aabb,
-) -> PlacementWorldBounds {
-    let local_center = Vec3::from(aabb.center); // Bevy Aabb以Vec3A保存局部中心。
-    let local_half_extents = Vec3::from(aabb.half_extents); // 取得每轴局部半尺寸。
-    let signs = [
-        Vec3::new(-1.0, -1.0, -1.0), // 左下后角。
-        Vec3::new(-1.0, -1.0, 1.0),  // 左下前角。
-        Vec3::new(-1.0, 1.0, -1.0),  // 左上后角。
-        Vec3::new(-1.0, 1.0, 1.0),   // 左上前角。
-        Vec3::new(1.0, -1.0, -1.0),  // 右下后角。
-        Vec3::new(1.0, -1.0, 1.0),   // 右下前角。
-        Vec3::new(1.0, 1.0, -1.0),   // 右上后角。
-        Vec3::new(1.0, 1.0, 1.0),    // 右上前角。
-    ];
-    let affine = global_transform.affine(); // 不分解潜在剪切，精确沿用World层级结果。
-    let first = affine.transform_point3(local_center + local_half_extents * signs[0]); // 初始化世界极值。
-    let (minimum, maximum) = signs.into_iter().skip(1).fold(
-        (first, first), // 固定八角计算不随网格顶点数量增长。
-        |(minimum, maximum), sign| {
-            let corner = affine.transform_point3(local_center + local_half_extents * sign); // 应用完整世界仿射。
-            (minimum.min(corner), maximum.max(corner)) // 重新建立世界轴对齐范围。
-        },
-    );
-    PlacementWorldBounds { minimum, maximum } // 调用方再联合全部匹配primitive。
 }
 
 /// 根据三维联合范围计算当前透视或正交视图共用的安全量程。

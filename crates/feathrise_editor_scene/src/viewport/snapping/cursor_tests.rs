@@ -38,6 +38,7 @@ fn app() -> App {
     let mut cursor = crate::authoring::terrain_ground::TerrainGroundCursor::default();
     cursor.terrain = Some(terrain);
     app.insert_resource(cursor);
+    app.insert_resource(feathrise_editor_selection::snapping::OPERATIONS);
     {
         let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
         editor.tool = EditorTool::PlaceAsset;

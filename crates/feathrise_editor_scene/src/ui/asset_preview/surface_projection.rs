@@ -205,7 +205,7 @@ fn verify_visible(world: &mut World) {
     // 手势尚无候选时，输入也不能沿用上一帧的原件证明。
     if world.resource::<SurfaceProjection>().base.is_some() { group_watch::flush(world); }
     let current = world.resource::<SurfaceProjection>();
-    let check = if world.get_resource::<MeshEditState>().is_some_and(MeshEditState::changing_document) {
+    let check = if world.get_resource::<MeshEditState>().is_some_and(|mesh| mesh.changing_document()) {
         group_watch::Check::Authorize
     } else { group_watch::Check::Poll };
     // 笔触和 UV 松手没有几何手势候选，也必须等基础画面的资产事件收口。
@@ -215,7 +215,7 @@ fn verify_visible(world: &mut World) {
         if let Some(mut preview) = world.get_resource_mut::<AssetPreviewState>() { preview.modeling_surface = None; }
         return;
     }
-    let Some(candidate) = world.get_resource::<MeshEditState>().and_then(MeshEditState::native_surface_candidate) else { return; };
+    let Some(candidate) = world.get_resource::<MeshEditState>().and_then(|mesh| mesh.native_surface_candidate()) else { return; };
     let requested = identify(world, &candidate.document, candidate.node, candidate.entity, candidate.world, candidate.ticket);
     world.resource_scope(|world, mut surface: Mut<SurfaceProjection>| {
         let surface = &mut *surface;
@@ -414,10 +414,10 @@ fn cancel_stale_loading(world: &World, surface: &SurfaceProjection) {
     let Some((identity, baseline)) = loading.identity().as_ref() else { surface.slot.cancel_loading(); return; };
     let mesh = world.get_resource::<MeshEditState>();
     let current = if *baseline {
-        mesh.and_then(MeshEditState::projection_base).is_some_and(|base|
+        mesh.and_then(|mesh| mesh.projection_base()).is_some_and(|base|
             pending_source_matches(world, &base.document, base.node, base.entity, base.world, Some(identity)))
     } else {
-        mesh.and_then(MeshEditState::native_surface_candidate).is_some_and(|candidate|
+        mesh.and_then(|mesh| mesh.native_surface_candidate()).is_some_and(|candidate|
             candidate.ticket == identity.ticket && pending_source_matches(world, &candidate.document,
                 candidate.node, candidate.entity, candidate.world, Some(identity)))
     };
@@ -449,7 +449,7 @@ pub(super) fn prepare(world: &mut World) {
             let model_active = world.get_resource::<feathrise_editor_animation_model::host::AnimationHost>()
                 .zip(world.get_resource::<feathrise_editor_animation_model::media::AssetPreviewWorkspace>())
                 .is_some_and(|(host, workspace)| host.open && workspace.model_tool_target(host.tab).is_some());
-            if !model_active && world.get_resource::<MeshEditState>().and_then(MeshEditState::projection_base).is_none()
+            if !model_active && world.get_resource::<MeshEditState>().and_then(|mesh| mesh.projection_base()).is_none()
                 && crate::authoring::DirectMeshPreviewPending::current_group(world, owner).is_some()
                 && let Some((base, shown)) = surface.base.as_ref().zip(surface.slot.visible())
                 && shown.check_readiness(world, base, true, group_watch::Check::Poll).is_ok() {
@@ -457,7 +457,7 @@ pub(super) fn prepare(world: &mut World) {
             }
             surface.placement_handoff = None;
         }
-        let same_request = world.get_resource::<MeshEditState>().and_then(MeshEditState::projection_base)
+        let same_request = world.get_resource::<MeshEditState>().and_then(|mesh| mesh.projection_base())
             .is_some_and(|base| pending_source_matches(world, &base.document, base.node, base.entity,
                 base.world, surface.identity.as_ref()));
         if surface.history_asset.as_ref().is_some_and(|asset| match world.get_resource::<AssetPreviewState>() {
@@ -475,9 +475,9 @@ pub(super) fn prepare(world: &mut World) {
         }
 
         let mesh = world.get_resource::<MeshEditState>();
-        let confirming = mesh.is_some_and(MeshEditState::committing);
-        let request = mesh.and_then(MeshEditState::projection_base);
-        let candidate = mesh.and_then(MeshEditState::native_surface_candidate);
+        let confirming = mesh.is_some_and(|mesh| mesh.committing());
+        let request = mesh.and_then(|mesh| mesh.projection_base());
+        let candidate = mesh.and_then(|mesh| mesh.native_surface_candidate());
         let base_wanted = request.as_ref().and_then(|base| identify(world,
             &base.document, base.node, base.entity, base.world, 0));
         let wanted = candidate.as_ref().and_then(|candidate| identify(world,
@@ -594,7 +594,7 @@ pub(super) fn adopt(world: &mut World) {
         if surface.base.is_some() { group_watch::flush(world); }
         history::adopt(world, &mut surface);
         if surface.history.is_some() { return; }
-        let Some(request) = world.get_resource::<MeshEditState>().and_then(MeshEditState::projection_base) else { return; };
+        let Some(request) = world.get_resource::<MeshEditState>().and_then(|mesh| mesh.projection_base()) else { return; };
         if pending_source_matches(world, &request.document, request.node, request.entity, request.world, surface.identity.as_ref())
             && !displayed_assets_ready(world, &mut surface, group_watch::Check::Poll) { return; }
         let Some(base_identity) = identify(world, &request.document, request.node, request.entity, request.world, 0) else { return; };

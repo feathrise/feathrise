@@ -20,6 +20,7 @@ mod docking;
 mod drive;
 mod editing;
 mod motion;
+mod mounted;
 #[cfg(feature = "validation")]
 pub use motion::generate as generate_humanoid_motions;
 mod kinematics; // 末端 IK、区间锁脚与姿势镜像共用现有姿势和动画历史。
@@ -61,6 +62,16 @@ pub use timeline_dock::{AnimationTimelineDockProbe, timeline_dock_probe};
 
 pub struct AnimationEditorPlugin;
 
+fn operations() -> AnimationOperations {
+    AnimationOperations {
+        mount: mounted::mount,
+        release: mounted::release,
+        rebind: mounted::rebind,
+        select: request::select,
+        save: drive::launch_save,
+    }
+}
+
 impl Plugin for AnimationEditorPlugin {
     fn build(&self, app: &mut App) {
         install_controls(app);
@@ -68,10 +79,7 @@ impl Plugin for AnimationEditorPlugin {
         composition::install(app);
         app.init_resource::<AnimationEditorState>()
             .insert_resource(scenes())
-            .insert_resource(AnimationOperations {
-                select: request::select,
-                save: drive::launch_save,
-            })
+            .insert_resource(operations())
             .add_systems(
                 Update,
                 drive::drive

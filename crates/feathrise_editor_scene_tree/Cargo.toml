@@ -1,0 +1,21 @@
+# 场景与文件共用的对象树行、层级和定位。
+[package]
+name = "feathrise_editor_scene_tree"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+validation = ["feathrise_editor_scene_model/validation"]
+test-support = ["feathrise_editor_scene_model/test-support"]
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+feathrise_scene_core = { workspace = true }

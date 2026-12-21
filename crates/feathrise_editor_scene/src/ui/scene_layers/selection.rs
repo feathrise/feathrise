@@ -1,5 +1,6 @@
 //! 新增作者行与右键菜单共用同一选择桥，保留选择模式并恢复对应的下一次编辑工具。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use crate::{
     authoring::{EditorAuthoringSession, terrain_documents::{TerrainDocumentTask, TreeLayerAction, TreeLayerRequest}},
     game_authoring::scene_interaction::SceneInteractionState,

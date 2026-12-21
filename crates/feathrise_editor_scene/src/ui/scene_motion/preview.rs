@@ -353,10 +353,11 @@ mod tests {
             ui::scene_context_menu::SceneContextMenuState, viewport::SelectedPlacementViewportState};
 
         let (mut app, _, scene, clip) = fixture();
-        app.add_message::<super::super::OpenSceneAnimation>()
+        app.add_plugins(feathrise_editor_scene_motion::SceneMotionPlugin)
+            .add_message::<super::super::OpenSceneAnimation>()
             .add_message::<PanelInput>().init_resource::<AuthoringRetirement>()
             .init_resource::<SceneContextMenuState>().init_resource::<SceneEditorNumericScrubMouseGuard>()
-            .init_resource::<SelectedPlacementViewportState>().init_resource::<super::super::tree::SceneTimeline>()
+            .init_resource::<SelectedPlacementViewportState>()
             .init_resource::<Clipboard>();
         let session = app.world().resource::<EditorAuthoringSession>();
         let source = session.draft.as_ref().unwrap().motion.source.clone();

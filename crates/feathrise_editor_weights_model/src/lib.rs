@@ -1,4 +1,10 @@
-//! 蒙皮权重界面的共享类型，由静态布局和原场景系统共同消费。
+//! 共享权重会话和跨插件数据。视口、文件交接和工具读取同一份会话。
+pub mod session;
+pub mod snapshot;
+pub mod capture;
+pub mod host;
+pub mod handoff;
+pub use session::{TreePick, WeightEditor};
 
 pub mod components;
 mod resources;

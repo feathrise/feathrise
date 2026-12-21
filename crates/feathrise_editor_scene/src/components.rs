@@ -307,8 +307,7 @@ pub(crate) struct SceneEditorSceneRowDisclosure;
 pub(crate) use feathrise_editor_scene_model::workbench::buttons::SceneEditorTreeGlyph;
 #[derive(Component, Clone, Copy)]
 pub(crate) struct SceneEditorAssetRowGlyph;
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorGltfBrowserRowGlyph;
+pub(crate) use feathrise_editor_scene_model::tree::SceneEditorGltfBrowserRowGlyph;
 #[derive(Component)]
 pub(crate) struct SceneEditorSceneRowCurrent;
 /// 位图图标承担目录类别和展开状态，不借用字体里的符号或文字前缀。

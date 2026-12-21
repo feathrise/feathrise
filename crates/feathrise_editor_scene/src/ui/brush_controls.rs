@@ -6,7 +6,6 @@
 #[cfg(test)]
 use feathrise_editor_ui::NumericInputSetValue;
 use feathrise_editor_ui::UiInteraction;
-use feathrise_editor_ui::metrics as ui_metrics;
 use bevy::input::keyboard::{Key, KeyboardInput, NativeKey, NativeKeyCode};
 use bevy::prelude::*; // BSN静态槽位、动态公共控件挂载和业务资源查询。
 use feathrise_editor_core::{EditorSettings, SceneBrushPreferences, SceneBrushSettings};
@@ -17,7 +16,7 @@ use feathrise_editor_ui::{
     ActiveNumericInput, ActiveNumericInputScrub, NumericInputChanged, NumericInputConfig, NumericInputCommitOutcome,
     NumericInputCommitSource, NumericInputCommitted, NumericInputDisabled, NumericInputScrubConfig,
     NumericInputScrubSensitivityChanged, NumericInputScrubSensitivityCommitted,
-    NumericInputValue, NumericScrubFieldStyle, NumericValue, NumericFieldSync, NumericProperty, NumericRefresh,
+    NumericInputValue, NumericValue, NumericFieldSync, NumericProperty, NumericRefresh,
 }; // 一次复用公共完整子树、三种手势、自动fill、显示模型与业务消息。
 
 use crate::components::{SceneEditorBrushSlider, SceneEditorBrushSliderKind}; // 静态槽位与公共控件根共享稳定字段身份。
@@ -207,18 +206,7 @@ fn brush_scrub_field(kind: SceneEditorBrushSliderKind) -> SceneEditorScrubField 
     }
 }
 
-/// 场景笔刷与模型调权共用26px控件高度，标签、值与单位由公共builder生成。
-pub(in crate::ui) fn brush_field_style() -> NumericScrubFieldStyle {
-    NumericScrubFieldStyle {
-        width: 160.0,          // 仅作为builder初值，随后将根宽度绑定到弹性槽位。
-        height: 26.0,          // 与同组视图切换一致。
-        border_radius: 3.0,
-        column_gap: 4.0,       // 标签、数值和单位清晰分开，仍共用一个可交互根。
-        label_font_size: ui_metrics::FONT_HINT,
-        value_font_size: ui_metrics::FONT_CONTROL,
-        unit_font_size: 10.0,  // 单位保持辅助层级，不改变业务显示换算。
-    }
-}
+pub(in crate::ui) use feathrise_editor_scene_model::viewport::brush_field_style;
 
 /// 返回当前业务值在公共数字框中的显示单位；强度在输入边界转换为整数百分比。
 fn displayed_value(kind: SceneEditorBrushSliderKind, editor: &SceneEditorState) -> f32 {

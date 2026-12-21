@@ -1,5 +1,6 @@
 //! 场景树真实输入回归，验证类型图标和箭头开合、名称选择。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
 use super::super::{EditorGltfBrowserEntry, EditorGltfMeshSelection};
 use super::*;
 use crate::viewport::{LayerCandidateState, LayerTarget, modes::{ViewportMode, ViewportModeState}};
@@ -76,7 +77,8 @@ fn placement_arrows_and_icons_expand_while_names_select() {
         .init_resource::<EditorViewportSelectionState>()
         .add_systems(Update, handle_gltf_browser_input.in_set(crate::SceneEditorSystemSet::Input))
         .add_systems(Update, super::super::refresh_gltf_browser_cache.in_set(crate::SceneEditorSystemSet::Tasks))
-        .add_systems(Update, (spawn_gltf_browser_rows, sync_gltf_browser_rows, sync_root_row,
+        .insert_resource(tree_row_bindings())
+        .add_systems(Update, (feathrise_editor_scene_tree::setup_rows_for_test, sync_gltf_browser_rows, sync_root_row,
             super::super::sync_gltf_row_toggles, super::super::bind_scene_menu_rows)
             .chain().in_set(crate::SceneEditorSystemSet::Presentation));
     for _ in 0..5 { app.update(); }

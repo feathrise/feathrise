@@ -1,5 +1,7 @@
 //! 场景树以固定行池解析拖拽，外层归属送原摆放管理，内部节点送 GLB 作者事务。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{
     EditorGltfBrowserState, MainSceneGlbRow, SceneEditorGltfBrowserRow, SceneTreeContents, SceneTreeRootRow,
     systems::GltfRowCaption,

@@ -1,6 +1,6 @@
 //! 检查器只读概览和反馈的固定组件，不创建第二份选择或编辑状态。
 
-use super::types::{SceneInspectorField, SelectedToolPropertiesKind};
+use super::types::SceneInspectorField;
 use bevy::prelude::*;
 
 /// 新挂载概览时强制一次回显，后续稳定帧只观察原资源的变化。
@@ -25,23 +25,4 @@ pub struct InspectorTree;
 #[derive(Component, Clone, Copy, Default)]
 pub struct InspectorBody;
 
-/// 原宿主在首次出现时冻结；切页仅改变父节点，输入焦点、缓冲和后台事务继续使用原实体。
-#[derive(Component, Clone, Default)]
-pub struct SelectedToolProperties {
-    pub(super) kind: SelectedToolPropertiesKind,
-    pub(super) home: Option<Entity>,
-    pub(super) in_inspector: bool,
-}
-
-impl SelectedToolProperties {
-    pub fn new(kind: SelectedToolPropertiesKind) -> Self {
-        Self { kind, home: None, in_inspector: false }
-    }
-
-    pub fn shown_in_inspector(&self, kind: SelectedToolPropertiesKind) -> bool {
-        self.in_inspector && self.kind == kind
-    }
-}
-
-#[derive(Component, Clone, Default)]
-pub struct SelectedToolPropertiesHost;
+pub use feathrise_editor_scene_model::tree::inspector::{SelectedToolProperties, SelectedToolPropertiesHost};

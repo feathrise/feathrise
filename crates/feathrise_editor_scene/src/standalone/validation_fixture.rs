@@ -64,7 +64,9 @@ use crate::{
     resources::SceneEditorState,
     types::EditorAction,
 };
-pub(crate) use feathrise_editor_file_manager_model::validation::{key_state, window_event};
+#[cfg(feature = "validation")]
+pub(crate) use feathrise_editor_file_manager_model::validation::key_state;
+pub(crate) use feathrise_editor_file_manager_model::validation::window_event;
 use bevy::prelude::*;
 #[cfg(feature = "validation")]
 use bevy::input::{ButtonState, keyboard::{Key, KeyboardInput}};

@@ -1,7 +1,9 @@
 //! 源 GLB 调权分批冻结及取消。与场景入口共用真实模型文档和权重任务槽。
 
+use feathrise_editor_weights::test_support::{self, BoneTargets};
+use feathrise_editor_weights_model::host::WeightStage;
 use super::super::{
-    input, resources::{Reason, Session, Stroke, WeightEditor, Work, WorkPhase}, skeleton::BoneTargets, systems,
+    resources::{Reason, Session, Stroke, WeightEditor, Work, WorkPhase}, systems,
 };
 use bevy::prelude::*;
 use feathrise_editor_animation_model::resources::AnimationEditorState;
@@ -202,13 +204,15 @@ fn fast_weight_brush_keeps_both_ends_and_interrupted_brush_discards_queued_dabs(
         let (from, to) = (Vec2::new(-0.1, 0.), Vec2::new(0.15, 0.));
         if interrupted {
             world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
-            world.run_system_once(input::input).unwrap();
+            world.run_system_once(super::super::sample).unwrap();
+            test_support::run_input(world);
             *world.resource_mut::<ButtonInput<MouseButton>>() = default();
         } else {
             quick_drag(&mut app, from, to);
         }
         let world = app.world_mut();
-        world.run_system_once(input::input).unwrap();
+        world.run_system_once(super::super::sample).unwrap();
+        test_support::run_input(world);
         let stroke = world.resource::<WeightEditor>().stroke.as_ref().expect("真实画笔应捕获笔画");
         if interrupted {
             assert!(stroke.cancelled && stroke.dabs.is_empty());
@@ -226,7 +230,8 @@ fn escaped_weight_task_reports_weight_cancellation_and_restores_previous_draft()
     let original = std::fs::read(&root.0).unwrap();
     app.init_resource::<crate::ui::asset_preview::AssetPreviewNavigation>()
         .init_resource::<ButtonInput<MouseButton>>().init_resource::<ButtonInput<KeyCode>>()
-        .init_resource::<BoneTargets>().add_systems(Update, input::input);
+        .init_resource::<BoneTargets>().add_systems(Update, super::super::sample.before(WeightStage::Input));
+    test_support::install_input(&mut app);
     app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
     app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
     let (release, waiting) = std::sync::mpsc::sync_channel::<()>(1);

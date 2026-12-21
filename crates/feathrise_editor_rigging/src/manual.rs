@@ -1,0 +1,134 @@
+//! 手动关节编辑器的表单和选区说明。
+use bevy::prelude::*;
+use feathrise_editor_scene_model::{rigging::{Context, ManualSubmit}, sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}};
+use feathrise_editor_glb_model::rigging::resources::RiggingState;
+use feathrise_editor_weights_model::WeightEditor;
+use feathrise_editor_animation_model::resources::AnimationEditorState;
+use feathrise_editor_ui::{EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted, NumericInputSetValue};
+use std::sync::Arc;
+use feathrise_editor_core::FONT_PATH;
+use feathrise_editor_glb_model::rigging::{types::*, manual::Tool};
+use feathrise_editor_scene_model::viewport::numeric_field_style;
+use feathrise_editor_ui::{NumericInputScrubConfig, NumericInputSpec, NumericScrubFieldOptions,
+    NumericValue, localization::EditorLocale, spawn_numeric_scrub_field};
+
+pub(super) fn caption(tool: &Tool, locale: EditorLocale) -> String {
+    let Some(doc) = tool.source.upgrade() else { return tool.path.clone() };
+    let joints = doc.skin_preview_topology();
+    let Some(joint) = joints.get(tool.slot) else { return locale.text("rig.manual.empty").to_owned() };
+    let length = if joint.parent.is_some() { format!("{:.3}", tool.translation().length()) } else { "—".into() };
+    locale.format("rig.manual.selected", &[("slot", (tool.slot + 1).to_string()),
+        ("total", joints.len().to_string()), ("name", doc.nodes[joint.node].name.clone()), ("length", length)])
+}
+
+pub(super) fn mount(mut commands: Commands, assets: Option<Res<AssetServer>>, rows: Query<Entity, Added<ManualFields>>) {
+    let Some(assets) = assets else { return; };
+    for row in &rows {
+        let font = feathrise_editor_core::editor_font(&assets, FONT_PATH);
+        commands.entity(row).with_children(|parent| {
+            for (index, label) in ["X", "Y", "Z", "RX", "RY", "RZ", "P"].into_iter().enumerate() {
+                let step = if index < 3 { 0.01 } else { 1. };
+                let options = NumericScrubFieldOptions::new(label, "", NumericValue::F32(0.),
+                    NumericInputSpec::f32(if index == 6 { 0 } else { 3 }).with_step_buttons(false)
+                        .with_live_update(false).with_replace_on_first_key(true),
+                    NumericInputScrubConfig::linear(step, step, f32::MIN, f32::MAX, 1.))
+                    .with_style(numeric_field_style(false));
+                let field = spawn_numeric_scrub_field(parent, ManualField(index), font.clone(), options);
+                parent.commands().entity(field).entry::<Node>().and_modify(|mut n| n.width = percent(100));
+            }
+        });
+    }
+}
+
+pub(super) fn input(
+    mut context: ParamSet<(Context, ResMut<SceneEditorSidebarState>)>,
+    mut animation: ResMut<AnimationEditorState>,
+    mut state: ResMut<RiggingState>,
+    weights: Option<Res<WeightEditor>>,
+    mut submit: MessageWriter<ManualSubmit>,
+    clicks: Query<(&RigAction, &EditorButtonClick), Changed<EditorButtonClick>>,
+    fields: Query<(Entity, &ManualField)>,
+    mut commits: MessageReader<NumericInputCommitted>,
+    mut values: MessageWriter<NumericInputSetValue>,
+) {
+    use ManualAction::*;
+    let mut intent = clicks.iter().find_map(|(action, click)| match action {
+        RigAction::Manual(action) if click.is_clicked() => Some(*action),
+        _ => None,
+    });
+    if state.manual.is_none() && intent.is_none() { return; }
+    let view = context.p0();
+    if state.manual.as_ref().is_some_and(|tool| !tool.matches(&view.preview) || view.asset_root() != tool.root) {
+        state.manual = None;
+        state.drag = None;
+        return;
+    }
+    if !view.can_input() || state.work.is_some() { return; }
+    if state.manual.as_ref().is_some_and(|tool| tool.dragged) { intent = Some(Apply); }
+    let opening = matches!(intent, Some(Open | FromMarkers));
+    if !opening && !view.rigging_sidebar_shown() { return; }
+    let (Some(tab), Some(path)) = (view.active_tab_id(), view.manual_path()) else { return; };
+    let source = view.asset_root().join(path);
+    let opening_tool = opening.then(|| Tool { root: view.asset_root().to_owned(), path: path.into(), tab, ..default() });
+    let mut sidebar = context.p1();
+    if intent == Some(Close) {
+        state.manual = None;
+        state.drag = None;
+        sidebar.reveal_asset_properties();
+        return;
+    }
+    if weights.as_deref().is_some_and(|weights| weights.dirty()) {
+        if intent.is_some() { submit.write(ManualSubmit::Status("请先保存或丢弃调权草稿".into())); }
+        return;
+    }
+    if let Some(tool) = opening_tool {
+        state.panel_open = false;
+        state.session = None;
+        state.manual = Some(tool);
+        sidebar.rigging_available = true;
+        sidebar.right = EditorRightSidebarTab::Rigging;
+        animation.playing = false;
+    }
+    let Some(tool) = state.manual.as_mut() else { return; };
+    // 采用工作台会话键。磁盘快照经过 canonicalize，Windows 可能为其增加扩展路径前缀。
+    let Some(doc) = animation.document_snapshot().filter(|doc| animation.author_path() == Some(source.as_path()) && !doc.read_only) else {
+        if intent.is_some() { submit.write(ManualSubmit::Status("请先打开可写模型并结束外部动作预览".into())); }
+        return;
+    };
+    let joints = doc.skin_preview_topology();
+    if !std::ptr::eq(tool.source.as_ptr(), Arc::as_ptr(&doc)) {
+        let slot = tool.pending.take().unwrap_or(tool.slot);
+        tool.select(slot, &doc);
+        if !opening { intent = None; } // 迟到的点击不能应用到刚换代的文档。
+    }
+    for commit in commits.read() {
+        if commit.outcome == NumericInputCommitOutcome::Accepted
+            && let Ok((_, axis)) = fields.get(commit.entity)
+            && let Some(value) = commit.value.as_f32().filter(|value| value.is_finite()) {
+            tool.values[axis.0] = value;
+        }
+    }
+    if let Some(action) = intent && !opening {
+        tool.dragged = false;
+        if matches!(action, Previous | Next) && !joints.is_empty() {
+            let step = if action == Previous { joints.len() - 1 } else { 1 };
+            tool.select((tool.slot + step) % joints.len(), &doc);
+        } else {
+            let pending = match action {
+                Root | Extrude => Some(joints.len()),
+                Delete => joints.get(tool.slot).and_then(|joint| joint.parent),
+                _ => None,
+            };
+            let request = match (action != Bind).then(|| tool.command(action, &joints)).transpose() {
+                Ok(edit) => ManualSubmit::Edit { source: doc.clone(), edit, pending },
+                Err(error) => ManualSubmit::Status(error),
+            };
+            submit.write(request);
+        }
+    }
+    if std::mem::take(&mut tool.refresh) {
+        for (entity, field) in &fields {
+            values.write(NumericInputSetValue { entity, value: NumericValue::F32(tool.values[field.0]), cancel_edit: true });
+        }
+    }
+}

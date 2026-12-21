@@ -1,5 +1,6 @@
 //! GLB浏览器会话关闭、退役推进与各有界状态机的Update编排。
 
+use crate::ui::gltf_browser::mounted::MountedRow;
 use bevy::prelude::*; // Res、ResMut和Assets系统参数。
 use bevy::world_serialization::WorldAsset; // 浏览器只读Scene0原始World。
 

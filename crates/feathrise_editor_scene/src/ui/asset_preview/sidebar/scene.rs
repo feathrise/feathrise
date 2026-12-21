@@ -280,10 +280,14 @@ fn item_summary() -> impl Scene {
 pub(crate) fn asset_properties_page(
     scenes: &feathrise_editor_documents_model::DocumentScenes,
     weight_scenes: &feathrise_editor_weights_model::WeightPanelScenes,
+    rig_scenes: &feathrise_editor_scene_model::rigging::RigScenes,
     animation_scenes: &feathrise_editor_animation_model::assembly::AnimationScenes,
     audio_scenes: &feathrise_editor_scene_model::audio::AudioScenes,
 ) -> impl Scene + use<> {
     use feathrise_editor_weights_model::components::Action;
+    let rig_entry = (rig_scenes.launch)();
+    let manual_entry = (rig_scenes.manual_entry)();
+    let motion_host = (rig_scenes.motion_properties_host)();
     let weight_entry = (weight_scenes.entry)(Action::Open);
     let pose_weight_entry = (weight_scenes.entry)(Action::OpenFromPose);
     let bind_model = (animation_scenes.binding_properties_host)();
@@ -303,10 +307,10 @@ pub(crate) fn asset_properties_page(
                 @bind_model--
                 @super::super::asset_preview_panel(scenes, animation_scenes, audio_scenes)--
                 @super::super::asset_preview_sidebar_launch(scenes)--
-                @super::super::rigging::scene::launch()--
-                @super::super::rigging::scene::manual_entry()--
+                @rig_entry--
+                @manual_entry--
                 Node { width: percent(100), min_width: px(0), flex_wrap: FlexWrap::Wrap, column_gap: px(4), row_gap: px(4) }
-                Children [@super::super::rigging::scene::motion_properties_host()-- @weight_entry]--
+                Children [@motion_host-- @weight_entry]--
                 @inspector_toggle(GlbInspectorToggle::FileInfo)--
                 ~{GlbInspectorGroup::FileInfo}
                 Node { display: Display::None, width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column }

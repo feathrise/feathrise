@@ -1,5 +1,6 @@
 //! 场景网格右键复用原结构事务，显隐和锁定继续使用当前编辑会话的集合。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{components::Row, resources::TerrainObjectsEditorState, systems, types::Mutation};
 use crate::{
     authoring::EditorAuthoringSession,

@@ -1,21 +1,24 @@
 //! 场景编辑器离屏视口实现。
 
+#[cfg(test)]
 use bevy::camera::visibility::RenderLayers; // 离屏相机额外接收专用笔刷Gizmo层。
 use bevy::camera::Projection;
 use bevy::shape::InfinitePlane3d; // 把视口光标射线投到地形基准平面。
 use bevy::prelude::*; // ECS、图像、相机与数学类型。
 use bevy::ui::RelativeCursorPosition;
+#[cfg(test)]
 use feathrise_scene_core::constants::render_layers::{
-    AIR_WALL_GAMEPLAY_LAYER, AIR_WALL_OUTLINE_GAMEPLAY_LAYER, CELESTIAL_AUTHORING_LAYER,
-    PORTAL_EFFECT_LAYER, WEATHER_EFFECT_LAYER,
+    AIR_WALL_GAMEPLAY_LAYER, AIR_WALL_OUTLINE_GAMEPLAY_LAYER, WEATHER_EFFECT_LAYER,
 }; // 普通作者相机接收天体远景、正式传送点与天气层；应用对象由适配器显式追加。
+#[cfg(test)]
 use feathrise_editor_core::EditorApplicationViewLayers;
 use feathrise_scene_content::{SceneContentRegistry, SceneManifestAsset}; // 根据场景范围一键取景；动态地形光标直接检测实际预览网格。
 use feathrise_scene::DynamicClipmapAuthoringView; // 新场景 Clipmap 随当前离屏作者视图的轨道焦点移动。
 
-use super::brush_cursor::{SCENE_EDITOR_BRUSH_RENDER_LAYER, uses_brush};
+use super::brush_cursor::uses_brush;
+#[cfg(test)]
+use super::brush_cursor::SCENE_EDITOR_BRUSH_RENDER_LAYER;
 use super::camera_math::orbit_angles_from_view;
-use super::view_memory::remember_editor_viewport;
 use crate::authoring::{
     EditorAuthoringSession, SparseTerrainAuthoringState,
     brush_overlaps_world_bounds,
@@ -60,19 +63,8 @@ fn orbit_pitch_after_drag(current: f32, motion_y: f32) -> f32 {
     view.pitch
 }
 
-/// 构造独立作者相机的公共集合；应用可追加自己的模型层，不能连带开启F1调试轮廓。
-pub(super) fn editor_viewport_render_layers(application: Option<&EditorApplicationViewLayers>) -> RenderLayers {
-    let layers = RenderLayers::from_layers(&[
-        0,                             // 地形、植被、水面和普通场景内容。
-        SCENE_EDITOR_BRUSH_RENDER_LAYER, // 笔刷与边界作者辅助图形。
-        PORTAL_EFFECT_LAYER,           // 当前场景正式传送范围与竖直光束，仍排除战斗技能层。
-        WEATHER_EFFECT_LAYER,          // 正式云幕与Hanabi雨丝，不复制假预览效果。
-        CELESTIAL_AUTHORING_LAYER,     // 动态太阳/月亮只进入F12离屏视图，不串入背后的玩法相机。
-    ]);
-    let layers = if let Some(application) = application { layers.union(&application.camera) } else { layers };
-    layers.without(AIR_WALL_GAMEPLAY_LAYER)
-    .without(AIR_WALL_OUTLINE_GAMEPLAY_LAYER) // F12只使用自己的作者轮廓，两种F1显示均不串入。
-}
+#[cfg(test)]
+use feathrise_editor_viewport_session::testing::editor_viewport_render_layers;
 
 /// 新场景首次按真实范围取景；曾访问场景恢复会话视角，深度仍采用最新清单。
 pub(crate) fn frame_selected_scene(
@@ -106,31 +98,18 @@ pub(crate) fn frame_selected_scene(
         return; // 句柄换代期间不得把另一个场景的包围盒与缓存冒充目标取景。
     }
     let scene_id = scene_id.clone(); // 只有真正采用新目标时复制一个稳定身份，稳定帧不分配。
-    // 空容器使用小型原点视角；内容就绪后的首次取景走同一有界内容入口。
-    let scene_center = Vec3::ZERO;
-    let scene_half_extents = Vec3::new(16.0, 0.0, 16.0);
-    remember_editor_viewport(&mut view_memory, &editor, &viewport); // 兼容无需销毁RTT的切换场景，也必须先记源图再恢复目标。
-    viewport.center = scene_center; // 新场景从真实三维量程中心取景，不能继续瞄准R16最低可表示高度。
-    viewport.scene_center = scene_center; // 用户随后平移center时仍保留不变的正交观察轴深度锚点。
-    viewport.scene_half_extents = scene_half_extents; // 正交任意旋转时沿实际方向投影深度，不能使用旧场景的裁剪包围。
-    viewport.extent = 48.0;
-    if let Some(saved) = view_memory.scenes.get(&scene_id) {
+    view_memory.remember(&viewport, editor.view, editor.orthographic, editor.shading);
+    if let Some(saved) = view_memory.enter(&mut viewport, scene_id) {
         editor.shading = saved.shading;
         editor.view = saved.view;
         editor.orthographic = saved.orthographic;
-        viewport.center = saved.center;
-        viewport.extent = saved.extent;
-        viewport.yaw = saved.yaw;
-        viewport.pitch = saved.pitch;
         editor.viewport_framing_requested = Some(crate::types::EditorViewportFraming::RefreshDepth);
     } else {
         editor.shading = default();
         editor.view = EditorView::Perspective;
         editor.orthographic = false;
-        (viewport.yaw, viewport.pitch) = orbit_angles_from_view(EditorView::Perspective);
         editor.viewport_framing_requested = Some(crate::types::EditorViewportFraming::Scene);
-    } // 只恢复观察元数据；相机实体、纹理尺寸、场景深度与草稿始终属于当前正式会话。
-    viewport.framed_scene_id = Some(scene_id);
+    }
 }
 
 /// 应用相机显隐、投影、姿态，并分别发布严格场景命中与允许跨边缘的笔刷命中。

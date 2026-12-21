@@ -5,7 +5,7 @@ use super::{
     components::{ViewportCamera, ViewportHost},
     context::ActiveDocument,
     placement_selection::{
-        PlacementSelectionFrame, PlacementWorldBounds, SelectedPlacementViewportState,
+        PlacementSelectionFrame, SelectedPlacementViewportState,
         transformed_placement_bounds,
     },
     tool_preview::{self, AuthorToolFrame},
@@ -17,101 +17,27 @@ use crate::{
 };
 use bevy::{
     camera::{primitives::Aabb, visibility::VisibilitySystems}, ecs::system::SystemParam,
-    gltf::GltfMeshName, prelude::*, transform::TransformSystems,
+    prelude::*, transform::TransformSystems,
 };
 use feathrise_author_tools::{AuthorTool, SelectionPreview};
-use feathrise_editor_core::{EditorSelectionColor, EditorSettings};
-use feathrise_scene::{TerrainObjectQueries, author_view::{SelectionOutline, supports_selection_outline}};
+use feathrise_editor_core::EditorSettings;
+use feathrise_scene::{TerrainObjectQueries, author_view::SelectionOutline};
 
-mod candidates;
+pub(crate) use feathrise_editor_scene_model::selection::projection::{selection_color, outline_color, SelectionMeshes, Unavailable};
 mod node;
-
-pub(crate) fn selection_color(settings: Option<&EditorSettings>) -> LinearRgba {
-    outline_color(settings.map_or_else(EditorSelectionColor::default, |settings| settings.editor_selection_color))
-}
-
-/// 色块、网格编辑和对象描边从同一组颜色取值，沿用原亮橙色作为旧设置的默认值。
-pub(crate) fn outline_color(color: EditorSelectionColor) -> LinearRgba {
-    match color {
-        EditorSelectionColor::Orange => SelectionOutline::DEFAULT_COLOR,
-        EditorSelectionColor::Yellow => LinearRgba::rgb(1.48, 1.02, 0.018),
-        EditorSelectionColor::Green => LinearRgba::rgb(0.12, 1.25, 0.19),
-        EditorSelectionColor::Cyan => LinearRgba::rgb(0.025, 1.26, 1.46),
-        EditorSelectionColor::Violet => LinearRgba::rgb(0.96, 0.21, 1.51),
-        EditorSelectionColor::White => LinearRgba::rgb(1.32, 1.32, 1.32),
-    }
-}
 
 #[derive(Default, Resource)]
 pub(crate) struct WallOutline(pub Vec<Entity>);
 
 pub(crate) fn install(app: &mut App) {
-    candidates::install(app);
+    #[cfg(test)]
+    if !app.is_plugin_added::<feathrise_editor_selection::SelectionPlugin>() {
+        app.add_plugins(feathrise_editor_selection::SelectionPlugin);
+    }
     app.init_resource::<WallOutline>().add_systems(PostUpdate, sync
         .after(TransformSystems::Propagate)
         .after(VisibilitySystems::VisibilityPropagate)
         .before(tool_preview::configure_host));
-}
-
-#[derive(Clone, Copy, Debug)]
-pub(super) enum Unavailable { Invalid, Hidden }
-
-/// 对象来源只给出图元身份。轮廓和取景读取同一组可见表面，选中不替换或复制材质。
-#[derive(SystemParam)]
-pub(crate) struct SelectionMeshes<'w, 's> {
-    candidates: candidates::Displayed<'w, 's>,
-    meshes: Res<'w, Assets<Mesh>>,
-    materials: Res<'w, Assets<StandardMaterial>>,
-    surfaces: Query<'w, 's, (
-        Option<&'static GltfMeshName>, &'static Mesh3d, Option<&'static MeshMaterial3d<StandardMaterial>>,
-        &'static GlobalTransform, Option<&'static Aabb>, Option<&'static InheritedVisibility>,
-    )>,
-}
-
-impl SelectionMeshes<'_, '_> {
-    pub(super) fn project(
-        &self, entities: impl Iterator<Item = Entity>, expected_name: Option<&str>,
-        frame_only: bool, outline: &mut Vec<Entity>,
-    ) -> Result<Option<PlacementSelectionFrame>, Unavailable> {
-        let mut bounds: Option<PlacementWorldBounds> = None;
-        let mut complete = true;
-        let mut supported = !frame_only;
-        outline.clear();
-        for original in entities {
-            let Ok(surface @ (name, .., visible)) = self.surfaces.get(original) else {
-                outline.clear();
-                return Err(Unavailable::Invalid);
-            };
-            if expected_name.is_some_and(|expected| name.map_or("", |name| name.0.as_str()) != expected) {
-                outline.clear();
-                return Err(Unavailable::Invalid);
-            }
-            // 身份始终属于原图元，描边和取景使用当前接管显示的真实表面。
-            let (entity, (_, mesh, material, global, aabb, _)) = if visible.is_some_and(|v| !v.get()) {
-                let Some(candidate) = self.candidates.visible(original)
-                    .and_then(|entity| self.surfaces.get(entity).ok().map(|surface| (entity, surface)))
-                else {
-                    if expected_name.is_none() { continue; }
-                    outline.clear();
-                    return Err(Unavailable::Hidden);
-                };
-                candidate
-            } else { (original, surface) };
-            if let Some(aabb) = aabb {
-                let part = transformed_placement_bounds(global, aabb);
-                bounds = Some(bounds.map_or(part, |current| current.merge(part)));
-            } else {
-                complete = false;
-            }
-            supported = supported && material.and_then(|handle| self.materials.get(&handle.0))
-                .zip(self.meshes.get(&mesh.0))
-                .is_some_and(|(material, mesh)| supports_selection_outline(mesh, material));
-            if supported { outline.push(entity); }
-        }
-        // 有变形、裁切或透明材质时整件改用范围，不能只给部分图元描边。
-        if !supported { outline.clear(); }
-        Ok(bounds.filter(|_| complete).map(PlacementWorldBounds::frame))
-    }
 }
 
 /// 工程 3D 仍需完整范围和稳定标识供宿主解析，编辑器相机只显示一种选择反馈。

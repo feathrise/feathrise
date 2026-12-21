@@ -7,25 +7,7 @@ use crate::{SceneEditorSystemSet, authoring::EditorAuthoringSession, resources::
 use bevy::prelude::*;
 use feathrise_scene_content::SceneId;
 
-#[derive(Clone, Copy, Default)]
-pub(crate) struct TreeModifiers {
-    pub(crate) toggle: bool,
-    pub(crate) range: bool,
-}
-
-impl TreeModifiers {
-    pub(super) fn read(keys: Option<&ButtonInput<KeyCode>>) -> Self {
-        let Some(keys) = keys else { return Self::default(); };
-        let range = keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]);
-        // 两种树来源统一以 Shift 连选为先。起点不可用时本次点击成为新的单选起点。
-        Self { toggle: !range && keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]), range }
-    }
-}
-
-/// 正序和反向 Shift 连选都包含两个端点，游标只在当前可见投影中推进。
-pub(crate) fn visible_span(anchor: usize, endpoint: usize) -> std::ops::Range<usize> {
-    anchor.min(endpoint)..anchor.max(endpoint) + 1
-}
+pub(crate) use feathrise_editor_scene_model::tree::asset::{TreeModifiers, visible_span};
 
 struct Anchor {
     scene: SceneId,

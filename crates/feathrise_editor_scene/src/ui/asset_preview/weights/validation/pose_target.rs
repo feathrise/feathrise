@@ -1,7 +1,8 @@
 //! 验收用独立坐标计算：只为真实点选寻找目标，不写入选择或权重状态。
 
 use super::*;
-use crate::ui::asset_preview::{animation::{AnimationPreviewRuntime, WeightBinding, WeightFrame}, tree_eyes::AssetTreeEyes};
+use feathrise_editor_animation_model::resources::WeightFrame;
+use crate::ui::asset_preview::{animation::{AnimationPreviewRuntime, WeightBinding}, tree_eyes::AssetTreeEyes};
 use bevy::{ecs::change_detection::{DetectChanges, Tick}, mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes},
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready}, transform::components::TransformTreeChanged};
 use feathrise_editor_animation_model::{data::AnimationDocument, preview::Pose};

@@ -1,5 +1,6 @@
 //! 控件与身份检查的最小输入数据。建模、确认、保存测试使用 document_fixture 启动实际会话。
 
+use feathrise_editor_mesh_session::test_support::SelectElements;
 use super::{jobs::JobKind, resources::MeshEditState, types::*};
 use crate::viewport::{components::ViewportHost, modes::ViewportMode};
 use bevy::prelude::*;
@@ -58,7 +59,7 @@ impl MeshEditState {
             record,
             binding: SceneBinding::Builtin(None), source: None,
         }));
-        self.change_selection(&mesh, self.kind, true);
+        self.core.change_selection(&mesh, self.core.kind, true);
         self.world_mesh = Some(mesh);
     }
 }

@@ -91,11 +91,12 @@ fn page_with_placements(placements: Vec<ScenePlacementRecord>) -> (App, Entity) 
     });
     app.world_mut().spawn_scene(crate::ui::sidebars::scene_page(
         bsn! { Node::default() }, (feathrise_editor_animation::scenes().material_slots)())).unwrap();
+    app.insert_resource(tree_row_bindings());
     app.add_systems(Startup, crate::ui::sidebars::scene_tree_page.spawn());
     app.add_systems(
         Update,
         (
-            spawn_gltf_browser_rows,
+            feathrise_editor_scene_tree::setup_rows_for_test,
             setup_placement_transform_numeric_inputs,
             refresh_gltf_browser_cache,
             sync_placement_transform_panel,

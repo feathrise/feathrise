@@ -21,7 +21,8 @@ static SAVE_TRANSACTION_TEST_COUNTER: AtomicU64 = AtomicU64::new(0); // 唯一�
 
 #[test]
 fn source_glb_deletion_checks_shared_placements_and_actually_removes_only_the_source() {
-    use crate::authoring::source_glbs::deletion::{GlbDeletion, finish, preflight};
+    use crate::authoring::source_glbs::deletion::{GlbDeletion, preflight};
+    let backend = feathrise_editor_source_glb::deletion_backend();
     use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneCatalogEntry};
 
     let fixture = SaveTransactionTestDirectory::new();
@@ -37,7 +38,7 @@ fn source_glb_deletion_checks_shared_placements_and_actually_removes_only_the_so
     let mut shared = crate::viewport::placement_move::interaction_tests::record();
     shared.asset_path = "MODEL.glb".into(); // Windows 常见大小写别名不能绕过引用保护。
     draft.placements.placements = vec![shared.clone()];
-    assert!(preflight(root, &draft).err().unwrap().contains("仍被场景"));
+    assert!(preflight(root, &draft, Some(backend)).err().unwrap().contains("仍被场景"));
     draft.placements.placements.clear();
 
     let entry = SceneCatalogEntry {
@@ -64,7 +65,7 @@ fn source_glb_deletion_checks_shared_placements_and_actually_removes_only_the_so
     placements.placements.push(shared);
     let placements_path = root.join(entry.placements_path());
     std::fs::write(&placements_path, serde_json::to_vec(&placements).unwrap()).unwrap();
-    let error = preflight(root, &draft).err().unwrap();
+    let error = preflight(root, &draft, Some(backend)).err().unwrap();
     assert!(error.contains("仍被场景") && error.contains(entry.id.as_str()), "{error}");
     assert!(source.is_file());
 
@@ -77,21 +78,21 @@ fn source_glb_deletion_checks_shared_placements_and_actually_removes_only_the_so
     let other_terrain_path = std::mem::replace(&mut manifest.terrain.glb_path, "MODEL.glb".into());
     serde_json::to_writer(&mut manifest_bytes, &manifest).unwrap();
     std::fs::write(&manifest_path, &manifest_bytes).unwrap();
-    let error = preflight(root, &draft).err().unwrap();
+    let error = preflight(root, &draft, Some(backend)).err().unwrap();
     assert!(error.contains("仍被场景") && error.contains(entry.id.as_str()), "{error}");
 
     manifest.terrain.glb_path = other_terrain_path;
     manifest_bytes.truncate(3); // 只移除引用，保留外部工具写入的 BOM。
     serde_json::to_writer(&mut manifest_bytes, &manifest).unwrap();
     std::fs::write(&manifest_path, &manifest_bytes).unwrap();
-    let prepared = preflight(root, &draft).unwrap();
+    let prepared = preflight(root, &draft, Some(backend)).unwrap();
     assert!(source.is_file()); // 保存前预检不得删除文件。
     std::fs::write(&source, b"new external version").unwrap();
-    assert_eq!(finish(root, prepared).failures.len(), 1);
+    assert_eq!((backend.finish)(root, prepared).failures.len(), 1);
     assert_eq!(std::fs::read(&source).unwrap(), b"new external version");
     std::fs::write(&source, b"frozen GLB source").unwrap();
-    let prepared = preflight(root, &draft).unwrap();
-    let receipt = finish(root, prepared);
+    let prepared = preflight(root, &draft, Some(backend)).unwrap();
+    let receipt = (backend.finish)(root, prepared);
     assert_eq!(receipt.removed.len(), 1);
     assert!(receipt.removed_source(&source));
     assert!(!receipt.removed_source(&blender));

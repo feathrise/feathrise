@@ -1,4 +1,5 @@
 //! 所选对象完整载入后才交换作者槽；历史与异步结果始终带稳定对象身份。
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use crate::resources::SceneCursorHit;
 use super::super::{EditorAuthoringSession, EditorCommand};
 use super::{TerrainDocumentIdentity, TerrainDocumentTask, resources::Pending};

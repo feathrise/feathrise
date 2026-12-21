@@ -2,9 +2,7 @@
 
 use bevy::prelude::Component;
 
-/// 中央离屏三维视口图像节点。
-#[derive(Component, Clone, Copy, Default)]
-pub struct SceneEditorViewport;
+pub use feathrise_editor_scene_model::viewport::plane_pointer::SceneEditorViewport;
 
 /// 中央永久标签条中动态内容的挂载点。
 #[derive(Component, Clone, Copy, Debug, Default)]

@@ -1,3 +1,4 @@
+use crate::ui::gltf_browser::mounted::MountedRow;
 use feathrise_scene_content::ScenePlacementAssetTarget;
 
 use super::*;

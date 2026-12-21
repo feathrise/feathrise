@@ -1,3 +1,4 @@
+use feathrise_scene_content::is_generated_gltf_node_name;
 use super::super::entries::{advance_visible_entries_build, request_visible_entries_rebuild};
 use super::super::{EditorGltfBrowserEntryKind, PlacementSignature};
 use super::*;

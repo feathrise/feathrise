@@ -1,5 +1,6 @@
 //! 属性面板在源 GLB、场景和世界坐标中查看与编辑同一节点的源变换。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{actions, properties, resolve_source_target};
 use super::file_node::{FileContext, FileNode, SceneJoint};
 use super::spaces::{EditFrame, Frames, Space};
@@ -15,13 +16,15 @@ use crate::{
     },
 };
 use bevy::{
-    asset::AssetId,
     prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
     ui::InteractionDisabled,
-    world_serialization::WorldAsset,
 };
-use feathrise_editor_ui::{EditorButtonClick, NumericInputScrubConfig, NumericInputScrubMapping, UiInteraction};
+use feathrise_editor_scene_model::source_glbs::inspector::{InspectorStage, PosePreview};
+pub(in crate::ui) use feathrise_editor_scene_model::source_glbs::inspector::node_scale_scrub;
+use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
+#[cfg(test)]
+use feathrise_editor_ui::NumericInputScrubMapping;
 #[cfg(feature = "validation")]
 use feathrise_editor_ui::{NumericInputConfig, NumericInputDisabled, NumericInputValue};
 #[cfg(any(test, feature = "validation"))]
@@ -108,11 +111,7 @@ pub(in crate::ui) struct AdoptNodeSnapshot;
 
 type NodeRead = (Transform, Mat4, SourceMeshProperties, Option<feathrise_editor_animation_model::data::MeshGeometry>, String);
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SourcePublication {
-    Draft,
-    Scene(AssetId<WorldAsset>, u64),
-}
+pub(crate) use feathrise_editor_scene_model::source_glbs::SourcePublication;
 
 #[derive(Resource, Default)]
 pub(crate) struct Inspector {
@@ -305,52 +304,20 @@ fn mesh_close_keeps_the_original_source_pose_readable_without_allowing_writes() 
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<Inspector>()
+        .init_resource::<PosePreview>()
         .add_systems(
             Update,
             (refresh.in_set(AdoptNodeSnapshot)
                 .before(crate::ui::scene_inspector::sync_scene_inspector)
-                .before(crate::ui::placement_transform::sync_placement_transform_panel), preview)
+                .before(crate::ui::placement_transform::sync_placement_transform_panel),
+                sample_pose.in_set(InspectorStage::Pose))
                 .chain()
                 .in_set(SceneEditorSystemSet::Presentation),
         );
     properties::install(app);
 }
 
-struct AppliedPose {
-    entity: Entity,
-    index: usize,
-    before: Transform,
-    current: Transform,
-}
-
-impl AppliedPose {
-    fn without_preview(&self, mut live: Transform) -> Transform {
-        // 只归还预览仍持有的分量。运行时只刷新高度时，不能把已有水平差量加第二次。
-        live.translation = Vec3::select(
-            live.translation.cmpeq(self.current.translation), self.before.translation, live.translation,
-        );
-        live.scale = Vec3::select(live.scale.cmpeq(self.current.scale), self.before.scale, live.scale);
-        if live.rotation == self.current.rotation {
-            live.rotation = self.before.rotation;
-        }
-        live
-    }
-}
-
-fn preview_pose(live: Transform, original: Transform, edited: Transform) -> Transform {
-    // 在实际实例姿态上叠加源位移，保留运行时已经算出的贴地修正。
-    let mut next = live;
-    next.translation += edited.translation - original.translation;
-    if edited.rotation != original.rotation {
-        next.rotation = edited.rotation;
-    }
-    if edited.scale != original.scale {
-        next.scale = edited.scale;
-    }
-    next
-}
-
-fn preview(
+fn sample_pose(
     editor: Res<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
     state: Res<Inspector>,
@@ -359,11 +326,7 @@ fn preview(
     mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     parents: Query<&ChildOf>,
     groups: Query<(&crate::ui::mesh_projection::NodeSurfaceGroup, Option<&ChildOf>)>,
-    mut nodes: Query<(
-        &feathrise_editor_animation_model::types::EmbeddedNodeIndex,
-        &mut Transform,
-    )>,
-    mut applied: Local<Option<AppliedPose>>,
+    mut preview: ResMut<PosePreview>,
 ) {
     let wanted = (|| {
         if state.scene_pose { return None; }
@@ -390,58 +353,16 @@ fn preview(
             state.pose?,
         ))
     })();
-    if wanted.as_ref().is_some_and(|(entity, ..)| {
+    let held = wanted.as_ref().is_some_and(|(entity, ..)| {
         movement
             .as_ref()
             .is_some_and(|movement| movement.owns_source_node(*entity))
-    }) {
-        return; // 本次手柄持有同一实时节点，属性预览在松手或取消后再继续。
-    }
-    if let Some(old) = applied.as_ref()
-        && wanted.is_none_or(|(entity, index, ..)| (entity, index) != (old.entity, old.index))
-    {
-        let old = applied.take().unwrap();
-        if let Ok((index, mut transform)) = nodes.get_mut(old.entity)
-            && index.0 == old.index
-        {
-            let restored = old.without_preview(*transform);
-            transform.set_if_neq(restored);
-        }
-    }
-    if let Some((entity, index, original, edited)) = wanted
-        && let Ok((marker, mut transform)) = nodes.get_mut(entity)
-        && marker.0 == index
-    {
-        let before = applied.as_ref().map_or(*transform, |old| old.without_preview(*transform));
-        let next = preview_pose(before, original, edited);
-        transform.set_if_neq(next);
-        *applied = (next != before).then_some(AppliedPose { entity, index, before, current: next });
-    }
-}
-
-#[test]
-fn source_pose_preview_applies_authored_changes_to_settled_height() {
-    let original = Transform::from_xyz(1.0, 0.0, 2.0);
-    let live = Transform::from_xyz(1.0, 7.25, 2.0);
-    assert_eq!(preview_pose(live, original, original), live);
-
-    let edited = Transform::from_xyz(4.0, 0.0, 2.0)
-        .with_rotation(Quat::from_rotation_y(0.5))
-        .with_scale(Vec3::splat(2.0));
-    let visual = preview_pose(live, original, edited);
-    assert_eq!(visual.translation, Vec3::new(4.0, 7.25, 2.0));
-    assert_eq!(visual.rotation, edited.rotation);
-    assert_eq!(visual.scale, edited.scale);
-
-    let preview = AppliedPose { entity: Entity::PLACEHOLDER, index: 0, before: live, current: visual };
-    let mut refreshed = visual;
-    refreshed.translation.y = 9.0;
-    refreshed.rotation = Quat::from_rotation_x(0.75);
-    let restored = preview.without_preview(refreshed);
-    assert_eq!(restored.translation, Vec3::new(1.0, 9.0, 2.0));
-    assert_eq!(restored.rotation, refreshed.rotation);
-    assert_eq!(restored.scale, live.scale);
-    assert_eq!(preview_pose(restored, original, edited).translation, Vec3::new(4.0, 9.0, 2.0));
+    });
+    preview.set_if_neq(match wanted {
+        Some(_) if held => PosePreview::Held,
+        Some((entity, index, original, edited)) => PosePreview::Apply { entity, index, original, edited },
+        None => PosePreview::Restore,
+    });
 }
 
 pub(in crate::ui) fn node_properties(material_slots: impl Scene) -> (impl Scene, impl Scene, impl Scene) {
@@ -469,20 +390,6 @@ pub(in crate::ui) fn node_properties(material_slots: impl Scene) -> (impl Scene,
             ~{Section::Scene} @properties::panel()
     ] };
     (header, coordinates, details)
-}
-
-pub(in crate::ui) fn node_scale_scrub(mut config: NumericInputScrubConfig, shown: f32) -> NumericInputScrubConfig {
-    // 保留常用正倍率的指数手感。超出普通范围时从实际值起拖，避免首帧跳变。
-    config.maximum = config.maximum.max((2.0 * shown.abs()).min(f32::MAX));
-    if shown > 0.0 {
-        config.minimum = config.minimum.min(shown * 0.5);
-    } else if let NumericInputScrubMapping::Exponential { exponent_per_pixel } = config.mapping {
-        config.minimum = -config.maximum;
-        config.mapping = NumericInputScrubMapping::Linear {
-            units_per_pixel: exponent_per_pixel * shown.abs().max(1.0),
-        };
-    }
-    config
 }
 
 #[test]

@@ -348,7 +348,7 @@ pub(super) fn advance(
                                 (*ray.direction).to_array(),
                             )
                             .map_or(ClipmapGroundHit::Miss, |hit| {
-                                crate::viewport::snapping::surface::mesh_hit(&mesh, &index, Vec3::from_array(hit.position), key.snap, sampler.as_ref())
+                                crate::viewport::snapping::surface::mesh_hit(&mesh, &index, Vec3::from_array(hit.position), key.snap, sampler.as_ref().map(|s| s as &dyn feathrise_editor_scene_model::selection::snapping::TerrainHeight))
                             })
                     } else {
                         ClipmapGroundHit::Failed

@@ -1,5 +1,6 @@
 //! 空气墙显示与场景事务。普通网格在公共表面投影中显示，手势期间保留原有碰撞。
 
+use feathrise_editor_scene_model::mesh_session::input::PreviewWorld;
 use super::{resources::MeshEditState, types::SceneTarget};
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand},
@@ -19,38 +20,17 @@ pub(in crate::authoring) struct EditWorld<'w, 's> {
     meshes: Option<ResMut<'w, Assets<Mesh>>>,
 }
 
-impl EditWorld<'_, '_> {
-    /// 预览、选区和草稿可能持有最后一份邻接表。沿用作者版本的后台批次统一析构。
-    pub(super) fn retire(&mut self, old: impl Send + Sync + 'static) {
-        self.commands.queue(move |world: &mut World|
-            world.get_resource_or_init::<crate::authoring::AuthoringRetirement>().push(old));
+impl<'w, 's> EditWorld<'w, 's> {
+    pub(super) fn preview(&mut self, bounds: Option<Rect>) -> PreviewWorld<'_, 'w, 's> {
+        PreviewWorld { commands: &mut self.commands, meshes: self.meshes.as_mut(), bounds }
     }
 
-    /// 只有空气墙没有常驻模型。把当前候选交给边界绘制池，实体、材质、描边及回收仍由该池负责。
-    pub(super) fn show_prepared(
-        &mut self,
-        state: &mut MeshEditState,
-        session: &EditorAuthoringSession,
-        record: &ScenePlacementRecord,
-        mesh: Mesh,
-    ) -> Result<(), String> {
-        let target = state.target.as_ref().and_then(|target| target.scene()).ok_or("场景编辑目标失效")?;
-        if target.boundary().is_none() { return Err("只有空气墙使用边界预览".into()); }
-        let bounds = session.draft.as_ref().and_then(|draft| draft.manifest.world_bounds())
-            .ok_or("场景世界范围无效")?;
-        let transform = record.validated_transform(&target.scene_id, bounds)?;
-        let meshes = self.meshes.as_deref_mut().ok_or("空气墙网格资源不可用")?;
-        if let Some((handle, pose)) = &mut state.wall_preview {
-            meshes.insert(handle.id(), mesh).map_err(|error| error.to_string())?;
-            *pose = transform;
-        } else {
-            state.wall_preview = Some((meshes.add(mesh), transform));
-        }
-        Ok(())
+    pub(super) fn retire(&mut self, old: impl Send + Sync + 'static) {
+        self.preview(None).retire(old);
     }
 
     pub(super) fn restore(&mut self, state: &mut MeshEditState) {
-        state.wall_preview = None;
+        self.preview(None).restore(state);
     }
 
     pub(super) fn commit(
@@ -146,10 +126,4 @@ impl EditWorld<'_, '_> {
         }
         Ok(())
     }
-}
-
-/// 边界手势使用与正式墙面相同的双面网格，密集几何仍在原有后台任务中生成。
-pub(super) fn make_preview_mesh(record: &ScenePlacementRecord) -> Result<Mesh, String> {
-    let geometry = record.asset_target.editable_geometry().ok_or("空气墙缺少可显示的网格")?;
-    Ok(feathrise_scene::editable_mesh_mesh(geometry))
 }

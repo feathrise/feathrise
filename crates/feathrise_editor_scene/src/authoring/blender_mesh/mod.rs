@@ -1,6 +1,6 @@
 //! 将选中的模型交给 Blender，保存后通过普通 GLB 加载和摆放事务更新该对象。
 
-mod files;
+use feathrise_editor_file_access::blender as files;
 mod handoff;
 mod model_drafts;
 mod scene_drafts;

@@ -108,7 +108,7 @@ fn scene_context_menu_gpu_snapshot() {
     })
     .init_resource::<SceneContextMenuState>()
     .init_resource::<bevy::input_focus::InputFocus>()
-    .add_systems(Update, (super::scene::setup, super::scene::sync).chain());
+    .add_systems(Update, (feathrise_editor_scene_tree::setup_menu_for_test, super::scene::sync).chain());
     crate::ui::theme::install(&mut app);
     if !app.is_plugin_added::<bevy::input_focus::InputFocusPlugin>() {
         app.add_plugins(bevy::input_focus::InputFocusPlugin);

@@ -1,5 +1,6 @@
 //! 普通鼠标、键盘和精确输入都操作同一条场景时间线；插帧才提交作者历史。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use bevy::{clipboard::Clipboard, ui::{InteractionDisabled, RelativeCursorPosition}};
 use feathrise_editor_core::{EditorKeyBinding, EditorShortcutAction, animation_timeline::Viewport};
 use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick};
@@ -19,6 +20,7 @@ use crate::{
 
 #[derive(SystemParam)]
 pub(super) struct TimelineInput<'w, 's> {
+    worker: Res<'w, keys::KeyWorker>,
     keyboard: Option<ResMut<'w, ButtonInput<KeyCode>>>,
     key_events: Option<Res<'w, bevy::ecs::message::Messages<bevy::input::keyboard::KeyboardInput>>>,
     text: Option<Res<'w, EditorTextInputGuard>>,
@@ -45,6 +47,7 @@ impl TimelineInput<'_, '_> {
 
 /// 摆放轨道保留对象索引和碰撞盒约束。播放、选区、跳键和快捷键由公共时间轴执行。
 struct SceneTimeline<'a, 'w> {
+    worker: &'a keys::KeyWorker,
     context: &'a Context<'w>,
     session: &'a EditorAuthoringSession,
     editor: &'a mut SceneEditorState,
@@ -103,10 +106,10 @@ impl SceneTimeline<'_, '_> {
             SetMaterial(axis, value) if value.is_finite() => self.set_material(axis, value),
             Trim { start, end } if self.workbench.draft.is_empty() => {
                 let source = self.session.draft.as_ref().expect("已核对当前场景").motion.clone();
-                keys::start(self.workbench, self.session, keys::Operation::Trim { source, start, end });
+                keys::start(self.worker, self.workbench, self.session, keys::Operation::Trim { source, start, end });
             }
             ScaleDuration(to) if self.workbench.draft.is_empty() => {
-                keys::start(self.workbench, self.session, keys::Operation::ScaleDuration(to));
+                keys::start(self.worker, self.workbench, self.session, keys::Operation::ScaleDuration(to));
             }
             CycleInterpolation | SetTangent { .. } if self.workbench.draft.is_empty() => {
                 let Some((_, record)) = self.context.record(self.editor, self.session) else { return; };
@@ -117,7 +120,7 @@ impl SceneTimeline<'_, '_> {
                     Some(keys::Tangent { time, axis, outgoing, slope })
                 } else { None };
                 let op = keys::Operation::Curve { placement: record.id.clone(), channel, tangent };
-                keys::start(self.workbench, self.session, op);
+                keys::start(self.worker, self.workbench, self.session, op);
             }
             InsertPose => self.insert(true),
             _ => {}
@@ -145,7 +148,7 @@ impl SceneTimeline<'_, '_> {
         let Some(previous) = self.workbench.selected_key_time(record) else { return; };
         let time = frame / self.workbench.clock.fps as f32;
         if time != previous && self.workbench.draft.is_empty() {
-            keys::start(self.workbench, self.session, keys::Operation::SetTime(time));
+            keys::start(self.worker, self.workbench, self.session, keys::Operation::SetTime(time));
         }
     }
 
@@ -176,7 +179,7 @@ impl SceneTimeline<'_, '_> {
             base: new_track(&Target::new(scene, record), *self.timing, collider, supports_material(record)),
             time: self.workbench.seconds as f32, values,
         };
-        keys::start(self.workbench, self.session, op);
+        keys::start(self.worker, self.workbench, self.session, op);
     }
 }
 
@@ -230,7 +233,7 @@ impl panel::TimelineDocument for SceneTimeline<'_, '_> {
     fn select_row(&mut self, row: RowId, disclosure: bool, additive: bool) {
         if disclosure {
             if let Some(binding) = self.view.bindings().into_iter()
-                .find(|b| b.channel.is_none() && b.id(self.context, self.session) == row)
+                .find(|b| b.channel.is_none() && tree::binding_id(b, self.context, self.session) == row)
             {
                 self.view.toggle(binding.node);
             }
@@ -249,7 +252,7 @@ impl panel::TimelineDocument for SceneTimeline<'_, '_> {
     }
 
     fn move_keys(&mut self, delta: f32) {
-        if !self.blocked() { keys::start(self.workbench, self.session, keys::Operation::Move(delta)); }
+        if !self.blocked() { keys::start(self.worker, self.workbench, self.session, keys::Operation::Move(delta)); }
     }
 
     fn shortcut(&mut self, action: EditorShortcutAction) {
@@ -272,13 +275,13 @@ impl panel::TimelineDocument for SceneTimeline<'_, '_> {
                 self.workbench.seek(self.workbench.seconds, self.timing.duration_seconds);
             }
             Action::InsertKey => self.insert(false),
-            Action::Copy => keys::start(self.workbench, self.session, keys::Operation::Copy),
-            Action::DeleteKeys => keys::start(self.workbench, self.session, keys::Operation::Delete),
+            Action::Copy => keys::start(self.worker, self.workbench, self.session, keys::Operation::Copy),
+            Action::DeleteKeys => keys::start(self.worker, self.workbench, self.session, keys::Operation::Delete),
             Action::Paste => {
                 let motion = &self.session.draft.as_ref().expect("已核对当前场景").motion;
                 if let Some(copy) = &self.workbench.clipboard && Arc::ptr_eq(&copy.source, &motion.source) {
                     let op = keys::Operation::Paste { keys: copy.keys.clone(), time: self.workbench.seconds as f32 };
-                    keys::start(self.workbench, self.session, op);
+                    keys::start(self.worker, self.workbench, self.session, op);
                 }
             }
             Action::Undo => self.shortcut(EditorShortcutAction::Undo),
@@ -477,6 +480,7 @@ pub(super) fn input(
     let insert = can_click && workbench.editing && !workbench.editing_keys() && timeline.insert_in_viewport();
     let panel = timeline.panels.iter().find(|(host, _)| **host == Host::Animation).map(|(_, state)| state);
     let mut document = SceneTimeline {
+        worker: &timeline.worker,
         context: &context, session: &session, editor: &mut editor, workbench: &mut workbench,
         animation: timeline.animation.as_deref_mut(), view: &mut view, retirement: &mut retirement, timing: &mut timing, bounds: &bounds,
         current: target.as_ref().and_then(|t| motion.get(&t.placement_id)), write_blocked,
@@ -492,7 +496,7 @@ pub(super) fn input(
         if document.animation.as_ref().is_some_and(|state| state.auto_key)
             && !document.workbench.draft.is_empty() && !document.blocked() { document.insert(true); }
     }
-    if let Some(panel) = panel.filter(|p| document.view.accepts(p, &session)) { panel.apply(&mut document); }
+    if let Some(panel) = panel.filter(|p| tree::accepts(document.view, p, &session)) { panel.apply(&mut document); }
     if insert { panel::apply_command(&mut document, panel, &Command::Action(Action::InsertKey)); }
     if timing != timing_before {
         let clip_id = clip_id.to_owned();

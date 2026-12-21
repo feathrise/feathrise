@@ -48,17 +48,7 @@ pub fn install_snapshot_controls(app: &mut App) {
 
 pub use feathrise_editor_core::viewport::ViewportMode;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum SelectionFilter {
-    #[default]
-    All, // 所有可见类别参与同位置候选。
-    Surface,    // 只选择地表作者层。
-    Vegetation, // 只选择植被作者层。
-    Domain,     // 只选择当前已装配应用的作者层。
-    Water,      // 静水、河流与瀑布共同进入水体候选。
-    Placements, // 单独摆放的GLB实例，按实例ID与刷制植被区分。
-    Gameplay,   // 传送点与区域边界共用玩法对象筛选。
-}
+pub use feathrise_editor_scene_model::selection::query::SelectionFilter;
 
 #[derive(Resource)]
 pub struct ViewportModeState {

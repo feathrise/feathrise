@@ -21,7 +21,6 @@ use super::{SharedEnvironment, inspector::{active_draft, font}, library::{Enviro
 use crate::{
     authoring::{EditorAuthoringSession, GlobalEnvironmentAuthoringState}, components::SceneEditorCamera,
     resources::SceneEditorState, ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
-    viewport::instances::spawn_offscreen_camera,
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -118,7 +117,7 @@ fn sync_capture_lighting(mut commands: Commands, mut camera: Query<&mut Transfor
 }
 
 /// 使用原编辑视口的相机工厂、当前世界的大气和天气层。所有可见卡片最多共享一次离屏渲染。
-fn capture_sky(commands: &mut Commands, images: &mut Assets<Image>, origin: Vec3,
+fn capture_sky(factory: &feathrise_editor_core::viewport::OffscreenCamera, commands: &mut Commands, images: &mut Assets<Image>, origin: Vec3,
     camera: &mut Query<(Entity, &SkyCapture, &mut Transform), Without<SceneEditorCamera>>,
 ) -> Handle<Image> {
     let pose = Transform::from_translation(origin).looking_to(Vec3::new(0.84, 0.49, -0.28), Vec3::Y);
@@ -127,7 +126,7 @@ fn capture_sky(commands: &mut Commands, images: &mut Assets<Image>, origin: Vec3
         return target.0.clone();
     }
     let layers = RenderLayers::from_layers(&[WEATHER_EFFECT_LAYER, CELESTIAL_AUTHORING_LAYER, SCENE_EDITOR_SKY_LIGHT_LAYER]);
-    let (entity, image) = spawn_offscreen_camera(commands, images, CAPTURE_SIZE, layers, true);
+    let (entity, image) = (factory.spawn)(commands, images, CAPTURE_SIZE, layers, true);
     commands.entity(entity).insert((Name::new("环境卡片天空相机"), SkyCapture(image.clone()), pose,
         Projection::Perspective(PerspectiveProjection { fov: 0.64, far: 100_000., ..default() }),
         AtmosphereSettings::default(), Msaa::Off));
@@ -192,7 +191,7 @@ pub(crate) fn displayed_rect(world: &mut World, profile: Option<&str>, cube: Opt
 }
 
 fn sync_previews(
-    mut commands: Commands, editor: Res<SceneEditorState>, sidebar: Res<SceneEditorSidebarState>,
+    mut commands: Commands, (editor, factory): (Res<SceneEditorState>, Res<feathrise_editor_core::viewport::OffscreenCamera>), sidebar: Res<SceneEditorSidebarState>,
     state: Res<EnvironmentPageState>, session: Res<EditorAuthoringSession>, global: Res<GlobalEnvironmentAuthoringState>,
     shared: Res<SharedEnvironment>, active: Option<Res<ActiveDynamicScene>>,
     runtime: (Res<WorldClock>, Option<Res<WeatherOutput>>, Option<Res<EditorLocale>>),
@@ -244,7 +243,7 @@ fn sync_previews(
                     None => label = "天空盒加载中",
                 }
             } else if live && let Some(origin) = origin {
-                image = Some(target.get_or_insert_with(|| capture_sky(&mut commands, &mut images, origin, &mut capture)).clone());
+                image = Some(target.get_or_insert_with(|| capture_sky(&factory, &mut commands, &mut images, origin, &mut capture)).clone());
             } else {
                 paint = Some(SkyMaterial::recipe(sim, runtime.1.as_deref().filter(|_| live).map(|w| (&*runtime.0, w))));
             }

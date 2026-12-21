@@ -178,6 +178,7 @@ pub(super) async fn save_draft_with_volumes(
     global_environment: Option<&WorldEnvironmentAsset>,
     volumes: &[crate::authoring::volume_sculpt::VolumeSaveFile],
     file_access: Option<crate::ui::file_manager::SceneSaveReservation>,
+    glb_backend: Option<super::super::source_glbs::deletion::GlbDeletionBackend>,
 ) -> Result<DraftSaveSuccess, DraftSaveError> {
     let verified_volumes = super::volume::verify_async(volumes).await?; // CPU等值面校验完成前不持有作者IO锁，不创建stage。
     let (terrain_manifest, object_drafts, terrain_saved) = super::terrain_documents::prepare(&draft).await?;
@@ -206,7 +207,7 @@ pub(super) async fn save_draft_with_volumes(
         feathrise_scene_content::validate_saved_scene_instances(&root, &catalog, &draft.manifest)?;
     } // 同一作者锁内验证完整来源链，任何失败发生在首个stage创建之前。
     let source_guard = super::domain_files::DraftSourceSaveGuard::prepare(&root, &draft)?;
-    let glb_deletions = super::super::source_glbs::deletion::preflight(&root, &draft)?;
+    let glb_deletions = super::super::source_glbs::deletion::preflight(&root, &draft, glb_backend)?;
     let mut prepared = prepare_draft_writes(&root, &draft, global_environment)?;
     let mut terrain_reload_paths = Vec::new();
     let mut terrain_water_changed = std::collections::BTreeSet::new();
@@ -273,7 +274,7 @@ pub(super) async fn save_draft_with_volumes(
     )).transpose()?;
     commit_prepared_writes_checked(writes, |_, path| check_source(path))
         .map_err(|failure| DraftSaveError::from_transaction(&root, failure))?;
-    let glb_deletions = super::super::source_glbs::deletion::finish(&root, glb_deletions);
+    let glb_deletions = glb_backend.map_or_else(Default::default, |backend| (backend.finish)(&root, glb_deletions));
     let source_glb_reload_paths = std::mem::take(&mut source_glbs.paths);
     drop(source_glbs); // 解除本批源文件的借用后再移交场景摆放数组。
     let domain_hash = prepared.domain_hash.take();

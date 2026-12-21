@@ -1,41 +1,7 @@
-//! 活动网格每帧只消费一次输入。选区准备和后台结果先于手势，手势先于工具和普通拾取。
+//! 进入编辑时对照真实来源和画面，过期候选不能成为工作网格。
 use super::*;
-use crate::viewport::placement_move::MoveCamera;
-
-pub(super) type Ready = Option<(JobKind, Result<Prepared, String>)>;
-
-pub(super) struct Interaction<'a, 'w, 's> {
-    pub ops: MeshOperations,
-    pub state: &'a mut MeshEditState,
-    pub world: &'a mut EditWorld<'w, 's>,
-    pub editor: &'a mut SceneEditorState,
-    pub session: &'a mut EditorAuthoringSession,
-    pub keyboard: &'a mut ButtonInput<KeyCode>,
-    pub mesh: Arc<WorldMesh>,
-    pub camera: MoveCamera,
-    pub cursor: Option<Vec2>,
-    pub press_cursor: Option<Vec2>,
-    pub pointer_over_viewport: bool,
-    pub release_was_captured: bool,
-    pub modified: bool,
-    pub snapping: feathrise_editor_core::EditorSnapSettings,
-    pub request: Option<MeshEditAction>,
-    pub starting_while_waiting: bool,
-    pub pointer_while_waiting: bool,
-    #[cfg(feature = "validation")]
-    pub validation_pick_press: bool,
-    #[cfg(feature = "validation")]
-    pub validation_move_key: bool,
-}
-
+use feathrise_editor_scene_model::mesh_session::input::Ready;
 pub(super) use feathrise_editor_mesh_model::gesture::Intent;
-
-impl MeshEditState {
-    pub(super) fn apply_intent(&mut self, intent: Intent, mesh: &Arc<WorldMesh>) {
-        self.change_selection(mesh, intent.requested_kind.unwrap_or(self.kind), intent.select_all);
-        if let Some(tool) = intent.tool_change.filter(|tool| self.supports_tool(*tool)) { self.tool = tool; }
-    }
-}
 
 pub(super) fn accept_entry(state: &mut MeshEditState, session: &EditorAuthoringSession,
     editor: &mut SceneEditorState, world: &mut EditWorld, instance: Option<DirectInstance>, ready: Ready) {
@@ -74,7 +40,7 @@ pub(super) fn accept_entry(state: &mut MeshEditState, session: &EditorAuthoringS
                     return;
                 }
             }
-            state.retire_mesh(world);
+            state.retire_mesh(&mut world.preview(None));
             state.world_mesh = Some(mesh);
             state.adopt_selection(selection);
             editor.status = if state.stale_modifiers() { "修改器配方与几何不符，已保留当前网格，可用「保留结果」清除失效配方" }
@@ -87,123 +53,5 @@ pub(super) fn accept_entry(state: &mut MeshEditState, session: &EditorAuthoringS
             editor.status = format!("无法进入网格编辑：{error}");
         }
         _ => {}
-    }
-}
-
-impl Interaction<'_, '_, '_> {
-    pub(super) fn dispatch(mut self, native: &mut NativeContext, pointer: &feathrise_editor_ui::CanvasPointer,
-        uv_pointer: &super::super::uv_input::Pointer, native_frame: Option<&session::NativeFrame>,
-        mut intent: Intent, mut ready: Ready) {
-        let Self { ref mut request, camera, cursor, pointer_over_viewport,
-            press_cursor, release_was_captured, .. } = self;
-        let (state, editor, keyboard) = (&mut *self.state, &mut *self.editor, &mut *self.keyboard);
-        let mouse = &*pointer.buttons;
-        let escape = keyboard.just_pressed(KeyCode::Escape)
-            || (state.moving() && mouse.just_pressed(MouseButton::Right))
-            || *request == Some(MeshEditAction::Cancel);
-        let topology_shortcut = intent.topology_shortcut;
-        let viewport_cursor = cursor.filter(|_| pointer_over_viewport);
-        if state.jobs.waiting() == Some(JobKind::SelectionGeometry) || matches!(ready, Some((JobKind::SelectionGeometry, _))) {
-            // 普通点选替换旧请求。Shift 依赖前一笔的结果，后续变换必须等所有点击都已应用。
-            let mut new_pick = press_cursor.filter(|_| !release_was_captured
-                && state.pending_selection.as_ref().is_none_or(|pending| pending.transform.is_none()));
-            let tool = state.tool;
-            if let Some(cursor) = new_pick && !state.uv_expanded()
-                && keyboard.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight])
-                && state.pending_selection.as_mut().is_some_and(|pending| pending.extend_pick(camera, tool, cursor)) {
-                new_pick = None;
-            }
-            let cancel = escape || mouse.any_just_pressed([MouseButton::Middle, MouseButton::Right]);
-            if cancel || intent.changes(state.kind) || new_pick.is_some() {
-                state.cancel_selection();
-                ready = None;
-                if cancel {
-                    keyboard.clear_just_pressed(KeyCode::Escape);
-                    state.release_capture = true;
-                    editor.status = "已取消选区计算，保留原选择".into();
-                    return;
-                }
-            } else {
-                // 展开的 UV 画布也会发起全选。等待时按 G 仍然切到 UV 移动，不启动三维变换。
-                let uv = state.uv_expanded();
-                let Some(pending) = state.pending_selection.as_mut() else { state.jobs.cancel(); return; };
-                if !pending.matches_view(camera, state.tool) {
-                    state.cancel_selection();
-                    editor.status = "视口或工具已变化，已取消等待中的拾取".into();
-                    return;
-                }
-                if uv && intent.requested_transform == Some(ViewportMode::Move) {
-                    *request = Some(MeshEditAction::Surface(MeshSurfaceAction::Uv(UvAction::Mode(UvMode::Move))));
-                    keyboard.clear_just_pressed(KeyCode::KeyG);
-                }
-                if let Some(mode) = intent.requested_transform.filter(|_| !uv) {
-                    pending.transform = Some(SelectionTransform::new(mode, camera, viewport_cursor));
-                    pending.action = None;
-                }
-                if let Some(start) = &mut pending.transform {
-                    if start.camera != camera {
-                        state.cancel_selection();
-                        editor.status = "视口已变化，已取消等待中的变换".into();
-                        return;
-                    }
-                    let confirm = (self.ops.input.confirm)(*request, keyboard, mouse, false, pointer_over_viewport && !release_was_captured);
-                    (self.ops.input.capture)(keyboard, &mut start.constraint, &mut start.confirmation, viewport_cursor, confirm);
-                } else if let Some(next) = request.or(topology_shortcut.filter(|_| !uv)) {
-                    pending.action = Some(next);
-                }
-                let Some((_, result)) = ready.take() else { return; };
-                match state.finish_selection(self.ops.input.pick, &self.mesh, result, self.starting_while_waiting) {
-                    Ok(None) => return,
-                    Ok(Some(done)) => {
-                        *request = done.action;
-                        intent.resumed_transform = done.transform;
-                        intent.requested_transform = intent.resumed_transform.map(|start| start.mode);
-                        editor.status = if uv && state.surface.view.mode == UvMode::Edge {
-                            format!("已选 {} 条 UV 边", state.surface.view.edges.len())
-                        } else { format!("已选 {} {}", state.selected_count(), state.kind.label()) };
-                    }
-                    Err(error) => { editor.status = error; return; }
-                }
-            }
-        }
-        if state.jobs.waiting() == Some(JobKind::Analyze) || matches!(ready, Some((JobKind::Analyze, _))) {
-            if let Some((_, result)) = ready {
-                editor.status = result.and_then(|r| state.accept_analysis(r)).unwrap_or_else(|e| e);
-            }
-            return;
-        }
-        if matches!(state.jobs.waiting(), Some(JobKind::Texture | JobKind::SurfaceDraft))
-            || matches!(ready, Some((JobKind::Texture | JobKind::SurfaceDraft, _))) {
-            if let Some((_, result)) = ready {
-                self.world.restore(state);
-
-                editor.status = result.and_then(|prepared| {
-                    if let Prepared::MaterialNodes(source, draft) = prepared {
-                        if !state.nodes_open() || state.surface_source().is_none_or(|s| !Arc::ptr_eq(s, &source)) {
-                            return Err("材质节点来源已变化".into());
-                        }
-                        state.surface.nodes = draft;
-                        return Ok("已更新节点草稿，烘焙后应用到选面".into());
-                    }
-                    if let Prepared::PaintSample(source, color) = prepared { return state.accept_sample(&source, color); }
-                    let Prepared::Texture(bytes) = prepared else { return Err("贴图任务已失效".into()); };
-                    state.surface_action(self.ops.surface, MeshSurfaceAction::Texture, Some(bytes), self.session, native.documents.as_deref(), None)
-                        .map(String::from)
-                }).unwrap_or_else(|reason| reason);
-            }
-            return;
-        }
-        if state.boxing() {
-            if let Some(status) = state.update_box(self.ops.input, camera, pointer, keyboard, *request,
-                press_cursor, cursor.filter(|_| pointer_over_viewport)) {
-                editor.status = status;
-            }
-            return;
-        }
-        if state.movement.is_some() {
-            self.motion(native, pointer, native_frame, intent, ready, escape);
-        } else {
-            self.actions(native, pointer, uv_pointer, intent, topology_shortcut, escape);
-        }
     }
 }

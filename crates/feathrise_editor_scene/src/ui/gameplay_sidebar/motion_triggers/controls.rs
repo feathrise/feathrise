@@ -5,16 +5,9 @@ use super::*;
 use bevy::text::FontSourceTemplate;
 use feathrise_editor_core::FONT_PATH;
 use feathrise_editor_ui::localization::EditorLocale;
-use feathrise_editor_ui::{
-    ActiveNumericInput, ActiveNumericInputScrub, InteractionButton, NumericInputScrubConfig,
-    NumericInputSetValue, NumericInputSpec, NumericInputValue, NumericScrubFieldOptions, colors,
-    localization::label_scene, metrics, spawn_numeric_scrub_field,
-};
+use feathrise_editor_scene_model::motion::trigger::{FieldSlot, Summary};
+use feathrise_editor_ui::{InteractionButton, colors, localization::label_scene, metrics};
 
-#[derive(Component, Clone, Default)]
-pub(super) struct Summary;
-#[derive(Component, Clone, Copy)]
-pub(super) struct FieldSlot(Dimension);
 fn button(text: &'static str, action: Action) -> impl Scene {
     bsn! { InteractionButton ~{action}
         Node { height: px(24), padding: UiRect::horizontal(px(4)), align_items: AlignItems::Center, border: px(1) }
@@ -46,48 +39,11 @@ pub(in super::super) fn panel() -> impl Scene {
     }
 }
 
-pub(super) fn setup(
-    mut commands: Commands,
-    assets: Res<AssetServer>,
-    slots: Query<(Entity, &FieldSlot), Added<FieldSlot>>,
-) {
-    for (entity, slot) in &slots {
-        let field = slot.0;
-        let (label, value, minimum) = match field {
-            Dimension::Floor => ("底面高度", 0.0, f32::MIN),
-            Dimension::Height => ("区域高度", 2.0, f32::MIN_POSITIVE),
-        };
-        let spec = NumericInputSpec::f32(3)
-            .with_min(NumericValue::F32(minimum))
-            .with_step_buttons(false)
-            .with_live_update(false)
-            .with_replace_on_first_key(true);
-        let options = NumericScrubFieldOptions::new(
-            label,
-            "m",
-            NumericValue::F32(value),
-            spec,
-            NumericInputScrubConfig::linear(4.0, 0.1, minimum, f32::MAX, 1.0),
-        );
-        commands.entity(entity).with_children(|children| {
-            spawn_numeric_scrub_field(
-                children,
-                field,
-                feathrise_editor_core::editor_font(&assets, FONT_PATH),
-                options,
-            );
-        });
-    }
-}
-
-pub(super) fn sync(
+pub(super) fn project(
     mut tool: ResMut<Tool>,
     session: Res<EditorAuthoringSession>,
-    mut summaries: Query<&mut Text, With<Summary>>,
-    fields: Query<(Entity, &Dimension, &NumericInputValue)>,
-    active: Res<ActiveNumericInput>,
-    scrub: Res<ActiveNumericInputScrub>,
-    mut set: MessageWriter<NumericInputSetValue>,
+    mut view: ResMut<TriggerView>,
+    pointer: Pointer,
     locale: Res<EditorLocale>,
     mut last: Local<
         Option<(
@@ -130,7 +86,28 @@ pub(super) fn sync(
     }
     let drawing_new = tool.drawing.as_ref().is_some_and(|drawing| !drawing.replace);
     let stamp = (count, tool.clip, tool.enter, tool.exit, drawing_new, *locale);
-    if rebound || last.as_ref() != Some(&stamp) {
+    view.rebound = rebound;
+    view.floor = tool.floor;
+    view.height = tool.height;
+    view.adjusting = tool.adjusting;
+    view.area = if let Some(drag) = &tool.drag {
+        Some(drag.preview)
+    } else if let Some(d) = &tool.drawing {
+        d.anchor
+            .zip(pointer.on_plane(tool.floor))
+            .and_then(|(a, b)| tool.box_between(a, b))
+    } else {
+        tool.bound.as_ref().and_then(|b| {
+            session
+                .draft
+                .as_ref()?
+                .motion
+                .clip_regions_at(tool.clip)
+                .get(b.index)
+                .copied()
+        })
+    };
+    view.caption = if rebound || last.as_ref() != Some(&stamp) {
         *last = Some(stamp);
         let text = if let Some(d) = draft
             && let Some((_, name)) = d.motion.clip_at(tool.clip)
@@ -153,35 +130,14 @@ pub(super) fn sync(
                 .editor_label("请先在主场景 GLB 中创建动画")
                 .to_owned()
         };
-        for mut t in &mut summaries {
-            let caption = if drawing_new {
-                if *locale == EditorLocale::English {
-                    format!("{text}\nEditing settings for a new region")
-                } else {
-                    format!("{text}\n当前参数用于正在绘制的新区域")
-                }
+        Some(if drawing_new {
+            if *locale == EditorLocale::English {
+                format!("{text}\nEditing settings for a new region")
             } else {
-                text.clone()
-            };
-            if t.as_str() != caption {
-                **t = caption;
+                format!("{text}\n当前参数用于正在绘制的新区域")
             }
-        }
-    }
-    for (entity, field, current) in &fields {
-        if !rebound && (active.entity == Some(entity) || scrub.entity == Some(entity)) {
-            continue;
-        }
-        let value = match field {
-            Dimension::Floor => tool.floor,
-            Dimension::Height => tool.height,
-        };
-        if rebound || current.0.as_f32() != Some(value) {
-            set.write(NumericInputSetValue {
-                entity,
-                value: NumericValue::F32(value),
-                cancel_edit: true,
-            });
-        }
-    }
+        } else {
+            text
+        })
+    } else { None };
 }

@@ -1,8 +1,11 @@
 //! 场景内嵌网格和资产标签的来源适配。选面、面板和所有表面操作都复用同一套工具。
 
+use crate::authoring::source_glbs::surface::SurfaceSession;
 use super::*;
+use std::sync::atomic::Ordering;
 use super::super::{jobs::DocumentCommit, selection::{AssignedFaces, SelectionTransfer}};
-use feathrise_editor_animation_model::{data::GlbStructure, resources::MeshCommitKind};
+use feathrise_editor_animation_model::resources::MeshCommitKind;
+use feathrise_editor_scene_model::mesh_session::input::SurfaceEdit;
 
 impl MeshEditState {
     /// 所有权交给各自历史之前，共用有界任务和取消票据。空操作不会发布配方转换或选区。
@@ -41,7 +44,7 @@ impl MeshEditState {
     /// 修改器、UV、贴图、分配和节点烘焙都生成整份文档候选。
     pub(in crate::authoring::mesh_edit) fn queue_surface_edit(&mut self, session: &EditorAuthoringSession,
         documents: Option<&DocumentState>,
-        edit: impl FnOnce(&mut GlbStructure, &AtomicBool, &AssignedFaces) -> Result<bool, String> + Send + Sync + 'static) -> Result<(), String> {
+        edit: SurfaceEdit) -> Result<(), String> {
         let documents = documents.ok_or("工程文件尚未就绪")?;
         let mesh = self.surface_mesh().cloned().ok_or("网格选区尚未就绪")?;
         let assigned = Arc::new(AssignedFaces::new());

@@ -13,11 +13,9 @@ use crate::resources::{SceneCursorHit, SceneEditorState};
 use crate::types::{EditorTool, EditorView};
 use feathrise_terrain::volume::VolumeBrushShape;
 
-/// F12笔刷使用独立Gizmo组，避免修改项目其他调试线框的显示设置。
-#[derive(Default, Reflect, GizmoConfigGroup)]
-pub struct SceneEditorBrushGizmos;
+pub use feathrise_editor_scene_model::viewport::plane_pointer::SceneEditorBrushGizmos;
 
-pub(crate) const SCENE_EDITOR_BRUSH_RENDER_LAYER: usize = 31;
+pub(crate) use feathrise_editor_scene_model::viewport::SCENE_EDITOR_BRUSH_RENDER_LAYER;
 
 /// 启动时固定笔刷线的像素宽度和前置深度，坡面上仍能辨认真实覆盖范围。
 pub(crate) fn configure_scene_editor_brush_gizmos(mut store: ResMut<GizmoConfigStore>) {

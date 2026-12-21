@@ -3,15 +3,15 @@ mod components;
 mod cursor;
 mod grid;
 pub(crate) mod grid_render;
-mod resources;
-pub(crate) mod surface;
-mod types;
+pub(crate) use feathrise_editor_scene_model::selection::snapping::surface;
+#[cfg(test)]
+use feathrise_editor_scene_model::selection::snapping::types;
 mod ui;
 
 pub(crate) use cursor::update_mesh_cursor;
-pub use grid::{EditorGridGizmos, EditorGridOutlineGizmos};
-pub(crate) use grid::{configure_grid, draw_grid, sync_reference_grid};
-pub(crate) use resources::MeshSnapCursor;
+pub use feathrise_editor_scene_model::selection::snapping::{EditorGridGizmos, EditorGridOutlineGizmos};
+pub(crate) use feathrise_editor_scene_model::selection::snapping::{configure_grid, MeshSnapCursor};
+pub(crate) use grid::{draw_grid, sync_reference_grid};
 pub(crate) use ui::{handle_buttons, sync_buttons, toolbar};
 
 /// 单测与显式窗口验收通过实际网格按钮走原设置业务链，普通构建不提供入口。

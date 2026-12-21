@@ -1,5 +1,6 @@
 //! 地表作者层实窗验收。冷树行和右侧属性通过原选择验证，叶行控制通过实际窗口按钮验证。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 #[path = "surface_preset.rs"]
 mod preset;
 

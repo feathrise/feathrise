@@ -2031,7 +2031,8 @@ mod tests {
             viewport::placement_move::interaction_tests as fixture};
 
         let (mut app, _, _) = fixture::app();
-        app.insert_resource(feathrise_editor_mesh_projection::test_glb::operations())
+        app.add_plugins(feathrise_editor_source_glb::SourceGlbPlugin)
+            .insert_resource(feathrise_editor_mesh_projection::test_glb::operations())
             .init_asset::<Mesh>().init_resource::<MeshAssetVersions>().init_resource::<HierarchyWatch>()
             .init_resource::<AuthoringRetirement>().init_resource::<ScenePlacementGateEpoch>()
             .add_observer(register_placement_instance_root)

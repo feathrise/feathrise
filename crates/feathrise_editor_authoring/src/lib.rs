@@ -11,6 +11,7 @@ impl PluginGroup for EmptyWorkbenchPlugins {
         PluginGroupBuilder::start::<Self>()
             .add(feathrise_editor_documents::DocumentsEditorPlugin)
             .add(feathrise_editor_weights::WeightPanelPlugin)
+            .add(feathrise_editor_rigging::RigPanelPlugin)
             .add(feathrise_editor_project_browser::ProjectBrowserPlugin)
             .add(feathrise_editor_file_manager::FileManagerPlugin)
             .add(feathrise_editor_scene_browser::SceneBrowserLayoutPlugin)
@@ -26,6 +27,15 @@ impl PluginGroup for EditorAuthoringPlugins {
             .add(feathrise_editor_mesh::MeshEditorPlugin)
             .add(feathrise_editor_mesh_projection::MeshProjectionPlugin)
             .add(feathrise_editor_viewport::ViewportPlugin)
+            .add(feathrise_editor_viewport_session::ViewportSessionPlugin)
+            .add(feathrise_editor_selection::SelectionPlugin)
+            .add(feathrise_editor_scene_tree::SceneTreePlugin)
+            .add(feathrise_editor_asset_preview::AssetPreviewPlugin)
+            .add(feathrise_editor_source_glb::SourceGlbPlugin)
+            .add(feathrise_editor_mesh_session::MeshSessionPlugin)
+            .add(feathrise_editor_rigging::RiggingPlugin)
+            .add(feathrise_editor_blender::BlenderPlugin)
+            .add(feathrise_editor_scene_motion::SceneMotionPlugin)
             .add(feathrise_editor_water::WaterEditorPlugin)
             .add(feathrise_editor_building::BuildingEditorPlugin)
             .add(feathrise_editor_external_files::ExternalFilesPlugin)
@@ -47,6 +57,8 @@ impl PluginGroup for EditorAuthoringPlugins {
             .add(feathrise_editor_animation_controller::AnimationControllerPlugin)
             .add(feathrise_editor_collision_layers::CollisionLayersPlugin)
             .add(feathrise_editor_weights::WeightPanelPlugin)
+            .add(feathrise_editor_rigging::RigPanelPlugin)
+            .add(feathrise_editor_weights::WeightEditorPlugin)
             .add(feathrise_editor_glb::GlbEditorPlugin)
     }
 }
@@ -95,6 +107,15 @@ mod tests {
             assert!(app.is_plugin_added::<feathrise_editor_scene_browser::SceneBrowserPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_file_manager::FileManagerPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_document_session::DocumentSessionPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_viewport_session::ViewportSessionPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_selection::SelectionPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_scene_tree::SceneTreePlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_asset_preview::AssetPreviewPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_source_glb::SourceGlbPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_mesh_session::MeshSessionPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_rigging::RiggingPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_blender::BlenderPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_scene_motion::SceneMotionPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_project_search::ProjectSearchPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_project_rules::ProjectRulesPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_cinematic::CinematicPlugin>());

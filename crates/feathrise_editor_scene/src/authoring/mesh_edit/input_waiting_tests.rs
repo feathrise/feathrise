@@ -1,5 +1,6 @@
 //! 资源事件尚未收口时，公共网格输入保留真实手势起点和确认，不放宽来源校验。
 
+use feathrise_editor_mesh_session::test_support::SelectElements;
 use feathrise_editor_mesh::OPERATIONS;
 use super::*;
 use super::super::tests;

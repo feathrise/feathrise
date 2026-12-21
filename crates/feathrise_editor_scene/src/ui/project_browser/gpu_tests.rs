@@ -362,7 +362,7 @@ fn production_project_browser_gpu_navigates_project_assets_and_opens_source() {
         .insert_resource(feathrise_editor_audio::scenes())
         .add_plugins((feathrise_editor_ui::EditorUiPlugin,
             feathrise_editor_documents::DocumentsEditorPlugin,
-            feathrise_editor_weights::WeightPanelPlugin, EmptyWorkbenchPlugin))
+            feathrise_editor_weights::WeightPanelPlugin, feathrise_editor_rigging::RigPanelPlugin, EmptyWorkbenchPlugin))
         .init_resource::<feathrise_editor_core::EditorSettings>()
         .init_resource::<feathrise_editor_core::ProjectInputSettings>()
         .init_resource::<crate::resources::EditorTextInputGuard>()

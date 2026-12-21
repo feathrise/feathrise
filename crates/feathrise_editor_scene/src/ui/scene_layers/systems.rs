@@ -1,5 +1,6 @@
 //! 固定行池的呈现与左键选择；右键仍由共用菜单冻结当前可见行身份。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::EditorButtonClick;
 use super::{catalog::VegetationCatalogAssets, components::*, inventory::LayerInventory, resources::*, rows, types::LayerList};

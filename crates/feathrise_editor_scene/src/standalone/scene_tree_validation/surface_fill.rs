@@ -1,5 +1,6 @@
 //! 从真实作者行打开植被预设子菜单，验收取消、选择、公共历史、保存和重开。
 
+use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{PRIVATE_TERRAIN, key, open_scene_tree, reveal_tree_entity, right_click_tree, ui_visible};
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand, WaterFileHandoff, terrain_documents::TerrainDocumentTask},
