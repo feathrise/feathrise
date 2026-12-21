@@ -3,6 +3,8 @@ pub mod shading;
 pub mod toolbar;
 mod memory;
 pub use memory::{SceneEditorViewMemory, SceneEditorViewSnapshot};
+mod embedded_render;
+pub use embedded_render::{EmbeddedRenderView, capture_render};
 mod wind;
 pub use wind::{author_wind_preview, author_wind_preview_playing};
 mod components;

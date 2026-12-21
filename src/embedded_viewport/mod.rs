@@ -41,7 +41,6 @@ impl Plugin for EmbeddedViewportPlugin {
         })
         .init_resource::<EmbeddedStatus>()
         .init_non_send::<resources::Runtime>()
-        .add_plugins(feathrise_editor_scene::standalone::embedded_snapshot::SnapshotCapturePlugin)
         .add_systems(
             Update,
             systems::drive
@@ -50,9 +49,6 @@ impl Plugin for EmbeddedViewportPlugin {
                 .before(feathrise_editor_core::SceneEditorSystemSet::Presentation)
                 .before(crate::native_play::request_exit),
         );
-        feathrise_editor_scene::standalone::embedded_overlay::install(app);
-        feathrise_editor_scene::standalone::embedded_scene_tree::install(app);
-        preview_sources::install(app);
     }
 }
 
@@ -67,7 +63,7 @@ pub(crate) fn owns_play(world: &World) -> bool {
 
 /// 仅投影已有生命周期与快照回执，不依靠底栏提示文字或按钮选中态判断连接成功。
 pub(crate) fn connection_state(world: &World) -> ConnectionState {
-    use feathrise_editor_scene::standalone::embedded_snapshot::EmbeddedSnapshotState;
+    use feathrise_editor_embedded_preview::embedded_snapshot::EmbeddedSnapshotState;
     let Some(status) = world.get_resource::<EmbeddedStatus>() else {
         return ConnectionState::Disconnected;
     };
@@ -215,15 +211,15 @@ mod close_tests {
     fn stable_preview_keeps_connected_while_new_author_drafts_wait_for_editing() {
         let mut world = World::new();
         world.insert_resource(EmbeddedStatus { active: true, ready: true, playing: true, ..default() });
-        world.init_resource::<feathrise_editor_scene::standalone::embedded_snapshot::EmbeddedSnapshotState>();
-        let mut capture = world.resource_mut::<feathrise_editor_scene::standalone::embedded_snapshot::EmbeddedSnapshotState>();
+        world.init_resource::<feathrise_editor_embedded_preview::embedded_snapshot::EmbeddedSnapshotState>();
+        let mut capture = world.resource_mut::<feathrise_editor_embedded_preview::embedded_snapshot::EmbeddedSnapshotState>();
         capture.scene_id = Some("next-author-map".into());
         capture.pending = true;
         capture.error = Some("尚未完成的新作者草稿".into());
         assert_eq!(connection_state(&world), ConnectionState::Connected);
         world.resource_mut::<EmbeddedStatus>().playing = false;
         assert_eq!(connection_state(&world), ConnectionState::Failed);
-        world.resource_mut::<feathrise_editor_scene::standalone::embedded_snapshot::EmbeddedSnapshotState>().error = None;
+        world.resource_mut::<feathrise_editor_embedded_preview::embedded_snapshot::EmbeddedSnapshotState>().error = None;
         assert_eq!(connection_state(&world), ConnectionState::Synchronizing);
     }
 

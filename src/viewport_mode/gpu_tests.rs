@@ -5,7 +5,8 @@ use super::{compilation, components::*, resources::CompilationReturn, ui, Viewpo
 use crate::project_log::gpu_tests::{frame, screenshot};
 use bevy::{prelude::*, render::render_resource::{TextureFormat, TextureUsages}};
 use feathrise_editor_core::{ProjectLaunchButton, ProjectLaunchIcon, ProjectLaunchInterruption, ProjectLaunchLabel, ProjectLaunchSettings};
-use feathrise_editor_scene::{standalone::{SavedPlayFeedback, embedded_snapshot::EmbeddedSnapshotState}, workbench::WorkbenchHeader};
+use feathrise_editor_embedded_preview::embedded_snapshot::EmbeddedSnapshotState;
+use feathrise_editor_scene::{standalone::SavedPlayFeedback, workbench::WorkbenchHeader};
 use std::time::Duration;
 
 #[derive(Resource)]

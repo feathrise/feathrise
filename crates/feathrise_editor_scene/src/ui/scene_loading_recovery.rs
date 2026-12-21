@@ -76,7 +76,7 @@ pub(crate) fn advance_recovery(world: &mut World) {
         world.resource_mut::<SceneLoadingRecovery>().request = None;
         return; // 目标已换代，旧恢复请求不得取消后来打开的场景。
     }
-    if let Some(adapter) = world.get_resource::<crate::authoring::domain_documents::SceneDomainAdapter>().copied() && !(adapter.recover)(world) { return; }
+    if let Some(recover) = world.get_resource::<crate::authoring::domain_documents::SceneDomainAdapter>().map(|adapter| adapter.recover) && !recover(world) { return; }
     if let Some(history) = world.resource_mut::<SceneDocuments>().pending_history.take() {
         // 冷载尚无作者草稿时只余全局历史；原场景历史已被poll_scene_document_history归还原标签。
         let mut session = world.resource_mut::<EditorAuthoringSession>();

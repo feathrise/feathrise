@@ -1,4 +1,4 @@
-//! 驱动真实关闭意图、协调系统与保存确认；仅用有界通道代替OS进程，不制造挂死子进程。
+//! 驱动 F12 消息、关闭意图、协调系统与保存确认；仅用有界通道代替 OS 进程。
 
 use super::*;
 use feathrise_editor_protocol::Envelope;
@@ -42,8 +42,8 @@ fn fixture() -> Fixture {
     world.init_resource::<EmbeddedSnapshotState>();
     world.init_resource::<crate::native_play::NativePlayStatus>();
     world.init_resource::<crate::native_project_close::NativeProjectCloseState>();
-    world.init_resource::<feathrise_editor_scene::standalone::embedded_overlay::EmbeddedOverlay>();
-    world.init_resource::<feathrise_editor_scene::standalone::embedded_tools::EmbeddedAuthorTools>();
+    world.init_resource::<feathrise_editor_embedded_preview::embedded_overlay::EmbeddedOverlay>();
+    world.init_resource::<feathrise_editor_embedded_preview::embedded_tools::EmbeddedAuthorTools>();
     world.insert_resource(crate::native_authoring_validation::dirty_surface_fixture());
     world.insert_resource(EmbeddedStatus {
         active: true,
@@ -91,6 +91,94 @@ fn finish_worker(fixture: &mut Fixture) {
     assert!(fixture.world.non_send::<Runtime>().active.is_none());
 }
 
+fn publish_f12(fixture: &mut Fixture, stop_only: bool) {
+    fixture.world.write_message(RunSavedProject {
+        profile: default(), scene_id: None, has_unsaved_changes: true, stop_only,
+    });
+}
+
+fn take_mode(fixture: &Fixture, expected: Mode) -> u64 {
+    let Message::SetMode { request_id, mode, .. } = fixture.commands.try_recv().unwrap().message else {
+        panic!("应收到模式切换命令");
+    };
+    assert_eq!(mode, expected);
+    request_id
+}
+
+fn acknowledge_mode(fixture: &Fixture, request_id: u64, mode: Mode) {
+    fixture.events.send(Event::Protocol(Envelope::new(identity(), request_id, Message::ModeApplied {
+        request_id, mode, revision: 0, world_id: 55,
+    }))).unwrap();
+}
+
+#[test]
+fn f12_stop_only_cannot_relaunch_a_worker_that_exits_in_the_same_frame() {
+    let mut fixture = fixture();
+    // 保留有效的编辑窗口及原构建选择，避免靠窗口缺失或取消标记掩盖重启。
+    fixture.world.resource_mut::<ViewportGeometry>().parent_hwnd = 1;
+    let selection = fixture.world.resource::<ViewportModeState>().revision;
+    {
+        let mut runtime = fixture.world.non_send_mut::<Runtime>();
+        runtime.attempted_selection = selection;
+        runtime.attempted_profile = Some(default());
+    }
+    publish_f12(&mut fixture, true);
+    finish_worker(&mut fixture);
+    fixture.schedule.run(&mut fixture.world);
+    let status = fixture.world.resource::<EmbeddedStatus>();
+    assert_eq!((status.completed, status.starts), (1, 0));
+    assert!(!status.active && !status.playing);
+    assert_draft_preserved(&fixture.world);
+}
+
+#[test]
+fn f12_stop_only_is_consumed_during_and_on_ack_of_return_to_editing() {
+    let mut fixture = fixture();
+    fixture.world.resource_mut::<EmbeddedStatus>().pid = 0;
+    publish_f12(&mut fixture, true);
+    fixture.schedule.run(&mut fixture.world);
+    let id = take_mode(&fixture, Mode::Editing);
+    // 交接中只放行 F12，重复按下也不能给返回请求再排一份副本。
+    publish_f12(&mut fixture, true);
+    fixture.schedule.run(&mut fixture.world);
+    assert!(!fixture.world.non_send::<Runtime>().pending_edit);
+    publish_f12(&mut fixture, true);
+    acknowledge_mode(&fixture, id, Mode::Editing);
+    fixture.schedule.run(&mut fixture.world);
+    let runtime = fixture.world.non_send::<Runtime>();
+    assert!(runtime.waiting_mode.is_none() && !runtime.pending_play && !runtime.pending_edit);
+    assert!(!fixture.world.resource::<EmbeddedStatus>().playing);
+    assert!(fixture.commands.try_recv().is_err());
+    assert_draft_preserved(&fixture.world);
+    finish_worker(&mut fixture);
+}
+
+#[test]
+fn fresh_f12_can_play_and_return_on_the_same_worker_after_real_mode_acknowledgements() {
+    let mut fixture = fixture();
+    {
+        let mut status = fixture.world.resource_mut::<EmbeddedStatus>();
+        status.playing = false;
+        status.pid = 0; // 测试进程不申请原生前台激活。
+    }
+    fixture.world.init_resource::<StandaloneEditorMode>();
+    for (stop_only, mode) in [(false, Mode::Playing), (true, Mode::Editing)] {
+        publish_f12(&mut fixture, stop_only);
+        fixture.schedule.run(&mut fixture.world);
+        let id = take_mode(&fixture, mode);
+        assert_eq!(fixture.world.resource::<EmbeddedStatus>().playing, stop_only);
+        acknowledge_mode(&fixture, id, mode);
+        fixture.schedule.run(&mut fixture.world);
+        let status = fixture.world.resource::<EmbeddedStatus>();
+        assert!(status.active && status.ready && status.world_id == 55);
+        assert_eq!(status.playing, mode == Mode::Playing);
+        assert_eq!(fixture.world.resource::<StandaloneEditorMode>().external_play_active(), status.playing);
+        assert!(!fixture.world.resource::<EmbeddedAuthorInput>().blocked());
+    }
+    assert_draft_preserved(&fixture.world);
+    finish_worker(&mut fixture);
+}
+
 #[test]
 fn close_intent_times_out_with_full_control_queue_despite_continuing_status() {
     let mut fixture = fixture();
@@ -135,15 +223,10 @@ fn healthy_editing_ack_and_cancel_clear_close_budget_without_stopping_world() {
     let mut fixture = fixture();
     assert!(!crate::embedded_viewport::return_to_edit_before_close(&mut fixture.world));
     fixture.schedule.run(&mut fixture.world);
-    let request_id = match fixture.commands.try_recv().unwrap().message {
-        Message::SetMode { request_id, mode: Mode::Editing, .. } => request_id,
-        _ => panic!("关闭应优先发送真实返回编辑请求"),
-    };
+    let request_id = take_mode(&fixture, Mode::Editing);
     // 同一帧先采用可靠ACK，再检查过期时钟；健康的成功返回不能被迟到超时误杀。
     fixture.world.non_send_mut::<Runtime>().close_return_started = Some(Instant::now() - Duration::from_secs(6));
-    fixture.events.send(Event::Protocol(Envelope::new(identity(), 1, Message::ModeApplied {
-        request_id, mode: Mode::Editing, revision: 0, world_id: 55,
-    }))).unwrap();
+    acknowledge_mode(&fixture, request_id, Mode::Editing);
     fixture.schedule.run(&mut fixture.world);
     assert!(crate::embedded_viewport::return_to_edit_before_close(&mut fixture.world));
     assert!(!crate::native_project_close::authorize_exit(&mut fixture.world, true));

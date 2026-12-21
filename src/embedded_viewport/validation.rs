@@ -112,7 +112,7 @@ use bevy::{
     window::PrimaryWindow,
 };
 use feathrise_editor_protocol::Mode;
-use feathrise_editor_scene::standalone::embedded_snapshot::{self, EmbeddedSnapshotState};
+use feathrise_editor_embedded_preview::embedded_snapshot::{self, EmbeddedSnapshotState};
 use feathrise_editor_scene::standalone::{self, embedded_validation as author};
 use serde_json::json;
 use std::{
@@ -667,7 +667,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
 }
 
 fn current_snapshot_applied(world: &World, applied_revision: u64) -> bool {
-    use feathrise_editor_scene::standalone::embedded_snapshot::{self, EmbeddedSnapshotState};
+    use feathrise_editor_embedded_preview::embedded_snapshot::{self, EmbeddedSnapshotState};
     // 捕获修订覆盖多个作者域，不能与单个 EditorAuthoringSession.revision 混用。
     embedded_snapshot::ready_is_current(world)
         && world

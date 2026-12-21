@@ -8,8 +8,8 @@ use bevy::{
 };
 #[cfg(windows)]
 use bevy::window::RawHandleWrapper;
+use feathrise_editor_embedded_preview::viewport_projection::{ViewportControlShape, ViewportHostProjection};
 use feathrise_editor_scene::{
-    standalone::viewport_projection::{ViewportControlShape, ViewportHostProjection},
     workbench::WorkbenchHostPageState,
 };
 use feathrise_editor_protocol::ViewportUiShape;

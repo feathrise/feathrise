@@ -1,7 +1,7 @@
 //! 四个原作者域的窄适配；帧内只读固定状态与Arc，来源自身负责后台准备、边沿和失效。
 use bevy::prelude::*;
 use feathrise_editor_protocol::PreviewKind;
-use feathrise_editor_scene::standalone::{
+use feathrise_editor_embedded_preview::{
     embedded_author_preview::{self as author, EmbeddedAuthorPreviewState},
     embedded_placement_preview::{self as placement, EmbeddedPlacementPreview},
     embedded_surface_trail::{self as surface, EmbeddedSurfaceTrailState},
@@ -17,15 +17,6 @@ pub(super) struct Offer {
     pub scene_id: String,
     pub format: &'static str,
     pub bytes: Arc<Vec<u8>>,
-}
-
-pub(super) fn install(app: &mut App) {
-    placement::install(app);
-    app.add_plugins((
-        vegetation::VegetationPreviewPlugin,
-        author::AuthorPreviewPlugin,
-        surface::SurfaceTrailPreviewPlugin,
-    ));
 }
 
 pub(super) fn configure(world: &mut World, enabled: bool, session: u64, generation: u64) {

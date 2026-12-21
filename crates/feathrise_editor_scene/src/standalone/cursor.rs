@@ -1,47 +1,32 @@
-//! 独立作者窗口的唯一系统光标写侧；跟随刷圈隐藏指针，但绝不抓取或锁定鼠标。
+//! 共享场景只发布当前作者是否仍可显示自定义光标，窗口光标由独立插件写入。
 
 use crate::{game_authoring::EditorCursorPresentation, resources::SceneEditorState};
-use bevy::{prelude::*, window::{CursorGrabMode, CursorOptions, PrimaryWindow}};
-use feathrise_scene_core::input::{EditorInputState, GameCursorSystemSet, GamePauseSystemSet, InputGateState};
-use feathrise_scene_core::residency::SceneResidencyActivity;
-use feathrise_editor_core::{EditorHostOverlay, SceneEditorSystemSet};
+use bevy::prelude::*;
+use feathrise_editor_scene_model::standalone::SceneHostInput;
+use feathrise_scene_core::input::{GameCursorSystemSet, GamePauseSystemSet};
 
 pub(super) fn install(app: &mut App) {
-    app.add_systems(Update, apply_cursor_options
-        .in_set(GameCursorSystemSet::Apply)
+    // 原暂停、作者手势和自定义光标意图全部收口后，才允许独立窗口消费本帧可见性。
+    app.add_systems(Update, publish_cursor
         .after(GamePauseSystemSet::Apply)
-        .after(SceneEditorSystemSet::Cursor)
-        .after(EditorCursorPresentation));
+        .after(EditorCursorPresentation)
+        .after(crate::SceneEditorSystemSet::Cursor)
+        .before(GameCursorSystemSet::Apply));
 }
 
-fn apply_cursor_options(
-    editor: Option<Res<SceneEditorState>>,
-    intent: Option<Res<EditorInputState>>,
-    gate: Option<Res<InputGateState>>,
-    overlay: Option<Res<EditorHostOverlay>>,
-    residency: Option<Res<SceneResidencyActivity>>,
-    mut windows: Query<(&Window, &mut CursorOptions), With<PrimaryWindow>>,
-) {
-    // 场景交接可暂停Cursor发布；关闭、浮层和失焦不能继续相信上一帧留下的刷圈意图。
-    let custom = editor.as_deref().is_some_and(|editor| {
+fn publish_cursor(editor: Option<Res<SceneEditorState>>, mut scene: ResMut<SceneHostInput>) {
+    scene.custom_cursor_ready = editor.as_deref().is_some_and(|editor| {
         editor.open && !editor.close_requested && !editor.new_scene_dialog_open
             && !editor.scene_transition_in_progress
-    }) && intent.as_deref().is_some_and(|intent| {
-        intent.scene_editor_open && intent.scene_editor_custom_cursor_visible
-    }) && gate.as_deref().is_some_and(|gate| !gate.system_cursor_required)
-        && !overlay.as_deref().is_some_and(|overlay| overlay.active)
-        && !residency.as_deref().is_some_and(|residency| residency.switching);
-    for (window, mut cursor) in &mut windows {
-        let visible = !custom || !window.focused || !window.visible;
-        if cursor.visible != visible { cursor.visible = visible; }
-        // 作者视口使用绝对坐标；即使隐藏系统指针，也必须允许自然离开视口、Alt+Tab和关闭。
-        if cursor.grab_mode != CursorGrabMode::None { cursor.grab_mode = CursorGrabMode::None; }
-    }
+    });
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::window::{CursorGrabMode, CursorOptions, PrimaryWindow};
+    use feathrise_editor_core::EditorHostOverlay;
+    use feathrise_scene_core::{input::{EditorInputState, InputGateState}, residency::SceneResidencyActivity};
     use crate::{
         components::SceneEditorViewport,
         resources::{SceneBrowserDragState, SceneBrowserState, SceneDeletionTask},
@@ -59,6 +44,7 @@ mod tests {
             .init_resource::<EditorHostOverlay>()
             .init_resource::<SceneResidencyActivity>();
         install(&mut app);
+        feathrise_editor_embedded_preview::install_play(&mut app);
         let window = app.world_mut().spawn((PrimaryWindow,
             Window { focused: true, ..default() },
             CursorOptions { visible: true, grab_mode: CursorGrabMode::Locked, ..default() })).id();

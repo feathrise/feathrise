@@ -8,9 +8,9 @@ use crate::viewport_mode::{
 };
 use bevy::{ecs::message::MessageCursor, prelude::*};
 use feathrise_editor_protocol::{AuthorViewState, CameraState, Message, Mode, SessionIdentity};
+use feathrise_editor_embedded_preview::embedded_snapshot::{self, EmbeddedSnapshotState};
 use feathrise_editor_scene::standalone::{
     EmbeddedAuthorInput, RunSavedProject, SavedPlayFeedback, StandaloneEditorMode,
-    embedded_snapshot::{self, EmbeddedSnapshotState},
 };
 use std::{
     sync::{Arc, OnceLock, mpsc},
@@ -63,17 +63,17 @@ pub(super) fn drive(world: &mut World, mut requests: Local<MessageCursor<RunSave
     let features = ProjectBuildFeatures::selected(world);
     let geometry = world.resource::<ViewportGeometry>().clone();
     let viewport_visible = geometry.visible;
-    let request = requests
-        .read(world.resource::<Messages<RunSavedProject>>())
-        .last()
-        .cloned();
-    // 发布时冻结的配置与当前选择不同，说明同帧发生了显式更换；旧意图不能启动另一种产物。
-    let requested = request.is_some_and(|request| request.profile == profile);
     let mut runtime = world
         .remove_non_send::<Runtime>()
         .expect("常驻会话资源已安装");
-    // 停止期间的旧预览点击只丢弃，不得在本帧排空后变成一次重启；排空后的明确点击仍可重试。
-    let requested = requested && !runtime.active.as_ref().is_some_and(|active| active.control.is_cancelled());
+    // 在 poll 归还旧工作槽前消费已取消或构建配置不匹配的点击，避免本帧排空后重启。
+    let request = requests
+        .read(world.resource::<Messages<RunSavedProject>>())
+        .last()
+        .filter(|request| request.profile == profile
+            && !runtime.active.as_ref().is_some_and(|active| active.control.is_cancelled()));
+    let preview_requested = request.is_some_and(|request| !request.stop_only);
+    let return_requested = request.is_some_and(|request| request.stop_only);
     let mut status = world
         .remove_resource::<EmbeddedStatus>()
         .expect("常驻状态已安装");
@@ -141,7 +141,7 @@ pub(super) fn drive(world: &mut World, mut requests: Local<MessageCursor<RunSave
         && ((runtime.compilation_stop_input != Some((selection_revision, profile))
                 && (selection_revision != runtime.attempted_selection
                     || runtime.attempted_profile != Some(profile) || configuration_changed))
-            || requested
+            || preview_requested
             || runtime.restart_requested
             || super::code_apply::ready_to_start(&runtime))
     {
@@ -166,8 +166,9 @@ pub(super) fn drive(world: &mut World, mut requests: Local<MessageCursor<RunSave
         }
     }
 
+    // F12 和顶部按钮发布时已决定是否只返回。若本帧已收到 Editing 或退出回执，停止意图就此完成。
     if selected == ViewportMode::EmbeddedWorld
-        && requested
+        && (preview_requested || (return_requested && status.playing && runtime.waiting_mode.is_none()))
         && !runtime.close_return_requested
         && runtime.active.is_some()
         && !runtime.restart_requested
@@ -177,7 +178,6 @@ pub(super) fn drive(world: &mut World, mut requests: Local<MessageCursor<RunSave
         && runtime.attempted_backend.is_none_or(|attempted| attempted == build_backend)
         && runtime.attempted_features == features
     {
-        // 顶部预览按钮复用既有可靠模式交接，stop_only仍沿用旧消息合同。
         if status.playing {
             runtime.pending_edit = true;
         } else if status.error.is_some() && !runtime.restart_requested {
@@ -291,7 +291,7 @@ pub(super) fn drive(world: &mut World, mut requests: Local<MessageCursor<RunSave
         }
     }
     // 模式事实只更新运行按钮，不改变原工作台的显隐、布局、作者相机和文档焦点。
-    feathrise_editor_scene::standalone::set_embedded_playing(world, status.playing);
+    feathrise_editor_embedded_preview::set_embedded_playing(world, status.playing);
     world
         .resource_mut::<ViewportModeAvailability>()
         .blocked_reason = if runtime.cleanup_failure.is_some() {
@@ -676,7 +676,7 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
                         if runtime.snapshot_in_flight == Some(transaction)
                             && revision == transaction
                         {
-                            feathrise_editor_scene::standalone::embedded_author_preview::snapshot_applied(
+                            feathrise_editor_embedded_preview::embedded_author_preview::snapshot_applied(
                                 world, frame.identity.session, frame.identity.generation, revision,
                             );
                             runtime.snapshot_in_flight = None;
@@ -959,7 +959,7 @@ fn sync_view(
         return;
     }
     let display =
-        feathrise_editor_scene::standalone::viewport_projection::capture_render(world).map(|view| {
+        feathrise_editor_embedded_preview::viewport_projection::capture_render(world).map(|view| {
             // 公开旧 SDK 无额外字段；配套 SDK 用同一个消息原子采用原参数和风摆状态。
             #[allow(clippy::needless_update)]
             let display = AuthorViewState {
@@ -1063,7 +1063,7 @@ fn sync_snapshot(world: &mut World, runtime: &mut Runtime, status: &mut Embedded
         runtime.sent_revision = revision;
         runtime.snapshot_in_flight = Some(revision);
         runtime.snapshot_started = Some(Instant::now());
-        feathrise_editor_scene::standalone::embedded_author_preview::snapshot_sent(
+        feathrise_editor_embedded_preview::embedded_author_preview::snapshot_sent(
             world, runtime.identity.as_ref().unwrap().session, generation, revision,
             pose_map, pose_targets,
         );
@@ -1081,7 +1081,7 @@ fn sync_overlay(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedS
         return;
     }
     let overlay =
-        world.resource::<feathrise_editor_scene::standalone::embedded_overlay::EmbeddedOverlay>();
+        world.resource::<feathrise_editor_embedded_preview::embedded_overlay::EmbeddedOverlay>();
     if overlay.generation == runtime.overlay_generation
         || overlay.revision != status.applied_revision
     {
@@ -1496,8 +1496,8 @@ mod tests {
         world.init_resource::<EmbeddedAuthorInput>();
         world.init_resource::<EmbeddedSnapshotState>();
         world
-            .init_resource::<feathrise_editor_scene::standalone::embedded_overlay::EmbeddedOverlay>();
-        world.init_resource::<feathrise_editor_scene::standalone::embedded_tools::EmbeddedAuthorTools>();
+            .init_resource::<feathrise_editor_embedded_preview::embedded_overlay::EmbeddedOverlay>();
+        world.init_resource::<feathrise_editor_embedded_preview::embedded_tools::EmbeddedAuthorTools>();
         world.insert_resource(EmbeddedStatus {
             active: true,
             ..default()
@@ -1601,7 +1601,7 @@ mod tests {
     #[test]
     fn snapshot_applied_rearms_unchanged_author_tool_generation() {
         use feathrise_editor_protocol::AuthorToolPreview;
-        use feathrise_editor_scene::standalone::embedded_tools::EmbeddedAuthorTools;
+        use feathrise_editor_embedded_preview::embedded_tools::EmbeddedAuthorTools;
 
         let (sender, commands) = mpsc::sync_channel(1);
         let (events, receiver) = mpsc::sync_channel(2);
@@ -1828,7 +1828,7 @@ mod tests {
         world.init_resource::<Messages<SavedPlayFeedback>>();
         world.init_resource::<EmbeddedAuthorInput>();
         world.init_resource::<EmbeddedSnapshotState>();
-        world.init_resource::<feathrise_editor_scene::standalone::embedded_overlay::EmbeddedOverlay>();
+        world.init_resource::<feathrise_editor_embedded_preview::embedded_overlay::EmbeddedOverlay>();
         world.resource_mut::<EmbeddedSnapshotState>().revision = 42;
         let profile = if matches!(change, BuildChange::Profile) { ProjectBuildProfile::Release } else { ProjectBuildProfile::Debug };
         let backend = if matches!(change, BuildChange::Backend) { crate::native_play::ProjectBuildBackend::Native } else { crate::native_play::ProjectBuildBackend::Dx };

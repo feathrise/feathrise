@@ -16,8 +16,9 @@ use bevy::{
     window::PrimaryWindow,
 };
 use feathrise_editor_project_save::ProjectSaveProgress;
+use feathrise_editor_embedded_preview::embedded_snapshot::EmbeddedSnapshotState;
 use feathrise_editor_scene::standalone::{
-    self, embedded_snapshot::EmbeddedSnapshotState,
+    self,
     embedded_validation::release_pulse, scene_format_validation as author,
 };
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton, UiInteraction};

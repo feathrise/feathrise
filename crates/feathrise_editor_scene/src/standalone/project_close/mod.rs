@@ -1,5 +1,6 @@
 //! 场景及其挂载文档的保存适配。这里只发起原业务命令、采集草稿和确认正式回执。
 pub(super) mod authors;
+pub(super) mod guards;
 mod presets;
 mod scenes;
 mod snapshot;
@@ -111,7 +112,7 @@ fn start(world: &mut World, item: &SaveItem) -> Result<SaveStage, String> {
 fn poll(
     world: &World,
     target: &SaveTarget,
-    wait: Option<&super::resources::SceneSaveWait>,
+    wait: Option<&feathrise_editor_scene_model::io::save::SceneSaveWait>,
 ) -> Result<bool, String> {
     match target {
         SaveTarget::Scene(map) => scenes::poll(world, Some(map), wait),

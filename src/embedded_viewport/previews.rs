@@ -198,7 +198,7 @@ pub(super) fn diagnostic(world: &World) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use feathrise_editor_scene::standalone::embedded_vegetation::EmbeddedVegetationState;
+    use feathrise_editor_embedded_preview::embedded_vegetation::EmbeddedVegetationState;
 
     #[test]
     fn embedded_preview_ack_cannot_release_another_domain_or_sequence() {

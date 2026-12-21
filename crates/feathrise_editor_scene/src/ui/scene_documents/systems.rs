@@ -378,7 +378,7 @@ pub(crate) fn finish_scene_document_close(
     documents.active_metadata = None;
     let domain_scene = map.clone();
     commands.queue(move |world: &mut World| {
-        if let Some(adapter) = world.get_resource::<crate::authoring::domain_documents::SceneDomainAdapter>().copied() { (adapter.close)(world, domain_scene); }
+        if let Some(close) = world.get_resource::<crate::authoring::domain_documents::SceneDomainAdapter>().map(|adapter| adapter.close) { close(world, domain_scene); }
     }); // 具体文档引用租约只在明确关闭后归还。
     if let Some(preview) = state.preview.as_mut() {
         preview.active = None;

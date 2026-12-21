@@ -23,7 +23,7 @@ use crate::ui::{
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
 use crate::viewport::tool_preview::{AuthorToolFrame, ToolRenderer, foreground::Foreground};
-use crate::standalone::embedded_snapshot::EmbeddedSnapshotState;
+use feathrise_editor_scene_model::embedded::EmbeddedSnapshotState;
 use feathrise_editor_animation_model::{gizmo::presentation::PlacementGizmo, types::PoseGizmo};
 pub(crate) use feathrise_editor_animation_model::gizmo::presentation::{
     active_move_color, axis_colors, handle_color, transform_axis_color, visible_axes,

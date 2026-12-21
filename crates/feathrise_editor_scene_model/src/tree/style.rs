@@ -174,6 +174,10 @@ pub fn sync_tree_toggle_icon(
 }
 
 
+/// 场景网格与子场景的连续滚动入口，滚轮先交给列表，到达首尾才交还场景树。
+#[derive(Component, Clone, Copy, Default)]
+pub struct SceneObjectListScroll;
+
 pub const SCENE_OBJECT_LIST_ROWS: usize = 10;
 pub const SCENE_OBJECT_ROW_PITCH: f32 = 27.0;
 pub const SCENE_OBJECT_DEFAULT_VIEWPORT_HEIGHT: f32 =

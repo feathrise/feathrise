@@ -7,7 +7,7 @@ use feathrise_runtime::project::author_visuals::{
 };
 use feathrise_scene_content::{SceneId, author_visuals::*};
 use feathrise_editor_scene::game_authoring::scene_api::resources::SceneEditorViewportState;
-use feathrise_editor_scene::standalone::embedded_author_preview::{
+use feathrise_editor_embedded_preview::embedded_author_preview::{
     EmbeddedExternalAuthorVisuals, ExternalAuthorVisual,
 };
 use std::collections::HashMap;

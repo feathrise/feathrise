@@ -317,7 +317,9 @@ fn unready_scene_instance_keeps_tab_until_projection_ready_or_failed() {
 }
 
 fn host_observation(app: &mut App) -> (Option<String>, Option<&'static str>) {
-    use crate::standalone::{embedded_snapshot, project_close_snapshot};
+    use crate::standalone::{embedded_sources, project_close_snapshot};
+    use feathrise_editor_embedded_preview::embedded_snapshot;
+    app.insert_resource(embedded_sources::SOURCES);
     app.init_resource::<embedded_snapshot::EmbeddedSnapshotState>();
     app.world_mut().resource_mut::<embedded_snapshot::EmbeddedSnapshotState>().enabled = true;
     (project_close_snapshot(app.world()).blocked, embedded_snapshot::waiting_reason(app.world()))

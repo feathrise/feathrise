@@ -2,9 +2,7 @@
 
 use bevy::prelude::*; // Node、Display、UiRect与像素Val。
 
-/// 场景网格与子场景的连续滚动入口，滚轮先交给列表，到达首尾才交还场景树。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneObjectListScroll;
+pub(crate) use feathrise_editor_scene_model::tree::style::SceneObjectListScroll;
 
 /// 八行视区加首尾缓冲共十个实体；池大小不是作者数量上限。
 pub(crate) use feathrise_editor_scene_model::tree::style::{

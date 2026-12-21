@@ -21,7 +21,8 @@ use bevy::{
     window::{PrimaryWindow, RawHandleWrapper},
 };
 use feathrise_editor_protocol::Mode;
-use feathrise_editor_scene::standalone::{self, embedded_snapshot, embedded_validation as author};
+use feathrise_editor_embedded_preview::embedded_snapshot;
+use feathrise_editor_scene::standalone::{self, embedded_validation as author};
 use resources::{Phase, Plan};
 use serde_json::{Value, json};
 use std::{

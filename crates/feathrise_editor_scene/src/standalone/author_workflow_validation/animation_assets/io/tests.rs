@@ -9,13 +9,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        // 同一进程内并行创建夹具时，系统时钟可能返回相同的纳秒值。
         let directory = std::env::temp_dir().join(format!(
-            "native-animation-hot-reload-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            "native-animation-hot-reload-{}",
+            bevy::asset::uuid::Uuid::new_v4().simple(),
         ));
         fs::create_dir(&directory).unwrap();
         let project = directory.canonicalize().unwrap();

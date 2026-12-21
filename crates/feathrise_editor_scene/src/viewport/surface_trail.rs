@@ -38,22 +38,21 @@ pub(crate) struct SurfaceStrokeTrail {
     projection_versions: [u64; 16], // 每16行只记录原脏像素版本；IPC不每帧扫描整图。
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SurfaceTrailSource {
-    pub scene_id: SceneId, pub terrain: Option<TerrainId>, pub terrain_revision: u64,
-    pub transform: [f32;16], pub kind: feathrise_scene_content::SceneTerrainKind,
-}
+use feathrise_editor_scene_model::embedded::overlays::{SurfaceTrailRead, SurfaceTrailSource};
 
 mod raster; // 局部栅格与渲染资产职责分离。
 
-impl SurfaceStrokeTrail {
-    pub(crate) fn projection_source(&self) -> Option<&SurfaceTrailSource> { self.projection.as_ref() }
-    pub(crate) fn projection_versions(&self) -> &[u64;16] { &self.projection_versions }
-    pub(crate) fn projection_block(&self, block:usize) -> Option<Vec<u8>> {
+impl SurfaceTrailRead for SurfaceStrokeTrail {
+    fn projection_source(&self) -> Option<&SurfaceTrailSource> { self.projection.as_ref() }
+    fn projection_versions(&self) -> &[u64;16] { &self.projection_versions }
+    fn projection_block(&self, block:usize) -> Option<Vec<u8>> {
         if block >= 16 || self.pixels.len() != PIXELS { return None; }
         // 单次固定16KiB拷贝，不随场景尺寸、笔划长度或脏像素总量增长。
         Some(self.pixels[block*DIM*16..(block+1)*DIM*16].iter().flatten().copied().collect())
     }
+}
+
+impl SurfaceStrokeTrail {
     pub(crate) fn has_visible_coverage(&self) -> bool {
         !self.touched.is_empty() // 选中覆盖让位给尚未由PBR接管的即时绿色笔迹。
     }

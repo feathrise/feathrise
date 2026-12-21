@@ -27,7 +27,7 @@ fsr3_frame_generation = ["dep:feathrise_fsr3_frame_generation", "feathrise_runti
 physics_debug = ["feathrise_runtime/physics_debug"]
 initial_items = ["feathrise_runtime/initial_items"]
 
-validation = ["feathrise_project/validation", "feathrise_editor_scene/validation", "feathrise_editor_surface/validation", "feathrise_editor_authoring/validation", "feathrise_runtime/validation"]
+validation = ["feathrise_project/validation", "feathrise_editor_scene/validation", "feathrise_editor_embedded_preview/validation", "feathrise_editor_surface/validation", "feathrise_editor_authoring/validation", "feathrise_runtime/validation"]
 
 [dependencies]
 feathrise_cinematic = { workspace = true }
@@ -53,6 +53,7 @@ feathrise_editor_assets = { path = "crates/feathrise_editor_assets" }
 feathrise_editor_project_save = { workspace = true }
 feathrise_editor_authoring = { workspace = true }
 feathrise_editor_scene = { workspace = true }
+feathrise_editor_embedded_preview = { workspace = true }
 feathrise_editor_external_files = { workspace = true }
 feathrise_editor_audio = { workspace = true }
 feathrise_editor_domain_api = { workspace = true }
@@ -150,6 +151,7 @@ feathrise_editor_cinematic = { path = "crates/feathrise_editor_cinematic" }
 feathrise_editor_animation_controller = { path = "crates/feathrise_editor_animation_controller" }
 feathrise_editor_collision_layers = { path = "crates/feathrise_editor_collision_layers" }
 feathrise_editor_scene = { path = "crates/feathrise_editor_scene" }
+feathrise_editor_embedded_preview = { path = "crates/feathrise_editor_embedded_preview" }
 feathrise_editor_scene_model = { path = "crates/feathrise_editor_scene_model" }
 feathrise_editor_domain_api = { path = "crates/feathrise_editor_domain_api" }
 feathrise_editor_native_domain = { path = "crates/feathrise_editor_native_domain" }

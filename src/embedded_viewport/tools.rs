@@ -3,7 +3,7 @@
 use super::resources::{EmbeddedStatus, Outgoing, Runtime};
 use bevy::prelude::*;
 use feathrise_editor_protocol::Message;
-use feathrise_editor_scene::standalone::embedded_tools::EmbeddedAuthorTools;
+use feathrise_editor_embedded_preview::embedded_tools::EmbeddedAuthorTools;
 
 #[cfg(test)]
 mod tests {

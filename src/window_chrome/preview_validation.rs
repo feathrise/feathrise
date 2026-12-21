@@ -13,7 +13,8 @@ use bevy::{prelude::*,input::{ButtonState,mouse::MouseButtonInput},tasks::IoTask
     render::view::screenshot::{Screenshot,ScreenshotCaptured},window::{PrimaryWindow,RawHandleWrapper},
     ui::InteractionDisabled};
 use crate::{embedded_viewport::{EmbeddedStatus,validation as evidence},viewport_mode::{RequestViewportMode,ViewportMode,ViewportGeometry}};
-use feathrise_editor_scene::standalone::{embedded_validation as author,embedded_snapshot};
+use feathrise_editor_embedded_preview::embedded_snapshot;
+use feathrise_editor_scene::standalone::embedded_validation as author;
 use feathrise_editor_protocol::Mode;
 use serde_json::{Value,json};
 use std::{path::Path,time::{Duration,Instant}};

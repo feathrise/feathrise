@@ -4,8 +4,7 @@ use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState};
 use bevy::prelude::*;
 use feathrise_scene_content::SceneTerrainKind;
 
-#[derive(Default, Reflect, GizmoConfigGroup)]
-pub(crate) struct SpatialBrushGizmos; // 固定笔刷可移入地下，独立前置轮廓不改变普通地表刷圈；允许嵌入视口只读投影。
+pub(crate) use feathrise_editor_scene_model::viewport::plane_pointer::SpatialBrushGizmos;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum ApplyMode {

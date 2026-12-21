@@ -152,7 +152,8 @@ fn typed_host_failure_is_visible_and_keeps_original_save_error_priority() {
 
 #[test]
 fn details_only_occlude_their_rectangle_and_keep_the_existing_mouse_gate() {
-    use crate::standalone::viewport_projection::{ViewportHostProjection, install as install_projection};
+    use crate::standalone::viewport_projection::install as install_projection;
+    use feathrise_editor_embedded_preview::{install_play, viewport_projection::ViewportHostProjection};
     let mut app = app();
     let toggle = controls(&mut app);
     app.init_resource::<feathrise_editor_ui::ActiveNumericInputScrub>()
@@ -160,6 +161,7 @@ fn details_only_occlude_their_rectangle_and_keep_the_existing_mouse_gate() {
         .add_systems(Update, sync_presentation.after(observe_status))
         .add_systems(Update, crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard.after(control_details));
     install_projection(&mut app);
+    install_play(&mut app);
     use crate::viewport::components::{DocumentCanvas, ViewportCanvas, ViewportHost};
     app.world_mut().spawn((DocumentCanvas, ViewportCanvas(ViewportHost::Scene), Node::default(),
         ComputedNode { size: Vec2::new(800., 600.), ..default() },

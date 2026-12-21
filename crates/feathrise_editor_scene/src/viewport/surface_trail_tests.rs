@@ -97,7 +97,7 @@ fn app() -> App {
     app.init_resource::<DynamicClipmapSurfaceOverlay>(); // 当前高度地形直接发布正式覆盖通道。
     app.init_resource::<Assets<Image>>(); // CPU资产存储足以验证RGBA图。
     app.init_resource::<Assets<StandardMaterial>>(); // 不运行真正渲染。
-    app.add_systems(Update, draw_surface_stroke_trail); // 使用正式显隐和采用逻辑。
+    app.add_systems(Update, draw_surface_stroke_trail.in_set(feathrise_editor_scene_model::embedded::overlays::SurfaceTrailDrawn)); // 使用正式显隐和采用逻辑。
     app
 }
 
@@ -511,7 +511,7 @@ fn surface_trail_full_canvas_budget() {
 
 #[test]
 fn embedded_surface_trail_projects_original_pixels_resets_after_snapshot_and_reliably_clears() {
-    use crate::standalone::embedded_surface_trail::{
+    use feathrise_editor_embedded_preview::embedded_surface_trail::{
         EmbeddedSurfaceTrailState, SurfaceTrailPreviewPlugin, invalidate,
     };
     use feathrise_scene_content::embedded_surface_trail::{
@@ -532,6 +532,7 @@ fn embedded_surface_trail_projects_original_pixels_resets_after_snapshot_and_rel
     }
 
     let mut app = app();
+    app.add_plugins(crate::standalone::embedded_sources::ScenePreviewSourcesPlugin);
     app.add_plugins(MinimalPlugins).add_plugins(SurfaceTrailPreviewPlugin);
     {
         let mut state = app.world_mut().resource_mut::<EmbeddedSurfaceTrailState>();

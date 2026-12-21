@@ -231,7 +231,7 @@ pub(crate) fn park_document(
     if let Some(map) = source.as_ref() {
         let map = map.clone();
         commands.queue(move |world: &mut World| {
-            if let Some(adapter) = world.get_resource::<crate::authoring::domain_documents::SceneDomainAdapter>().copied() { (adapter.park)(world, map); }
+            if let Some(park) = world.get_resource::<crate::authoring::domain_documents::SceneDomainAdapter>().map(|adapter| adapter.park) { park(world, map); }
         }); // 同一系统的延迟采用边界先暂停具体领域，再允许目标文档推进。
     }
     let mut target_document = documents.parked.remove(target);
@@ -380,7 +380,7 @@ pub(crate) fn restore_document(
         **state.selection.as_mut().expect("选择状态已初始化") = cached.selection;
         let restore_scene = scene_id.clone();
         commands.queue(move |world: &mut World| {
-            if let Some(adapter) = world.get_resource::<crate::authoring::domain_documents::SceneDomainAdapter>().copied() { (adapter.restore)(world, restore_scene, warm); }
+            if let Some(restore) = world.get_resource::<crate::authoring::domain_documents::SceneDomainAdapter>().map(|adapter| adapter.restore) { restore(world, restore_scene, warm); }
         }); // 游戏自己的停放状态与完整草稿在同一采用边界恢复。
         cached.ui.restore(editor);
         documents.pending_selection = Some((scene_id.clone(), cached.ui));

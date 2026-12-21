@@ -10,8 +10,9 @@ use bevy::{
     render::view::screenshot::{Screenshot, ScreenshotCaptured},
     tasks::{IoTaskPool, Task, futures::check_ready},
 };
+use feathrise_editor_embedded_preview::embedded_scene_tree::{received_rows, rendered_rows, visible};
 use feathrise_editor_scene::standalone::{
-    self, embedded_scene_tree::{received_rows, rendered_rows, visible}, embedded_validation::release_pulse,
+    self, embedded_validation::release_pulse,
 };
 use serde_json::{Value, json};
 use std::{

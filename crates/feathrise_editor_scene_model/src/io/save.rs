@@ -11,6 +11,20 @@ use std::{
     sync::Arc,
 };
 
+/// 场景保存序号由各标签独立维护，切回停放文档或重开同名场景都不能替原请求签收。
+#[derive(Clone)]
+pub struct SceneSaveWait {
+    pub scene: Option<SceneId>,
+    pub owner: Option<Arc<()>>,
+    pub before: u64,
+}
+
+impl SceneSaveWait {
+    pub fn succeeded(&self, successful_save_sequence: u64) -> bool {
+        successful_save_sequence != self.before
+    }
+}
+
 #[derive(Debug)]
 pub struct DraftSaveError {
     message: String,                           // 面向作者的完整失败与回滚诊断。

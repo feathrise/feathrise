@@ -99,7 +99,7 @@ struct RecoveryDomainProbe { pending: bool, rebound: bool }
 fn install_probe(app: &mut App, pending: bool) {
     use crate::authoring::domain_documents::SceneDomainAdapter;
     app.insert_resource(RecoveryDomainProbe { pending, rebound: false }).insert_resource(SceneDomainAdapter {
-        load: |_, _| Err("恢复夹具不启动文档读取".into()),
+        load: std::sync::Arc::new(|_, _| Err("恢复夹具不启动文档读取".into())),
         park: |_, _| {}, restore: |_, _, _| {}, close: |_, _| {}, history: |_, _| Ok(()),
         recover: |world| { let mut probe = world.resource_mut::<RecoveryDomainProbe>(); if probe.pending { return false; } probe.rebound = true; true },
     });

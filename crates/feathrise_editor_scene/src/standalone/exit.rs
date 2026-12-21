@@ -1,11 +1,8 @@
 //! 独立窗口退出的只读保护：复用所有原作者会话脏位与任务槽，不另建保存或丢弃算法。
 
-use crate::{authoring, resources, ui, viewport};
+use super::project_close::guards::{self, any};
+use crate::{authoring, resources, ui};
 use bevy::prelude::*;
-
-fn any<T: Resource>(world: &World, check: impl FnOnce(&T) -> bool) -> bool {
-    world.get_resource::<T>().is_some_and(check)
-}
 
 /// 仅窗口关闭请求调用；不在稳定帧扫描作者标签，不读取文件、场景实体或完整撤销正文。
 ///
@@ -16,35 +13,9 @@ pub fn exit_blocker(world: &World) -> Option<String> {
         return Some("文件整理任务仍在处理中，请等待完成或在文件任务栏取消后退出".into());
     }
     let pending = "作者事务尚未完成，已保留编辑器，请等待完成或先结束当前编辑再关闭窗口";
-    if any::<resources::SceneEditorState>(world, |state| {
-        state.save_requested || state.scene_transition_in_progress
-    }) || any::<authoring::EditorAuthoringSession>(world, |state| {
-        state.saving || state.vegetation_cross_busy
-    }) || any::<authoring::DraftSaveTask>(world, |state| state.task.is_some())
-        || any::<authoring::GlobalEnvironmentSaveTask>(world, |state| state.task.is_some())
-        || any::<resources::SceneCreationTask>(world, resources::SceneCreationTask::busy)
-        || any::<resources::SceneDeletionTask>(world, |state| state.busy())
-        || any::<resources::SceneFolderPersistence>(world, |state| state.busy())
-        || any::<ui::terrain_objects::TerrainObjectsEditorState>(world, |state| state.busy())
-        || any::<ui::scene_objects::SceneObjectState>(world, |state| state.busy())
-        || any::<authoring::placement_batch::PlacementBatchState>(world, |state| state.busy())
-        || authoring::buildings::exit_pending(world)
-        || any::<authoring::courtyards::CourtyardAuthoringState>(world, |state| {
-            state.save_pending()
-        })
-        || any::<authoring::SurfaceLayerEditTask>(world, |state| state.is_pending())
-        || any::<authoring::PuddleAuthoringState>(world, |state| state.busy())
-        || any::<authoring::vegetation_paint_scope::VegetationPaintState>(world, |state| {
-            state.busy()
-        })
-        || any::<authoring::TerrainBrushStroke>(world, |state| state.active)
-        || any::<authoring::SurfaceBrushStroke>(world, |state| state.active)
-        || any::<authoring::VegetationBrushStroke>(world, |state| state.active)
-        || any::<authoring::WaterBrushStroke>(world, |state| state.active)
-        || any::<authoring::WaterNetworkEditState>(world, |state| state.dragging())
-        || any::<viewport::placement_move::PlacementMoveState>(world, |state| state.exit_pending())
-        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.gesture_in_progress())
-        || ui::scene_documents::SceneMeshGate::pending_in_world(world)
+    if guards::scene_busy(world)
+        || guards::gesture_active(world)
+        || any::<resources::SceneDeletionTask>(world, |state| state.confirmation.is_some())
     {
         return Some(pending.into());
     }
@@ -117,14 +88,7 @@ pub fn exit_blocker(world: &World) -> Option<String> {
         return Some(reason.into());
     }
     if let Some(reason)=super::project_close::authors::exit_blocker(world) { return Some(reason); }
-    // 只读取官方当前焦点实体，不能为退出去遍历整棵UI或提前提交输入法候选。
-    if world
-        .get_resource::<bevy::input_focus::InputFocus>()
-        .and_then(|focus| focus.get())
-        .and_then(|entity| world.get::<bevy::text::EditableText>(entity))
-        .is_some_and(|text| {
-            text.is_composing() || text.pending_paste.is_some() || !text.pending_edits.is_empty()
-        })
+    if guards::text_pending(world)
         || any::<resources::EditorTextInputGuard>(world, |guard| guard.block_shortcuts)
     {
         return Some("文字或输入法候选尚未收口，请先完成或取消输入再关闭窗口".into());

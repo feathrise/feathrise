@@ -158,3 +158,10 @@ pub struct FolderConfirmText;
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct TerrainConflictFeedbackText;
+
+#[derive(Component, Clone, Copy, Default)]
+pub struct TooltipElement;
+
+#[derive(Component, Clone, Copy, Default)]
+#[require(TooltipElement)]
+pub struct TooltipPopup; // 原生 child 遮挡投影只读此浮层显隐，不获取提示会话写权限。

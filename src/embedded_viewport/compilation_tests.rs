@@ -58,7 +58,7 @@ fn fixture(outcome: Result<(), String>) -> Fixture {
     world.resource_mut::<EmbeddedSnapshotState>().scene_id = Some("author-map".into());
     world.init_resource::<crate::native_play::NativePlayStatus>();
     world.init_resource::<crate::native_project_close::NativeProjectCloseState>();
-    world.init_resource::<feathrise_editor_scene::standalone::embedded_overlay::EmbeddedOverlay>();
+    world.init_resource::<feathrise_editor_embedded_preview::embedded_overlay::EmbeddedOverlay>();
     world.insert_resource(crate::native_authoring_validation::dirty_surface_fixture());
     world.insert_resource(EmbeddedStatus { active: true, starts: 1, ..default() });
     world.insert_non_send(runtime);

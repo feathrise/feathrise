@@ -5,6 +5,13 @@ use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState};
 use bevy::prelude::*;
 use bevy::ecs::system::RunSystemOnce;
 
+fn queued_play(running: bool) -> StandaloneEditorMode {
+    let mut mode = StandaloneEditorMode::default();
+    mode.set_external_play_active(running);
+    mode.toggle_request();
+    mode
+}
+
 fn press_play(mut request: StandalonePlayRequest, mut editor: ResMut<SceneEditorState>) {
     if !request.request(&mut editor) {
         editor.request_close();
@@ -35,11 +42,11 @@ fn project_preview_disables_f12_but_keeps_the_real_launch_button_transaction() {
             .insert_resource(feathrise_editor_core::ProjectLaunchSettings { preview, ..default() })
             .add_systems(Update, shortcut);
         app.update();
-        assert_eq!(app.world().resource::<StandaloneEditorMode>().pending, !preview);
+        assert_eq!(app.world().resource::<StandaloneEditorMode>().pending(), !preview);
         if preview {
             // 按钮继续调用同一请求方法；禁止的只有旧快捷键入口。
             app.world_mut().run_system_once(press_play).unwrap();
-            assert!(app.world().resource::<StandaloneEditorMode>().pending);
+            assert!(app.world().resource::<StandaloneEditorMode>().pending());
         }
         let editor = app.world().resource::<SceneEditorState>();
         assert!(editor.open && editor.dirty && !editor.save_requested);
@@ -83,10 +90,7 @@ fn failed_explicit_save_cancels_pending_play_and_preserves_editor() {
         saving: true,
         ..default()
     })
-    .insert_resource(StandaloneEditorMode {
-        pending: true,
-        ..default()
-    })
+    .insert_resource(queued_play(false))
     .add_message::<RunSavedProject>()
     .add_systems(Update, publish_saved_play);
     app.update();
@@ -94,7 +98,7 @@ fn failed_explicit_save_cancels_pending_play_and_preserves_editor() {
         .resource_mut::<EditorAuthoringSession>()
         .saving = false;
     app.update();
-    assert!(!app.world().resource::<StandaloneEditorMode>().pending);
+    assert!(!app.world().resource::<StandaloneEditorMode>().pending());
     assert!(
         app.world()
             .resource::<SceneEditorState>()
@@ -121,10 +125,7 @@ fn successful_explicit_save_releases_one_waiting_play() {
         successful_save_sequence: 10,
         ..default()
     })
-    .insert_resource(StandaloneEditorMode {
-        pending: true,
-        ..default()
-    })
+    .insert_resource(queued_play(false))
     .add_message::<RunSavedProject>()
     .add_systems(Update, publish_saved_play);
     app.update();
@@ -136,7 +137,7 @@ fn successful_explicit_save_releases_one_waiting_play() {
     app.update();
     assert_eq!(app.world().resource::<Messages<RunSavedProject>>().len(), 1);
     app.update();
-    assert!(!app.world().resource::<StandaloneEditorMode>().pending);
+    assert!(!app.world().resource::<StandaloneEditorMode>().pending());
 }
 
 #[test]
@@ -152,11 +153,7 @@ fn running_play_receives_second_f12_cancel_even_while_author_save_is_pending() {
         saving: true,
         ..default()
     })
-    .insert_resource(StandaloneEditorMode {
-        pending: true,
-        external_play_active: true,
-        ..default()
-    })
+    .insert_resource(queued_play(true))
     .add_message::<RunSavedProject>()
     .add_systems(Update, publish_saved_play);
     app.update();
@@ -170,7 +167,7 @@ fn running_play_receives_second_f12_cancel_even_while_author_save_is_pending() {
         request.stop_only,
         "运行中的F12必须保持停止意图，不依赖宿主稍后仍有工作槽"
     );
-    assert!(!app.world().resource::<StandaloneEditorMode>().pending);
+    assert!(!app.world().resource::<StandaloneEditorMode>().pending());
     assert!(app.world().resource::<EditorAuthoringSession>().saving);
     assert!(app.world().resource::<SceneEditorState>().open);
 }
@@ -180,7 +177,7 @@ fn play_request_freezes_the_selected_build_profile_without_saving_author_drafts(
     let mut app = App::new();
     app.insert_resource(SceneEditorState { open: true, dirty: true, ..default() })
         .init_resource::<EditorAuthoringSession>()
-        .insert_resource(StandaloneEditorMode { pending: true, ..default() })
+        .insert_resource(queued_play(false))
         .insert_resource(ProjectLaunchSettings { profile: ProjectBuildProfile::Release, ..default() })
         .add_message::<RunSavedProject>()
         .add_systems(Update, publish_saved_play);

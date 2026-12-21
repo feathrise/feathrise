@@ -3676,6 +3676,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "feathrise_editor_embedded_preview"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "feathrise_editor_animation_model",
+ "feathrise_editor_assets",
+ "feathrise_editor_core",
+ "feathrise_editor_mesh_model",
+ "feathrise_editor_scene_model",
+ "feathrise_editor_ui",
+ "feathrise_scene",
+ "feathrise_scene_content",
+ "feathrise_scene_core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "feathrise_editor_environment"
 version = "0.1.0"
 dependencies = [
@@ -4060,6 +4078,7 @@ dependencies = [
  "feathrise_editor_documents",
  "feathrise_editor_documents_model",
  "feathrise_editor_domain_api",
+ "feathrise_editor_embedded_preview",
  "feathrise_editor_environment",
  "feathrise_editor_external_files",
  "feathrise_editor_file_access",
@@ -4173,6 +4192,7 @@ dependencies = [
  "avian3d",
  "bevy",
  "feathrise_atmosphere",
+ "feathrise_author_tools",
  "feathrise_editor_animation_model",
  "feathrise_editor_assets",
  "feathrise_editor_core",
@@ -4190,6 +4210,7 @@ dependencies = [
  "feathrise_scene_content",
  "feathrise_scene_core",
  "feathrise_terrain",
+ "image",
  "serde",
  "serde_json",
  "sha2",
@@ -4627,6 +4648,7 @@ dependencies = [
  "feathrise_editor_core",
  "feathrise_editor_documents_model",
  "feathrise_editor_domain_api",
+ "feathrise_editor_embedded_preview",
  "feathrise_editor_external_files",
  "feathrise_editor_native_domain",
  "feathrise_editor_project_save",

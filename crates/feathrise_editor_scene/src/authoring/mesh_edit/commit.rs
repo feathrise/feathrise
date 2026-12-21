@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn project_preview_carries_confirmed_mesh_bytes_and_waits_for_source_history() {
-        use crate::standalone::embedded_snapshot::*;
+        use feathrise_editor_embedded_preview::embedded_snapshot::*;
         use feathrise_scene_content::{SCENE_SCHEMA_VERSION, embedded_snapshot::SceneSnapshot};
         let (mut app, _, node) = mesh::app();
         {
@@ -350,7 +350,7 @@ mod tests {
             draft.manifest = height.manifest;
             draft.portals.schema_version = SCENE_SCHEMA_VERSION;
         }
-        app.add_plugins(SnapshotCapturePlugin);
+        app.add_plugins((crate::standalone::embedded_sources::ScenePreviewSourcesPlugin, SnapshotCapturePlugin));
         app.world_mut().resource_mut::<EmbeddedSnapshotState>().enabled = true;
         mesh::enter(&mut app, node);
         let path = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements_path();

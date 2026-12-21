@@ -5,6 +5,7 @@ mod systems;
 use feathrise_editor_workbench::context_help::{components, resources};
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use feathrise_editor_workbench::context_help::components::ContextHelpMounted;
+#[cfg(test)]
 pub(crate) use feathrise_editor_workbench::context_help::components::ContextHelpPopup;
 pub(crate) use feathrise_editor_workbench::context_help::{EditorContextHelpState, popup, help_button, section_header};
 

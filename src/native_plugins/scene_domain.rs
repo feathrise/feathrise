@@ -1,6 +1,7 @@
 //! 原生场景领域的非阻塞调度；只在后台调用DLL、读取正文和构建索引，主帧按完整身份原子采用。
 #[path = "scene_domain/ground.rs"]
 mod ground;
+mod port;
 #[path = "scene_domain/viewport.rs"]
 mod viewport;
 #[path = "scene_domain/visuals.rs"]
@@ -13,7 +14,7 @@ use bevy::{
 use feathrise_editor_core::{SceneEditorSystemSet, retirement::AuthoringRetirement};
 use feathrise_editor_domain_api::{
     DomainInputSettled, DomainViewportInput,
-    documents::{DomainChange, DomainValue, SceneDomainAdapter, SceneDomainDocument},
+    documents::{DomainChange, DomainValue, SceneDomainDocument},
     scene_interaction::*,
 };
 use feathrise_editor_scene::game_authoring::scene_api::{
@@ -22,7 +23,8 @@ use feathrise_editor_scene::game_authoring::scene_api::{
 };
 use feathrise_editor_scene_model::EditorTool;
 use feathrise_editor_native_domain::{self as native_domain, NativeDocument, NativeDomainPort};
-use feathrise_plugin_api::{Request, Snapshot, scene_domain::*};
+use feathrise_plugin_api::{Snapshot, scene_domain::*};
+use port::{call, establish};
 use std::{
     collections::{BTreeMap, VecDeque},
     path::PathBuf,
@@ -87,14 +89,6 @@ impl NativeScenes {
         }
     }
 }
-impl Drop for NativeScenes {
-    fn drop(&mut self) {
-        // 只解除本作者实例登记；不等待DLL，通道最后一位所有者释放后由后台正常销毁租约。
-        if let Some(port) = &self.port {
-            native_domain::unregister(&self.root, port);
-        }
-    }
-}
 pub(super) fn ready_to_exit(world: &World) -> Result<bool, String> {
     Ok(visuals::ready_to_exit(world) && world.get_resource::<NativeScenes>().is_none_or(|scenes| {
         scenes.task.is_none()
@@ -102,76 +96,6 @@ pub(super) fn ready_to_exit(world: &World) -> Result<bool, String> {
             && scenes.gesture.is_none()
             && scenes.close.is_empty()
     }))
-}
-/// 只由后台调用，回包直接回到发起的IO任务，不依赖主线程处理Event。
-fn call(
-    sender: &async_channel::Sender<Job>,
-    request: SceneDomainRequest,
-) -> Result<Snapshot, String> {
-    request.validate()?;
-    let (reply, receiver) = std::sync::mpsc::sync_channel(1);
-    sender
-        .send_blocking(Job {
-            sequence: 0,
-            request: Request::SceneDomain { request },
-            activate: false,
-            reply: Some(reply),
-        })
-        .map_err(|_| "场景原生作者线程已退出")?;
-    let snapshot = receiver
-        .recv_timeout(std::time::Duration::from_secs(120))
-        .map_err(|_| "场景原生作者没有在120秒内返回，当前草稿保留")??;
-    if let Some(error) = &snapshot.error {
-        return Err(error.clone());
-    }
-    Ok(snapshot)
-}
-fn establish(world: &mut World, scenes: &mut NativeScenes) -> Result<(), String> {
-    if scenes.port.is_some() {
-        return Ok(());
-    }
-    let state = world.resource::<NativeTools>();
-    let mut matches = state
-        .tools
-        .iter()
-        .filter(|(_, tool)| tool.snapshot.scene_domain.is_some());
-    let Some((&index, tool)) = matches.next() else {
-        return Ok(());
-    };
-    if matches.next().is_some() {
-        return Err("当前工程安装了多个场景领域插件，请只保留一个场景正文作者".into());
-    }
-    if tool.snapshot.scene_domain.as_ref().is_none_or(|wire| {
-        wire.ground_patch_preparation != GROUND_PATCH_PREPARATION_PROTOCOL
-    }) {
-        return Err("场景作者插件的缓存路径或地形准备协议版本不匹配，请用配套 SDK 重新构建并安装插件".into());
-    }
-    let domain = tool.domain;
-    let sender = tool.requests.clone();
-    let port = Arc::new(NativeDomainPort {
-        domain,
-        project_root: scenes.project.clone(),
-        asset_root: scenes.root.clone(),
-        call: Arc::new(move |request| {
-            call(&sender, request)?
-                .scene_domain
-                .ok_or_else(|| "场景原生作者缺少领域回执".into())
-        }),
-    });
-    native_domain::register(port.clone())?;
-    scenes.index = Some(index);
-    scenes.port = Some(port);
-    world.insert_resource(SceneDomainAdapter {
-        load: native_domain::load,
-        park: |_, _| {},
-        restore: |world, _, _| {
-            world.resource_mut::<NativeScenes>().scene_id = None;
-        },
-        close: close_scene,
-        recover: recover,
-        history: start_history,
-    });
-    Ok(())
 }
 fn identity(world: &World, scenes: &NativeScenes) -> Option<SceneDomainIdentity> {
     let session = world.get_resource::<EditorAuthoringSession>()?;
@@ -441,7 +365,7 @@ fn step(world: &mut World, scenes: &mut NativeScenes) {
     if let Some(current) = &current {
         if scenes.scene_id.as_ref() != Some(&current.scene_id) {
             scenes.scene_id = Some(current.scene_id.clone());
-            scenes.generation = native_domain::next_generation();
+            scenes.generation = port::next_generation();
             scenes.inputs.clear();
             scenes.scene = None;
             scenes.gesture = None;

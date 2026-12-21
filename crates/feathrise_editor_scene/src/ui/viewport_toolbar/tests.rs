@@ -269,7 +269,7 @@ fn wind_preview_toggle_only_changes_the_current_scene_camera() {
     use crate::components::SceneEditorCamera;
     use crate::resources::SceneEditorViewportState;
     use crate::standalone::EmbeddedAuthorInput;
-    use crate::standalone::viewport_projection::capture_render;
+    use feathrise_editor_scene_model::viewport::capture_render;
     use crate::viewport::{author_wind_preview, author_wind_preview_playing, components::{ViewportCamera, ViewportHost}};
     use feathrise_editor_ui::EditorButtonClick;
     use feathrise_scene::author_view::ShadingView;

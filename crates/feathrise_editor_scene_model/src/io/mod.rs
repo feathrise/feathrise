@@ -1,5 +1,7 @@
 //! 场景目录事务只接收冻结请求，完成值由场景会话按票据采用。
 pub mod creation_input;
+mod density_png;
+pub use density_png::encode_density_png;
 pub mod load;
 pub mod main_glb;
 pub mod publish;

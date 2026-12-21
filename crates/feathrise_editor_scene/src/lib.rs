@@ -592,7 +592,7 @@ impl Plugin for SceneEditorPlugin {
                             apply_surface_brush
                                 .run_if(scene_editor_numeric_scrub_mouse_available)
                                 .run_if(scene_browser_general_input_available),
-                            draw_surface_stroke_trail, // 真实输入受理后同帧显示柔边填色，包括极短点击和后台待补。
+                            draw_surface_stroke_trail.in_set(feathrise_editor_scene_model::embedded::overlays::SurfaceTrailDrawn), // 真实输入受理后同帧显示柔边填色，包括极短点击和后台待补。
                             sync_surface_selection_overlay, // 笔迹更新后决定选中面显隐，不叠加两种辅助色。
                             (apply_puddle_brush, sync_puddle_preview).chain(), // 后台笔刷完整采用后发布独立GPU遮罩。
                             apply_vegetation_brush

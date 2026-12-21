@@ -39,7 +39,6 @@ mod geometry; // 通用高度场几何算法的有限回归夹具，不进入退
 #[cfg(test)]
 mod glb; // 仅保留几何算法回归使用的最小GLB夹具编码器。
 mod image_io; // 旧场景PNG密度与高度单元在IO边界归一成统一作者草稿。
-pub(crate) use image_io::encode_density_png; // 内存工程快照与正式保存共用唯一PNG编码，不另造数值纹理格式。
 mod ktx2; // Rust直接生成地表、密度和高度单元的未压缩KTX2派生纹理。
 mod live_density; // 活动Blade层局部写入正式Image，复用现有GPU四级窗口即时显示。
 mod live_water_dynamic; // Clipmap完整水网以同修订定义、R8和GPU图片发布给静水环带与Ribbon后端。

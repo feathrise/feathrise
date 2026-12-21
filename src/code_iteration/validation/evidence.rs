@@ -16,7 +16,7 @@ pub(super) fn author_state(world: &mut World) -> Result<Value, String> {
 }
 
 pub(super) fn current_snapshot(world: &World) -> bool {
-    use standalone::embedded_snapshot::{self, EmbeddedSnapshotState};
+    use feathrise_editor_embedded_preview::embedded_snapshot::{self, EmbeddedSnapshotState};
     embedded_snapshot::ready_is_current(world) && world.resource::<EmbeddedSnapshotState>().ready.as_ref()
         .is_some_and(|snapshot| world.resource::<EmbeddedStatus>().applied_revision >= snapshot.author_revision)
 }

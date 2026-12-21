@@ -36,7 +36,6 @@ use bevy::prelude::*;
 pub(crate) struct ViewportModeInput;
 
 pub(crate) fn install(app: &mut App, project: &crate::project::Project) -> Completion {
-    feathrise_editor_scene::standalone::viewport_projection::install(app);
     let completion = self::preferences::install(app, project);
     app.insert_resource(resources::FeatureMenu::new(project.manifest.clone()))
         .add_systems(Update, (feature_ui::controls, feature_ui::present).after(ViewportModeInput));
@@ -97,7 +96,7 @@ pub(crate) fn install(app: &mut App, project: &crate::project::Project) -> Compl
         .add_systems(
             PostUpdate,
             window::measure.after(
-                feathrise_editor_scene::standalone::viewport_projection::ViewportProjectionSet,
+                feathrise_editor_embedded_preview::viewport_projection::ViewportProjectionSet,
             ).after(crate::window_chrome::ChromeMeasure),
         );
     crate::environment_diagnostics::install(app, Some(project));

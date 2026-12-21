@@ -135,7 +135,7 @@ fn draw(
     renderer: Res<ToolRenderer>,
     frame: Res<AuthorToolFrame>,
     pointer: ViewportPointer,
-    snapshot: Option<Res<crate::standalone::embedded_snapshot::EmbeddedSnapshotState>>,
+    snapshot: Option<Res<feathrise_editor_scene_model::embedded::EmbeddedSnapshotState>>,
     gizmos: Gizmos<AuthorToolGizmos>,
     spatial: Gizmos<AuthorSpatialToolGizmos>,
     transforms: Gizmos<AuthorTransformGizmos>,

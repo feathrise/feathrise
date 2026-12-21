@@ -1,6 +1,6 @@
 //! 原子场景数值事务发布真实引用 Arc；桥只读取显示源，不替代作者提交和取消。
 use super::*;
-use crate::standalone::{embedded_author_preview as bridge, embedded_snapshot::EmbeddedPoseTargets};
+use feathrise_editor_embedded_preview::{embedded_author_preview as bridge, embedded_snapshot::EmbeddedPoseTargets};
 use feathrise_scene_content::{SceneId, SceneInstanceAuthorPreview, SceneInstanceId, SceneInstanceTransform,
     embedded_author_preview::{AuthorPreview,decode}};
 use feathrise_editor_ui::NumericValue;
@@ -24,7 +24,7 @@ fn app()->(App,Entity) {
         *schedule=Schedule::new(Update);
         schedule.add_systems((input,systems::publish).chain().in_set(crate::SceneEditorSystemSet::Tasks));
     });
-    app.add_plugins(bridge::AuthorPreviewPlugin);
+    app.add_plugins((crate::standalone::embedded_sources::ScenePreviewSourcesPlugin, bridge::AuthorPreviewPlugin));
     {
         let mut state=app.world_mut().resource_mut::<bridge::EmbeddedAuthorPreviewState>();
         state.enabled=true;state.session=3;state.generation=1;

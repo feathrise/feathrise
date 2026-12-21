@@ -1,6 +1,8 @@
 //! 执行原F12、壳体与相机系统，验证原生预览期间工作台、输入现场和作者历史保持。
 
-use super::*;
+use super::{EmbeddedAuthorInput, StandaloneEditorMode};
+use bevy::prelude::*;
+use feathrise_editor_embedded_preview::{install_play, set_embedded_playing};
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand, WaterNetworkEditState},
     components::{SceneEditorCamera, SceneEditorRoot},
@@ -31,7 +33,6 @@ use feathrise_scene_core::state::{EditorStartup, ScenePhase};
 fn fixture() -> (App, Entity, Entity, Entity) {
     let mut app = App::new();
     app.add_plugins(bevy::input::InputPlugin)
-        .init_resource::<StandaloneEditorMode>()
         .init_resource::<feathrise_editor_ui::ActiveNumericInput>()
         .init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<WaterNetworkEditState>()
@@ -47,7 +48,6 @@ fn fixture() -> (App, Entity, Entity, Entity) {
         .insert_resource(ActiveDynamicScene {
             scene_id: Some(SceneId::parse("MAP-local-game").unwrap()),
         })
-        .add_message::<RunSavedProject>()
         .add_systems(
             Update,
             (
@@ -116,7 +116,7 @@ fn fixture() -> (App, Entity, Entity, Entity) {
         framed_scene_id: Some(map),
         render_size: UVec2::new(900, 600),
     });
-    super::super::embedded_input::install(&mut app);
+    install_play(&mut app);
     (app, root, camera, focus)
 }
 
@@ -340,16 +340,14 @@ fn embedded_play_real_multi_selection_survives_f12_until_actual_close() {
     let (mut app, _, _, _) = batch_preview_fixture();
     let map = app.world().resource::<SceneEditorState>().selected_scene_id.clone();
     app.add_plugins(bevy::input::InputPlugin)
-        .init_resource::<StandaloneEditorMode>()
         .init_resource::<WaterNetworkEditState>()
         .init_resource::<feathrise_scene_core::input::InputGateState>()
         .init_resource::<crate::SceneEditorSidebarState>()
         .insert_resource(State::new(ScenePhase::Idle))
         .insert_resource(ActiveDynamicScene { scene_id: map.clone() })
-        .add_message::<RunSavedProject>()
         .add_systems(Update, (toggle_scene_editor, publish_saved_play).chain().before(handle_placement_move))
         .add_systems(Update, (sync_mode, advance_multi_selection).chain().after(handle_placement_move));
-    super::super::embedded_input::install(&mut app);
+    install_play(&mut app);
     app.update();
     app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Move;
     app.update();
@@ -535,4 +533,95 @@ fn embedded_play_real_browser_cache_preserves_selection_expansion_and_index_unti
     assert_eq!(browser.placement_record_index("selection-kept", 0), None);
     std::fs::remove_file(file).unwrap();
     std::fs::remove_dir(directory).unwrap();
+}
+
+#[test]
+fn real_f12_edges_survive_handoff_but_os_repeats_never_request_play_or_stop() {
+    let mut app = App::new();
+    app.add_plugins(bevy::input::InputPlugin)
+        .init_resource::<feathrise_editor_ui::ActiveNumericInput>()
+        .init_resource::<SceneEditorNumericScrubMouseGuard>()
+        .init_resource::<WaterNetworkEditState>()
+        .init_resource::<feathrise_scene_core::input::InputGateState>()
+        .init_resource::<feathrise_scene_content::ActiveDynamicScene>()
+        .init_resource::<EditorAuthoringSession>()
+        .insert_resource(State::new(feathrise_scene_core::state::ScenePhase::Idle))
+        .insert_resource(SceneEditorState {
+            open: true,
+            dirty: true,
+            ..default()
+        })
+        .add_systems(
+            Update,
+            (
+                toggle_scene_editor,
+                publish_saved_play,
+            )
+                .chain(),
+        );
+    install_play(&mut app);
+    let mut requests = bevy::ecs::message::MessageCursor::<RunSavedProject>::default();
+    let key = |state, repeat| KeyboardInput {
+        key_code: KeyCode::F12,
+        logical_key: Key::F12,
+        state,
+        text: None,
+        repeat,
+        window: Entity::PLACEHOLDER,
+    };
+    app.world_mut()
+        .write_message(key(ButtonState::Pressed, false));
+    app.update();
+    let first: Vec<_> = requests
+        .read(app.world().resource::<Messages<RunSavedProject>>())
+        .collect();
+    assert_eq!(first.len(), 1);
+    assert!(!first[0].stop_only, "旧模式真实F12仍请求运行磁盘工程");
+
+    app.world_mut()
+        .resource_mut::<StandaloneEditorMode>()
+        .set_external_play_active(true);
+    for blocked in [true, false] {
+        // 模拟交接与归还焦点均已清空按键；重复消息不能重新形成播放/停止意图。
+        app.world_mut()
+            .resource_mut::<EmbeddedAuthorInput>()
+            .set_blocked(blocked);
+        app.world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .reset_all();
+        app.world_mut()
+            .write_message(key(ButtonState::Pressed, true));
+        app.update();
+        assert_eq!(
+            requests
+                .read(app.world().resource::<Messages<RunSavedProject>>())
+                .count(),
+            0
+        );
+        assert!(
+            !app.world()
+                .resource::<ButtonInput<KeyCode>>()
+                .just_pressed(KeyCode::F12)
+        );
+    }
+    app.world_mut()
+        .resource_mut::<EmbeddedAuthorInput>()
+        .set_blocked(true);
+    app.world_mut()
+        .write_message(key(ButtonState::Released, false));
+    app.update();
+    app.world_mut()
+        .write_message(key(ButtonState::Pressed, false));
+    app.world_mut()
+        .write_message(key(ButtonState::Released, false));
+    app.update();
+    let returned: Vec<_> = requests
+        .read(app.world().resource::<Messages<RunSavedProject>>())
+        .collect();
+    assert_eq!(returned.len(), 1);
+    assert!(
+        returned[0].stop_only,
+        "占用作者输入时真实新F12仍经原入口请求返回"
+    );
+    assert!(app.world().resource::<SceneEditorState>().dirty);
 }

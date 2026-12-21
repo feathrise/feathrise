@@ -5,7 +5,8 @@ use bevy::prelude::*;
 use bevy::ecs::system::RunSystemOnce;
 use crate::embedded_viewport::EmbeddedStatus;
 use feathrise_editor_core::{ProjectLaunchInterruption, ProjectLaunchSettings};
-use feathrise_editor_scene::standalone::{SavedPlayFeedback, embedded_snapshot::EmbeddedSnapshotState};
+use feathrise_editor_embedded_preview::embedded_snapshot::EmbeddedSnapshotState;
+use feathrise_editor_scene::standalone::SavedPlayFeedback;
 use feathrise_editor_ui::feedback::{PanelStatusPhase, PanelStatusState};
 
 fn fixture() -> (World, Entity, Entity) {
@@ -86,7 +87,7 @@ fn idle_failure_restart_and_saved_mode_use_bottom_projection() {
 
 #[test]
 fn modal_occlusion_preserves_connection_but_never_confirms_a_new_snapshot_revision() {
-    use feathrise_editor_scene::standalone::embedded_snapshot::EmbeddedSnapshot;
+    use feathrise_editor_embedded_preview::embedded_snapshot::EmbeddedSnapshot;
     use std::sync::Arc;
     let (mut world, spinner, status) = fixture();
     world.insert_resource(feathrise_editor_core::EditorHostOverlay { active: true });

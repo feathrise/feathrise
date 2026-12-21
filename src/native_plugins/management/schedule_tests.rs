@@ -94,6 +94,14 @@ fn check_production_composition(workspace: bool) {
     let initialized = catch_unwind(AssertUnwindSafe(|| {
         app.add_plugins((MinimalPlugins, AssetPlugin::default()));
         crate::native_editor::install_authoring(&mut app);
+        // 完整工程先装作者来源和预览，再由宿主提供传输；不能靠某个窗口分支补装。
+        let world = app.world();
+        assert!(world.contains_resource::<feathrise_editor_scene_model::embedded::ScenePreviewSources>());
+        assert!(world.contains_resource::<feathrise_editor_scene_model::embedded::overlays::OverlaySources>());
+        assert!(world.contains_resource::<feathrise_editor_scene_model::standalone::SceneHostInput>());
+        assert!(world.contains_resource::<feathrise_editor_embedded_preview::viewport_projection::ViewportHostProjection>());
+        assert!(world.contains_resource::<feathrise_editor_embedded_preview::embedded_snapshot::EmbeddedSnapshotState>());
+        assert!(world.contains_resource::<feathrise_editor_scene::standalone::StandaloneEditorMode>());
         app.add_plugins(crate::project_log::ProjectLogPlugin::new(&project))
             .add_plugins(crate::native_project_close::NativeProjectClosePlugin)
             .add_plugins(crate::native_project_menu::NativeProjectMenuPlugin::new(project.clone()))
@@ -108,9 +116,13 @@ fn check_production_composition(workspace: bool) {
         }
         super::install(&mut app, project.root.clone());
         // 真实 install 保留全部排序关系；只初始化图，不执行窗口、字库、剪贴板或工程业务系统。
-        app.world_mut().schedule_scope(Update, |world, schedule| {
-            schedule.initialize(world).map(|_| ()).map_err(|error| format!("{error:?}"))
-        })
+        use bevy::ecs::schedule::ScheduleLabel;
+        for label in [PreUpdate.intern(), Update.intern(), PostUpdate.intern(), Last.intern()] {
+            app.world_mut().schedule_scope(label, |world, schedule| {
+                schedule.initialize(world).map_err(|error| format!("{label:?} {error:?}"))
+            })?;
+        }
+        Ok::<(), String>(())
     }));
 
     // Result 断言和 panic 传播都放在收尾之后，避免失败路径只 cancel 却未 join 后台线程。

@@ -4,7 +4,8 @@ use super::{RequestViewportMode, ViewportMode, ViewportModeState, components::{L
     resources::CompilationReturn};
 use bevy::{prelude::*, ui::InteractionDisabled};
 use feathrise_editor_core::{ProjectLaunchButton, ProjectLaunchIcon, ProjectLaunchInterruption, ProjectLaunchLabel, ProjectLaunchSettings};
-use feathrise_editor_scene::standalone::{StandaloneEditorMode, cancel_waiting_saved_play, current_saved_play_request};
+use feathrise_editor_embedded_preview::cancel_waiting_saved_play;
+use feathrise_editor_scene::standalone::{StandaloneEditorMode, current_saved_play_request};
 use feathrise_editor_ui::{EditorButtonClick, colors};
 
 pub(super) fn stop_and_return(world: &mut World) -> bool {

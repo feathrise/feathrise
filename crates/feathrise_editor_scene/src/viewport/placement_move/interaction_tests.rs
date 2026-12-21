@@ -30,7 +30,7 @@ use std::sync::Arc;
 
 #[test]
 fn embedded_placement_preview_rejected_world_candidate_keeps_last_applied_pose_and_gesture() {
-    use crate::standalone::embedded_placement_preview as bridge;
+    use feathrise_editor_embedded_preview::embedded_placement_preview as bridge;
     use feathrise_scene_content::embedded_placement_preview::PlacementPreviewCommand as Command;
     use std::time::{Duration, Instant};
 
@@ -55,6 +55,7 @@ fn embedded_placement_preview_rejected_world_candidate_keeps_last_applied_pose_a
     }
 
     let (mut app, root, node) = app();
+    app.add_plugins(crate::standalone::embedded_sources::ScenePreviewSourcesPlugin);
     bridge::install(&mut app);
     {
         let mut state = app.world_mut().resource_mut::<bridge::EmbeddedPlacementPreview>();

@@ -70,10 +70,14 @@ impl SceneDomainDocument {
     }
 }
 
+/// IO 任务在排队时捕获所属应用的加载端口，同一资产目录的其他会话不能接管迟到的读取。
+pub type SceneDomainLoader =
+    Arc<dyn Fn(&Path, &SceneId) -> Result<SceneDomainDocument, String> + Send + Sync>;
+
 /// 世界动作由原系统在Commands采用边界调用，游戏仍拥有自己的多文档状态与算法。
-#[derive(Resource, Clone, Copy)]
+#[derive(Resource, Clone)]
 pub struct SceneDomainAdapter {
-    pub load: fn(&Path, &SceneId) -> Result<SceneDomainDocument, String>,
+    pub load: SceneDomainLoader,
     pub park: fn(&mut World, SceneId),
     pub restore: fn(&mut World, SceneId, bool),
     pub close: fn(&mut World, SceneId),

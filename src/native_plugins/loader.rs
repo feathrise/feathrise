@@ -113,13 +113,9 @@ impl Loaded {
         let library = Box::leak(Box::new(library));
         let metadata_entry = unsafe { library.get::<MetadataEntry>(METADATA_SYMBOL) }
             .map_err(|e| format!("插件没有元数据约定函数：{e}"))?;
-        let mut metadata_bytes = Vec::<u8>::new();
-        let code = unsafe {
-            metadata_entry(
-                (&mut metadata_bytes as *mut Vec<u8>).cast(),
-                receive_metadata,
-            )
-        };
+        let (code, metadata_bytes) = response::<MAX_METADATA_BYTES>(|context, write| unsafe {
+            metadata_entry(context, write)
+        });
         if code != OK
             || decode_plugin_metadata(&metadata_bytes)? != package.manifest
             || super::management::packages::binary_digest(&package.library)?
@@ -142,17 +138,10 @@ impl Loaded {
         }
         let api = unsafe { api.read() };
         let input = serde_json::to_vec(&config).map_err(|e| e.to_string())?;
-        let mut output = Vec::<u8>::new();
         let mut instance = std::ptr::null_mut();
-        let code = unsafe {
-            (api.create)(
-                input.as_ptr(),
-                input.len(),
-                &mut instance,
-                (&mut output as *mut Vec<u8>).cast(),
-                receive,
-            )
-        };
+        let (code, output) = response::<MAX_MESSAGE_BYTES>(|context, write| unsafe {
+            (api.create)(input.as_ptr(), input.len(), &mut instance, context, write)
+        });
         if code != OK || instance.is_null() {
             if !instance.is_null() {
                 unsafe { (api.destroy)(instance) };
@@ -173,16 +162,9 @@ impl Loaded {
         if bytes.len() > MAX_MESSAGE_BYTES {
             return Err("插件请求超过512KiB".into());
         }
-        let mut output = Vec::<u8>::new();
-        let code = unsafe {
-            (self.api.invoke)(
-                self.instance,
-                bytes.as_ptr(),
-                bytes.len(),
-                (&mut output as *mut Vec<u8>).cast(),
-                receive,
-            )
-        };
+        let (code, output) = response::<MAX_MESSAGE_BYTES>(|context, write| unsafe {
+            (self.api.invoke)(self.instance, bytes.as_ptr(), bytes.len(), context, write)
+        });
         if code != OK {
             return Err(format!(
                 "原生插件调用失败（{code}）；会话已停止，保存结果未确认，请检查磁盘后重开"
@@ -199,25 +181,89 @@ impl Drop for Loaded {
         unsafe { (self.api.destroy)(self.instance) };
     }
 }
-unsafe extern "C" fn receive_metadata(context: *mut c_void, ptr: *const u8, len: usize) -> i32 {
-    if context.is_null() || ptr.is_null() || len > MAX_METADATA_BYTES {
+/// 元数据、创建错误和会话响应共用一次性回调。创建成功无需正文，其他调用由各自的解码器校验内容。
+fn response<const LIMIT: usize>(
+    invoke: impl FnOnce(*mut c_void, WriteResponse) -> i32,
+) -> (i32, Vec<u8>) {
+    let mut reply = Reply::Pending;
+    let code = invoke((&mut reply as *mut Reply).cast(), receive::<LIMIT>);
+    match reply {
+        Reply::Pending => (code, Vec::new()),
+        Reply::Written(bytes) => (code, bytes),
+        // 即使 DLL 忽略了回调错误，也不能采用第一段或截断的结果。保留 DLL 自身的故障码。
+        Reply::Invalid => (if code == OK { INVALID } else { code }, Vec::new()),
+    }
+}
+
+enum Reply {
+    Pending,
+    Written(Vec<u8>),
+    Invalid,
+}
+
+/// DLL 只在调用期间同步提供可读字节；宿主在回调返回前复制，双方各自释放自己的内存。
+unsafe extern "C" fn receive<const LIMIT: usize>(
+    context: *mut c_void,
+    ptr: *const u8,
+    len: usize,
+) -> i32 {
+    let Some(reply) = (unsafe { context.cast::<Reply>().as_mut() }) else {
+        return INVALID;
+    };
+    if !matches!(reply, Reply::Pending) || ptr.is_null() || len > LIMIT {
+        *reply = Reply::Invalid;
         return INVALID;
     }
-    let output = unsafe { &mut *context.cast::<Vec<u8>>() };
-    if !output.is_empty() {
-        return INVALID;
-    }
-    output.extend_from_slice(unsafe { std::slice::from_raw_parts(ptr, len) });
+    *reply = Reply::Written(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec());
     OK
 }
-unsafe extern "C" fn receive(context: *mut c_void, ptr: *const u8, len: usize) -> i32 {
-    if context.is_null() || ptr.is_null() || len > MAX_MESSAGE_BYTES {
-        return INVALID;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_owns_bytes_and_keeps_create_errors_and_optional_output() {
+        let mut bytes = "创建失败".as_bytes().to_vec();
+        let (code, output) = response::<MAX_MESSAGE_BYTES>(|context, write| {
+            assert_eq!(unsafe { write(context, bytes.as_ptr(), bytes.len()) }, OK);
+            bytes.fill(0);
+            INVALID
+        });
+        assert_eq!(code, INVALID);
+        assert_eq!(output, "创建失败".as_bytes());
+        assert_eq!(response::<MAX_MESSAGE_BYTES>(|_, _| OK), (OK, Vec::new()));
     }
-    let output = unsafe { &mut *context.cast::<Vec<u8>>() };
-    if !output.is_empty() {
-        return INVALID;
+
+    #[test]
+    fn metadata_and_message_keep_distinct_response_limits() {
+        fn check<const LIMIT: usize>() {
+            for (len, expected) in [(LIMIT, OK), (LIMIT + 1, INVALID)] {
+                let bytes = vec![1; len];
+                let (code, _) = response::<LIMIT>(|context, write| unsafe {
+                    write(context, bytes.as_ptr(), len)
+                });
+                assert_eq!(code, expected);
+            }
+        }
+        check::<MAX_METADATA_BYTES>();
+        check::<MAX_MESSAGE_BYTES>();
     }
-    output.extend_from_slice(unsafe { std::slice::from_raw_parts(ptr, len) });
-    OK
+
+    #[test]
+    fn duplicate_or_invalid_writes_invalidate_the_entire_response() {
+        for first in [&[][..], &[1][..]] {
+            let result = response::<MAX_MESSAGE_BYTES>(|context, write| unsafe {
+                assert_eq!(write(context, first.as_ptr(), first.len()), OK);
+                assert_eq!(write(context, first.as_ptr(), first.len()), INVALID);
+                OK // 模拟 DLL 忽略写入失败。
+            });
+            assert_eq!(result, (INVALID, Vec::new()));
+        }
+        let result = response::<MAX_MESSAGE_BYTES>(|context, write| unsafe {
+            write(context, std::ptr::null(), 0);
+            FAULT
+        });
+        assert_eq!(result, (FAULT, Vec::new()));
+    }
 }

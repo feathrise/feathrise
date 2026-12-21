@@ -4,7 +4,7 @@ use super::resources::{CodeApply, CodeApplyStage, EmbeddedStatus, Runtime, Setti
 use crate::{native_play::{CodeApplyState, CodeApplyStatus, PreparedGame, ProjectBuildBackend, ProjectBuildFeatures}, viewport_mode::ViewportMode};
 use bevy::prelude::*;
 use feathrise_editor_protocol::Mode;
-use feathrise_editor_scene::standalone::embedded_snapshot::{self, EmbeddedSnapshotState};
+use feathrise_editor_embedded_preview::embedded_snapshot::{self, EmbeddedSnapshotState};
 use std::{sync::Arc, time::{Duration, Instant}};
 
 pub(crate) fn code_apply_status(world: &World) -> Option<CodeApplyStatus> {

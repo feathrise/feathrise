@@ -1,6 +1,7 @@
 //! 工程关闭的轻量只读摘要和保存调度合同；不持有任何草稿正文。
 
 use bevy::prelude::*;
+use feathrise_editor_scene_model::io::save::SceneSaveWait;
 use feathrise_scene_content::SceneId;
 use std::{path::PathBuf, sync::Arc};
 
@@ -225,20 +226,6 @@ impl ProjectCloseSnapshot {
         let label = label.into();
         self.unsaved.push(label.clone());
         items.push(SaveItem { target, label });
-    }
-}
-
-/// 场景保存序号由各标签独立维护，切回停放文档或重开同名场景都不能替原请求签收。
-#[derive(Clone)]
-pub struct SceneSaveWait {
-    pub scene: Option<SceneId>,
-    pub owner: Option<Arc<()>>,
-    pub before: u64,
-}
-
-impl SceneSaveWait {
-    pub fn succeeded(&self, successful_save_sequence: u64) -> bool {
-        successful_save_sequence != self.before
     }
 }
 

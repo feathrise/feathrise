@@ -230,7 +230,7 @@ pub fn toggle_wind_preview(world: &mut World) -> Result<Entity, String> {
 
 pub fn render_probe(world:&mut World)->Result<Value,String> {
     let _=probe(world)?;
-    let view=crate::standalone::viewport_projection::capture_render(world).ok_or("原作者相机显示组件未就绪")?;
+    let view=feathrise_editor_scene_model::viewport::capture_render(world).ok_or("原作者相机显示组件未就绪")?;
     let mut display = json!({"shading":view.shading,"wire":view.wire,"grid":view.grid,"terrain_flat":view.terrain_flat,
         "terrain_grid":view.terrain_grid,"terrain_backfaces":view.terrain_backfaces,"physics_debug":view.physics_debug});
     // 与协议相同，暂停选择省略字段，保留旧显示回执的格式。

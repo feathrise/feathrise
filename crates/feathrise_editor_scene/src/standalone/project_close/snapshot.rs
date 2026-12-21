@@ -1,12 +1,8 @@
 //! 只在工程关闭请求和收尾阶段扫描轻量会话标记；稳定帧不枚举标签或复制正文。
 
-use super::types::*;
+use super::{guards::{self, any}, types::*};
 use crate::{authoring, resources, ui, viewport};
 use bevy::prelude::*;
-
-fn any<T: Resource>(world: &World, check: impl FnOnce(&T) -> bool) -> bool {
-    world.get_resource::<T>().is_some_and(check)
-}
 
 pub(super) fn collect(world: &World) -> (ProjectCloseSnapshot, Vec<SaveItem>) {
     let mut snapshot = ProjectCloseSnapshot::default();
@@ -104,19 +100,8 @@ fn scene_pending(world: &World, snapshot: &mut ProjectCloseSnapshot) {
     if ui::file_manager::FileManagerState::work_pending(world) {
         snapshot.pending("文件整理任务仍在处理中，正在保留工程并等待文件回执");
     }
-    if any::<resources::SceneEditorState>(world, |state| {
-        state.save_requested
-            || state.scene_transition_in_progress
-            || state.pending_scene_transition.is_some()
-    }) || any::<authoring::EditorAuthoringSession>(world, |state| state.saving)
-        || ui::scene_documents::SceneMeshGate::pending_in_world(world)
-        || any::<authoring::DraftSaveTask>(world, |state| state.task.is_some())
-        || any::<authoring::GlobalEnvironmentSaveTask>(world, |state| state.task.is_some())
-        || any::<resources::SceneCreationTask>(world, resources::SceneCreationTask::busy)
-        || any::<resources::SceneDeletionTask>(world, |state| {
-            state.task.is_some() || state.pending_start.is_some()
-        })
-        || any::<resources::SceneFolderPersistence>(world, |state| state.busy())
+    if guards::scene_busy(world)
+        || any::<resources::SceneEditorState>(world, |state| state.pending_scene_transition.is_some())
         || any::<authoring::DraftLoadTask>(world, |state| state.task.is_some())
         || any::<ui::scene_documents::SceneDocuments>(world, |state| {
             state.history_task.is_some()
@@ -125,26 +110,14 @@ fn scene_pending(world: &World, snapshot: &mut ProjectCloseSnapshot) {
                 || state.close_requested.is_some()
                 || state.closing.is_some()
         })
-        || any::<authoring::EditorAuthoringSession>(world, |state| state.vegetation_cross_busy)
         || any::<authoring::SparseTerrainAuthoringState>(world, |state| !state.document_can_park())
         || any::<authoring::VegetationCompileState>(world, |state| state.task.is_some())
         || any::<authoring::WaterMaskMaterializeTask>(world, |state| {
             state.task.is_some() || state.terrain_task.is_some()
         })
-        || any::<ui::terrain_objects::TerrainObjectsEditorState>(world, |state| state.busy())
-        || any::<ui::scene_objects::SceneObjectState>(world, |state| state.busy())
-        || any::<authoring::placement_batch::PlacementBatchState>(world, |state| state.busy())
-        || any::<authoring::SurfaceLayerEditTask>(world, |state| state.is_pending())
-        || any::<authoring::PuddleAuthoringState>(world, |state| state.busy())
         || any::<ui::subscenes::SubsceneEditorState>(world, |state| state.busy())
         || any::<ui::vegetation_layers::VegetationBlankLayerAllocation>(world, |state| state.busy())
-        || any::<authoring::courtyards::CourtyardAuthoringState>(world, |state| {
-            state.save_pending() || state.visual_sync_pending()
-        })
-        || any::<authoring::vegetation_paint_scope::VegetationPaintState>(world, |state| {
-            state.busy()
-        })
-        || authoring::buildings::exit_pending(world)
+        || any::<authoring::courtyards::CourtyardAuthoringState>(world, |state| state.visual_sync_pending())
         || any::<ui::asset_preview::AssetReplaceState>(world, |state| state.exit_pending())
     {
         snapshot.pending("原场景、图层、对象或文件事务尚未完成，正在保留作者现场等待");
@@ -176,27 +149,14 @@ fn input_blocker(world: &World, snapshot: &mut ProjectCloseSnapshot) {
     {
         snapshot.blocked("请先完成或取消原场景/目录/名称对话框，再关闭工程");
     }
-    if any::<authoring::TerrainBrushStroke>(world, |stroke| stroke.active)
-        || any::<authoring::SurfaceBrushStroke>(world, |stroke| stroke.active)
-        || any::<authoring::VegetationBrushStroke>(world, |stroke| stroke.active)
-        || any::<authoring::WaterBrushStroke>(world, |stroke| stroke.active)
-        || any::<authoring::WaterNetworkEditState>(world, |state| state.dragging())
-        || any::<viewport::placement_move::PlacementMoveState>(world, |state| state.exit_pending())
-        || any::<authoring::mesh_edit::MeshEditState>(world, |state| state.gesture_in_progress())
+    if guards::gesture_active(world)
         || any::<viewport::subscenes::SubsceneTransformState>(world, |state| state.owns_mouse())
         || any::<authoring::BoundaryThicknessInputState>(world, |state| state.busy())
         || any::<feathrise_editor_ui::ActiveNumericInput>(world, |state| state.entity.is_some())
     {
         snapshot.blocked("请先松开当前拖动、用Enter提交或Esc取消数值/笔划，再关闭工程");
     }
-    if world
-        .get_resource::<bevy::input_focus::InputFocus>()
-        .and_then(|focus| focus.get())
-        .and_then(|entity| world.get::<bevy::text::EditableText>(entity))
-        .is_some_and(|text| {
-            text.is_composing() || text.pending_paste.is_some() || !text.pending_edits.is_empty()
-        })
-    {
+    if guards::text_pending(world) {
         snapshot.blocked("文字或输入法候选尚未收口，请先完成或取消输入再关闭工程");
     }
 }

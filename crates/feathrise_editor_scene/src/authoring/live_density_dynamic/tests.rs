@@ -586,9 +586,9 @@ fn clipmap_brush_erase_compile_and_closed_editor_publish_same_density() {
                 .chain()
                 .before(sync_live_blade_density),
         ); // 作者操作先于编译与发布。
-        app.add_plugins(crate::standalone::embedded_vegetation::VegetationPreviewPlugin);
+        app.add_plugins((crate::standalone::embedded_sources::ScenePreviewSourcesPlugin, feathrise_editor_embedded_preview::embedded_vegetation::VegetationPreviewPlugin));
         {
-            let mut projection = app.world_mut().resource_mut::<crate::standalone::embedded_vegetation::EmbeddedVegetationState>();
+            let mut projection = app.world_mut().resource_mut::<feathrise_editor_embedded_preview::embedded_vegetation::EmbeddedVegetationState>();
             projection.enabled = true; projection.session = 1; projection.generation = 1;
         } // 同一生产笔刷的跨进程投影也必须在按住期间持续完成。
         for erase in [false, true] {
@@ -618,12 +618,12 @@ fn clipmap_brush_erase_compile_and_closed_editor_publish_same_density() {
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
             loop {
                 app.update();
-                let ready = app.world().resource::<crate::standalone::embedded_vegetation::EmbeddedVegetationState>().ready.clone();
+                let ready = app.world().resource::<feathrise_editor_embedded_preview::embedded_vegetation::EmbeddedVegetationState>().ready.clone();
                 if let Some(ready) = ready {
                     let batch = feathrise_scene_content::embedded_preview::decode_vegetation_preview(&ready.bytes).unwrap();
                     let matched = batch.canvases.iter().any(|canvas| canvas.source_revision >= published.source_revision
                         && canvas.densities.get(&output_id) == published.sources.get(&output_id));
-                    app.world_mut().resource_mut::<crate::standalone::embedded_vegetation::EmbeddedVegetationState>().acknowledged_sequence = ready.sequence;
+                    app.world_mut().resource_mut::<feathrise_editor_embedded_preview::embedded_vegetation::EmbeddedVegetationState>().acknowledged_sequence = ready.sequence;
                     if matched { break; }
                 }
                 assert!(std::time::Instant::now() < deadline, "真实按住笔刷的完成R8没有投影到通信批次");

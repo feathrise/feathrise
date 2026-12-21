@@ -346,7 +346,7 @@ fn narrow_layout(world: &mut World) -> Result<Value, String> {
         || rect.size().min_element() <= 0. || rect.width() * inverse_scale >= 610. {
         return Err("工程配置专项未形成中央逻辑宽度小于 610 的真实窄视口".into());
     }
-    let projection = world.resource::<standalone::viewport_projection::ViewportHostProjection>();
+    let projection = world.resource::<feathrise_editor_embedded_preview::viewport_projection::ViewportHostProjection>();
     if projection.layout != Some((node.size(), center)) { return Err("测得的XYZ父节点不是生产系统当前投影的视口".into()); }
     let mut controls = Vec::new();
     for ((entity, name, _, control, computed, transform, visible), top) in [(shading, 8.), (axis, 42.)] {

@@ -207,7 +207,7 @@ fn scene_tree_body() -> impl Scene {
                 @crate::ui::gltf_browser::gltf_browser_panel()--
                 crate::ui::gltf_browser::SceneOnlyTreeContent
                 Node { width: percent(100), flex_direction: FlexDirection::Column }
-                Children [@crate::standalone::embedded_scene_tree::panel()]
+                feathrise_editor_scene_model::embedded::overlays::ProjectTreeMount
             ]
         ]
     }

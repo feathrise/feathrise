@@ -10,7 +10,8 @@ mod source_frame_tests;
 pub(crate) use input::{advance_multi_selection, handle_multi_select_pointer};
 pub(crate) use input::{box_filter, publish_primary};
 pub(crate) use ownership::sync_multi_selection_ownership;
-pub(crate) use feathrise_editor_scene_model::selection::multi::{MultiSelectionBadge, MultiSelectionRectangle};
+#[cfg(test)]
+pub(crate) use feathrise_editor_scene_model::selection::multi::MultiSelectionRectangle;
 pub(crate) use presentation::{draw_multi_selection, sync_multi_selection_ui};
 pub(crate) use resources::{PlacementSelectionSet, SelectedMember};
 pub(crate) use feathrise_editor_scene_model::selection::multi::MAX_SELECTED;

@@ -323,7 +323,7 @@ pub(crate) fn start_draft_load(
     let placement_glb = entry.placements_glb;
     let placement_path = entry.placements_path();
     let ticket = load.ticket;
-    let domain_load = domain_adapter.map(|adapter| adapter.load);
+    let domain_load = domain_adapter.map(|adapter| adapter.load.clone());
     let read_scene = io.load;
     load.task = Some(IoTaskPool::get().spawn(async move {
         let result: Result<EditorSceneDraft, String> = async {

@@ -132,7 +132,7 @@ pub(crate) fn edit(
     mut session: ResMut<EditorAuthoringSession>,
     browser: Res<EditorGltfBrowserState>,
     mut open: MessageWriter<OpenAnimationController>,
-    diagnostic: Option<Res<crate::standalone::embedded_scene_tree::ProjectAnimationDiagnostic>>,
+    diagnostic: Option<Res<feathrise_editor_scene_model::embedded::overlays::ProjectAnimationDiagnostic>>,
     files: Option<Res<crate::ui::file_manager::FileWriteReservations>>,
     mut diagnostic_text: Query<&mut Text, With<DiagnosticText>>,
     mut current: Local<PanelState>,

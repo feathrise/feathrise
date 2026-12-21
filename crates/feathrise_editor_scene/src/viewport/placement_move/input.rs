@@ -70,7 +70,7 @@ pub(crate) struct MoveInputContext<'w, 's> {
     numeric: Res<'w, ActiveNumericInput>,
     scrub: Res<'w, ActiveNumericInputScrub>,
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
-    snapshot: Option<Res<'w, crate::standalone::embedded_snapshot::EmbeddedSnapshotState>>,
+    snapshot: Option<Res<'w, feathrise_editor_scene_model::embedded::EmbeddedSnapshotState>>,
     text: Res<'w, EditorTextInputGuard>,
     focus: Option<Res<'w, InputFocus>>,
     fields: Query<'w, 's, (), Or<(With<EditorTextInput>, With<bevy::text::EditableText>)>>, // 官方原生文字控件也独占字符键，不能仅依赖编辑器标记或IME候选。

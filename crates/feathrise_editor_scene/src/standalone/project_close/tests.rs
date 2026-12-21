@@ -383,3 +383,35 @@ fn embedded_play_dirty_surface_form_keeps_draft_and_still_obeys_original_input_g
     world.insert_resource(numeric);
     assert!(embedded_play_blocker(&world).unwrap().contains("数值"));
 }
+
+#[test]
+fn pending_delete_only_becomes_a_write_after_author_confirmation() {
+    use crate::{
+        resources::SceneDeletionTask,
+        standalone::{exit_blocker, saved_play_blocker},
+        types::{SceneDeletionMode, SceneDeletionPlan, SceneDeletionRequest},
+    };
+
+    let mut world = World::new();
+    let request = SceneDeletionRequest {
+        scene_id: feathrise_scene_content::SceneId("SCENE-1234567890123".into()),
+        display_name: "待删除场景".into(),
+        folder: "scenes/待删除场景".into(),
+    };
+    world.insert_resource(SceneDeletionTask { confirmation: Some(request), ..default() });
+    // 仅弹框时退出仍应等待作者决定，磁盘试玩无需等待未授权的删除。
+    assert!(exit_blocker(&world).is_some());
+    assert!(saved_play_blocker(&world).is_none());
+    assert!(snapshot::collect(&world).0.pending.is_none());
+
+    let mut deletion = world.resource_mut::<SceneDeletionTask>();
+    let request = deletion.confirmation.take().unwrap();
+    deletion.pending_start = Some(SceneDeletionPlan {
+        request,
+        mode: SceneDeletionMode::Recycle,
+        safe_active_scene_id: None,
+    });
+    assert!(exit_blocker(&world).is_some());
+    assert!(saved_play_blocker(&world).is_some());
+    assert!(snapshot::collect(&world).0.pending.is_some());
+}

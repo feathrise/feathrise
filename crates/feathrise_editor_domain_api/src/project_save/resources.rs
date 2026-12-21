@@ -1,5 +1,6 @@
 //! 工程调度只持有作者入口和正式回执，场景、文件及预设草稿仍归各自所有者。
-use super::types::{ProjectCloseSnapshot, SaveItem, SaveStage, SaveTarget, SceneSaveWait};
+use super::types::{ProjectCloseSnapshot, SaveItem, SaveStage, SaveTarget};
+use feathrise_editor_scene_model::io::save::SceneSaveWait;
 use bevy::prelude::*;
 use feathrise_scene_content::SceneId;
 

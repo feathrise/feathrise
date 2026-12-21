@@ -11,12 +11,12 @@ use crate::components::{
     SceneEditorSceneLoadingPercent, SceneEditorRoot, SceneLoadingRecoveryButton,
 };
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneLoadingRecovery};
-use crate::ui::{scene_loading, scene_loading_recovery};
+use crate::ui::{scene_loading, scene_loading_recovery, test_support::provide_gpu_pointer};
 use crate::ui::scene::FONT_PATH;
 use crate::ui::theme as colors;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::input::ButtonState;
-use bevy::input::mouse::{MouseButtonInput, MouseScrollUnit, MouseWheel};
+use bevy::input::mouse::{MouseScrollUnit, MouseWheel};
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::text::FontSourceTemplate;
@@ -69,6 +69,8 @@ struct TestSurface {
     window: Entity,
     camera: Entity,
     target: Handle<Image>,
+    pointer: Option<Vec2>,
+    button: Option<ButtonState>,
 }
 
 #[derive(Component, Clone, Default)]
@@ -80,7 +82,10 @@ struct TestWorkbenchAction;
 fn test_scene() -> impl Scene {
     bsn! {
         SceneEditorRoot
-        Node { width: percent(100), height: percent(100), flex_direction: FlexDirection::Column }
+        // 与正式工作台相同，根节点由窗口定位。普通弹性子项会被未裁切的长场景名撑宽。
+        Node { position_type: PositionType::Absolute, left: px(0), top: px(0),
+            width: percent(100), height: percent(100), flex_direction: FlexDirection::Column }
+        GlobalZIndex(420)
         BackgroundColor(colors::PANEL_BG)
         Children [
             Node { height: px(28), flex_shrink: 0.0, padding: UiRect::horizontal(px(12)), align_items: AlignItems::Center }
@@ -103,18 +108,19 @@ fn test_scene() -> impl Scene {
     }
 }
 
-fn official_hover(world: &mut World) {
-    let surface = world.resource::<TestSurface>();
-    let (camera, window) = (surface.camera, surface.window);
-    let original = world
-        .get::<bevy::camera::RenderTarget>(camera)
-        .unwrap()
-        .clone();
-    *world.get_mut::<bevy::camera::RenderTarget>(camera).unwrap() =
-        bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    // 官方命中本身也有按压捕获；缓存同一个系统实例，按下与释放才能属于同一手势。
-    world.run_system_cached(bevy::ui::ui_focus_system).unwrap();
-    *world.get_mut::<bevy::camera::RenderTarget>(camera).unwrap() = original;
+/// 完整 app.update 中让正式拾取读取同尺寸测试窗口，原相机仍向离屏图像绘制。
+fn provide_pointer(world: &mut World) {
+    let mut surface = world.resource_mut::<TestSurface>();
+    let Some(point) = surface.pointer else { return; };
+    let (window, camera) = (surface.window, surface.camera);
+    let button = surface.button.take().map(|state| (MouseButton::Left, state));
+    provide_gpu_pointer(world, window, camera, point, button);
+}
+
+fn restore_target(surface: Res<TestSurface>, mut targets: Query<&mut bevy::camera::RenderTarget>) {
+    if surface.pointer.is_some() {
+        *targets.get_mut(surface.camera).unwrap() = surface.target.clone().into();
+    }
 }
 
 fn frames(app: &mut App, count: usize) {
@@ -153,31 +159,32 @@ fn button(app: &mut App, action: StatusAction) -> Entity {
 }
 
 fn pointer(app: &mut App, point: Vec2) {
-    let window = app.world().resource::<TestSurface>().window;
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(point.as_dvec2()));
+    app.world_mut().resource_mut::<TestSurface>().pointer = Some(point);
     frames(app, 3);
 }
 
+fn mouse(app: &mut App, state: ButtonState) {
+    app.world_mut().resource_mut::<TestSurface>().button = Some(state);
+    frames(app, 1);
+}
+
+#[track_caller]
 fn click(app: &mut App, target: Entity) {
     let point = bounds(app, target).center();
     pointer(app, point);
-    let window = app.world().resource::<TestSurface>().window;
-    app.world_mut().write_message(MouseButtonInput {
-        button: MouseButton::Left,
-        state: ButtonState::Pressed,
-        window,
-    });
-    frames(app, 1);
-    assert_eq!(app.world().get::<UiInteraction>(target), Some(&UiInteraction::Pressed), "正式鼠标必须命中底栏按钮");
-    app.world_mut().write_message(MouseButtonInput {
-        button: MouseButton::Left,
-        state: ButtonState::Released,
-        window,
-    });
-    frames(app, 3);
+    mouse(app, ButtonState::Pressed);
+    let world = app.world();
+    let surface = world.resource::<TestSurface>();
+    assert_eq!(
+        world.get::<UiInteraction>(target), Some(&UiInteraction::Pressed),
+        "正式鼠标必须命中底栏按钮 {target:?}，按下位置 {point:?}，按钮 {:?}，鼠标 {:?}，视口 {:?}，实际命中 {:?}",
+        bounds(app, target),
+        world.get::<Window>(surface.window).unwrap().physical_cursor_position(),
+        world.get::<Camera>(surface.camera).unwrap().physical_viewport_rect(),
+        world.resource::<bevy::picking::hover::HoverMap>().get(&bevy::picking::pointer::PointerId::Mouse),
+    );
+    mouse(app, ButtonState::Released);
+    frames(app, 2);
 }
 
 fn snapshot(app: &mut App, name: &str) {
@@ -218,8 +225,11 @@ fn snapshot(app: &mut App, name: &str) {
     let visible = app.world().get::<Node>(popup).unwrap().display != Display::None;
     let surface = if visible { popup } else { entity::<StatusFooter>(app) };
     let rect = bounds(app, surface);
+    let root = entity::<SceneEditorRoot>(app);
     assert!(
-        rect.min.min_element() >= 0.0 && rect.max.x <= width as f32 && rect.max.y <= height as f32
+        rect.min.min_element() >= 0.0 && rect.max.x <= width as f32 && rect.max.y <= height as f32,
+        "{name} 底栏或详情 {rect:?} 超出 {width}×{height} 窗口，根节点 {:?}",
+        bounds(app, root),
     );
     let expected = app
         .world()
@@ -368,12 +378,13 @@ fn gpu_page(case: &str) -> App {
         .add_systems(Update, use_fixture_font);
     install(&mut app);
     crate::ui::theme::install(&mut app);
-    app.add_systems(
+    app.add_systems(First, provide_pointer.before(bevy::picking::PickingSystems::Input))
+    .add_systems(
         PreUpdate,
-        official_hover
-            .after(bevy::ui::UiSystems::Focus)
-            .before(feathrise_editor_ui::update_editor_button_clicks)
-            .before(systems::track_pointer),
+        restore_target
+            .after(feathrise_editor_ui::UiInteractionSystems::Sync)
+            .after(feathrise_editor_ui::update_editor_button_clicks)
+            .after(systems::track_pointer),
     )
     .add_systems(
         Update,
@@ -415,6 +426,8 @@ fn gpu_page(case: &str) -> App {
         window,
         camera,
         target,
+        pointer: None,
+        button: None,
     });
     app.world_mut()
         .run_system_once::<_, (), _>(test_scene.spawn())
@@ -455,7 +468,6 @@ fn clear_recovery_request(app: &mut App) {
 #[ignore = "显式执行真实GPU加载底栏与鼠标恢复入口；不加载场景、不推进回收事务"]
 fn status_bar_gpu_loading_progress_failure_and_recovery_remain_accessible() {
     let mut app = gpu_page("loading");
-    let window = app.world().resource::<TestSurface>().window;
     let viewport = entity::<TestViewport>(&mut app);
     let footer = entity::<StatusFooter>(&mut app);
     let content = entity::<StatusFooterContent>(&mut app);
@@ -494,10 +506,7 @@ fn status_bar_gpu_loading_progress_failure_and_recovery_remain_accessible() {
     let author_position = bounds(&app, author_button).center();
     pointer(&mut app, author_position);
     assert_eq!(app.world().get::<UiInteraction>(author_button), Some(&UiInteraction::None));
-    app.world_mut().write_message(MouseButtonInput {
-        button: MouseButton::Left, state: ButtonState::Pressed, window,
-    });
-    frames(&mut app, 1);
+    mouse(&mut app, ButtonState::Pressed);
     assert_eq!(app.world().get::<UiInteraction>(blocker), Some(&UiInteraction::Pressed));
     assert_eq!(app.world().get::<UiInteraction>(author_button), Some(&UiInteraction::None));
     for theme in [EditorColorTheme::NeutralGray, EditorColorTheme::GraphiteBlue, EditorColorTheme::WarmCopper] {
@@ -505,10 +514,8 @@ fn status_bar_gpu_loading_progress_failure_and_recovery_remain_accessible() {
         frames(&mut app, 5);
         snapshot(&mut app, &format!("editor-loading-58-{theme:?}.png"));
     }
-    app.world_mut().write_message(MouseButtonInput {
-        button: MouseButton::Left, state: ButtonState::Released, window,
-    });
-    frames(&mut app, 3);
+    mouse(&mut app, ButtonState::Released);
+    frames(&mut app, 2);
     let toggle = button(&mut app, StatusAction::Toggle);
     let close = button(&mut app, StatusAction::Close);
     click(&mut app, toggle);
@@ -544,6 +551,7 @@ fn status_bar_gpu_loading_progress_failure_and_recovery_remain_accessible() {
     assert!(request.retry && !request.returning);
     clear_recovery_request(&mut app);
     resize(&mut app, 640, 360, 1.5);
+    snapshot(&mut app, "editor-loading-failed-narrow-bar-150.png");
     let narrow = (bounds(&app, viewport), bounds(&app, footer));
     click(&mut app, toggle);
     assert!(app.world().resource::<EditorStatusBarState>().popup_open);
@@ -646,20 +654,7 @@ fn status_bar_gpu_official_pointer_three_themes_and_narrow_scale() {
     click(&mut app, close);
     assert!(!app.world().resource::<EditorStatusBarState>().popup_open);
     assert_eq!((bounds(&app, viewport), bounds(&app, footer)), original);
-    let target = app.world().resource::<TestSurface>().target.clone();
-    let mut image = Image::new_target_texture(640, 360, TextureFormat::Bgra8UnormSrgb, None);
-    image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
-    app.world_mut()
-        .resource_mut::<Assets<Image>>()
-        .insert(target.id(), image)
-        .unwrap();
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .resolution
-        .set_physical_resolution(640, 360);
-    app.world_mut().resource_mut::<UiScale>().0 = 1.5;
-    frames(&mut app, 5);
+    resize(&mut app, 640, 360, 1.5);
     let original = (bounds(&app, viewport), bounds(&app, footer));
     click(&mut app, toggle);
     assert!(app.world().resource::<EditorStatusBarState>().popup_open);

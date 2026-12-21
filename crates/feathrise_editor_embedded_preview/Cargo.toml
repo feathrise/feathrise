@@ -1,0 +1,24 @@
+# 独立编辑器的只读作者投影与试玩衔接。工程进程和字节传输归宿主。
+[package]
+name = "feathrise_editor_embedded_preview"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+test-support = []
+validation = ["feathrise_editor_scene_model/validation"]
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_mesh_model = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+feathrise_scene_content = { workspace = true }
+feathrise_scene_core = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }

@@ -6,7 +6,9 @@ mod systems;
 
 use feathrise_editor_workbench::status_bar::{self, components, resources, types};
 pub(crate) use resources::EditorStatusBarState;
-pub(crate) use components::{PanelStatusText, StatusPopup};
+pub(crate) use components::PanelStatusText;
+#[cfg(any(test, feature = "validation"))]
+pub(crate) use components::StatusPopup;
 pub(super) use status_bar::popup;
 
 /// 加载组件归属场景切换，与普通底栏共用原来的单行空间。

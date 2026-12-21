@@ -6,7 +6,7 @@ use super::{
 };
 use bevy::prelude::*;
 use feathrise_editor_protocol::{Envelope, Message, PreviewKind, SessionIdentity};
-use feathrise_editor_scene::standalone::{
+use feathrise_editor_embedded_preview::{
     embedded_scene_tree::{self, AnimationDiagnostic, ProjectSceneTreeRow},
     embedded_snapshot::EmbeddedSnapshotState,
 };

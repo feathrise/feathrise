@@ -104,7 +104,7 @@ fn sync(
     meshes: SelectionMeshes,
     mut tools: ResMut<AuthorToolFrame>,
     settings: Option<Res<EditorSettings>>,
-    snapshot: Option<Res<crate::standalone::embedded_snapshot::EmbeddedSnapshotState>>,
+    snapshot: Option<Res<feathrise_editor_scene_model::embedded::EmbeddedSnapshotState>>,
 ) {
     let color = selection_color(settings.as_deref());
     let embedded = snapshot.is_some_and(|state| state.enabled);

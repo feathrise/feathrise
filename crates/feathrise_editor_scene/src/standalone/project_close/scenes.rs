@@ -1,7 +1,7 @@
 //! 场景批量保存依次恢复原文档，再消费原save_requested和真实成功序号/文件交接门。
 
 use super::types::SaveStage;
-use super::super::resources::SceneSaveWait;
+use feathrise_editor_scene_model::io::save::SceneSaveWait;
 use crate::{authoring, resources, ui};
 use bevy::prelude::*;
 use feathrise_scene_content::SceneId;

@@ -12,6 +12,9 @@ pub struct SceneEditorViewport;
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct SceneEditorBrushGizmos;
 
+#[derive(Default, Reflect, GizmoConfigGroup)]
+pub struct SpatialBrushGizmos; // 固定笔刷可移入地下，独立前置轮廓不改变普通地表刷圈；允许嵌入视口只读投影。
+
 #[derive(SystemParam)]
 pub struct PlanePointer<'w, 's> {
     pub viewport: Option<Res<'w, SceneEditorViewportState>>,

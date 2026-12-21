@@ -123,3 +123,7 @@ impl SelectionScan {
         Ok(end == range.end)
     }
 }
+
+/// 中央视口纯视觉选框，不参与鼠标命中。
+#[derive(Component, Clone, Default)]
+pub struct CourtyardSelectionRegion;

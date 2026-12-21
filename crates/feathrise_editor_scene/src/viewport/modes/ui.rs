@@ -138,8 +138,7 @@ pub(super) fn control_host(mut entity: Entity, owners: &Query<(Option<&ChildOf>,
     None
 }
 
-#[derive(Component, Clone, Default)]
-pub(crate) struct ControlsRoot; // 面板空隙也阻止鼠标穿透，手柄读取同帧 RelativeCursorPosition。
+pub(crate) use feathrise_editor_scene_model::viewport::ViewportControlsRoot as ControlsRoot;
 
 #[derive(Component)]
 pub(super) struct FilterRow; // 类型过滤只在选择模式显示。

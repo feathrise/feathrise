@@ -419,9 +419,9 @@ pub(super) fn write_report(world: &mut World, plan: &mut Plan) {
     }
     let observation = json!({"author":author::probe(world).ok(),
         "embedded":format!("{:?}",world.resource::<EmbeddedStatus>()),
-        "snapshot_wait":standalone::embedded_snapshot::waiting_reason(world),
-        "snapshot_error":world.resource::<standalone::embedded_snapshot::EmbeddedSnapshotState>().error,
-        "snapshot_revision":world.resource::<standalone::embedded_snapshot::EmbeddedSnapshotState>().revision,
+        "snapshot_wait":feathrise_editor_embedded_preview::embedded_snapshot::waiting_reason(world),
+        "snapshot_error":world.resource::<feathrise_editor_embedded_preview::embedded_snapshot::EmbeddedSnapshotState>().error,
+        "snapshot_revision":world.resource::<feathrise_editor_embedded_preview::embedded_snapshot::EmbeddedSnapshotState>().revision,
         // Winit焦点与原生前台许可独立记录，避免把“预览已运行但未获得输入”误判为启动失败。
         "viewport_geometry":world.get_resource::<crate::viewport_mode::ViewportGeometry>().map(|geometry| json!({
             "focused":geometry.focused,"visible":geometry.visible,"revision":geometry.revision,

@@ -78,7 +78,7 @@ pub(crate) use portal_selection::{
     SelectedPortalViewportState, draw_selected_portal_marker,
     sync_selected_portal_viewport,
 };
-pub(crate) use surface_trail::{SurfaceStrokeTrail, SurfaceTrailSource, draw_surface_stroke_trail}; // 输入与显示共享固定柔边覆盖图。
+pub(crate) use surface_trail::{SurfaceStrokeTrail, draw_surface_stroke_trail}; // 输入与显示共享固定柔边覆盖图。
 pub(crate) use systems::{
     frame_selected_scene, set_editor_view, sync_editor_viewport_camera,
 };

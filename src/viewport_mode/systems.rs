@@ -165,7 +165,7 @@ pub(super) fn blocked_reason(world: &World, requested: super::ViewportMode) -> O
     }
     if requested == super::ViewportMode::EmbeddedWorld
         && let Some(error) = world
-        .get_resource::<feathrise_editor_scene::standalone::viewport_projection::ViewportHostProjection>()
+        .get_resource::<feathrise_editor_embedded_preview::viewport_projection::ViewportHostProjection>()
         .and_then(|projection| projection.error.as_ref())
     {
         return Some(error.clone());
@@ -307,7 +307,7 @@ mod tests {
 
     #[test]
     fn invalid_child_holes_block_entry_but_preserve_return_to_saved_world() {
-        use feathrise_editor_scene::standalone::viewport_projection::ViewportHostProjection;
+        use feathrise_editor_embedded_preview::viewport_projection::ViewportHostProjection;
         let mut app = app();
         app.insert_resource(ViewportHostProjection {
             error: Some("浮动控件超过窗口区域预算".into()),

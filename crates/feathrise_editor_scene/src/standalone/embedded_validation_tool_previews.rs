@@ -4,8 +4,8 @@ use bevy::prelude::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use feathrise_editor_scene_model::embedded::overlays::{EmbeddedAuthorTools, EmbeddedOverlay};
 use crate::{
-    standalone::embedded_tools::EmbeddedAuthorTools,
     viewport::modes::{ViewportMode, ViewportModeState},
 };
 
@@ -48,7 +48,7 @@ pub fn probe(world: &World) -> Result<Value, String> {
         "selection": selection(world), "revision": tools.revision, "generation": tools.generation,
         "preview": tools.preview,
         "semantic_sha256": Sha256::digest(bytes).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
-        "legacy_lines": world.resource::<crate::standalone::embedded_overlay::EmbeddedOverlay>().lines.len(),
+        "legacy_lines": world.resource::<EmbeddedOverlay>().lines.len(),
     }))
 }
 
@@ -58,6 +58,6 @@ pub fn empty(world: &World) -> bool {
         .get_resource::<EmbeddedAuthorTools>()
         .is_some_and(|tools| tools.error.is_none() && tools.preview.items.is_empty())
         && world
-            .get_resource::<crate::standalone::embedded_overlay::EmbeddedOverlay>()
+            .get_resource::<EmbeddedOverlay>()
             .is_some_and(|overlay| overlay.lines.is_empty())
 }

@@ -4,7 +4,8 @@ use super::{Completion, ENVIRONMENT, REPORT_FILE, PURPOSE, RELEASE_FILE, evidenc
 use super::super::super::{EmbeddedStatus, resources::{Runtime, Settings}};
 use crate::viewport_mode::{ViewportMode, ViewportModeState};
 use bevy::{prelude::*, tasks::{IoTaskPool, futures::check_ready}};
-use feathrise_editor_scene::standalone::{self, embedded_snapshot, embedded_validation as author};
+use feathrise_editor_embedded_preview::embedded_snapshot;
+use feathrise_editor_scene::standalone::{self, embedded_validation as author};
 use serde_json::{Value, json};
 use std::{path::{Path, PathBuf}, time::{Duration, Instant}};
 

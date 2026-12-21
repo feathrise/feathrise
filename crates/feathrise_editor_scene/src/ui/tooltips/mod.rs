@@ -8,7 +8,6 @@ mod systems;
 mod types;
 
 pub(crate) use components::{EditorTooltipTarget, SceneTreeName};
-pub(crate) use components::TooltipPopup;
 pub(super) use components::TooltipHeader;
 pub(super) use scene::tooltip_popup;
 pub(crate) use types::{TooltipAction, TooltipPositioned};

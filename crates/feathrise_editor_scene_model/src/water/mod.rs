@@ -1,8 +1,12 @@
 //! 水域会话与静水、河流、瀑布共用的输入和派生操作。每个标签只保存一份水域与掩膜。
-use bevy::prelude::Resource;
+use bevy::prelude::{Component, Resource};
 use feathrise_scene::{BuiltWaterSurface, WaterSurfaceDescriptor};
 use feathrise_scene_content::{SceneId, SceneWaterAsset, SceneWaterEndpoint, SceneWaterLayer};
 use std::sync::Arc;
+
+/// 中央视口左上角当前静水体身份徽标；绝对定位且完全穿透鼠标。
+#[derive(Component, Clone, Copy, Default)]
+pub struct SceneEditorSelectedWaterBadge;
 
 /// 水层静止水位允许的最低世界Y；沿用旧按钮作者域的防损坏边界。
 pub const MIN_WATER_LEVEL_METERS: f32 = -10_000.0;

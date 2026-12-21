@@ -16,7 +16,8 @@ use feathrise_scene_content::{
 }; // 场景协议固定目标与成功结果身份。
 
 use super::super::files::{safe_asset_path, workspace_asset_root}; // 所有自定义输出继续受assets根约束。
-use super::super::image_io::{encode_density_png, is_png_path}; // PNG作者源逐项编码到stage。
+use super::super::image_io::is_png_path;
+use feathrise_editor_scene_model::io::encode_density_png; // PNG作者源逐项编码到stage。
 use super::super::ktx2::{encode_r8, encode_surface_maps}; // GPU纹理派生逐项生成并立即释放。
 use super::super::resources::EditorSceneDraft; // 后台任务冻结的完整作者草稿。
 use super::output_paths::collect_reserved_asset_paths; // 全批目标先做跨域碰撞预检。

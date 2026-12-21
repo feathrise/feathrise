@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 #[test]
 fn embedded_object_pose_original_terrain_handle_projects_middle_and_escape_authority() {
-    use crate::standalone::{embedded_author_preview as bridge, embedded_snapshot::EmbeddedPoseTargets};
+    use feathrise_editor_embedded_preview::{embedded_author_preview as bridge, embedded_snapshot::EmbeddedPoseTargets};
     use feathrise_scene_content::embedded_author_preview::{AuthorPreview, decode};
     use std::time::{Duration, Instant};
     fn wait(app: &mut App, active: bool, x: f32) -> u64 {
@@ -34,7 +34,7 @@ fn embedded_object_pose_original_terrain_handle_projects_middle_and_escape_autho
         }
     }
     let (mut app,node,origin)=app(EditorSnapSettings {enabled:false,..default()});
-    app.add_plugins(bridge::AuthorPreviewPlugin)
+    app.add_plugins((crate::standalone::embedded_sources::ScenePreviewSourcesPlugin, bridge::AuthorPreviewPlugin))
         .configure_sets(Update,crate::SceneEditorSystemSet::Tasks.after(input));
     let (map,id)={let session=app.world().resource::<EditorAuthoringSession>();
         (session.draft.as_ref().unwrap().scene_id.clone(),app.world().resource::<TerrainObjectsEditorState>().selected.clone().unwrap())};
@@ -123,10 +123,10 @@ fn terrain_handle_hover_uses_original_pick_and_publishes_readonly_semantics() {
     for embedded in [false, true] {
         let (mut app, node, origin) = app(EditorSnapSettings::default());
         app.init_resource::<AuthorToolFrame>()
-            .init_resource::<crate::standalone::embedded_snapshot::EmbeddedSnapshotState>()
+            .init_resource::<feathrise_editor_scene_model::embedded::EmbeddedSnapshotState>()
             .add_systems(First, |mut frame: ResMut<AuthorToolFrame>| *frame = default())
             .add_systems(Update, draw.after(input));
-        app.world_mut().resource_mut::<crate::standalone::embedded_snapshot::EmbeddedSnapshotState>().enabled = embedded;
+        app.world_mut().resource_mut::<feathrise_editor_scene_model::embedded::EmbeddedSnapshotState>().enabled = embedded;
         app.world_mut().resource_mut::<SceneEditorState>().view = crate::types::EditorView::Perspective;
         { let mut view = app.world_mut().resource_mut::<SceneEditorViewportState>(); view.yaw = 0.55; view.pitch = 0.65; }
         for handle in [MoveHandle::Axis(MoveAxis::X), MoveHandle::Axis(MoveAxis::Y), MoveHandle::Axis(MoveAxis::Z),

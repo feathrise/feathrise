@@ -30,7 +30,11 @@ use std::path::PathBuf;
 /// 独立编辑器与生产调度测试安装同一批作者插件，防止手写的测试清单漏掉新增的资源。
 pub(crate) fn install_authoring(app: &mut App) {
     app.add_plugins(feathrise_editor_authoring::EditorAuthoringPlugins)
-        .add_plugins(feathrise_editor_scene::standalone::StandaloneEditorPlugin);
+        .add_plugins((
+            feathrise_editor_scene::standalone::StandaloneEditorPlugin,
+            feathrise_editor_scene::standalone::embedded_sources::ScenePreviewSourcesPlugin,
+            feathrise_editor_embedded_preview::EmbeddedPreviewPlugin,
+        ));
 }
 
 /// 启动工程独占的完整原编辑器；正常入口由持续存在的主窗口呈现，项目数据不写入SDK。

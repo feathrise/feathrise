@@ -27,3 +27,6 @@ pub struct EmbeddedPreviewView {
     pub height: f32,
     pub scene_lighting: bool,
 }
+
+#[derive(Component, Clone, Default)]
+pub struct ViewportControlsRoot; // 面板空隙也阻止鼠标穿透，手柄读取同帧 RelativeCursorPosition。

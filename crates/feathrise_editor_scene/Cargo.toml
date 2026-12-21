@@ -65,6 +65,7 @@ sha2 = { workspace = true } # 保存前后比较terrain.glb精确摘要，阻止
 regex = "=1.13.1" # 复用已锁定引擎，仅后台处理转义后的字面查询、Unicode大小写及全词边界。
 
 [dev-dependencies]
+feathrise_editor_embedded_preview = { workspace = true, features = ["test-support"] }
 feathrise_editor_terrain = { workspace = true, features = ["test-support"] }
 feathrise_editor_volume_sculpt = { workspace = true, features = ["test-support"] }
 feathrise_editor_vegetation = { workspace = true, features = ["test-support"] }

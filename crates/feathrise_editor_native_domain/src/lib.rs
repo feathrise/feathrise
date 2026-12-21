@@ -1,4 +1,4 @@
-//! 原生场景作者的宿主内存适配；DLL仅接收字节合同，场景历史与跨文件事务仍使用原端口。
+//! 原生场景作者的文档、索引和事务适配。端口随文档持有，实例的装配与调用调度由宿主管理。
 use feathrise_editor_domain_api::scene_interaction::*;
 use feathrise_editor_domain_api::documents::{
     DomainSaveGuard, DomainValue, SceneDomainDocument, SceneDomainDocumentOps,
@@ -15,7 +15,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock, RwLock},
+    sync::Arc,
 };
 
 /// 调用仅允许发生在场景IO/作者后台任务；闭包内部排入DLL唯一串行队列，直接回包而不等待主帧。
@@ -24,31 +24,6 @@ pub struct NativeDomainPort {
     pub project_root: PathBuf,
     pub asset_root: PathBuf,
     pub call: Arc<dyn Fn(SceneDomainRequest) -> Result<SceneDomainSnapshot, String> + Send + Sync>,
-}
-fn ports() -> &'static RwLock<HashMap<PathBuf, Arc<NativeDomainPort>>> {
-    static PORTS: OnceLock<RwLock<HashMap<PathBuf, Arc<NativeDomainPort>>>> = OnceLock::new();
-    PORTS.get_or_init(Default::default)
-}
-pub fn register(port: Arc<NativeDomainPort>) -> Result<(), String> {
-    let mut ports = ports().write().map_err(|_| "场景作者端口锁已失效")?;
-    if ports
-        .get(&port.asset_root)
-        .is_some_and(|old| old.domain != port.domain)
-    {
-        return Err("当前场景只支持一个外部作者正文，不能同时安装两个场景领域".into());
-    }
-    ports.insert(port.asset_root.clone(), port);
-    Ok(())
-}
-pub fn registered(root: &Path) -> Option<Arc<NativeDomainPort>> {
-    ports().read().ok()?.get(root).cloned()
-}
-pub fn unregister(root: &Path, owner: &Arc<NativeDomainPort>) {
-    if let Ok(mut ports) = ports().write()
-        && ports.get(root).is_some_and(|port| Arc::ptr_eq(port, owner))
-    {
-        ports.remove(root);
-    }
 }
 
 /// 完整正文和场景索引都在后台创建；主线程采用时只交换Arc，不解析领域JSON。
@@ -180,27 +155,6 @@ pub fn document(value: NativeDocument) -> SceneDomainDocument {
         value: Arc::new(value),
         ops: &OPS,
     }
-}
-pub fn load(root: &Path, map: &SceneId) -> Result<SceneDomainDocument, String> {
-    let port = registered(root).ok_or("场景原生作者端口尚未就绪")?;
-    let identity = SceneDomainIdentity {
-        domain: port.domain.into(),
-        scene_id: map.to_string(),
-        generation: next_generation(),
-        revision: 0,
-        terrain_revision: 0,
-        environment_revision: 0,
-        ground_content: None,
-    };
-    let snapshot = (port.call)(SceneDomainRequest {
-        identity,
-        command: SceneDomainCommand::Open,
-    })?;
-    validate_snapshot(port, &snapshot)
-}
-pub fn next_generation() -> u64 {
-    static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 fn typed(value: &dyn Any) -> &NativeDocument {
     value.downcast_ref().expect("原生场景领域宿主类型必须匹配")

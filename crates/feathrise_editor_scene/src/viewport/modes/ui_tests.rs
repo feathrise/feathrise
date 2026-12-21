@@ -138,9 +138,9 @@ fn validation_select_after_brush_uses_original_button_before_numeric_and_f12() {
     assert_mode(&mut app, ViewportMode::Select);
     assert_eq!(app.world().resource::<SceneEditorState>().tool, EditorTool::Inspect);
     // 真正模式回执仍执行同一原模式门；基线先完成选择操作，无需放宽原生留孔校验。
-    crate::standalone::set_embedded_playing(app.world_mut(), true);
+    feathrise_editor_embedded_preview::set_embedded_playing(app.world_mut(), true);
     app.update();
-    crate::standalone::set_embedded_playing(app.world_mut(), false);
+    feathrise_editor_embedded_preview::set_embedded_playing(app.world_mut(), false);
     app.update();
     assert_mode(&mut app, ViewportMode::Select);
     assert_eq!(app.world().resource::<SceneEditorState>().tool, EditorTool::Inspect);

@@ -55,9 +55,7 @@ pub(crate) struct CourtyardStatusText;
 #[derive(Component, Clone, Default)]
 pub(crate) struct CourtyardModeText;
 
-/// 中央视口纯视觉选框，不参与鼠标命中。
-#[derive(Component, Clone, Default)]
-pub(crate) struct CourtyardSelectionRegion;
+pub(super) use feathrise_editor_scene_model::selection::multi::CourtyardSelectionRegion;
 
 /// 紧凑两列操作行，长反馈在统一宿主换行，不再堆叠多层卡片。
 fn button(label: &str, action: CourtyardAction) -> impl Scene {

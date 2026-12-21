@@ -37,9 +37,7 @@ pub(crate) struct TerrainCollisionButton;
 #[derive(Component, Clone, Default)]
 pub(crate) struct ScenePreviewHint;
 
-/// 中央视口左上角当前静水体身份徽标；绝对定位且完全穿透鼠标。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorSelectedWaterBadge;
+pub(crate) use feathrise_editor_scene_model::water::SceneEditorSelectedWaterBadge;
 
 /// 当前静水体徽标内的增量文字节点。
 #[derive(Component, Clone, Copy, Default)]

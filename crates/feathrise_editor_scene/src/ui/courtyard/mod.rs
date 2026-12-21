@@ -11,7 +11,7 @@ use feathrise_scene_content::SceneId; // 选集绑定场景身份，切换场景
 use crate::SceneEditorSystemSet; // 与 F12 原有输入和回显顺序一致。
 
 pub(crate) use scene::{
-    CourtyardModeText, CourtyardNameInput, CourtyardSelectionRegion, CourtyardStatusText, courtyard_panel, selection_region,
+    CourtyardModeText, CourtyardNameInput, CourtyardStatusText, courtyard_panel, selection_region,
 }; // 顶部工具页复用唯一名称与反馈，不建立第二套输入。
 pub(crate) use systems::viewport_input; // 插入既有 Cursor 链，在普通 Inspect 拾取前取得输入。
 
