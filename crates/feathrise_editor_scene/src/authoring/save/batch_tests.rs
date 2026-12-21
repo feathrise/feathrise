@@ -61,7 +61,7 @@ fn cross_mesh_grass_group_and_every_local_canvas_save_and_reopen_together() {
     let mut app=bevy::prelude::App::new();app.add_plugins(bevy::prelude::MinimalPlugins);
     let mut draft=crate::authoring::vegetation_paint_scope::painted_draft();
     draft.manifest.schema_version=SCENE_SCHEMA_VERSION;draft.placements.schema_version=SCENE_SCHEMA_VERSION;draft.portals.schema_version=SCENE_SCHEMA_VERSION;
-    let (manifest,projections,saved)=bevy::tasks::block_on(super::super::terrain_documents::prepare(&draft)).unwrap();
+    let (manifest,projections,saved)=bevy::tasks::block_on(super::super::terrain_documents::prepare(&draft, feathrise_editor_terrain::TERRAIN_TOOLS)).unwrap();
     assert_eq!(saved.len(),2);assert_eq!(projections.len(),2);
     let manifest=manifest.unwrap();let manifest_path=temporary.path.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME);
     let mut prepared=prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path,&draft, None).unwrap();
@@ -235,7 +235,7 @@ fn object_clipmap_save_reopens_independent_explicit_lods() {
     draft.vegetation = None;
     draft.water = None;
     draft.boundaries = None;
-    let (manifest, projections, saved) = bevy::tasks::block_on(super::super::terrain_documents::prepare(&draft)).unwrap();
+    let (manifest, projections, saved) = bevy::tasks::block_on(super::super::terrain_documents::prepare(&draft, feathrise_editor_terrain::TERRAIN_TOOLS)).unwrap();
     assert!(projections.is_empty());
     assert!(saved.is_empty());
     draft.manifest = manifest.unwrap();
@@ -308,7 +308,7 @@ fn added_clean_glb_canvas_saves_object_specs_without_rewriting_the_source_or_roo
     assert_eq!(draft.terrain_manifest().terrain.resolution, [5, 3]);
 
     let (manifest, projections, saved) =
-        bevy::tasks::block_on(super::super::terrain_documents::prepare(&draft)).unwrap();
+        bevy::tasks::block_on(super::super::terrain_documents::prepare(&draft, feathrise_editor_terrain::TERRAIN_TOOLS)).unwrap();
     assert!(projections.is_empty(), "载入干净网格不产生改写作者源的投影");
     assert!(saved.is_empty());
     draft.manifest = manifest.unwrap();
@@ -377,7 +377,7 @@ fn object_water_receipt_skips_unchanged_json_but_tracks_masks_parameters_and_las
     let gpu = temporary.path.join(&water.layers[0].mask_texture_path);
     canvas.water_asset_path = water_path.clone();
     canvas.water = Some(water.clone());
-    canvas.swap(&mut draft);
+    draft.swap_terrain_canvas(&mut canvas);
     draft.folder = folder;
     draft.manifest = draft.terrain_documents.active.as_ref().unwrap().manifest.clone();
     draft.terrain_documents.detached = true; // 使用正式独立画布投影的同一输入约束，所有文件均在隔离目录。
@@ -431,9 +431,9 @@ fn two_dirty_object_canvases_save_and_reopen_with_separate_files() {
     draft.manifest.terrain = feathrise_scene_content::SceneTerrainDescriptor::empty();
     draft.manifest.terrains = Some(Arc::from([a.clone(), b.clone()]));
     draft.terrain_mesh = None; draft.heights = None; draft.water = None; draft.vegetation = None; draft.boundaries = None;
-    active.swap(&mut draft);
+    draft.swap_terrain_canvas(&mut active);
     draft.terrain_documents.values.insert(b.id.clone(), Arc::new(parked));
-    let (manifest, projections, saved) = bevy::tasks::block_on(super::super::terrain_documents::prepare(&draft)).unwrap();
+    let (manifest, projections, saved) = bevy::tasks::block_on(super::super::terrain_documents::prepare(&draft, feathrise_editor_terrain::TERRAIN_TOOLS)).unwrap();
     assert_eq!(saved.len(),2); assert_eq!(projections.len(),2);
     let manifest = manifest.unwrap();
     let mut prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path,&draft, None).unwrap();

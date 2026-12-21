@@ -3,7 +3,7 @@
 mod components;
 mod creation; // 生成器能力预检与共享初始规格保持一致，原始GLB不受生成格距限制。
 mod creation_placement; // 统一创建请求与冻结射线点放，不在帧关键路径同步查询整张地形。
-mod jobs;
+use feathrise_editor_scene_model::terrain::fields as terrain_fields;
 mod height; // 作者高度域只改合法范围，体素米制实高沿用完整姿态缩放。
 mod stitches;
 mod names;

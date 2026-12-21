@@ -2,7 +2,6 @@
 
 use feathrise_scene_content::SceneWaterAsset; // 纯函数只定位水域文档中的稳定层。
 
-use super::sync_water_network_connections; // 回滚成功后按当前连接结构重算派生端点。
 use crate::authoring::resources::{EditorAuthoringSession, WaterLevelScrubState}; // ECS包装和冻结before/latest。
 use crate::types::WaterLevelInputTarget; // 场景与水层联合稳定身份。
 
@@ -38,6 +37,7 @@ pub(super) fn rollback_water_level_scrub_if_owned(
     let Some(target) = scrub.target.as_ref() else {
         return false; // 未建立事务没有回滚对象。
     };
+    let network = session.water_network();
     let rolled_back = {
         let Some(water) = session
             .draft
@@ -48,7 +48,7 @@ pub(super) fn rollback_water_level_scrub_if_owned(
         };
         let rolled_back = rollback_owned_water_level(water, target, scrub.before, scrub.after); // 只在owned latest仍在时写入。
         if rolled_back {
-            sync_water_network_connections(water); // 按当前外部连接结构重算派生端点，不恢复旧快照。
+            (network.sync)(water); // 按当前外部连接结构重算派生端点，不恢复旧快照。
         }
         rolled_back // 结束水域可变借用后再推进预览修订。
     };

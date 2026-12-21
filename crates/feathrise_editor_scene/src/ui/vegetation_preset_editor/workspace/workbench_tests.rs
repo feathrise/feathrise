@@ -46,7 +46,7 @@ fn vegetation_workbench_gpu_snapshot() {
             let catalog: VegetationPresetCatalogAsset = serde_json::from_str(include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/vegetation_presets.vegetation_presets.json"))).unwrap();
             let descriptor = catalog.presets.into_iter().find(|preset| matches!(preset.runtime, VegetationPresetRuntime::Blade { .. }) == blade).unwrap();
-            let mut draft = feathrise_editor_surface::VEGETATION_PRESETS.draft(PresetDraftMode::Edit { original_id: descriptor.id.clone() }, descriptor);
+            let mut draft = feathrise_editor_vegetation::VEGETATION_PRESETS.draft(PresetDraftMode::Edit { original_id: descriptor.id.clone() }, descriptor);
             draft.section = *section;
             let mut state = VegetationPresetEditorState::default();
             state.open_draft(&mut Default::default(), draft);
@@ -107,7 +107,7 @@ fn state(blade: bool, section: PresetEditorSection, saved: bool) -> VegetationPr
     } else {
         PresetDraftMode::Create
     };
-    let mut draft = feathrise_editor_surface::VEGETATION_PRESETS.draft(mode, descriptor);
+    let mut draft = feathrise_editor_vegetation::VEGETATION_PRESETS.draft(mode, descriptor);
     draft.section = section;
     let mut state = VegetationPresetEditorState::default();
     state.open_draft(&mut Default::default(), draft);

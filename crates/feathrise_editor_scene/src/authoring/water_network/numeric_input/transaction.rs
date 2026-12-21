@@ -7,10 +7,11 @@ use super::{
     target_value,
 }; // 稳定点身份与单字段读写共用生产路径。
 use crate::authoring::resources::EditorAuthoringSession; // ECS包装只定位当前草稿。
-use crate::authoring::water_network::connections::sync_water_network_connections; // 回滚主字段后按当前连接重算派生端点。
+use feathrise_editor_scene_model::water::WaterNetwork;
 
 /// 只在同场景、同稳定点的当前字段仍等于latest时恢复before。
 fn rollback_owned_water_field(
+    network: WaterNetwork,
     water: &mut SceneWaterAsset,          // 当前权威水网文档。
     target: &WaterNetworkNumericTarget, // 冻结场景、特征和点稳定ID。
     kind: WaterNetworkNumericKind,      // 高度、宽度、深度或流速单一字段。
@@ -29,7 +30,7 @@ fn rollback_owned_water_field(
         return false; // 结构换代后不猜测替代点。
     };
     kind.set_point_value(point, before); // 只撤销一个标量，保留连接和其他字段外部修改。
-    sync_water_network_connections(water); // Height回滚后让引用该河端的瀑布端点同步恢复，其他字段也使用同一安全路径。
+    (network.sync)(water); // Height回滚后让引用该河端的瀑布端点同步恢复，其他字段也使用同一安全路径。
     true // 成功恢复该事务仍拥有的字段。
 }
 
@@ -38,6 +39,7 @@ pub(super) fn rollback_water_network_scrub_if_owned(
     session: &mut EditorAuthoringSession, // 当前草稿可能已包含外部新分支。
     transaction: &WaterNetworkNumericScrub, // 持有before/latest与稳定目标的未入历史事务。
 ) -> bool {
+    let network = session.water_network();
     let Some(water) = session
         .draft
         .as_mut()
@@ -46,7 +48,7 @@ pub(super) fn rollback_water_network_scrub_if_owned(
         return false; // 当前草稿没有水域时无可回滚对象。
     };
     rollback_owned_water_field(
-        water,                    // 只传入当前权威水网。
+        network, water,                    // 只传入当前权威水网。
         &transaction.target,      // 使用冻结稳定身份。
         transaction.kind,         // 只恢复本数值框所有字段。
         transaction.before_value, // 恢复拖动前精确值。
@@ -88,6 +90,7 @@ mod tests {
             authoring_revision: 0,          // 纯函数不读修订。
         };
         assert!(rollback_owned_water_field(
+            feathrise_editor_water::NETWORK,
             &mut water,
             &target,
             WaterNetworkNumericKind::Width,
@@ -97,6 +100,7 @@ mod tests {
         assert_eq!(water.rivers[0].points[0].width, 6.123_456); // 宽度恢复before。
         water.rivers[0].points[0].width = 10.0; // 外部已改同字段。
         assert!(!rollback_owned_water_field(
+            feathrise_editor_water::NETWORK,
             &mut water,
             &target,
             WaterNetworkNumericKind::Width,
@@ -145,7 +149,7 @@ mod tests {
             perceptual_roughness: 0.2,              // 合法粗糙度。
         });
         water.rivers[0].points[0].position[1] = 5.0; // 模拟Height Changed写入latest。
-        sync_water_network_connections(&mut water); // 实时路径已把瀑布首点推到latest。
+        (feathrise_editor_water::NETWORK.sync)(&mut water); // 实时路径已把瀑布首点推到latest。
         let target = WaterNetworkNumericTarget {
             scene_id: water.scene_id.clone(),       // 冻结同一场景。
             feature_id: "river".to_owned(),     // 指向自由河。
@@ -154,6 +158,7 @@ mod tests {
             authoring_revision: 0,              // 纯函数不读修订。
         };
         assert!(rollback_owned_water_field(
+            feathrise_editor_water::NETWORK,
             &mut water,
             &target,
             WaterNetworkNumericKind::Height,

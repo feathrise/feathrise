@@ -1,5 +1,6 @@
 //! 跨网格刷草的真实表面、历史与持久化回归。
-use super::{model, resources::*, systems, types::*, worker};
+use super::{model, resources::*, systems, types::*};
+use feathrise_editor_vegetation::test_support as worker;
 use crate::authoring::{
     EditorAuthoringSession, EditorCommand,
     terrain_documents::{TerrainCanvas, TerrainDocumentIdentity},
@@ -97,13 +98,13 @@ fn fixture() -> (crate::authoring::EditorSceneDraft, Transaction) {
         })
         .collect::<BTreeMap<_, _>>();
     let mut active = (*documents[&objects[0].id]).clone();
-    active.swap(&mut draft);
+    draft.swap_terrain_canvas(&mut active);
     draft
         .terrain_documents
         .values
         .insert(objects[1].id.clone(), documents[&objects[1].id].clone());
     let transaction = Transaction {
-        compiler: feathrise_editor_surface::VEGETATION_COMPILER,
+        brush: feathrise_editor_vegetation::CROSS_BRUSH,
         scene_id: draft.scene_id.clone(),
         group,
         groups_before: groups,
@@ -430,7 +431,6 @@ fn input_app() -> App {
     let (draft, _) = fixture();
     let map = draft.scene_id.clone();
     let group = draft.manifest.vegetation_paint_groups[0].id.clone();
-    app.insert_resource(feathrise_editor_surface::VEGETATION_COMPILER);
     app.insert_resource(EditorAuthoringSession {
         draft: Some(draft),
         ..default()

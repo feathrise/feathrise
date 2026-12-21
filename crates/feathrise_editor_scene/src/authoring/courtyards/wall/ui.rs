@@ -77,9 +77,9 @@ pub(super) fn present(
                 Action::Gate => tool.door.is_some(),
                 Action::Start => tool.wall.is_some() && !armed,
                 Action::UndoPoint => !tool.points.is_empty(),
-                Action::ChooseGate => tool.plan.count > 0 && tool.door.is_some(),
+                Action::ChooseGate => tool.count() > 0 && tool.door.is_some(),
                 Action::RemoveGate => tool.gate.is_some(),
-                Action::Confirm => armed && tool.plan.count > 0,
+                Action::Confirm => armed && tool.count() > 0,
                 Action::Cancel => armed,
             };
         if enabled == disabled {
@@ -122,7 +122,7 @@ pub(super) fn present(
             m.preset.label.as_str()
         });
     let points = tool.points.len();
-    let count = tool.plan.count;
+    let count = tool.count();
     let summary = if english {
         format!("Section: {wall}\nGate: {gate}\n{points} points · {count} modules")
     } else {

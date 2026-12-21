@@ -21,7 +21,7 @@ pub(super) struct PointPlacement {
 /// 模型创建复用普通摆放记录和原预览；不为导入模型分配地形ID或私有地形画布。
 #[derive(bevy::ecs::system::SystemParam)]
 pub(super) struct ModelCreationContext<'w, 's> {
-    terrain: Option<Res<'w, feathrise_editor_surface_model::terrain::TerrainTools>>,
+    terrain: Option<Res<'w, feathrise_editor_scene_model::terrain::TerrainTools>>,
     commands: Commands<'w, 's>,
     assets: Res<'w, AssetServer>,
     preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewState>>,

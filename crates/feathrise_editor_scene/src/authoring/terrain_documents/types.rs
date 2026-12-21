@@ -1,21 +1,9 @@
-//! 地形作者源与画布的完整槽位；移动/浅共享数组，不在切换对象的帧复制整图像素。
-use super::super::{
-    resources::EditorSceneDraft,
-    vegetation_compile::{CompiledDensityImage, CompiledDensityStats},
-};
+//! 场景持有当前地形与停放槽，画布加载、切换、历史和保存共享相同字段。
+use super::super::resources::EditorSceneDraft;
+pub(crate) use feathrise_editor_scene_model::terrain::{TerrainCanvas, TerrainDocumentIdentity};
 use feathrise_scene_content::*;
-use feathrise_terrain::{TerrainEditingIndex, TerrainMeshInput};
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
-#[derive(Clone)]
-pub(crate) struct TerrainDocumentIdentity {
-    pub definition: Arc<SceneTerrainObject>,
-    pub manifest: SceneManifestAsset,
-    pub folder: String,
-}
 #[derive(Clone, Default)]
 pub(crate) struct TerrainDocumentStore {
     pub active: Option<TerrainDocumentIdentity>,
@@ -53,86 +41,11 @@ pub(crate) struct RootWaterCanvas {
     pub water_catalog_registration_required: bool,
     pub water_registration_source_hash: Option<String>,
 }
-#[derive(Clone, Default)]
-pub(crate) struct TerrainCanvas {
-    /// 跨网格冷目标只载入植被；首次成为活动画布时补齐其余域，不能重新读取已画植被。
-    pub vegetation_only: bool,
-    pub structural_dirty: bool,
-    pub identity: Option<TerrainDocumentIdentity>,
-    pub terrain_mesh: Option<Arc<TerrainMeshInput>>,
-    pub terrain_editing_index: Option<Arc<TerrainEditingIndex>>,
-    pub terrain_source_sha256: Option<[u8; 32]>,
-    pub terrain_overwrite_authorized_sha256: Option<[u8; 32]>,
-    pub heights: Option<Arc<Vec<u16>>>,
-    pub surface: Option<SceneSurfaceAsset>,
-    pub surface_weights: Option<Arc<Vec<u8>>>,
-    pub surface_indices: Option<Arc<Vec<u8>>>,
-    pub puddle_mask: Option<Arc<Vec<u8>>>,
-    pub vegetation: Option<SceneVegetationAsset>,
-    pub vegetation_densities: BTreeMap<String, Arc<Vec<u8>>>,
-    pub vegetation_nonzero_layers: BTreeSet<String>,
-    pub vegetation_density_stats: BTreeMap<String, CompiledDensityStats>,
-    pub vegetation_author_densities: BTreeMap<String, Arc<Vec<u8>>>,
-    pub vegetation_conflicts: BTreeMap<String, CompiledDensityImage>,
-    pub water: Option<SceneWaterAsset>,
-    pub water_masks: BTreeMap<String, Arc<Vec<u8>>>,
-    pub water_asset_path: String,
-    pub terrain_dirty: bool,
-    pub surface_dirty: bool,
-    pub puddles_dirty: bool,
-    pub vegetation_dirty_layers: BTreeSet<String>,
-    pub vegetation_author_dirty_layers: BTreeSet<String>,
-    pub water_dirty_layers: BTreeSet<String>,
-    pub water_catalog_registration_required: bool,
-    pub water_registration_source_hash: Option<String>,
-    pub vegetation_registration_source_hash: Option<String>,
-}
-impl TerrainCanvas {
-    pub fn validate_paths(&self, root: &std::path::Path, folder: &str) -> Result<(), String> {
-        let check = |path: &str| {
-            super::super::files::safe_scene_private_asset_path(root, folder, path).map(|_| ())
-        };
-        if let Some(surface) = &self.surface {
-            for path in [
-                &surface.weight_source_path,
-                &surface.weight_texture_path,
-                &surface.index_source_path,
-                &surface.index_texture_path,
-            ] {
-                check(path)?;
-            }
-        }
-        if let Some(vegetation) = &self.vegetation {
-            for layer in &vegetation.layers {
-                check(&layer.density_source_path)?;
-                check(&layer.density_texture_path)?;
-            }
-            if let Some(authoring) = &vegetation.authoring {
-                for layer in &authoring.layers {
-                    check(&layer.density_source_path)?;
-                }
-            }
-        }
-        if let Some(water) = &self.water {
-            check(&self.water_asset_path)?;
-            for layer in &water.layers {
-                check(&layer.mask_source_path)?;
-                check(&layer.mask_texture_path)?;
-            }
-        }
-        if let Some(puddles) = self
-            .identity
-            .as_ref()
-            .and_then(|identity| identity.manifest.puddles.as_ref())
-        {
-            check(&puddles.source_path)?;
-            check(&puddles.texture_path)?;
-        }
-        Ok(())
-    }
-    pub fn swap(&mut self, draft: &mut EditorSceneDraft) {
+
+impl EditorSceneDraft {
+    pub(crate) fn swap_terrain_canvas(&mut self, canvas: &mut TerrainCanvas) {
         // 字段整体交换保持源/派生/脏层同代，不允许把A对象的描述与B对象的像素配对。
-        macro_rules! swap { ($($field:ident),* $(,)?) => { $(std::mem::swap(&mut self.$field, &mut draft.$field);)* }; }
+        macro_rules! swap { ($($field:ident),* $(,)?) => { $(std::mem::swap(&mut canvas.$field, &mut self.$field);)* }; }
         swap!(
             terrain_mesh,
             terrain_editing_index,
@@ -162,42 +75,48 @@ impl TerrainCanvas {
             water_registration_source_hash,
             vegetation_registration_source_hash
         );
-        std::mem::swap(&mut self.identity, &mut draft.terrain_documents.active);
+        std::mem::swap(&mut canvas.identity, &mut self.terrain_documents.active);
         std::mem::swap(
-            &mut self.structural_dirty,
-            &mut draft.terrain_documents.active_dirty,
+            &mut canvas.structural_dirty,
+            &mut self.terrain_documents.active_dirty,
         );
     }
-    pub fn dirty(&self) -> bool {
-        self.dirty_without_registration()
-            || self.water_catalog_registration_required
-            || self.water_registration_source_hash.is_some()
-            || self.vegetation_registration_source_hash.is_some()
+
+    pub(crate) fn terrain_canvas_snapshot(&self) -> TerrainCanvas {
+        TerrainCanvas {
+            vegetation_only: false,
+            identity: self.terrain_documents.active.clone(),
+            structural_dirty: self.terrain_documents.active_dirty,
+            terrain_mesh: self.terrain_mesh.clone(),
+            terrain_editing_index: self.terrain_editing_index.clone(),
+            terrain_source_sha256: self.terrain_source_sha256,
+            terrain_overwrite_authorized_sha256: self.terrain_overwrite_authorized_sha256,
+            heights: self.heights.clone(),
+            surface: self.surface.clone(),
+            surface_weights: self.surface_weights.clone(),
+            surface_indices: self.surface_indices.clone(),
+            puddle_mask: self.puddle_mask.clone(),
+            vegetation: self.vegetation.clone(),
+            vegetation_densities: self.vegetation_densities.clone(),
+            vegetation_nonzero_layers: self.vegetation_nonzero_layers.clone(),
+            vegetation_density_stats: self.vegetation_density_stats.clone(),
+            vegetation_author_densities: self.vegetation_author_densities.clone(),
+            vegetation_conflicts: self.vegetation_conflicts.clone(),
+            water: self.water.clone(),
+            water_masks: self.water_masks.clone(),
+            water_asset_path: self.water_asset_path.clone(),
+            terrain_dirty: self.terrain_dirty,
+            surface_dirty: self.surface_dirty,
+            puddles_dirty: self.puddles_dirty,
+            vegetation_dirty_layers: self.vegetation_dirty_layers.clone(),
+            vegetation_author_dirty_layers: self.vegetation_author_dirty_layers.clone(),
+            water_dirty_layers: self.water_dirty_layers.clone(),
+            water_catalog_registration_required: self.water_catalog_registration_required,
+            water_registration_source_hash: self.water_registration_source_hash.clone(),
+            vegetation_registration_source_hash: self.vegetation_registration_source_hash.clone(),
+        }
     }
 
-    fn dirty_without_registration(&self) -> bool {
-        self.structural_dirty
-            || self.terrain_dirty
-            || self.surface_dirty
-            || self.puddles_dirty
-            || !self.vegetation_dirty_layers.is_empty()
-            || !self.vegetation_author_dirty_layers.is_empty()
-            || !self.water_dirty_layers.is_empty()
-    }
-    pub fn clear_dirty(&mut self) {
-        self.structural_dirty = false;
-        self.terrain_dirty = false;
-        self.surface_dirty = false;
-        self.puddles_dirty = false;
-        self.vegetation_dirty_layers.clear();
-        self.vegetation_author_dirty_layers.clear();
-        self.water_dirty_layers.clear();
-        self.water_catalog_registration_required = false;
-        self.water_registration_source_hash = None;
-        self.vegetation_registration_source_hash = None;
-    }
-}
-impl EditorSceneDraft {
     pub fn stored_terrain_changes(&self) -> bool {
         self.stored_terrain_changes_with_root_registration(true)
     }

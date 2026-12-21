@@ -1,11 +1,22 @@
-//! 建筑预设与院落几何业务。宿主仅注入操作表，输入和文件任务仍由原场景系统调度。
+//! 建筑预设、院落几何和地基整平。场景按同一修订提交实例与地形历史。
 
 mod catalog;
 mod courtyard;
 mod fields;
+mod leveling;
+mod sparse_leveling;
+pub use wall::PLANNER as WALL_PLANNER;
+mod wall;
 
 use bevy::prelude::{App, Plugin};
 use feathrise_editor_building_model::BuildingOperations;
+
+pub const FOUNDATIONS: feathrise_editor_scene_model::foundation::BuildingFoundations =
+    feathrise_editor_scene_model::foundation::BuildingFoundations {
+        level_mesh: leveling::build_leveling,
+        grid_bounds: sparse_leveling::grid_bounds,
+        level_sparse: sparse_leveling::build,
+    };
 
 pub const OPERATIONS: BuildingOperations = BuildingOperations {
     commit_text: fields::commit_text,
@@ -24,6 +35,6 @@ pub struct BuildingEditorPlugin;
 
 impl Plugin for BuildingEditorPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(OPERATIONS);
+        app.insert_resource(OPERATIONS).insert_resource(FOUNDATIONS).insert_resource(WALL_PLANNER);
     }
 }

@@ -13,7 +13,7 @@ use feathrise_editor_ui::NumericValue; // I32/F32消息在业务边界做第二�
 use crate::authoring::{EditorAuthoringSession, EditorCommand, VegetationAuthoringChange}; // 完整前后快照进入既有撤销、保存和single-flight编译链路。
 use crate::resources::SceneEditorState; // 当前选择、模态状态与dirty门。
 
-use super::super::operations::validate_density_table; // 描述和Arc画布表必须同次完整存在。
+use feathrise_editor_scene_model::vegetation::layers::validate_density_table; // 描述和Arc画布表必须同次完整存在。
 use super::{VegetationNumericInputState, VegetationNumericKind}; // 字段规则与唯一事务资源。
 
 /// 一次字符编辑或左拖冻结的完整稳定目标。

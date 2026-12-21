@@ -6,34 +6,6 @@ use super::{
 use feathrise_scene_content::TerrainId;
 use std::sync::Arc;
 
-impl VegetationValues {
-    pub(crate) fn capture(canvas: &TerrainCanvas) -> Self {
-        Self {
-            definition: canvas.vegetation.clone(),
-            authors: canvas.vegetation_author_densities.clone(),
-            outputs: canvas.vegetation_densities.clone(),
-            nonzero: canvas.vegetation_nonzero_layers.clone(),
-            stats: canvas.vegetation_density_stats.clone(),
-            conflicts: canvas.vegetation_conflicts.clone(),
-        }
-    }
-    pub(super) fn install(&self, canvas: &mut TerrainCanvas) {
-        canvas.vegetation = self.definition.clone();
-        canvas.vegetation_author_densities = self.authors.clone();
-        canvas.vegetation_densities = self.outputs.clone();
-        canvas.vegetation_nonzero_layers = self.nonzero.clone();
-        canvas.vegetation_density_stats = self.stats.clone();
-        canvas.vegetation_conflicts = self.conflicts.clone();
-        canvas
-            .vegetation_dirty_layers
-            .extend(self.outputs.keys().cloned());
-        canvas
-            .vegetation_author_dirty_layers
-            .extend(self.authors.keys().cloned());
-        canvas.structural_dirty = true; // 删除最后成员同样必须保存空作者描述。
-    }
-}
-
 pub(super) fn install_values(
     draft: &mut EditorSceneDraft,
     id: &feathrise_scene_content::TerrainId,
@@ -46,9 +18,9 @@ pub(super) fn install_values(
         .is_some_and(|active| active.definition.id == *id)
     {
         let mut canvas = TerrainCanvas::default();
-        canvas.swap(draft);
+        draft.swap_terrain_canvas(&mut canvas);
         values.install(&mut canvas);
-        canvas.swap(draft);
+        draft.swap_terrain_canvas(&mut canvas);
     } else if let Some(canvas) = draft.terrain_documents.values.get_mut(id) {
         values.install(Arc::make_mut(canvas)); // 像素仍为Arc，主线程只复制小型描述与句柄。
         draft.terrain_documents.dirty_stored.insert(id.clone());
@@ -82,9 +54,9 @@ pub(crate) fn apply_history(
             values.install(Arc::make_mut(root));
         } else {
             let mut root = TerrainCanvas::default();
-            root.swap(draft);
+            draft.swap_terrain_canvas(&mut root);
             values.install(&mut root);
-            root.swap(draft);
+            draft.swap_terrain_canvas(&mut root);
             super::super::terrain_documents::root_vegetation::mark_registration(draft);
         }
     }

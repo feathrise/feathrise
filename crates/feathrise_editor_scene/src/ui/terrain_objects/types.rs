@@ -4,8 +4,8 @@ use bevy::tasks::Task;
 use feathrise_scene_content::{
     SceneId, SceneTerrainCollection, SceneTerrainKind, TerrainId,
 };
-pub(crate) use feathrise_editor_surface_model::terrain::Mutation;
-pub(super) use feathrise_editor_surface_model::terrain::Prepared;
+pub(crate) use feathrise_editor_scene_model::terrain::{Mutation, TerrainRequest};
+pub(super) use feathrise_editor_scene_model::terrain::Prepared;
 
 /// 创建面板的来源与放置方式只影响下一次添加，不借用当前所选对象的类型。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -69,26 +69,6 @@ pub(super) struct NumericTarget {
     pub display_lods: bool,
     /// 来源或放置用途切换后旧输入失效，即使场景和作者修订尚未变化。
     pub creation_scope: Option<(CreationSource, CreationPlacementMode)>,
-}
-
-/// 雕刻和体素场输入含运行时查询快照，先由场景准备新作者源，再交给同一集合事务。
-pub(crate) enum TerrainRequest {
-    Edit(Mutation),
-    Brush(
-        TerrainId,
-        crate::authoring::terrain_editing::ObjectBrushInput,
-    ),
-    /// 独立体素的材质、种植和积水沿用同一来源版本与整笔历史，不开第二个IO槽。
-    Field(
-        TerrainId,
-        crate::authoring::terrain_editing::NativeFieldInput,
-    ),
-}
-
-impl From<Mutation> for TerrainRequest {
-    fn from(mutation: Mutation) -> Self {
-        Self::Edit(mutation)
-    }
 }
 
 pub(super) enum LodNavigation {

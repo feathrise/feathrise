@@ -8,7 +8,7 @@ use feathrise_scene_content::{BuildingPresetRegistry, ScenePlacementHeightMode, 
 use feathrise_scene::{DynamicClipmapGroundSurface, ScenePlacementInstance}; // 已有建筑采用后定向更新正式根或作者预览。
 
 use super::index::current_identity; // 点击和采用核对同一联合身份。
-use super::leveling::build_leveling; // 显式联合整平只在后台校验任务内深复制并修改GLB。
+use feathrise_editor_scene_model::foundation::BuildingFoundations;
 use super::resources::BuildingAuthoringState; // 单在途校验与当前不可变 BVH。
 use super::types::*; // 请求、结果和纯几何索引类型。
 use super::{BuildingEditRequest, BuildingEditTarget, BuildingTerrainHit}; // 普通属性面板只提交受检意图与真实命中层。
@@ -151,6 +151,7 @@ pub(super) fn audit_existing_buildings(
 
 /// 在后台执行五点地基、建筑占地和双向门口阻塞校验；场景容器不限制位置。
 fn validate_request(
+    foundations: BuildingFoundations,
     mut request: BuildingPlacementRequest,
     index: &BuildingSpatialIndex,
     sampler: &PlacementTerrainSampler,
@@ -180,7 +181,7 @@ fn validate_request(
                 .terrain_leveling
                 .take()
                 .ok_or_else(|| "联合整平请求缺少冻结的真实地形输入".to_owned())?;
-            let mut output = build_leveling(input, super::terrain_coordinates::source_quad(request.terrain_frame.as_ref(), footprint))?;
+            let mut output = (foundations.level_mesh)(input, super::terrain_coordinates::source_quad(request.terrain_frame.as_ref(), footprint))?;
             output.platform_height = super::terrain_coordinates::world_height(request.terrain_frame.as_ref(), output.platform_height);
             let root_y =
                 output.platform_height - request.preset.foundation.model_base_y * request.scale[1];
@@ -214,6 +215,7 @@ fn validate_request(
 
 /// 先在唯一校验worker收集五个精确点，缺页时把完整冻结请求交还等待槽。
 fn validate_with_ground(
+    foundations: BuildingFoundations,
     request: BuildingPlacementRequest,
     index: &BuildingSpatialIndex,
     sampler: &PlacementTerrainSampler,
@@ -229,10 +231,10 @@ fn validate_with_ground(
             .preset
             .world_entrance_clearance(root, request.yaw_degrees, request.scale);
     if request.ground_content.is_none() {
-        return validate_request(request, index, sampler, bounds); // GLB整平和普通GLB完全沿用原后台路径。
+        return validate_request(foundations, request, index, sampler, bounds); // GLB整平和普通GLB完全沿用原后台路径。
     }
     if sampler.is_volume_layer() || (sampler.is_object_surface() && (!request.level_terrain || request.terrain_leveling.is_some())) {
-        return validate_request(request, index, sampler, bounds);
+        return validate_request(foundations, request, index, sampler, bounds);
     } // 所选洞内层由同一个后台任务直接完成五点采样。
     if let Err(error) =
         validate_geometry(&request, footprint, entrance_clearance, index, bounds, None)
@@ -264,7 +266,7 @@ fn validate_with_ground(
     let mut query =
         query.unwrap_or_else(|| BuildingGroundQuery::new(sampler, footprint.foundation_samples()));
     match query.prepare(sampler) {
-        Ok(Some(frozen)) => validate_request(request, index, &frozen, bounds),
+        Ok(Some(frozen)) => validate_request(foundations, request, index, &frozen, bounds),
         Ok(None) => BuildingValidationResult {
             request,
             footprint,
@@ -485,6 +487,7 @@ mod tests {
             }),
         };
         let result = validate_request(
+            feathrise_editor_building::FOUNDATIONS,
             request,                                // 把完整请求交给生产后台纯函数。
             &BuildingSpatialIndex::default(),       // 空索引只检查场景边界。
             &sampler,                               // 高度场不会在几何失败后被读取。

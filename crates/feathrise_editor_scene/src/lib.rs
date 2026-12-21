@@ -157,7 +157,10 @@ impl Plugin for SceneEditorPlugin {
         // 已有标签或工作台可预置任务和草稿，装配时只绑定当前 App 的实现。
         app.init_resource::<SceneCreationTask>().init_resource::<EditorAuthoringSession>();
         app.world_mut().resource_mut::<SceneCreationTask>().io = Some(io);
-        app.world_mut().resource_mut::<EditorAuthoringSession>().history = Some(history);
+        let network = *app.world().resource::<feathrise_editor_scene_model::water::WaterNetwork>();
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        session.history = Some(history);
+        session.water_network = Some(network);
         ui::scene_source_glb::install(app);
         app.configure_sets(Update, (
             feathrise_editor_scene_model::environment::EnvironmentSetup
@@ -891,6 +894,10 @@ mod tests {
             feathrise_editor_monitor::EditorMonitorPlugin,
         ));
         app.add_plugins((
+            feathrise_editor_terrain::TerrainEditorPlugin,
+            feathrise_editor_volume_sculpt::VolumeSculptPlugin,
+            feathrise_editor_vegetation::VegetationEditorPlugin,
+            feathrise_editor_surface::SurfaceEditorPlugin,
             feathrise_editor_scene_io::SceneIoPlugin,
             feathrise_editor_scene_history::SceneHistoryPlugin,
             feathrise_editor_placement::PlacementPlugin,

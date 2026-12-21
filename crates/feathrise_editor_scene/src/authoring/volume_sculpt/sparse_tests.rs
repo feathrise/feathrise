@@ -57,7 +57,7 @@ fn volume_sparse_multiple_positions_share_one_layer_and_expansion_undo_redo_rest
     let first = prepared.snapshot.clone();
     publish(&mut state, &mut session, &mut editor, prepared, None, root);
     state.stroke.as_mut().unwrap().released = true;
-    finish_stroke(&mut state, &mut session);
+    state.finish_stroke();
     let (_, mut next_stroke, _) = fixture();
     let mut stroke = next_stroke.stroke.take().unwrap();
     stroke.revision = session.revision;
@@ -69,7 +69,7 @@ fn volume_sparse_multiple_positions_share_one_layer_and_expansion_undo_redo_rest
         publish(&mut state, &mut session, &mut editor, prepared, None, root);
     }
     state.stroke.as_mut().unwrap().released = true;
-    finish_stroke(&mut state, &mut session);
+    state.finish_stroke();
     assert_eq!(session.undo.len(), 2, "多个后台段仍属于同一条笔划");
     assert_eq!(
         session.draft.as_ref().unwrap().placements.placements.len(),

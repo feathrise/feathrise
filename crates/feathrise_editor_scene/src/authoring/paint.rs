@@ -27,17 +27,10 @@ pub(super) fn vegetation_paint_exposure(
         )
     }
 }
-pub(super) const MAX_INTERPOLATED_DABS_PER_FRAME: u32 = 32; // 极端鼠标跳跃仍保持有界，不让一帧复制无界笔刷工作。
 
-pub(super) fn interpolated_dab_count(from: Vec3, to: Vec3, radius: f32) -> u32 {
-    brush_path_dab_count(from, to, radius).min(MAX_INTERPOLATED_DABS_PER_FRAME as usize) as u32
-}
-
-/// 共用圆刷轨迹采样距离；后台点位散布消费完整路径，不继承R8每帧工作预算。
-pub fn brush_path_dab_count(from: Vec3, to: Vec3, radius: f32) -> usize {
-    // 小半径也按刷宽补点；0.25米下限会让0.1米细刷自身断成圆斑。毫厘托底仅防非法零半径除零。
-    feathrise_author_tools::brush_path_dab_count(from.distance(to), radius)
-}
+pub(super) use feathrise_editor_core::brush::{interpolated_dab_count, MAX_INTERPOLATED_DABS_PER_FRAME};
+pub use feathrise_editor_core::brush::brush_path_dab_count;
+pub(super) use feathrise_editor_surface_model::vegetation::paint_density_neighborhood_with_flow;
 
 pub(super) fn hovered(viewport: &Query<&RelativeCursorPosition, With<SceneEditorViewport>>) -> bool {
     viewport.single().is_ok_and(|cursor| cursor.cursor_over())
@@ -57,31 +50,9 @@ pub(super) fn paint_density_neighborhood(
     before: &mut BTreeMap<usize, u8>,
 ) -> bool {
     paint_density_neighborhood_with_flow(
-        &feathrise_editor_surface::VEGETATION_COMPILER,
+        &feathrise_editor_vegetation::VEGETATION_COMPILER,
         density, resolution, world_min, world_max, world, radius, erase, amount, 0.0, before,
     )
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn paint_density_neighborhood_with_flow(
-    compiler: &feathrise_editor_surface_model::vegetation::VegetationCompiler,
-    density: &mut [u8],
-    resolution: [u32; 2],
-    world_min: [f32; 2],
-    world_max: [f32; 2],
-    world: Vec3,
-    radius: f32,
-    erase: bool,
-    amount: f32,
-    flow_exposure: f32,
-    before: &mut BTreeMap<usize, u8>,
-) -> bool {
-    let Some(bounds) = brush_bounds(world, radius, resolution, world_min, world_max) else {
-        return false;
-    };
-    (compiler.paint)(feathrise_editor_surface_model::vegetation::DensityBrush {
-        density, width: resolution[0], bounds, radius, erase, amount, flow_exposure, before,
-    })
 }
 
 pub(super) fn byte_changes(before: &BTreeMap<usize, u8>, current: &[u8]) -> Vec<ByteChange> {

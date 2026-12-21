@@ -12,9 +12,9 @@ use crate::ui::actions::activate_vegetation_layer;
 use crate::ui::gltf_browser::TreeReveal;
 use crate::ui::scene_context_menu::SceneObjectKey;
 
-use super::layer_creation::NewLayerCanvas;
+use feathrise_editor_scene_model::vegetation::layers::{NewLayerCanvas, VegetationLayerWrites};
 use super::operations::{
-    apply_vegetation_authoring_action_with_canvas, vegetation_blank_layer_pixel_count,
+    apply_vegetation_authoring_action, vegetation_blank_layer_pixel_count,
 };
 
 struct PendingVegetationBlankLayer {
@@ -76,8 +76,9 @@ pub(super) fn request_vegetation_blank_layer_allocation(
     session: &EditorAuthoringSession,
     registry: Option<&VegetationPresetRegistry>,
     allocation: &mut VegetationBlankLayerAllocation,
+    writes: &VegetationLayerWrites,
 ) -> Result<(), String> {
-    let pixel_count = vegetation_blank_layer_pixel_count(editor, session, registry)?;
+    let pixel_count = vegetation_blank_layer_pixel_count(editor, session, registry, writes)?;
     queue_layer(editor, session, registry, allocation, None, move || {
         let mut pixels = Vec::new();
         pixels
@@ -152,6 +153,7 @@ pub(crate) fn poll_vegetation_blank_layer_allocation(
     mut allocation: ResMut<VegetationBlankLayerAllocation>,
     mut mesh_profile_requests: Option<ResMut<DynamicMeshProfileRequests>>,
     mut tree_reveal: Option<ResMut<TreeReveal>>,
+    writes: Option<Res<VegetationLayerWrites>>,
 ) {
     let Some(pending) = allocation.pending.as_mut() else {
         return;
@@ -175,11 +177,13 @@ pub(crate) fn poll_vegetation_blank_layer_allocation(
             return;
         }
     };
-    match apply_vegetation_authoring_action_with_canvas(
+    match apply_vegetation_authoring_action(
+        crate::types::EditorAction::VegetationAddLayer,
         &mut editor,
         &mut session,
         registry.as_deref(),
-        canvas,
+        Some(canvas),
+        writes.as_deref(),
     ) {
         Ok(outcome) => {
             editor.tool = EditorTool::Vegetation;

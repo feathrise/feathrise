@@ -75,7 +75,7 @@ fn object(world: &World, id: &TerrainId) -> Option<SceneTerrainObject> {
 fn idle(world: &World) -> bool { !world.resource::<TerrainObjectsEditorState>().busy() }
 
 fn mutate(world: &mut World, mutation: Mutation) -> Result<(), String> {
-    let tools = world.get_resource::<feathrise_editor_surface_model::terrain::TerrainTools>().copied();
+    let tools = world.get_resource::<feathrise_editor_scene_model::terrain::TerrainTools>().copied();
     world.resource_scope(|world, mut session: Mut<EditorAuthoringSession>| {
         world.resource_scope(|world, mut selection: Mut<TerrainObjectsEditorState>| {
             terrain_objects::start(&mut session, &mut world.resource_mut::<SceneEditorState>(), &mut selection, mutation, tools.as_ref());

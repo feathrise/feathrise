@@ -65,6 +65,7 @@ pub(super) fn target_is_current(
 
 /// 在既有撤销系统之前截获稀疏命令，并把块 IO 与差分计算放入后台单飞槽。
 pub(crate) fn apply_sparse_terrain_undo_redo(
+    backend: TerrainBackend,
     mut state: ResMut<SparseTerrainAuthoringState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
@@ -140,7 +141,7 @@ pub(crate) fn apply_sparse_terrain_undo_redo(
             structure_revision: session.placement_structure_revision,
             ground_content: Some(snapshot.content_revision_words()),
         };
-        building_history::start(&mut state, request);
+        building_history::start(backend.tools().height, &mut state, request);
         editor.undo_requested = false;
         editor.redo_requested = false;
         session.saving = true; // 原历史在完成前保留；所有格点计算只在后台候选执行。
@@ -165,6 +166,7 @@ pub(crate) fn apply_sparse_terrain_undo_redo(
         editor.redo_requested = false;
     }
     start_replay_task(
+        backend.tools().height,
         &mut state,
         changes,
         undoing,
@@ -181,6 +183,7 @@ pub(crate) fn apply_sparse_terrain_undo_redo(
 }
 
 fn start_replay_task(
+    worker: HeightWorker,
     state: &mut SparseTerrainAuthoringState,
     changes: Arc<Vec<SparseTerrainHeightChange>>, // 主线程只共享已有完整差分，格点检查仍在后台。
     undoing: bool,
@@ -191,117 +194,29 @@ fn start_replay_task(
     let Some(author) = state.author.take() else {
         return;
     };
-    let ticket = state.ticket;
     let scene_id = author.scene_id().clone();
-    state.task = Some(IoTaskPool::get().spawn(async move {
-        let mut author = author;
-        if let Err(error) = author
-            .verify_source_version()
-            .and_then(|()| author.prefetch_change_tiles(&changes))
-        {
-            return SparseTerrainTaskOutput {
-                ticket,
-                scene_id,
-                author: Some(author),
-                context: SparseTerrainTaskContext::Replay {
-                    undoing,
-                    changes,
-                    target,
-                    author_revision,
-                    terrain_revision,
-                },
-                result: Err(error),
-            };
-        }
-        let compute_changes = changes.clone();
-        let (author, result) = AsyncComputeTaskPool::get()
-            .spawn(async move {
-                let mut author = author;
-                let result = author
-                    .prepare_history_changes_loaded(compute_changes, !undoing)
-                    .and_then(|edit| author.install_prepared_edit(edit))
-                    .map(|applied| SparseTerrainTaskSuccess::Replayed {
-                        tiles: applied.live_tiles,
-                        rollback: applied.rollback,
-                    });
-                (author, result)
-            })
-            .await;
-        SparseTerrainTaskOutput {
-            ticket,
-            scene_id,
-            author: Some(author),
-            context: SparseTerrainTaskContext::Replay {
-                undoing,
-                changes,
-                target,
-                author_revision,
-                terrain_revision,
-            },
-            result,
-        }
-    }));
+    let task = worker(HeightRequest::Replay(author, changes.clone(), undoing));
+    state.begin(scene_id, SparseTerrainTaskContext::Replay {
+        undoing,
+        changes,
+        target,
+        author_revision,
+        terrain_revision,
+    }, task);
 }
 
-pub(super) fn rollback_candidate(
+/// 长笔划旧页、换场景后的作者和候选都通过原槽退役，不在当前帧递归释放。
+pub(super) fn retire(
     state: &mut SparseTerrainAuthoringState,
-    mut author: SparseTerrainAuthorSession,
-    rollback: feathrise_scene_content::SparseTerrainEditRollback,
-    rejected_tiles: Vec<Arc<SparseHeightTile>>,
+    scene_id: SceneId,
+    retired: impl Send + 'static,
 ) {
-    let ticket = state.ticket;
-    let scene_id = author.scene_id().clone();
-    state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-        // 安装和回滚持有同一个私有作者，旧脏集合与修订也随旧页精确恢复。
-        let result = author
-            .rollback_prepared_edit(rollback)
-            .map(|()| SparseTerrainTaskSuccess::ReplayRolledBack);
-        drop(rejected_tiles);
-        SparseTerrainTaskOutput {
-            ticket,
-            scene_id,
-            author: Some(author),
-            context: SparseTerrainTaskContext::ReplayRollback,
-            result,
-        }
-    }));
-}
-
-pub(super) fn retire_rollback(
-    state: &mut SparseTerrainAuthoringState,
-    rollback: feathrise_scene_content::SparseTerrainEditRollback,
-) {
-    let ticket = state.ticket;
-    let scene_id = state
-        .desired_scene_id
-        .clone()
-        .expect("已采用历史仍属于当前场景");
-    state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-        drop(rollback); // 长笔划可能保留大量原页；不能在完成帧逐页释放。
-        SparseTerrainTaskOutput {
-            ticket,
-            scene_id,
+    let task = AsyncComputeTaskPool::get().spawn(async move {
+        drop(retired);
+        HeightOutcome {
             author: None,
-            context: SparseTerrainTaskContext::RetireReplay,
             result: Ok(SparseTerrainTaskSuccess::ReplayRetired),
         }
-    }));
-}
-
-pub(super) fn retire_output(
-    state: &mut SparseTerrainAuthoringState,
-    output: SparseTerrainTaskOutput,
-) {
-    let ticket = state.ticket;
-    let scene_id = output.scene_id.clone();
-    state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
-        drop(output);
-        SparseTerrainTaskOutput {
-            ticket,
-            scene_id,
-            author: None,
-            context: SparseTerrainTaskContext::RetireReplay,
-            result: Ok(SparseTerrainTaskSuccess::ReplayRetired),
-        }
-    }));
+    });
+    state.begin(scene_id, SparseTerrainTaskContext::RetireReplay, task);
 }

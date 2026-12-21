@@ -1,5 +1,5 @@
 //! 作者候选在场景联合发布前复验，发布后同帧记录源与历史；避免跨帧输入夹在两次采用之间。
-use super::lifecycle::scene_bounds;
+use super::lifecycle::document;
 use super::types::*;
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand},
@@ -24,7 +24,7 @@ pub(super) fn validate(
     let Some(pending) = state.adoption.as_ref() else {
         return;
     };
-    let source_matches = pending.revision == session.revision
+    let source_matches = preflight(&state, &session, pending).is_ok()
         && pending.spatial.as_ref().is_none_or(|r| {
             super::spatial::request_active(
                 &state,
@@ -34,19 +34,6 @@ pub(super) fn validate(
                 mode.as_deref(),
                 spatial.as_deref(),
             )
-        })
-        && session.draft.as_ref().is_some_and(|draft| {
-            draft.placements.placements.get(pending.index) == pending.expected.as_ref()
-        })
-        && pending.history.as_ref().is_none_or(|(undoing, change)| {
-            let stack = if *undoing {
-                &session.undo
-            } else {
-                &session.redo
-            };
-            stack
-                .last()
-                .is_some_and(|command| same_change(command, change))
         });
     let streamed = pending.next.as_ref().is_some_and(|s| {
         s.record
@@ -106,6 +93,7 @@ pub(super) fn acknowledge(
     mut editor: ResMut<SceneEditorState>,
     request: Res<TerrainVolumePreviewRequest>,
     time: Res<Time<Real>>,
+    tools: Res<VolumeSculptTools>,
     mut stream: ResMut<feathrise_scene::TerrainVolumeStreamControl>,
     views: Query<(&Camera, &feathrise_scene::DynamicClipmapAuthoringView)>,
 ) {
@@ -115,7 +103,7 @@ pub(super) fn acknowledge(
         .is_some_and(|pending| request.is_adopted(pending.root, pending.next.is_none()))
     {
         let pending = state.adoption.take().unwrap();
-        if let Err(error) = adopt(&mut state, &mut session, &mut editor, pending) {
+        if let Err(error) = adopt(&mut state, &mut session, &mut editor, pending, &tools) {
             editor.status = error;
         } else {
             if let Some(stroke) = state.stroke.as_mut() {
@@ -149,17 +137,20 @@ pub(super) fn acknowledge(
             }
         }
     }
-    finish_stroke(&mut state, &mut session);
+    state.finish_stroke();
 }
 
-fn adopt(
-    state: &mut VolumeAuthoringState,
-    session: &mut EditorAuthoringSession,
-    editor: &mut SceneEditorState,
-    pending: Adoption,
-) -> Result<(), String> {
-    if pending.revision != session.revision {
+fn preflight(
+    state: &VolumeAuthoringState,
+    session: &EditorAuthoringSession,
+    pending: &Adoption,
+) -> Result<Rect, String> {
+    let document = document(session).ok_or("三维雕刻草稿已失效")?;
+    if pending.revision != session.revision || state.scope.as_ref() != Some(document.scene_id) {
         return Err("三维候选作者修订已经失效".into());
+    }
+    if !document.accepts(pending) {
+        return Err("三维雕刻目标记录或所属画布已换代，无法采用历史".into());
     }
     if let Some((undoing, change)) = pending.history.as_ref() {
         let stack = if *undoing {
@@ -171,74 +162,49 @@ fn adopt(
             return Err("三维撤销栈已经换代，候选零采用停止".into());
         }
     }
+    Ok(document.bounds)
+}
+
+fn adopt(
+    state: &mut VolumeAuthoringState,
+    session: &mut EditorAuthoringSession,
+    editor: &mut SceneEditorState,
+    pending: Adoption,
+    tools: &VolumeSculptTools,
+) -> Result<(), String> {
+    let bounds = preflight(state, session, &pending)?;
+    let root = pending.root;
+    let history = pending.history.as_ref().map(|(undoing, _)| *undoing);
+    let spatial = pending.spatial.is_some();
     let draft = session.draft.as_mut().ok_or("三维雕刻草稿已失效")?;
-    if draft.placements.placements.get(pending.index) != pending.expected.as_ref() {
-        return Err("三维雕刻目标记录已换代，无法采用历史".into());
-    }
-    let id = pending
-        .next
-        .as_ref()
-        .map(|s| s.record.id.clone())
-        .or_else(|| pending.expected.as_ref().map(|r| r.id.clone()))
-        .ok_or("缺少三维区域ID")?;
-    match &pending.next {
-        Some(snapshot) if pending.index == draft.placements.placements.len() => {
-            draft.placements.placements.push(snapshot.record.clone())
-        }
-        Some(snapshot) => draft.placements.placements[pending.index] = snapshot.record.clone(),
-        None if pending.index + 1 == draft.placements.placements.len() => {
-            draft.placements.placements.pop();
-        }
-        None => return Err("三维创建撤销须保持追加顺序；目标后仍有其他记录".into()),
-    }
-    let map = draft.scene_id.clone();
-    let next_record = pending.next.as_ref().map(|s| s.record.clone());
-    let mut retired = Vec::new();
-    if let Some(pos) = state.files.iter().position(|f| f.placement_id == id) {
-        retired.push(state.files.swap_remove(pos));
-    }
-    if let (Some(snapshot), Some(bytes)) = (&pending.next, pending.bytes) {
-        state.files.push(VolumeSaveFile {
-            placement_id: id.clone(),
-            path: snapshot.record.asset_path.clone(),
-            bytes,
-        });
-    }
-    state.retired_files.extend(retired);
-    if let Some(snapshot) = &pending.next {
-        state.register_source(&snapshot.source);
-        session.placement_previews.insert(id.clone(), pending.root);
+    let id = (tools.publish)(
+        state,
+        &mut draft.placements,
+        bounds,
+        session.placement_structure_revision,
+        pending,
+    )?;
+    if state.current.is_some() {
+        session.placement_previews.insert(id, root);
     } else {
         session.placement_previews.remove(&id);
     }
-    state.current = pending.next;
-    state.current_index = pending.index;
-    state.root = Some(pending.root);
-    state.unsaved_region = Some(id.clone());
     session.mark_placement_structure_changed(editor);
+    if let Some((_, revision)) = &mut state.index.identity {
+        *revision = session.placement_structure_revision;
+    }
     if let Some(stroke) = state.stroke.as_mut() {
         stroke.revision = session.revision;
         stroke.seed = None;
     }
-    // 本域原位更新至多32条元数据，避免每个体积段重新分帧扫描8192个普通摆放。
-    state.index.records.retain(|(_, r, _)| r.id != id);
-    if let Some(record) = next_record {
-        let hole = record.terrain_cutout(scene_bounds(session).unwrap())?;
-        state.index.records.push((pending.index, record, hole));
-    }
-    state.index.identity = Some((map, session.placement_structure_revision));
-    state.index.next = session.draft.as_ref().unwrap().placements.placements.len();
-    state.index.ready = true;
-    if let Some((undoing, change)) = pending.history {
+    if let Some(undoing) = history {
+        // 同一系统内已核对栈顶，直到此处仅改了摆放和预览，绝不在正式写入后再做可失败检查。
         let stack = if undoing {
             &mut session.undo
         } else {
             &mut session.redo
         };
-        if !stack.last().is_some_and(|c| same_change(c, &change)) {
-            return Err("三维撤销栈已换代，拒绝移动历史游标".into());
-        }
-        let command = stack.pop().unwrap();
+        let command = stack.pop().expect("发布前已核对三维历史栈顶");
         if undoing {
             session.redo.push(command);
         } else {
@@ -252,7 +218,7 @@ fn adopt(
         .into();
     } else {
         record_stroke(state, session);
-        editor.status = if pending.spatial.is_some() {
+        editor.status = if spatial {
             "整条空间雕刻已采用，地形、洞口与碰撞一致；可一次撤销"
         } else {
             "三维地形、洞口与碰撞已共同采用；松手形成一条撤销记录"
@@ -262,23 +228,6 @@ fn adopt(
     Ok(())
 }
 
-pub(super) fn finish_stroke(
-    state: &mut VolumeAuthoringState,
-    session: &mut EditorAuthoringSession,
-) {
-    if state.work.is_some() || state.adoption.is_some() || state.spatial_transaction.is_some() {
-        return;
-    }
-    if !state
-        .stroke
-        .as_ref()
-        .is_some_and(|s| s.released && s.first_click_done && s.tail.is_none() && s.seed.is_none())
-    {
-        return;
-    }
-    let _ = session; // 首次采用已登记历史，松手仅收口，避免再追加第二条命令。
-    state.stroke = None;
-}
 fn record_stroke(state: &mut VolumeAuthoringState, session: &mut EditorAuthoringSession) {
     let Some(stroke) = state.stroke.as_mut() else {
         return;

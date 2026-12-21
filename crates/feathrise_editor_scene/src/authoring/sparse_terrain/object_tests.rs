@@ -10,7 +10,7 @@ use feathrise_scene_content::{SceneTerrainDescriptor, SparseHeightDocument, Spar
 #[test]
 fn repeated_object_dabs_publish_live_tiles_without_rewriting_source_or_reselecting_mesh() {
     let _app = App::new().add_plugins(MinimalPlugins);
-    let (root, map) = super::super::tests::test_scene();
+    let (root, map) = feathrise_editor_terrain::test_support::test_scene();
     let id = TerrainId::parse("live-clipmap").unwrap();
     let spec = SparseHeightSpec::new([-32.; 2], [32.; 2], 0.125, -80., 160.).unwrap();
     SparseHeightDocument::create_for_terrain(&root, map.clone(), Some(id.clone()), spec)
@@ -75,6 +75,7 @@ fn repeated_object_dabs_publish_live_tiles_without_rewriting_source_or_reselecti
     let elapsed = std::time::Instant::now();
     for _ in 0..12 {
         start_brush_task(
+            feathrise_editor_terrain::TERRAIN_TOOLS.height,
             &mut world.resource_mut::<SparseTerrainAuthoringState>(),
             SparseTerrainBrushInput {
                 kind: SparseTerrainBrushKind::Raise,

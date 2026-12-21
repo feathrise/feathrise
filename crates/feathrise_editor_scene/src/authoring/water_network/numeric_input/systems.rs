@@ -14,8 +14,7 @@ use super::{
     selected_target, set_target_value, target_value,
 }; // 本领域冻结稳定目标并拥有一次左拖完整起点。
 use crate::authoring::resources::EditorAuthoringSession; // 当前草稿、修订和统一历史。
-use crate::authoring::water_network::connections::sync_water_network_connections; // 任意高度变化后统一维护端点连续性。
-use crate::authoring::water_network::helpers::{commit_water_change, validate_intermediate_water}; // 松手或精确提交才校验并推进水预览修订。
+use crate::authoring::water_network::helpers::commit_water_change; // 松手或精确提交才校验并推进水预览修订。
 use crate::resources::SceneEditorState; // 可编辑上下文和底栏诊断。
 
 /// 按消息根反查水网字段；其他NumericInput由各自业务reader处理。
@@ -122,8 +121,8 @@ fn apply_exact_value(
             return;
         }
     }
-    sync_water_network_connections(&mut after); // 高度提交同事务维护所有稳定连接端点。
-    if let Err(error) = validate_intermediate_water(&after, &after.scene_id) {
+    (session.water_network().sync)(&mut after); // 高度提交同事务维护所有稳定连接端点。
+    if let Err(error) = (session.water_network().validate)(&after, &after.scene_id) {
         editor.status = format!("水网{}未采用：{error}", kind.label()); // 完整宽松校验只在提交边沿执行一次。
         reset_input(entity, kind, editor, session, set_values); // 非法结果不留在公共显示。
         return;
@@ -188,6 +187,7 @@ fn apply_scrub_changed(
         editor.status = "水网数值拖动因并发作者修改而停止".to_owned(); // 未推进修订的实时值不拥有外部分支。
         return;
     }
+    let network = session.water_network();
     let Some(draft) = session
         .draft
         .as_mut()
@@ -213,7 +213,7 @@ fn apply_scrub_changed(
             return;
         }
     }
-    sync_water_network_connections(water); // 仅固定预算内小型纯数据同步，不启动后台网格构建。
+    (network.sync)(water); // 仅固定预算内小型纯数据同步，不启动后台网格构建。
     transaction.latest_value = target_value(water, &transaction.target, kind).unwrap_or(value); // 保存本事务最近实际拥有值。
     editor.status = format!(
         "正在调整水网{}：{:.2}{}；松手后生成一次撤销并重建水面",
@@ -270,7 +270,7 @@ fn finish_scrub(
         editor.status = format!("水网{}拖动已回到起点，没有产生撤销", kind.label()); // 草稿已经等于完整起点，无需回写。
         return;
     }
-    if let Err(error) = validate_intermediate_water(&after, &after.scene_id) {
+    if let Err(error) = (session.water_network().validate)(&after, &after.scene_id) {
         rollback_water_network_scrub_if_owned(session, &transaction); // 最终校验失败也只撤销本数值字段。
         editor.status = format!("水网{}最终值无效，已恢复：{error}", kind.label()); // 完整校验失败不推进预览修订。
         reset_input(entity, kind, editor, session, set_values); // 控件回到恢复后的作者值。

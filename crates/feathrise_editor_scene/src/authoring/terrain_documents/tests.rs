@@ -21,7 +21,7 @@ fn clipmap_source_rebind_keeps_unsaved_pixels_and_retires_cached_finite_geometry
     ensure_primary_canvas(&mut draft);
     let pixels = draft.surface_weights.clone().unwrap();
     let mut parked = TerrainCanvas::default();
-    parked.swap(&mut draft);
+    draft.swap_terrain_canvas(&mut parked);
     for version in ["next-a", "next-b", "next-c"] {
         let mut identity = parked.identity.clone().unwrap();
         let mut object = (*identity.definition).clone();
@@ -29,7 +29,7 @@ fn clipmap_source_rebind_keeps_unsaved_pixels_and_retires_cached_finite_geometry
         object.terrain.height_path = Some(path.clone());
         identity.manifest.terrain = object.terrain.clone();
         identity.definition = Arc::new(object);
-        parked = bevy::tasks::block_on(super::load::load(identity, Some(Arc::new(parked)), false, false)).unwrap();
+        parked = (feathrise_editor_terrain::TERRAIN_TOOLS.load)(identity, Some(Arc::new(parked)), false, false).unwrap();
         // 分页源是唯一几何权威；停放画布只保留未保存像素，不能沿用旧有限GLB的Mesh或重采样高度。
         assert!(parked.terrain_mesh.is_none() && parked.terrain_editing_index.is_none());
         assert!(parked.heights.is_none() && parked.terrain_source_sha256.is_none());
@@ -51,7 +51,7 @@ fn cross_mesh_partial_canvas_focus_load_preserves_unsaved_grass_instead_of_rerea
     object.surface_path=None;object.water_path=None;
     object.vegetation_path=Some(format!("{}/missing-on-disk.scene_vegetation.json",identity.folder));
     identity.definition=Arc::new(object);canvas.identity=Some(identity.clone());
-    let loaded=bevy::tasks::block_on(super::load::load(identity,Some(Arc::new(canvas)),false,false)).unwrap();
+    let loaded=(feathrise_editor_terrain::TERRAIN_TOOLS.load)(identity,Some(Arc::new(canvas)),false,false).unwrap();
     assert!(!loaded.vegetation_only);
     for (id,source) in pixels {assert!(Arc::ptr_eq(&loaded.vegetation_author_densities[&id],&source));}
 }
@@ -77,7 +77,7 @@ fn try_park_after_compile(
     }
     let draft = session.draft.as_mut().unwrap();
     let mut previous = TerrainCanvas::default();
-    previous.swap(draft);
+    draft.swap_terrain_canvas(&mut previous);
     let id = previous.identity.as_ref().unwrap().definition.id.clone();
     draft.terrain_documents.dirty_stored.insert(id.clone());
     draft
@@ -131,7 +131,7 @@ fn painted_canvas_cannot_park_until_real_compile_publishes_its_formal_output() {
     .init_resource::<crate::resources::SceneEditorState>()
     .init_resource::<VegetationBrushStroke>()
     .init_resource::<VegetationCompileState>()
-    .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER)
+    .insert_resource(feathrise_editor_vegetation::VEGETATION_COMPILER)
     .insert_resource(ParkProbe {
         target: Arc::new(second),
         parked: false,
@@ -275,12 +275,12 @@ fn switching_canvas_preserves_each_objects_pixels_and_dirty_responsibility() {
     draft.puddle_mask = Some(first.clone());
     draft.puddles_dirty = true;
     let mut parked = TerrainCanvas::default();
-    parked.swap(&mut draft);
+    draft.swap_terrain_canvas(&mut parked);
     assert!(draft.puddle_mask.is_none());
     assert!(parked.dirty());
     let second = Arc::new(vec![11u8; 16]);
     draft.puddle_mask = Some(second.clone());
-    parked.swap(&mut draft);
+    draft.swap_terrain_canvas(&mut parked);
     assert!(Arc::ptr_eq(draft.puddle_mask.as_ref().unwrap(), &first));
     assert!(Arc::ptr_eq(parked.puddle_mask.as_ref().unwrap(), &second));
     assert!(draft.puddles_dirty);
@@ -563,6 +563,45 @@ fn adopt_explicit_primary_focus(app: &mut bevy::prelude::App) {
 }
 
 #[test]
+fn dirty_height_keeps_tool_feedback_until_a_different_canvas_is_requested() {
+    use crate::{
+        authoring::EditorAuthoringSession,
+        resources::SceneEditorState,
+        ui::terrain_objects::TerrainObjectsEditorState,
+    };
+    let mut app = explicit_primary_focus_fixture(true);
+    adopt_explicit_primary_focus(&mut app);
+    let other = TerrainId::parse("other-ground").unwrap();
+    {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        session.sparse_terrain_dirty = true;
+        let draft = session.draft.as_mut().unwrap();
+        let mut objects = draft.manifest.terrain_objects_for_edit().to_vec();
+        let mut second = objects[0].clone();
+        second.id = other.clone();
+        objects.push(second);
+        draft.manifest.terrains = Some(objects.into());
+    }
+    for message in ["正在校验建筑落点", "建筑空间索引尚未就绪"] {
+        app.world_mut().resource_mut::<SceneEditorState>().status = message.into();
+        app.update();
+        assert_eq!(app.world().resource::<SceneEditorState>().status, message);
+    }
+    {
+        let mut selection = app.world_mut().resource_mut::<TerrainObjectsEditorState>();
+        selection.selected = Some(other);
+        selection.selected_index = Some(1);
+    }
+    app.update();
+    let session = app.world().resource::<EditorAuthoringSession>();
+    let store = &session.draft.as_ref().unwrap().terrain_documents;
+    assert!(session.sparse_terrain_dirty && !store.loading);
+    assert_eq!(store.active.as_ref().unwrap().definition.id, TerrainId::legacy());
+    assert!(app.world().resource::<TerrainDocumentTask>().pending.is_none());
+    assert!(app.world().resource::<SceneEditorState>().status.contains("当前高度作者源尚未保存"));
+}
+
+#[test]
 fn explicit_primary_cached_focus_adopts_complete_vegetation_pixels_instead_of_empty_container() {
     let mut app = explicit_primary_focus_fixture(true);
     adopt_explicit_primary_focus(&mut app);
@@ -654,7 +693,7 @@ fn auto_water_canvas_fixture(cached: bool) -> (bevy::prelude::App, Arc<TerrainCa
     draft.water = Some(crate::authoring::default_water_asset(&draft.scene_id));
     draft.water_asset_path = object.water_path.clone().unwrap();
     let mut canvas = TerrainCanvas::default();
-    canvas.swap(&mut draft);
+    draft.swap_terrain_canvas(&mut canvas);
     let canvas = Arc::new(canvas);
     if cached { draft.terrain_documents.values.insert(object.id, canvas.clone()); }
     let mut selection = crate::ui::terrain_objects::TerrainObjectsEditorState::default();
@@ -741,7 +780,7 @@ fn root_and_private_water_swap_preserves_paths_masks_dirty_responsibility_and_re
         water_masks: std::collections::BTreeMap::from([(private_id.clone(), private_pixels.clone())]),
         water_dirty_layers: std::collections::BTreeSet::from([private_id.clone()]), ..Default::default() };
     super::transitions::park(&mut draft);
-    canvas.swap(&mut draft);
+    draft.swap_terrain_canvas(&mut canvas);
     let root = super::root_water::source(&draft);
     assert_eq!(root.asset_path, root_path);
     assert!(root.dirty_layers.contains(&root_id));
@@ -788,7 +827,7 @@ fn root_json_only_edits_keep_save_responsibility_after_parking_and_failed_handof
             folder: object.private_folder(&draft.scene_id),
         }), ..Default::default() };
         super::transitions::park(draft);
-        private.swap(draft);
+        draft.swap_terrain_canvas(&mut private);
         assert!(session.has_scene_data_changes(), "根JSON停放后仍须阻止丢失未保存内容");
         let draft = session.draft.as_mut().unwrap();
         super::root_water::clear_saved(draft);
@@ -827,12 +866,12 @@ fn painting_after_save_survives_parking_and_cached_reopen_as_unsaved_work() {
     assert!(draft.terrain_documents.dirty_stored.contains(&object.id));
     let cached = draft.terrain_documents.values[&object.id].clone();
     let identity = cached.identity.clone().unwrap();
-    let reopened = bevy::tasks::block_on(super::load::load(
+    let reopened = (feathrise_editor_terrain::TERRAIN_TOOLS.load)(
         identity,
         Some(cached),
         false,
         draft.terrain_documents.saved.contains(&object.id),
-    ))
+    )
     .unwrap();
     assert!(reopened.puddles_dirty && reopened.dirty());
     assert_eq!(reopened.puddle_mask.as_deref().unwrap(), &vec![9; 16]);
@@ -900,7 +939,7 @@ fn activate_history_canvas(draft: &mut crate::authoring::EditorSceneDraft, id: &
         }
     };
     draft.terrain_documents.dirty_stored.remove(id);
-    canvas.swap(draft);
+    draft.swap_terrain_canvas(&mut canvas);
 }
 
 #[test]

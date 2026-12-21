@@ -46,6 +46,7 @@ fn puddle_brush_app(clipmap: bool) -> bevy::prelude::App {
         draft: Some(draft),
         ..Default::default()
     })
+    .insert_resource(feathrise_editor_surface::LAYER_WRITES)
     .add_systems(Update, apply_puddle_brush);
     app.world_mut().spawn((
         crate::components::SceneEditorViewport,
@@ -115,7 +116,7 @@ fn transformed_puddle_pixels_follow_the_world_circle_and_preserve_source_address
     let center = Vec3::new(5.0, 0.0, 5.0);
     let point = metric.point(center);
     let mut pixels = vec![0; 121];
-    assert!(helpers::paint(
+    assert!((feathrise_editor_surface::LAYER_WRITES.paint_puddles)(
         &mut pixels,
         [11, 11],
         metric.bounds(draft.terrain_manifest().world_min),
@@ -561,7 +562,7 @@ fn bounded_segment_paint_is_continuous_and_erase_keeps_outside_unchanged() {
         amount: 1.0,
         erase: false,
     }; // 快速拖动的单个合并尾段。
-    assert!(super::helpers::paint(
+    assert!((feathrise_editor_surface::LAYER_WRITES.paint_puddles)(
         &mut pixels,
         [11, 11],
         [0.0; 2],
@@ -575,7 +576,7 @@ fn bounded_segment_paint_is_continuous_and_erase_keeps_outside_unchanged() {
         erase: true,
         ..sample
     }; // 同一路径反向擦除语义。
-    assert!(super::helpers::paint(
+    assert!((feathrise_editor_surface::LAYER_WRITES.paint_puddles)(
         &mut pixels,
         [11, 11],
         [0.0; 2],
@@ -631,6 +632,7 @@ fn preview_republishes_world_bounds_without_rebuilding_pixels() {
             ..Default::default()
         })
         .init_resource::<feathrise_scene_content::ScenePuddleLiveOverride>()
+        .insert_resource(feathrise_editor_surface::LAYER_WRITES)
         .add_systems(Update, sync_puddle_preview); // 只运行小资源发布。
     app.update(); // 首次发布原范围。
     let revision = app
@@ -662,7 +664,7 @@ fn preview_republishes_world_bounds_without_rebuilding_pixels() {
 #[test] // 作者预览不能省略正式保存中已有的远景Mip。
 fn preview_uses_the_same_complete_r8_mips_as_saved_texture() {
     let source = vec![64; 16]; // 4×4常数潜力，所有Mip都应保持64。
-    let image = super::image::build(&source, [4, 4]).unwrap(); // 生产后台同源构建。
+    let image = (feathrise_editor_surface::LAYER_WRITES.puddle_preview)(&source, [4, 4]).unwrap(); // 生产后台同源构建。
     assert_eq!(image.texture_descriptor.mip_level_count, 3); // 必须包含4×4、2×2、1×1。
     assert_eq!(
         image.texture_descriptor.format,
@@ -720,6 +722,7 @@ fn saved_live_mask_remains_until_scene_acknowledges_content() {
             ..Default::default()
         })
         .init_resource::<ScenePuddleLiveOverride>()
+        .insert_resource(feathrise_editor_surface::LAYER_WRITES)
         .add_systems(Update, sync_puddle_preview); // F12已经关闭且没有dirty，唯一保持理由是待交接内容。
     app.update(); // 旧文件尚未被证明，继续保留作者画面。
     assert_eq!(

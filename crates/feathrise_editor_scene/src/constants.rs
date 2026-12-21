@@ -2,10 +2,7 @@
 
 pub(crate) use feathrise_editor_scene_model::workbench::constants::*;
 
-/// 水层静止水位允许的最低世界Y；沿用旧按钮作者域的防损坏边界。
-pub(crate) const MIN_WATER_LEVEL_METERS: f32 = -10_000.0;
-/// 水层静止水位允许的最高世界Y；沿用旧按钮作者域的防损坏边界。
-pub(crate) const MAX_WATER_LEVEL_METERS: f32 = 10_000.0;
+pub(crate) use feathrise_editor_scene_model::water::{MAX_WATER_LEVEL_METERS, MIN_WATER_LEVEL_METERS};
 /// 水位输入保留到毫米；比旧半米步进精确，同时仍处在`f32`大场景坐标的有效精度内。
 pub(crate) const WATER_LEVEL_INPUT_DECIMALS: u8 = 3;
 

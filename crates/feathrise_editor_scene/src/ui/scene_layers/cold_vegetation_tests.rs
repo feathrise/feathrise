@@ -45,6 +45,7 @@ enum FirstAction { Select, Lock, Visibility, StaleVisibility }
 fn run_case(root: &Path, action: FirstAction) {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin { file_path: root.display().to_string(), ..default() }, SceneContentPlugin))
+        .add_plugins(feathrise_editor_vegetation::VegetationEditorPlugin)
         .init_asset::<Image>()
         .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(SceneEditorState { open: true, ..default() })
@@ -157,7 +158,7 @@ fn seed_private_source(world: &mut World, root: &Path, action: FirstAction) -> (
     draft.manifest.terrain = feathrise_scene_content::SceneTerrainDescriptor::empty();
     draft.manifest.terrains = Some(Arc::from([source.clone()]));
     let mut definition = draft.vegetation.take().unwrap();
-    TerrainCanvas::default().swap(draft);
+    draft.swap_terrain_canvas(&mut TerrainCanvas::default());
     std::fs::create_dir_all(root.join(&folder).join("vegetation")).unwrap();
     for layer in &mut definition.layers {
         layer.density_source_path = format!("{folder}/vegetation/{}.r8", layer.id);
@@ -177,7 +178,7 @@ fn seed_partial_edit(world: &mut World, id: &TerrainId, author_id: &str) {
     let mut session = world.resource_mut::<EditorAuthoringSession>();
     let draft = session.draft.as_mut().unwrap();
     let source = &draft.manifest.terrains.as_ref().unwrap()[0];
-    let mut canvas = terrain_documents::load_vegetation_canvas(TerrainDocumentIdentity {
+    let mut canvas = (feathrise_editor_terrain::TERRAIN_TOOLS.load_vegetation)(TerrainDocumentIdentity {
         definition: Arc::new(source.clone()), manifest: source.source_manifest(&draft.manifest),
         folder: source.private_folder(&draft.scene_id),
     }, None, false).unwrap();

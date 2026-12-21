@@ -24,6 +24,7 @@ use crate::ui::vegetation_preset_editor::VegetationPresetEditorState;
 use super::allocation::{
     VegetationBlankLayerAllocation, request_vegetation_blank_layer_allocation,
 }; // 新建层先在唯一后台槽完成整张空白R8。
+use feathrise_editor_scene_model::vegetation::VegetationLayerWrites;
 use super::operations::{apply_vegetation_authoring_action, is_vegetation_authoring_action}; // 其余结构按钮共享一次受检原子采用。
 use super::{PresetChangeWork, VegetationPresetChange};
 
@@ -331,6 +332,8 @@ pub(crate) fn handle_vegetation_authoring_buttons(
     mut sidebar: ResMut<SceneEditorSidebarState>,
     mut scrolls: Query<(&SceneEditorSidebarPage, &mut ScrollPosition)>,
     mut batch: Option<ResMut<PresetChangeWork>>,
+    writes: Option<Res<VegetationLayerWrites>>,
+    terrain: crate::authoring::terrain_documents::TerrainBackend,
     compiler: Option<Res<feathrise_editor_surface_model::vegetation::VegetationCompiler>>,
 ) {
     if editor.vegetation_preset_change.as_ref().is_some_and(|request| {
@@ -407,6 +410,10 @@ pub(crate) fn handle_vegetation_authoring_buttons(
             }
             continue;
         }
+        let Some(writes) = writes.as_deref() else {
+            editor.status = "缺少植被图层编辑插件".into();
+            continue;
+        };
         let changing_preset = button.0 == EditorAction::VegetationConfirmPresetChange;
         if changing_preset && preset_editor.saved_play_pending() {
             editor.status = "植被预设库正在写入或加载，请稍后再应用".into();
@@ -416,7 +423,7 @@ pub(crate) fn handle_vegetation_authoring_buttons(
             if session.saving || session.vegetation_cross_busy {
                 editor.status = "请等当前植被笔划或保存完成后再更换预设".into();
             } else if let Some(batch) = batch.as_deref_mut()
-                && let Err(error) = batch.start(&mut editor, &session, preset_registry.as_deref(), compiler.as_deref().copied())
+                && let Err(error) = batch.start(&mut editor, &session, preset_registry.as_deref(), compiler.as_deref().copied(), terrain.tools(), *writes)
             {
                 editor.status = error;
             }
@@ -428,6 +435,7 @@ pub(crate) fn handle_vegetation_authoring_buttons(
                 &session,
                 preset_registry.as_deref(),
                 &mut blank_allocation,
+                writes,
             ) {
                 editor.status = error;
             }
@@ -438,6 +446,8 @@ pub(crate) fn handle_vegetation_authoring_buttons(
             &mut editor,
             &mut session,
             preset_registry.as_deref(),
+            None,
+            Some(writes),
         ) {
             Ok(outcome) => {
                 editor.tool = EditorTool::Vegetation;

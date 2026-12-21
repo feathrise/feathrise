@@ -5,7 +5,8 @@ use crate::{authoring::{EditorAuthoringSession, terrain_documents}, resources::{
     viewport::{modes::{ViewportMode, ViewportModeState}, placement_move::MoveInputContext}};
 use super::{ObjectBrushInput, resources::BrushGesture};
 pub(super) fn brush(mut editor: ResMut<SceneEditorState>,
-    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
+    terrain: (Option<Res<feathrise_editor_scene_model::terrain::TerrainTools>>,
+        Option<Res<feathrise_editor_scene_model::volume_sculpt::VolumeSculptTools>>),
     cursor_hit: Res<SceneCursorHit>, mut session: ResMut<EditorAuthoringSession>,
     mut selection: ResMut<TerrainObjectsEditorState>, mut gesture: ResMut<BrushGesture>,
     modes: Res<ViewportModeState>, context: MoveInputContext,
@@ -69,6 +70,6 @@ pub(super) fn brush(mut editor: ResMut<SceneEditorState>,
         strength: editor.brush_strength, speed: editor.terrain_sculpt_speed, delta_seconds: time.delta_secs().min(0.05),
         plane_point: *plane_point, shape: editor.volume_brush_shape, half_height: editor.volume_brush_half_height };
     selection.brushing = false; // 只有本域可在保持整笔所有权时提交下一份有界事务。
-    start(&mut session, &mut editor, &mut selection, TerrainRequest::Brush(id, input), tools.as_deref());
+    start(&mut session, &mut editor, &mut selection, TerrainRequest::Brush(id, input, terrain.1.as_ref().map(|tools| tools.edit_voxel)), terrain.0.as_deref());
     selection.brushing = true;
 }

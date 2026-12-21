@@ -21,7 +21,7 @@ fn cached_private_without_water() -> (EditorSceneDraft, TerrainId, Arc<TerrainCa
     draft.manifest.terrain = SceneTerrainDescriptor::empty();
     draft.manifest.terrains = Some(Arc::from([object.clone()]));
 
-    let mut canvas = TerrainCanvas::snapshot(&draft);
+    let mut canvas = draft.terrain_canvas_snapshot();
     canvas.identity = Some(TerrainDocumentIdentity {
         manifest: object.source_manifest(&draft.manifest),
         folder: folder.clone(),
@@ -81,7 +81,7 @@ fn cached_private_without_water() -> (EditorSceneDraft, TerrainId, Arc<TerrainCa
     let cached = Arc::new(canvas);
 
     // 根水不得夹带私有画布的像素；用正式整体交换清空活动作者域后再放入根水。
-    TerrainCanvas::default().swap(&mut draft);
+    draft.swap_terrain_canvas(&mut TerrainCanvas::default());
     let mut water = water_asset_with_layer_for_tests(&draft.scene_id, &draft.folder);
     water.layers[0].id = "root-water".into();
     water.layers[0].resolution = [4, 4];
@@ -201,7 +201,7 @@ fn saved_cached_focus_adopts_saved_digest_and_clears_overwrite_authorization() {
     assert_private_pixels(&draft, &cached);
     assert_eq!(draft.terrain_source_sha256, Some([41; 32]));
     assert_eq!(draft.terrain_overwrite_authorized_sha256, None);
-    assert!(!TerrainCanvas::snapshot(&draft).dirty());
+    assert!(!draft.terrain_canvas_snapshot().dirty());
     assert!(!draft.terrain_documents.saved.contains(&id));
     assert!(!draft.terrain_documents.dirty_stored.contains(&id));
     assert!(draft.terrain_documents.root_water.as_ref().unwrap().dirty());

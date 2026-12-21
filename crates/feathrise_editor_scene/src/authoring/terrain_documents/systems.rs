@@ -71,11 +71,7 @@ fn identity(
     draft: &super::super::EditorSceneDraft,
     object: Arc<SceneTerrainObject>,
 ) -> TerrainDocumentIdentity {
-    let folder = if object.id == TerrainId::legacy() {
-        draft.folder.clone()
-    } else {
-        object.private_folder(&draft.scene_id)
-    };
+    let folder = feathrise_editor_scene_model::terrain::author_folder(&object, &draft.scene_id, &draft.folder);
     TerrainDocumentIdentity {
         manifest: object.source_manifest(&draft.manifest),
         definition: object,
@@ -103,6 +99,7 @@ pub(super) fn focus(
     mut author_target: ResMut<feathrise_scene::TerrainObjectAuthoringTarget>,
     catalog: crate::ui::scene_layers::VegetationCatalogAssets,
     idle: super::resources::CanvasIdle,
+    terrain: super::TerrainBackend,
     mut volume: Option<ResMut<super::super::volume_sculpt::VolumeAuthoringState>>,
     mut pending_water: Option<ResMut<crate::ui::water_layers::PendingClipmapWaterLayerCreate>>,
     mut tree_menu: Option<ResMut<crate::ui::scene_context_menu::SceneContextMenuState>>,
@@ -237,7 +234,7 @@ pub(super) fn focus(
                             .dirty_stored
                             .remove(&pending.object.id);
                         draft.terrain_documents.saved.remove(&pending.object.id);
-                        canvas.swap(draft);
+                        draft.swap_terrain_canvas(&mut canvas);
                     }
                     author_target.scene_id = Some(draft.scene_id.clone());
                     author_target.terrain = Some(pending.object.id.clone());
@@ -304,10 +301,14 @@ pub(super) fn focus(
     {
         return;
     }
-    if session.sparse_terrain_dirty {
-        editor.status = "当前高度作者源尚未保存；保存完成后继续切换地形画布".into();
-        return;
-    }
+    // 脏高度只阻止实际换源。稳定画布每帧也会经过这里，不能冲掉建筑等工具的反馈。
+    let height_dirty = session.sparse_terrain_dirty;
+    let defer_switch = |editor: &mut SceneEditorState| {
+        if height_dirty {
+            editor.status = "当前高度作者源尚未保存；保存完成后继续切换地形画布".into();
+        }
+        height_dirty
+    };
     let history_len = session.undo.len();
     let revision = session.revision;
     let Some(draft) = &mut session.draft else {
@@ -315,6 +316,9 @@ pub(super) fn focus(
         return;
     };
     if draft.manifest.terrains.is_none() {
+        if draft.terrain_documents.active.is_some() && defer_switch(&mut editor) {
+            return;
+        }
         if let Err(error) = super::transitions::restore_legacy(draft) {
             editor.status = error;
             return;
@@ -332,6 +336,9 @@ pub(super) fn focus(
         .clone()
         .or_else(|| selection.selected.clone()) };
     let Some(id) = target else {
+        if draft.terrain_documents.active.is_some() && defer_switch(&mut editor) {
+            return;
+        }
         author_target.scene_id = Some(draft.scene_id.clone());
         author_target.terrain = None;
         if draft.terrain_documents.active.is_some() {
@@ -362,6 +369,9 @@ pub(super) fn focus(
         }
         task.requested = None;
         selection.documents_loading = false;
+        return;
+    }
+    if defer_switch(&mut editor) {
         return;
     }
     let object = object.clone();
@@ -402,9 +412,11 @@ pub(super) fn focus(
         }
         cached = None; // 已替换源路径，只能从当前权威文件恢复，不能复用旧槽的同名图层。
     }
+    let load = terrain.tools().load;
     let source = identity(draft, Arc::new(object));
     let map = draft.scene_id.clone();
     let object = source.definition.clone();
+    let cached = cached.cloned();
     task.requested = None;
     // 冷图层的浏览命令仍能被显式换选撤销，作者输入由完整画布的加载门保持关闭。
     selection.documents_loading = layer_index.is_none();
@@ -417,6 +429,6 @@ pub(super) fn focus(
         tree_layer: layer_index.is_some(),
         cancelled: false,
         parked: layer_index.and(parked).map(Arc::downgrade),
-        task: IoTaskPool::get().spawn(super::load::load(source, cached.cloned(), same, saved)),
+        task: IoTaskPool::get().spawn(async move { load(source, cached, same, saved) }),
     });
 }

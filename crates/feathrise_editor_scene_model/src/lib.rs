@@ -2,6 +2,9 @@
 pub mod io;
 pub mod history;
 pub mod placement;
+pub mod foundation;
+pub mod wall;
+pub mod water;
 pub mod environment;
 pub mod boundary;
 pub mod subscenes;
@@ -24,6 +27,9 @@ pub mod source_glbs;
 pub mod placement_folders;
 pub mod mesh_session;
 pub mod sidebars;
+pub mod terrain;
+pub mod volume_sculpt;
+pub mod vegetation;
 pub mod terrain_ground;
 
 /// 编辑器当前笔刷或放置工具。

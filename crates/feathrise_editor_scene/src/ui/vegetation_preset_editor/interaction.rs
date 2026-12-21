@@ -559,12 +559,12 @@ mod tests {
         let mut editor = SceneEditorState::default();
         let mut state = VegetationPresetEditorState::default();
         let mut workspace = feathrise_editor_core::PresetWorkspaceState::default();
-        assert!(open_selected(&mut state, &mut workspace, &editor, Some(&registry), Some(&feathrise_editor_surface::VEGETATION_PRESETS), true).is_err());
+        assert!(open_selected(&mut state, &mut workspace, &editor, Some(&registry), Some(&feathrise_editor_vegetation::VEGETATION_PRESETS), true).is_err());
         assert!(state.tabs.is_empty());
         editor.vegetation_selected_preset_id = Some(source.id.clone());
-        open_selected(&mut state, &mut workspace, &editor, Some(&registry), Some(&feathrise_editor_surface::VEGETATION_PRESETS), false).unwrap();
+        open_selected(&mut state, &mut workspace, &editor, Some(&registry), Some(&feathrise_editor_vegetation::VEGETATION_PRESETS), false).unwrap();
         state.active_draft_mut(workspace.active_tab).unwrap().descriptor.label = "另一个未保存名称".into();
-        open_selected(&mut state, &mut workspace, &editor, Some(&registry), Some(&feathrise_editor_surface::VEGETATION_PRESETS), true).unwrap();
+        open_selected(&mut state, &mut workspace, &editor, Some(&registry), Some(&feathrise_editor_vegetation::VEGETATION_PRESETS), true).unwrap();
         let copy = state.active_draft(workspace.active_tab).unwrap();
         assert!(matches!(copy.mode, PresetDraftMode::Create) && copy.needs_save());
         assert_eq!(copy.descriptor.label, format!("{} 副本", source.label));

@@ -1,5 +1,6 @@
 //! 场景会话管理保存等待、创建票据与目录回执。
 use super::{creation_input::{SceneDimensions, validated_creation_request}, files::workspace_asset_root};
+#[cfg(test)]
 pub(crate) use super::creation_input::new_scene_surface_asset;
 use feathrise_scene_content::{SceneId, SCENE_CATALOG_ASSET_PATH};
 use crate::constants::SCENE_FOLDER_ASSET_PATH; // 创建归入虚拟文件夹后显式刷新编辑器专用资产。

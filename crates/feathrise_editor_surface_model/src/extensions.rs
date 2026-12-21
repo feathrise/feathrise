@@ -26,4 +26,7 @@ pub struct SurfaceLayerWrites {
         -> Result<SurfaceAuthoringSnapshot, String>,
     pub materialize: fn(&SurfaceAuthoringSnapshot) -> Result<SurfaceAuthoringSnapshot, String>,
     pub paint: fn(SurfaceBrush<'_>) -> Result<bool, String>,
+    // 只把后台计算交给地表插件。场景会话仍独占画布、撤销和换代后的采用权。
+    pub paint_puddles: fn(&mut [u8], [u32; 2], [f32; 2], [f32; 2], Vec3, crate::puddles::PuddleSample) -> bool,
+    pub puddle_preview: fn(&[u8], [u32; 2]) -> Result<Image, String>,
 }

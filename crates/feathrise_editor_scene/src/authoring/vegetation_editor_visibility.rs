@@ -8,11 +8,10 @@ use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 use super::{
     EditorAuthoringSession, EditorSceneDraft,
-    live_density_dynamic::{PreparedDensityImages, prepare_density_images},
     vegetation_layers::hide_layers_in_preview,
 };
 use crate::resources::SceneEditorState;
-use feathrise_editor_surface_model::vegetation::VegetationCompiler;
+use feathrise_editor_surface_model::vegetation::{PreparedDensityImages, VegetationCompiler};
 
 type Canvas = (SceneId, Option<TerrainId>);
 type Destinations<'w, 's> = ParamSet<'w, 's, (
@@ -112,7 +111,7 @@ mod tests {
     fn vegetation_editor_visibility_keeps_shared_output_and_restores_formal_snapshot() {
         let mut app = App::new();
         app.add_plugins(MinimalPlugins)
-            .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER)
+            .insert_resource(feathrise_editor_vegetation::VEGETATION_COMPILER)
             .init_resource::<Assets<Image>>()
             .init_resource::<DynamicBladeDraft>()
             .init_resource::<EditorAuthoringSession>()
@@ -135,9 +134,9 @@ mod tests {
             for (author, pixels) in authors.iter().zip([128, 64, 255]) {
                 draft.vegetation_author_densities.insert(author.id.clone(), Arc::new(vec![pixels; 4]));
             }
-            let compiled = (feathrise_editor_surface::VEGETATION_COMPILER.compile)(definition, &draft.vegetation_author_densities,
+            let compiled = (feathrise_editor_vegetation::VEGETATION_COMPILER.compile)(definition, &draft.vegetation_author_densities,
                 draft.manifest.world_min, draft.manifest.world_max).unwrap();
-            let prepared = prepare_density_images(definition, &compiled.outputs).unwrap();
+            let prepared = (feathrise_editor_vegetation::VEGETATION_COMPILER.prepare)(definition, &compiled.outputs, None, Some(&compiled.nonzero_output_ids)).unwrap();
             draft.vegetation_densities = compiled.outputs;
             let formal = DynamicBladeDraftSnapshot {
                 source_revision: 0, definition: definition.clone(), densities: default(),
@@ -328,7 +327,7 @@ pub(super) fn sync(
             let removed = hide_single_owner_outputs(&mut definition, &ticket.hidden);
             if !filtered && !removed { return (ticket, Ok(None)); }
             let result = (compiler.compile)(&definition, &pixels, min, max)
-                .and_then(|compiled| prepare_density_images(&definition, &compiled.outputs))
+                .and_then(|compiled| (compiler.prepare)(&definition, &compiled.outputs, None, Some(&compiled.nonzero_output_ids)))
                 .map(|images| Some(Prepared { definition, images, handles: BTreeMap::new() }));
             (ticket, result)
         }));

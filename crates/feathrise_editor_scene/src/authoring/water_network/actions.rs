@@ -6,11 +6,10 @@ use feathrise_scene_content::{
 }; // 连续水网正式类型与统一数值范围。
 
 use super::connections::{
-    endpoint_references_river, sync_water_network_connections, waterfall_endpoint_choices,
+    endpoint_references_river, waterfall_endpoint_choices,
 }; // 结构动作只通过唯一连接模块清理引用并同步端点。
 use super::helpers::{
     active_points, active_points_mut, allocate_water_id, commit_water_change,
-    validate_intermediate_water,
 }; // 一帧动作只组合共享纯函数与原子事务。
 use crate::authoring::resources::{EditorAuthoringSession, WaterNetworkEditState}; // 当前草稿、撤销栈和拖动互斥门。
 use crate::resources::SceneEditorState; // 当前河流、瀑布、点选择和一帧请求。
@@ -312,8 +311,9 @@ pub(crate) fn apply_water_network_actions(
         WaterNetworkAction::PointPrevious => unreachable!("纯选择动作已提前返回"),
     };
 
-    sync_water_network_connections(&mut after); // 参数、增删点或端点变化同事务维护静水/河流/瀑布几何连续。
-    if let Err(error) = validate_intermediate_water(&after, &scene_id) {
+    let network = session.water_network();
+    (network.sync)(&mut after); // 参数、增删点或端点变化同事务维护静水/河流/瀑布几何连续。
+    if let Err(error) = (network.validate)(&after, &scene_id) {
         editor.status = format!("水网修改未采用：{error}");
         return; // 宽松校验仍失败时保持原草稿和撤销栈原样。
     }

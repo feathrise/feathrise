@@ -43,7 +43,7 @@ fn transformed_surface_and_vegetation_pixels_keep_the_world_circle_on_a_source_c
     let min = metric.bounds(draft.terrain_manifest().world_min);
     let max = metric.bounds(draft.terrain_manifest().world_max);
     assert!(paint_density_neighborhood_with_flow(
-        &feathrise_editor_surface::VEGETATION_COMPILER,
+        &feathrise_editor_vegetation::VEGETATION_COMPILER,
         &mut density,
         [11, 11],
         min,
@@ -112,7 +112,7 @@ fn ordinary_and_volume_grass_brushes_write_equal_density_bytes() {
     ] {
         let (amount, flow_exposure) = vegetation_paint_exposure(0.6, delta, starting);
         paint_density_neighborhood_with_flow(
-            &feathrise_editor_surface::VEGETATION_COMPILER,
+            &feathrise_editor_vegetation::VEGETATION_COMPILER,
             &mut density,
             [9, 9],
             [-1., -1.],

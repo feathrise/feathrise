@@ -259,6 +259,12 @@ impl BuildingPresetEditorState {
         self.ui_revision = self.ui_revision.wrapping_add(1).max(1); // 零值只属于未构造缓存。
     }
 
+    /// 验收失败时读取建筑自己的反馈，其他工具可能已更新全局状态栏。
+    #[cfg(any(test, feature = "validation"))]
+    pub(crate) fn placement_status(&self) -> &str {
+        &self.status
+    }
+
     /// 让建筑视口校验链把具体进度或失败原因回显到左栏状态卡。
     pub(crate) fn report_status(&mut self, value: impl Into<String>) {
         self.status = value.into(); // 目录与摆放共享同一作者可见反馈位置。

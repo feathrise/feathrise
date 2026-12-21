@@ -8,6 +8,7 @@ use crate::{
     resources::{SceneCursorHit, SceneEditorState},
     types::{EditorTool, EditorView},
 };
+use feathrise_editor_surface_model::SurfaceLayerWrites;
 use bevy::prelude::*; // ECS、输入和实时计时。
 use bevy::tasks::{AsyncComputeTaskPool, futures::check_ready}; // 单在途任务非阻塞轮询。
 use bevy::ui::RelativeCursorPosition; // 只受理中央视口输入。
@@ -23,7 +24,7 @@ pub(crate) fn apply_puddle_brush(
     mut editor: ResMut<SceneEditorState>, // 公共笔刷半径及强度。
     cursor_hit: Res<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>, // 当前完整草稿与撤销栈。
-    mut state: ResMut<PuddleAuthoringState>, // 单在途操作和尾段。
+    (mut state, writes): (ResMut<PuddleAuthoringState>, Res<SurfaceLayerWrites>), // 一笔只有一个后台写侧。
     scrub: Res<crate::resources::SceneEditorNumericScrubMouseGuard>, // 数值拖动不能绘制场景。
     browser: Res<crate::resources::SceneBrowserState>, // 文件夹模态不允许场景落笔。
     drag: Res<crate::resources::SceneBrowserDragState>, // 场景拖动独占当前鼠标。
@@ -279,6 +280,7 @@ pub(crate) fn apply_puddle_brush(
             world: metric.point(sample.world),
             ..sample
         }; // 圆刷半径保持世界米数，地址仍属于本对象R8。
+        let paint = writes.paint_puddles;
         state.task = Some(AsyncComputeTaskPool::get().spawn(async move {
             // 全图复制与所有像素计算离开帧关键路径。
             let descriptor = input
@@ -295,7 +297,7 @@ pub(crate) fn apply_puddle_brush(
                 .map(|mask| mask.as_ref().clone())
                 .unwrap_or_else(|| vec![0; 1024 * 1024]); // 写侧在后台物化。
             let changed =
-                super::helpers::paint(&mut pixels, descriptor.resolution, min, max, from, sample); // 每个包围盒纹素只计算一次且不保留局部树。
+                paint(&mut pixels, descriptor.resolution, min, max, from, sample); // 每个包围盒纹素只计算一次且不保留局部树。
             PaintResult {
                 scene_id,
                 revision,
@@ -341,6 +343,7 @@ pub(crate) fn sync_puddle_preview(
     mut editor: ResMut<SceneEditorState>, // 作者开关和预览工具状态。
     session: Res<EditorAuthoringSession>, // 当前已经完整采用的作者源。
     mut state: ResMut<PuddleAuthoringState>, // 唯一图像准备任务和前一有效版本。
+    writes: Res<SurfaceLayerWrites>,
     mut images: ResMut<Assets<Image>>,  // 仅主线程写入资产集合。
     handoff: Option<Res<feathrise_scene_content::ScenePuddleSaveHandoff>>, // 本次保存的R8内容尚未被正式场景采用时保留草稿。
     mut live: ResMut<ScenePuddleLiveOverride>,                     // 正式渲染统一消费的公开小资源。
@@ -409,9 +412,10 @@ pub(crate) fn sync_puddle_preview(
         let source = mask.clone(); // 不深拷贝输入。
         let resolution = layer.resolution; // 已受检作者尺寸。
         let scene_id = draft.scene_id.clone(); // 冻结图像所属场景。
+        let build = writes.puddle_preview;
         state.preview_task = Some(AsyncComputeTaskPool::get().spawn(async move {
             // 图像像素分配不在帧线程。
-            let image = super::image::build(source.as_slice(), resolution); // 与正式保存共用全Mip R8派生。
+            let image = build(source.as_slice(), resolution); // 与正式保存共用全Mip R8派生。
             (scene_id, source, resolution, image) // 完整CPU候选等待主线程采用。
         })); // 稳定帧不重复启动。
     } // 结束图像准备。

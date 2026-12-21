@@ -1,7 +1,6 @@
 //! F12植被作者图层列表、结构操作和参数操作。
 
 mod allocation; // 大画布在后台single-flight清零，身份匹配后才原子加入作者结构。
-mod layer_creation; // 新建、复制与唯一私有作者源身份。
 mod numeric_input; // 五个连续作者参数共享专业数值框与拖动事务。
 mod operations; // 纯作者值变换、Arc浅快照与统一撤销命令。
 mod preset_change;

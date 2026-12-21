@@ -19,7 +19,6 @@ use crate::authoring::surface_layer_edit::{
     SurfaceLayerEditTask,
     start_surface_materialization_if_shared, // 保持当前地表操作的数据和原子采用边界。
 }; // 当前受检分支或参数组结束。
-use crate::authoring::water_network::sync_water_network_connections; // 水位及完整水域快照恢复后同步连接几何。
 use crate::authoring::water_paint::{
     poll_mask_materialization,
     poll_terrain_materialization,
@@ -128,6 +127,7 @@ pub(crate) fn apply_undo_redo(
     deletion_preparation.maintain(&session, &mut editor); // 取消后仍排空原CPU槽；不因其他领域暂忙而丢任务句柄。
     use feathrise_editor_scene_model::history::ReplayAction;
     let history = session.history_engine();
+    let network = session.water_network();
     let pending = vegetation_cross.as_ref().is_some_and(|state| state.busy())
         || terrain_objects.as_ref().is_some_and(|state| state.busy())
         || volume.as_ref().is_some_and(|state| state.busy())
@@ -871,7 +871,7 @@ pub(crate) fn apply_undo_redo(
                         .find(|layer| &layer.id == layer_id)
                         .ok_or_else(|| format!("水层{layer_id}已经失效"))?;
                     layer.water_level = if undoing { *before } else { *after }; // 先恢复权威静水位。
-                    sync_water_network_connections(water); // 同一撤销/重做操作派生河流首尾与瀑布静水端，不增加第二条命令。
+                    (network.sync)(water); // 同一撤销/重做操作派生河流首尾与瀑布静水端，不增加第二条命令。
                 }
                 EditorCommand::WaterLayersChanged(change) => {
                     draft.water = Some(if undoing {
@@ -885,7 +885,7 @@ pub(crate) fn apply_undo_redo(
                         change.after_masks.clone()
                     };
                     if let Some(water) = draft.water.as_mut() {
-                        sync_water_network_connections(water); // 结构快照恢复后清理失效引用并重新吸附全部端点。
+                        (network.sync)(water); // 结构快照恢复后清理失效引用并重新吸附全部端点。
                     }
                     if let Some((id, before)) = &change.removed_controls {
                         let terrain = draft.terrain_documents.active.as_ref().map(|active| active.definition.id.clone());
@@ -900,7 +900,7 @@ pub(crate) fn apply_undo_redo(
                         after.clone() // 重做采用同一份编辑期已验证完整水域快照。
                     });
                     if let Some(water) = draft.water.as_mut() {
-                        sync_water_network_connections(water); // 旧快照也按当前统一规则恢复连接，不让派生端点漂移。
+                        (network.sync)(water); // 旧快照也按当前统一规则恢复连接，不让派生端点漂移。
                     }
                 }
                 EditorCommand::PuddlesChanged { before, after } => { // 在完整版本间常数时间切换。

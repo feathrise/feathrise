@@ -108,7 +108,8 @@ fn editor_path_request_freezes_geometry_and_rejects_unprepared_coordinates_and_s
     app.world_mut()
         .resource_mut::<EditorAuthoringSession>()
         .terrain_revision += 1;
-    assert!(!request.matches(
+    assert!(!crate::viewport::spatial_brush::request_matches(
+        &request,
         app.world().resource::<SceneEditorState>(),
         app.world().resource::<EditorAuthoringSession>()
     ));

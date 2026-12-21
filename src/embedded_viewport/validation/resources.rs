@@ -31,6 +31,7 @@ pub(super) enum Phase {
     Redo,
     Tools,
     LivePreview,
+    PreviewFocus,
     Playing,
     Paused,
     PauseStable,

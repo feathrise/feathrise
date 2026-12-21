@@ -2,11 +2,13 @@
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, futures::check_ready}};
 use feathrise_scene::TerrainObjectQueries;
 use std::sync::Arc;
-use super::{index::TerrainGroundSnapshot, resources::*};
+use super::resources::*;
+use super::super::terrain_documents::TerrainBackend;
+use feathrise_editor_scene_model::terrain::GroundRay;
 use crate::{authoring::EditorAuthoringSession, resources::{SceneCursorHit, SceneEditorState}};
 
 pub(crate) fn capture(editor: Res<SceneEditorState>, mut session: ResMut<EditorAuthoringSession>,
-    mut state: ResMut<TerrainGroundCapture>, queries: TerrainObjectQueries,
+    mut state: ResMut<TerrainGroundCapture>, queries: TerrainObjectQueries, backend: TerrainBackend,
     transform: Res<crate::ui::terrain_objects::TerrainObjectsEditorState>) {
     if let Some(result) = state.work.as_mut().and_then(|work| check_ready(&mut work.task)) {
         let work = state.work.take().unwrap();
@@ -30,20 +32,9 @@ pub(crate) fn capture(editor: Res<SceneEditorState>, mut session: ResMut<EditorA
             let capture = state.capture.take().unwrap();
             let current = draft.terrain_ground.clone();
             let map = capture.scene_id.clone(); let revision = capture.revision; let objects = capture.objects.clone();
+            let refresh = backend.tools().refresh_ground;
             state.work = Some(Work { scene_id: map, revision, objects, task: AsyncComputeTaskPool::get().spawn(async move {
-                let generation = current.as_ref().map_or(1, |current| {
-                    let same_content = current.versions.len() == capture.inputs.len() && current.versions.iter()
-                        .zip(&capture.inputs).all(|(a,(_,_,b))| a.same_content(b));
-                    if same_content { current.generation } else { current.generation.wrapping_add(1) }
-                });
-                if let Some(current) = current && current.revision == capture.revision {
-                    let same = current.versions.len() == capture.inputs.len()
-                        && current.versions.iter().zip(&capture.inputs).all(|(version, (_, _, v))| v == version);
-                    if same { return Ok(current); }
-                }
-                let mut result = TerrainGroundSnapshot::build(capture.scene_id, capture.revision, capture.objects, capture.inputs)?;
-                Arc::get_mut(&mut result).unwrap().generation = generation;
-                Ok(result)
+                refresh(current, capture.scene_id, capture.revision, capture.objects, capture.inputs)
             }) });
             break;
         }
@@ -63,6 +54,7 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>,
     ),
     keys: Option<Res<ButtonInput<KeyCode>>>, mouse: Option<Res<ButtonInput<MouseButton>>>,
     lod: crate::authoring::mesh_lod::MeshLodInputGate,
+    backend: TerrainBackend,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>) {
     let current = session.draft.as_ref().and_then(|draft| draft.terrain_ground.clone()
         .filter(|ground| ground.scene_id == draft.scene_id && ground.revision == session.terrain_revision));
@@ -195,31 +187,17 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>,
         let hidden = editor.terrain_hidden.clone(); let frozen_hidden = hidden.clone();
         let click_ticket = cursor.click_ticket;
         let click_snap = if click { cursor.pending_click_snap.take() } else { None };
-        let paint_anchor = cursor.paint_anchor.clone().filter(|anchor| paint_available
+        let previous = cursor.paint_anchor.as_ref().filter(|anchor| paint_available
             && anchor.authority == click_ticket && anchor.ray.epoch == ray.epoch
-            && super::paint_cursor::same_context(&anchor.identity, &identity));
-        let paint_identity = identity.clone();
-        cursor.work = Some(CursorWork { snapshot, ray, identity, click, click_ticket, click_snap, hidden, task: AsyncComputeTaskPool::get().spawn(async move {
-            let (visible, paint_visible) = if paint_available && matches!(paint_identity.tool,
-                crate::types::EditorTool::Vegetation | crate::types::EditorTool::Surface) {
-                // 冷页或另一对象换代时重新核对整条射线。候选缺页只允许保留悬停，不能写入可能被挡住的下层。
-                match frozen.ray_visible_checked(ray.origin, ray.direction, &frozen_hidden) {
-                    Ok(visible) => (visible, true),
-                    Err(_) => (frozen.ray_visible(ray.origin, ray.direction, &frozen_hidden), false),
-                }
-            } else {
-                (frozen.ray_visible(ray.origin, ray.direction, &frozen_hidden), paint_available)
-            };
-            visible.map(|(id,point)| {
-                let lower=frozen.support(point.x,point.z,None).is_none_or(|top|(top-point.y).abs()>0.01);
-                let volume_surface=frozen.object_query(&id).is_some_and(|query|
-                    query.ray_hit_is_three_dimensional(ray.origin,ray.direction,point));
-                let paint_point = paint_visible.then(|| super::paint_cursor::author_point(&frozen, &id, point, volume_surface)).flatten();
-                let paint_from = paint_point.and_then(|point| super::paint_cursor::connected_from(
-                    &frozen, &frozen_hidden, paint_anchor.as_ref(), &id, point, &paint_identity));
-                CursorHit {terrain:id,point,lower_layer:lower,volume_surface,paint_point,paint_from}
-            })
-        }) });
+            && super::paint_cursor::same_context(&anchor.identity, &identity))
+            .map(|anchor| (anchor.hit.terrain.clone(), anchor.hit.point));
+        let request = GroundRay {
+            origin: ray.origin, direction: ray.direction, camera: identity.camera,
+            orthographic: identity.orthographic, paint: paint_available.then_some(identity.tool), previous,
+        };
+        let trace = backend.tools().trace;
+        let task = AsyncComputeTaskPool::get().spawn(async move { trace(&frozen, &frozen_hidden, request) });
+        cursor.work = Some(CursorWork { snapshot, ray, identity, click, click_ticket, click_snap, hidden, task });
         cursor.paint_pending = paint_available && !paint_completed && cursor.paint_hit.is_none();
     }
 }

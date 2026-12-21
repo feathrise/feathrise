@@ -9,9 +9,8 @@ use feathrise_scene_content::{
     BuildingFoundationDescriptor, BuildingPresetDescriptor, BuildingWorldQuad, SceneId,
     ScenePlacementAssetTarget, ScenePlacementHeightMode, ScenePlacementRecord,
 }; // 后台请求冻结公共建筑语义与稳定场景身份。
-use feathrise_terrain::{TerrainEditingIndex, TerrainMeshInput}; // 后台整平读取真实拓扑并返回完整新网格。
+pub(super) use feathrise_editor_scene_model::foundation::{TerrainLevelingInput, TerrainLevelingOutput};
 
-use crate::authoring::HeightChange; // 联合命令沿用地形笔刷相同的源顶点Y差分。
 
 /// 建筑幽灵与Gizmo共享的三态颜色语义。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -295,31 +294,6 @@ pub(super) struct BuildingPlacementRequest {
     pub(super) terrain_leveling: Option<TerrainLevelingInput>, // 任务启动前冻结当前GLB、索引和命中层。
     pub(super) ground_content: Option<[u64; 7]>, // Clipmap采用前不能只核对作者修订而遗漏外部高度换源。
     pub(super) input_controls: Option<[u32; 4]>, // 点击冻结手工朝向、网格、连接吸附与整平开关。
-}
-
-/// 建筑后台任务执行联合整平所需的完整不可变地形输入。
-#[derive(Clone, Debug)]
-pub(super) struct TerrainLevelingInput {
-    /// 多对象光标不借另一网格的三角号；真实源三角在原CPU校验槽重新定位。
-    pub(super) locate_hit_triangle: bool,
-    pub(super) mesh: Arc<TerrainMeshInput>, // 当前作者GLB顶点；深复制只允许发生在CPU池。
-    pub(super) editing_index: Arc<TerrainEditingIndex>, // 同一拓扑的分桶、焊接组和真实邻接。
-    pub(super) hit_position: [f32; 3],      // 视口射线在目标表层的三维命中。
-    pub(super) hit_triangle: u32,           // 洞穴分层BFS使用的真实源三角。
-    pub(super) resolution: [u32; 2],        // 计算至少一个地形单元对角线的平台外扩。
-    pub(super) world_min: [f32; 2],         // 单元X/Z米制跨度来自当前清单。
-    pub(super) world_max: [f32; 2],         // 与resolution共同决定有限过渡带。
-    pub(super) minimum_height: f32,         // 结果不得越过GLB可编码量程。
-    pub(super) maximum_height: f32,         // 平台最高点和全部抬升都必须保持在此范围。
-}
-
-/// 后台完整计算后供主线程一次换指针采用的联合整平结果。
-#[derive(Clone, Debug)]
-pub(super) struct TerrainLevelingOutput {
-    pub(super) source_mesh_identity: usize, // 采用前与当前Arc分配身份复核，拒绝同修订异常换源。
-    pub(super) mesh: Arc<TerrainMeshInput>, // 已完成全部局部Y修改的新完整网格。
-    pub(super) changes: Vec<HeightChange>,  // 同一建筑命令撤销和重做所需的精确源下标差分。
-    pub(super) platform_height: f32,        // 建筑模型地基基准对齐的最终平台世界Y。
 }
 
 /// 一次后台校验成功后允许执行的唯一作者事务。

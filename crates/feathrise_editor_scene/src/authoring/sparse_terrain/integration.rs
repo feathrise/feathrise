@@ -6,10 +6,14 @@ use std::collections::BTreeMap; // 一次按下到松开按全局格点合并首
 use std::sync::Arc; // 后台冻结的局部块由编辑器和场景共享，不在主线程复制高度数组。
 
 use bevy::prelude::*; // ECS 资源、输入、时间和查询。
-use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready}; // IO 与格点计算分池执行。
+use super::super::terrain_documents::TerrainBackend;
+use feathrise_editor_scene_model::terrain::height::{HeightOutcome, HeightRequest, HeightWorker, SparseTerrainTaskSuccess};
+#[cfg(test)]
+use bevy::tasks::IoTaskPool;
+use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready}; // IO 与格点计算分池执行。
 use bevy::ui::RelativeCursorPosition; // 左键只由中央视口消费。
 use feathrise_scene_content::{
-    SceneId, SceneTerrainKind, SparseHeightLiveOverride, SparseHeightTile, SparseHeightTileKey,
+    SceneId, SceneTerrainKind, SparseHeightLiveOverride, SparseHeightTileKey,
 }; // 新格式身份、场景类型门、块坐标与未保存局部块共享覆盖。
 
 use super::{
@@ -29,13 +33,12 @@ pub(crate) use building_history::poll_sparse_building_history;
 mod history; // 历史按对象和源路径定向恢复，继续使用同一后台作者槽。
 pub(crate) use history::apply_sparse_terrain_undo_redo;
 
-/// 后台任务完成值始终携带原作者会话；失败不会丢失已载入或未保存的局部块。
-struct SparseTerrainTaskOutput {
-    ticket: u64,                                      // 切换场景或重载后旧票据失效。
-    scene_id: SceneId,                                    // 同票据仍必须复核场景身份。
-    author: Option<SparseTerrainAuthorSession>,       // 载入失败或纯退役任务不携带作者。
-    context: SparseTerrainTaskContext,                // 采用阶段决定历史与保存语义。
-    result: Result<SparseTerrainTaskSuccess, String>, // 只有完整成功才发布修改。
+/// 请求上下文在场景保留，不向计算插件暴露建筑、历史栈或私有草稿。
+struct PendingTerrainTask {
+    ticket: u64, // 切换场景或重载后旧票据失效。
+    scene_id: SceneId, // 同票据仍必须复核场景身份。
+    context: SparseTerrainTaskContext,
+    task: Task<HeightOutcome>,
 }
 
 /// 单飞槽中的操作上下文；失败时仍足以恢复 UI 和历史责任。
@@ -56,28 +59,6 @@ enum SparseTerrainTaskContext {
     ReplayRollback, // 取消的私有候选先在原槽恢复旧页，再归还作者源。
     RetireReplay,   // 大量旧页只在后台释放，完成前继续占用同一任务槽。
     Save,           // 只写脏块及最后的版本化清单。
-}
-
-/// 成功结果只携带采用所需的小型元数据和局部差分。
-enum SparseTerrainTaskSuccess {
-    Loaded,
-    CursorPrefetched, // 至多四个世界采样邻块已经完整载入作者会话。
-    Brushed {
-        changes: Vec<SparseTerrainHeightChange>, // 当前 dab 的实际量化变化。
-        dirty_tiles: usize,                      // 当前会话实际脏块总数，不统计隐式空白全图。
-        flatten_target_meters: Option<f32>,      // 首次压平任务解析出的真实高度。
-        tiles: Vec<Arc<SparseHeightTile>>,       // 触及块的完整同代快照，含撤销后平地。
-    },
-    Replayed {
-        tiles: Vec<Arc<SparseHeightTile>>, // 历史恢复后的局部块快照。
-        rollback: feathrise_scene_content::SparseTerrainEditRollback,
-    },
-    ReplayRolledBack,
-    ReplayRetired,
-    BuildingReplayed(feathrise_scene_content::SparseTerrainPreparedEdit),
-    Saved {
-        dirty_tiles: usize,
-    }, // 诊断显示本次真正提交的局部块数。
 }
 
 /// 当前一次鼠标按压的有界差分聚合；不复制任何完整高度图。
@@ -102,7 +83,7 @@ pub(crate) struct SparseTerrainAuthoringState {
     desired_source: Option<(Option<feathrise_scene_content::TerrainId>, String)>, // 同图对象的作者会话还必须匹配源命名空间和版本路径。
     ticket: u64,                                                          // 每次目标场景变化递增。
     author: Option<SparseTerrainAuthorSession>, // 空闲时唯一可写作者会话。
-    task: Option<Task<SparseTerrainTaskOutput>>, // 载入、笔刷、历史和保存严格串行。
+    task: Option<PendingTerrainTask>, // 载入、笔刷、历史和保存严格串行。
     stroke: SparseTerrainStroke,                // 当前按压的局部历史聚合。
     pending_save: bool,                         // 用户保存请求等待当前 dab 完整收口。
     deferred_history_undoing: Option<bool>,     // 笔划结束前暂存一次撤销或重做方向。
@@ -114,6 +95,11 @@ pub(crate) struct SparseTerrainAuthoringState {
 }
 
 impl SparseTerrainAuthoringState {
+    fn begin(&mut self, scene_id: SceneId, context: SparseTerrainTaskContext, task: Task<HeightOutcome>) {
+        debug_assert!(self.task.is_none());
+        self.task = Some(PendingTerrainTask { ticket: self.ticket, scene_id, context, task });
+    }
+
     /// 第一枚刷印在途时仍未标脏，其他保存入口也必须等当前笔划收口。
     pub(crate) fn stroke_in_progress(&self) -> bool {
         self.stroke.active
@@ -254,6 +240,7 @@ impl SparseTerrainAuthoringState {
 
 /// 草稿换代后启动稀疏清单载入；不会枚举或读取全部实际高度块。
 pub(crate) fn sync_sparse_terrain_authoring(
+    backend: TerrainBackend,
     mut state: ResMut<SparseTerrainAuthoringState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
@@ -320,38 +307,18 @@ pub(crate) fn sync_sparse_terrain_authoring(
     {
         return; // 单飞槽空闲后再为当前目标启动一次载入。
     }
-    let ticket = state.ticket;
-    let root = crate::authoring::workspace_asset_root(); // 路径解析在后台任务中执行实际文件 IO。
-    let task_scene_id = scene_id.clone();
-    let source = state.desired_source.clone();
-    state.task = Some(IoTaskPool::get().spawn(async move {
-        let loaded = if let Some((id, path)) = source {
-            SparseTerrainAuthorSession::load_source(&root, &task_scene_id, id.as_ref(), &path)
-        } else {
-            SparseTerrainAuthorSession::load(&root, &task_scene_id)
-        };
-        match loaded {
-            Ok(author) => SparseTerrainTaskOutput {
-                ticket,
-                scene_id: task_scene_id,
-                author: Some(author),
-                context: SparseTerrainTaskContext::Load,
-                result: Ok(SparseTerrainTaskSuccess::Loaded),
-            },
-            Err(error) => SparseTerrainTaskOutput {
-                ticket,
-                scene_id: task_scene_id,
-                author: None,
-                context: SparseTerrainTaskContext::Load,
-                result: Err(error),
-            },
-        }
-    }));
+    let request = HeightRequest::Load {
+        root: crate::authoring::workspace_asset_root(),
+        scene: scene_id.clone(),
+        source: state.desired_source.clone(),
+    };
+    state.begin(scene_id.clone(), SparseTerrainTaskContext::Load, (backend.tools().height)(request));
     editor.status = format!("正在后台载入场景{scene_id}的稀疏高度清单");
 }
 
 /// 非阻塞采用后台完成值；场景、票据与当前草稿必须同时匹配。
 pub(crate) fn poll_sparse_terrain_task(
+    backend: TerrainBackend,
     mut state: ResMut<SparseTerrainAuthoringState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
@@ -361,10 +328,10 @@ pub(crate) fn poll_sparse_terrain_task(
     let Some(task) = state.task.as_mut() else {
         return;
     };
-    let Some(output) = check_ready(task) else {
+    let Some(finished) = check_ready(&mut task.task) else {
         return;
     };
-    state.task = None;
+    let output = state.task.take().unwrap();
     if matches!(&output.context, SparseTerrainTaskContext::RetireReplay) {
         return; // 此完成值只有小型身份，已在后台释放的旧页不再受当前场景身份影响。
     }
@@ -382,16 +349,16 @@ pub(crate) fn poll_sparse_terrain_task(
         ) {
             session.saving = false; // 防御性释放旧图任务留下的全局输入冻结门。
         }
-        history::retire_output(&mut state, output);
+        history::retire(&mut state, output.scene_id, (output.context, finished));
         return; // 迟到大作者和候选在同一后台槽释放，不触碰新图会话。
     }
-    let mut returned_author = output.author;
+    let mut returned_author = finished.author;
     if !matches!(&output.context, SparseTerrainTaskContext::Replay { .. }) {
         if let Some(author) = returned_author.take() {
             state.author = Some(author); // 原作者或完整回滚后的作者才进入公共槽。
         }
     }
-    match (output.context, output.result) {
+    match (output.context, finished.result) {
         (SparseTerrainTaskContext::BuildingReplay(request), result) => {
             state.building_history_ready = Some((
                 request,
@@ -480,7 +447,8 @@ pub(crate) fn poll_sparse_terrain_task(
                 || live.scene_id() != Some(&output.scene_id)
                 || live.revision() > session.terrain_revision
             {
-                history::rollback_candidate(&mut state, author, rollback, tiles);
+                let request = HeightRequest::Rollback(author, rollback, tiles);
+                state.begin(output.scene_id, SparseTerrainTaskContext::ReplayRollback, (backend.tools().height)(request));
                 session.saving = true; // 原页恢复完成前仍禁止作者修改、保存和停放。
                 editor.status = "稀疏历史已取消或失效；正在后台恢复原作者页，撤销栈保持原样".into();
                 return;
@@ -511,7 +479,7 @@ pub(crate) fn poll_sparse_terrain_task(
                         format!("已{action}上一笔稀疏地形操作，但实时覆盖发布失败：{error}");
                 }
             }
-            history::retire_rollback(&mut state, rollback);
+            history::retire(&mut state, output.scene_id.clone(), rollback);
         }
         (
             SparseTerrainTaskContext::ReplayRollback,
@@ -570,6 +538,7 @@ pub(crate) fn poll_sparse_terrain_task(
 
 /// 光标落到未驻留非平地页时启动一次有界 IO；下一帧视口会重新执行真实高度射线命中。
 pub(crate) fn prefetch_sparse_terrain_cursor(
+    backend: TerrainBackend,
     mut state: ResMut<SparseTerrainAuthoringState>, // 独占作者会话只在任务启动时短暂移入单飞槽。
     session: Res<EditorAuthoringSession>,           // 保存、笔划与光标预取不能并发修改同一作者源。
     editor: Res<SceneEditorState>,
@@ -613,26 +582,15 @@ pub(crate) fn prefetch_sparse_terrain_cursor(
     let Some(author) = state.author.take() else {
         return; // 上方不可变检查后仍保留竞争防御。
     };
-    let ticket = state.ticket; // 采用时同时核对当前场景和会话票据。
-    let scene_id = author.scene_id().clone(); // 任务持有独立稳定场景身份。
-    let sample = [f64::from(point.x), f64::from(point.z)]; // 后台只捕获固定两个标量。
-    state.task = Some(IoTaskPool::get().spawn(async move {
-        let mut author = author; // 唯一作者会话在 IO worker 内串行加载至多四块。
-        let result = author
-            .prefetch_world_sample_tiles(sample[0], sample[1])
-            .map(|_| SparseTerrainTaskSuccess::CursorPrefetched); // 不把块数量复制回主线程。
-        SparseTerrainTaskOutput {
-            ticket,               // 旧场景完成值会在统一轮询入口丢弃。
-            scene_id,               // 当前场景身份与票据缺一不可。
-            author: Some(author), // 成功或失败都归还已持有的作者会话。
-            context: SparseTerrainTaskContext::CursorPrefetch { key }, // 失败背压按主块记录。
-            result,               // 完整载入后才让下一帧查询看到页。
-        }
-    }));
+    let scene_id = author.scene_id().clone();
+    let sample = [f64::from(point.x), f64::from(point.z)];
+    let task = (backend.tools().height)(HeightRequest::Prefetch(author, sample));
+    state.begin(scene_id, SparseTerrainTaskContext::CursorPrefetch { key }, task); // 失败背压按主块记录。
 }
 
 /// 四种雕刻工具只在精确光标、整刷基础页和同修订显示同时就绪后提交一次刷印。
 pub(crate) fn apply_sparse_terrain_brush(
+    backend: TerrainBackend,
     mouse: Res<ButtonInput<MouseButton>>,
     time: Res<Time<Real>>,
     viewport: Query<&RelativeCursorPosition, With<SceneEditorViewport>>,
@@ -787,7 +745,7 @@ pub(crate) fn apply_sparse_terrain_brush(
         Ok(true) => {
             #[cfg(any(test, feature = "validation"))]
             { state.stroke.pending_world_point = Some(world_hit); }
-            start_brush_task(&mut state, input, footprint);
+            start_brush_task(backend.tools().height, &mut state, input, footprint);
         }
         Ok(false) => {
             editor.status = "正在等待完整笔刷范围的基础高度页；地形雕刻暂停".into();
@@ -802,6 +760,7 @@ pub(crate) fn apply_sparse_terrain_brush(
 
 /// 顶部保存先发布稀疏块清单；成功后若还有其他作者文件，再恢复原保存请求。
 pub(crate) fn start_sparse_terrain_save(
+    backend: TerrainBackend,
     mut state: ResMut<SparseTerrainAuthoringState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
@@ -877,78 +836,17 @@ pub(crate) fn start_sparse_terrain_save(
         editor.status = "稀疏高度清单尚未载入；就绪后自动继续保存".into();
         return;
     };
-    let ticket = state.ticket;
     let scene_id = author.scene_id().clone();
-    state.task = Some(IoTaskPool::get().spawn(async move {
-        let mut author = author;
-        let result = author
-            .save_dirty()
-            .map(|dirty_tiles| SparseTerrainTaskSuccess::Saved { dirty_tiles });
-        SparseTerrainTaskOutput {
-            ticket,
-            scene_id,
-            author: Some(author),
-            context: SparseTerrainTaskContext::Save,
-            result,
-        }
-    }));
+    state.begin(scene_id, SparseTerrainTaskContext::Save, (backend.tools().height)(HeightRequest::Save(author)));
     editor.status = "正在后台原子保存稀疏高度块和版本化清单".into();
 }
 
-fn start_brush_task(state: &mut SparseTerrainAuthoringState, mut input: SparseTerrainBrushInput, footprint: [f32; 2]) {
+fn start_brush_task(worker: HeightWorker, state: &mut SparseTerrainAuthoringState, input: SparseTerrainBrushInput, footprint: [f32; 2]) {
     let Some(author) = state.author.take() else {
         return; // 调用方只在空闲且整刷同修订基础页就绪时进入，不排队旧修订输入。
     };
-    let ticket = state.ticket;
     let scene_id = author.scene_id().clone();
-    state.task = Some(IoTaskPool::get().spawn(async move {
-        let mut author = author;
-        let prefetch = author.prefetch_scaled_brush_tiles(input, footprint).and_then(|_| {
-            if input.kind == SparseTerrainBrushKind::Flatten
-                && input.flatten_target_meters.is_none()
-            {
-                author.prefetch_world_sample_tiles(input.center_xz[0], input.center_xz[1])?;
-                input.flatten_target_meters = Some(
-                    author
-                        .sample_world_height(input.center_xz[0], input.center_xz[1])?
-                        .ok_or("压平中心高度块预取后仍不可用")?,
-                );
-            }
-            Ok(())
-        });
-        if let Err(error) = prefetch {
-            return SparseTerrainTaskOutput {
-                ticket,
-                scene_id,
-                author: Some(author),
-                context: SparseTerrainTaskContext::Brush,
-                result: Err(error),
-            };
-        }
-        let flatten_target_meters = input.flatten_target_meters;
-        let (author, result) = AsyncComputeTaskPool::get()
-            .spawn(async move {
-                let mut author = author;
-                let result = author.apply_scaled_brush_loaded(input, footprint).and_then(|brush| {
-                    let tiles = author.tile_snapshots_for_changes(&brush.changes)?;
-                    Ok(SparseTerrainTaskSuccess::Brushed {
-                        changes: brush.changes,
-                        dirty_tiles: brush.dirty_tiles,
-                        flatten_target_meters,
-                        tiles,
-                    })
-                });
-                (author, result)
-            })
-            .await;
-        SparseTerrainTaskOutput {
-            ticket,
-            scene_id,
-            author: Some(author),
-            context: SparseTerrainTaskContext::Brush,
-            result,
-        }
-    }));
+    state.begin(scene_id, SparseTerrainTaskContext::Brush, worker(HeightRequest::Brush(author, input, footprint)));
 }
 
 fn merge_stroke_changes(
@@ -998,7 +896,7 @@ mod input_tests; // 真实稀疏作者槽验证连续输入；不再期待退休
 mod tests {
     use super::*; // 直接验证F12生命周期系统对共享实时覆盖的所有权。
     use bevy::ecs::system::RunSystemOnce; // 最小World运行生产系统并应用资源写入。
-    use feathrise_scene_content::SparseHeightSpec; // 构造一块真实受检的未保存高度快照。
+    use feathrise_scene_content::{SparseHeightSpec, SparseHeightTile}; // 构造一块真实受检的未保存高度快照。
 
     use crate::authoring::terrain::tests::test_heightfield_draft; // 复用完整场景草稿夹具，仅切换地形类型。
 
@@ -1110,7 +1008,7 @@ mod tests {
     }
 
     fn waiting_sculpt_world(tool: EditorTool) -> (World, std::path::PathBuf) {
-        let (root, scene_id) = super::super::tests::test_scene(); // 独占临时场景，不触碰作者资产。
+        let (root, scene_id) = feathrise_editor_terrain::test_support::test_scene(); // 独占临时场景，不触碰作者资产。
         let author = SparseTerrainAuthorSession::load(&root, &scene_id).unwrap();
         let mut draft = test_heightfield_draft(Arc::new(vec![0; 121]));
         draft.scene_id = scene_id.clone();
@@ -1188,7 +1086,7 @@ mod tests {
             let mut state = world.resource_mut::<SparseTerrainAuthoringState>();
             assert!(state.stroke.active && state.task.is_none());
             // 用生产刷印后台任务固定首枚结果的采用时机，模拟按住左键时请求保存。
-            start_brush_task(&mut state, SparseTerrainBrushInput {
+            start_brush_task(feathrise_editor_terrain::TERRAIN_TOOLS.height, &mut state, SparseTerrainBrushInput {
                 kind: SparseTerrainBrushKind::Raise,
                 center_xz: [0.0; 2],
                 radius_meters: 0.5,

@@ -9,7 +9,9 @@ mod ui;
 use crate::SceneEditorSystemSet;
 use bevy::prelude::*;
 pub(crate) use resources::SpatialBrushState;
-pub(crate) use types::SpatialBrushRequest;
+pub(crate) use types::{SpatialBrushRequest, request_matches};
+#[cfg(test)]
+pub(crate) use types::capture_identity;
 pub(crate) use types::SpatialBrushGizmos; // 常驻视口仅按组身份只读投影原工具线条。
 pub(crate) fn install(app: &mut App) {
     app.init_resource::<SpatialBrushState>()

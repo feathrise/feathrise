@@ -41,6 +41,20 @@ impl BuildingDocumentGate<'_> {
     }
 }
 
+/// 实窗验收在水网撤销、重做后等待当前修订的完整空间索引，再投递唯一一次点击。
+#[cfg(any(test, feature = "validation"))]
+pub(crate) fn placement_ready(world: &World) -> Result<bool, String> {
+    let session = world.resource::<EditorAuthoringSession>();
+    let Some(identity) = index::current_identity(session, world.resource::<BuildingPresetRegistry>()) else {
+        return Ok(false);
+    };
+    match world.resource::<BuildingAuthoringState>().save_readiness_for(&identity) {
+        BuildingSaveReadiness::Ready => Ok(true),
+        BuildingSaveReadiness::Waiting(_) => Ok(false),
+        BuildingSaveReadiness::Failed(error) => Err(error),
+    }
+}
+
 /// 原生窗口退出复用建筑请求的已有受理门；可重建的只读索引和幽灵预览无需阻塞。
 pub(crate) fn exit_pending(world: &World) -> bool {
     world.get_resource::<resources::BuildingAuthoringState>()

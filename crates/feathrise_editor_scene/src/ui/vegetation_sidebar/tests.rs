@@ -67,7 +67,7 @@ fn page(shell: bool) -> (App, Entity, Entity) {
         .init_resource::<VegetationBlankLayerAllocation>()
         .init_resource::<VegetationBrushStroke>()
         .init_resource::<VegetationCompileState>()
-        .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER)
+        .add_plugins(feathrise_editor_vegetation::VegetationEditorPlugin)
         .init_resource::<VegetationNumericInputState>()
         .init_resource::<feathrise_editor_ui::ActiveNumericInput>()
         .init_resource::<feathrise_editor_ui::ActiveNumericInputScrub>()

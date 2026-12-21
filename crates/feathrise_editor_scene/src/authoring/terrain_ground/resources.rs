@@ -3,6 +3,7 @@ use bevy::{prelude::*, tasks::Task};
 use feathrise_scene_content::{SceneId, SceneTerrainObject};
 use std::sync::{Arc, Weak};
 use super::index::{SurfaceInput, TerrainGroundSnapshot};
+use feathrise_editor_scene_model::terrain::GroundHit;
 pub(super) struct Capture {
     pub scene_id: SceneId, pub revision: u64, pub objects: Arc<[SceneTerrainObject]>,
     pub cursor: Option<Entity>, pub inputs: Vec<SurfaceInput>,
@@ -55,14 +56,6 @@ impl CursorIdentity {
             .is_some_and(|(frozen, current)| current.scene_id == self.scene_id && current.revision == revision && frozen.matches(current))
     }
 }
-pub(super) struct CursorHit {
-    pub terrain: feathrise_scene_content::TerrainId,
-    pub point: Vec3,
-    pub lower_layer: bool,
-    pub volume_surface: bool,
-    pub paint_point: Option<Vec3>,
-    pub paint_from: Option<Vec3>,
-}
 /// 只供连续画笔消费的新完成点；世界坐标起点已经由后台验证，不能拿它替代当前悬停或点击。
 #[derive(Clone)]
 pub(crate) struct CursorPaintHit {
@@ -95,7 +88,7 @@ pub(super) struct CursorWork {
     pub snapshot: Arc<TerrainGroundSnapshot>, pub ray: CursorRay, pub identity: CursorIdentity, pub click: bool,
     pub click_ticket: u64, pub click_snap: Option<feathrise_editor_core::EditorTranslationSnap>,
     pub hidden: Arc<std::collections::BTreeSet<feathrise_scene_content::TerrainId>>,
-    pub task: Task<Option<CursorHit>>,
+    pub task: Task<Option<GroundHit>>,
 }
 #[derive(Resource, Default)]
 pub(crate) struct TerrainGroundCursor {
@@ -114,7 +107,7 @@ pub(crate) struct TerrainGroundCursor {
     pub(super) pending_click_snap: Option<feathrise_editor_core::EditorTranslationSnap>,
     pub(super) work: Option<CursorWork>,
     pub(super) accepted: Option<(Arc<TerrainGroundSnapshot>, CursorRay,
-        Arc<std::collections::BTreeSet<feathrise_scene_content::TerrainId>>, Option<CursorHit>)>,
+        Arc<std::collections::BTreeSet<feathrise_scene_content::TerrainId>>, Option<GroundHit>)>,
     pub(super) paint_hit: Option<CursorPaintHit>,
     pub(super) paint_anchor: Option<CursorPaintAnchor>,
     pub(super) paint_pending: bool,

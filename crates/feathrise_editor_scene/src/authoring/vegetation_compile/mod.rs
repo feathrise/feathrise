@@ -1,4 +1,4 @@
-//! 地形植被画布的单任务调度、迟到拒收与同修订原子采用。编译与贡献查询由地表插件提供。
+//! 地形植被画布的单任务调度、迟到拒收与同修订原子采用。编译与贡献查询由植被插件提供。
 
 mod resources;
 #[cfg(test)]
@@ -10,7 +10,7 @@ use bevy::tasks::futures::check_ready; // Update只非阻塞探测任务完成�
 
 pub(crate) use feathrise_editor_surface_model::vegetation::{CompiledDensityImage, CompiledDensityStats};
 use feathrise_editor_surface_model::vegetation::VegetationCompiler;
-pub(crate) use resources::{VegetationCompileSource, VegetationCompileState, density_canvas_is_active};
+pub(crate) use resources::{capture, VegetationCompileState, density_canvas_is_active};
 
 use super::resources::{EditorAuthoringSession, VegetationBrushStroke}; // 当前草稿、笔划和作者/编译修订身份。
 use crate::resources::SceneEditorState; // 失败、完成和等待状态回显。
@@ -32,7 +32,7 @@ pub(crate) fn start_vegetation_compile(
     }
     state.desired_scene_id = Some(draft.scene_id.clone()); // 每帧只写轻量稳定身份。
     state.desired_revision = session.vegetation_revision; // 合并笔划期间连续修订到最新值。
-    let Some(source) = VegetationCompileSource::capture(&session) else { state.invalidate(); return; };
+    let Some(source) = capture(&session) else { state.invalidate(); return; };
     state.desired_source = Some(source.clone()); // 连续刷印也按单飞槽编译，不为每帧新建任务。
     if session.vegetation_compiled_revision == session.vegetation_revision
         || state.task.is_some()
@@ -89,7 +89,7 @@ pub(crate) fn poll_vegetation_compile(
         .is_some_and(|draft| draft.scene_id == source.scene_id)
         && state.desired_scene_id.as_ref() == Some(&source.scene_id)
         && state.desired_source.as_ref() == Some(&source)
-        && VegetationCompileSource::capture(&session).as_ref() == Some(&source)
+        && capture(&session).as_ref() == Some(&source)
         && (revision == session.vegetation_revision || (revision < session.vegetation_revision
             && stroke.as_ref().is_some_and(|stroke| stroke.active))); // 仅连续刷印可采用中间结果；松笔后撤销等操作仍拒收迟到输出。
     if !current {

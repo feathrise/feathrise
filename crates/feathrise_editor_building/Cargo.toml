@@ -6,6 +6,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+feathrise_editor_scene_model = { workspace = true }
+feathrise_terrain = { workspace = true }
 bevy = { workspace = true }
 feathrise_scene_content = { workspace = true }
 feathrise_editor_assets = { workspace = true }

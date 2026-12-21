@@ -169,7 +169,7 @@ mod tests {
         let original = descriptor.label.clone(); // 取消后的期望值。
         let mut state = VegetationPresetEditorState::default(); // 测试独立会话。
         let mut workspace = feathrise_editor_core::PresetWorkspaceState::default();
-        state.open_draft(&mut workspace, feathrise_editor_surface::VEGETATION_PRESETS.draft(PresetDraftMode::Create, descriptor)); // 建立真实活动标签。
+        state.open_draft(&mut workspace, feathrise_editor_vegetation::VEGETATION_PRESETS.draft(PresetDraftMode::Create, descriptor)); // 建立真实活动标签。
         state.active_field = Some(PresetField::Label); // 模拟已进入名称编辑。
         let mut app = App::new(); // 不启动窗口及渲染。
         app.insert_resource(workspace).insert_resource(state)

@@ -97,7 +97,7 @@ mod tests {
         draft.vegetation = Some(SceneVegetationAsset { scene_id: draft.scene_id.clone(), ..Default::default() });
         assert!(source(&draft).unwrap().registration_source_hash.is_none(), "只打开空图不承担登记责任");
         mark_registration(&mut draft);
-        let mut previous = TerrainCanvas::snapshot(&draft);
+        let mut previous = draft.terrain_canvas_snapshot();
         park(&mut draft, &mut previous);
         draft.vegetation = None;
         let parked = source(&draft).unwrap();

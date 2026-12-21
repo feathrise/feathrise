@@ -1,5 +1,5 @@
 //! 积水后台任务与撤销所需普通数据；不保存World或资产可变借用。
-use bevy::prelude::*; // 世界位置与CPU图像完成值。
+pub(super) use feathrise_editor_surface_model::puddles::PuddleSample as Sample;
 use feathrise_scene_content::{SceneId, ScenePuddleDescriptor};
 use std::sync::Arc; // 完整作者图像只共享不可变数据。 // 稳定场景身份和独立作者协议。
 #[derive(Clone, Default)] // 首次落笔前的空层也可精确撤销。
@@ -28,11 +28,3 @@ pub(super) struct PaintResult {
     pub snapshot: PuddleSnapshot,         // 完整下一版本。
     pub changed: bool,                    // 零强度及无交集不制造历史。
 } // 结束后台笔刷结果。
-#[derive(Clone, Copy)] // 最多只合并一个尾样本，形成固定背压。
-pub(super) struct Sample {
-    // 已经在视口中确认的落点与参数。
-    pub world: Vec3, // 米制地形命中。
-    pub radius: f32, // 公共笔刷半径。
-    pub amount: f32, // 按真实时间累计的强度。
-    pub erase: bool, // Shift明确擦除到零。
-} // 结束采样参数。

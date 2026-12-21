@@ -136,6 +136,9 @@ feathrise_editor_subscenes = { path = "crates/feathrise_editor_subscenes" }
 feathrise_editor_boundary = { path = "crates/feathrise_editor_boundary" }
 feathrise_editor_portals = { path = "crates/feathrise_editor_portals" }
 feathrise_editor_environment = { path = "crates/feathrise_editor_environment" }
+feathrise_editor_terrain = { path = "crates/feathrise_editor_terrain" }
+feathrise_editor_volume_sculpt = { path = "crates/feathrise_editor_volume_sculpt" }
+feathrise_editor_vegetation = { path = "crates/feathrise_editor_vegetation" }
 feathrise_editor_source_glb = { path = "crates/feathrise_editor_source_glb" }
 feathrise_editor_mesh_session = { path = "crates/feathrise_editor_mesh_session" }
 feathrise_editor_rigging = { path = "crates/feathrise_editor_rigging" }

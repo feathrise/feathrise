@@ -36,6 +36,10 @@ impl PluginGroup for EditorAuthoringPlugins {
             .add(feathrise_editor_rigging::RiggingPlugin)
             .add(feathrise_editor_blender::BlenderPlugin)
             .add(feathrise_editor_scene_motion::SceneMotionPlugin)
+            // 让两个作者入口在场景打开前共用同一套地形、体积和植被操作。
+            .add(feathrise_editor_terrain::TerrainEditorPlugin)
+            .add(feathrise_editor_volume_sculpt::VolumeSculptPlugin)
+            .add(feathrise_editor_vegetation::VegetationEditorPlugin)
             .add(feathrise_editor_water::WaterEditorPlugin)
             .add(feathrise_editor_building::BuildingEditorPlugin)
             .add(feathrise_editor_external_files::ExternalFilesPlugin)
@@ -111,6 +115,8 @@ mod tests {
             assert_eq!(app.is_plugin_added::<DomainProbe>(), with_domain);
             assert!(app.is_plugin_added::<ProjectSavePlugin>());
             assert!(app.is_plugin_added::<SurfaceEditorPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_water::WaterEditorPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_building::BuildingEditorPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_scene_browser::SceneBrowserPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_file_manager::FileManagerPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_document_session::DocumentSessionPlugin>());
@@ -135,6 +141,9 @@ mod tests {
             assert!(app.is_plugin_added::<feathrise_editor_boundary::BoundaryPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_portals::PortalsPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_environment::EnvironmentPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_terrain::TerrainEditorPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_volume_sculpt::VolumeSculptPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_vegetation::VegetationEditorPlugin>());
             // 只初始化真实系统图，避免无窗口夹具运行磁盘任务。
             app.world_mut().schedule_scope(Update, |world, schedule| {
                 schedule.initialize(world).expect("插件装配后作者系统应能按依赖排序");

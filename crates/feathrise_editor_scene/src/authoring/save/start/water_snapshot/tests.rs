@@ -24,7 +24,7 @@ fn fixture(layers: usize) -> EditorAuthoringSession {
             definition: Arc::new(object.clone()), manifest: object.source_manifest(&draft.manifest), folder }),
             water_dirty_layers: water.layers.iter().map(|layer| layer.id.clone()).collect(),
             water_asset_path: object.water_path.clone().unwrap(), water: Some(water), ..Default::default() };
-        if name == "c" { canvas.swap(&mut draft); }
+        if name == "c" { draft.swap_terrain_canvas(&mut canvas); }
         else { draft.terrain_documents.values.insert(object.id.clone(), Arc::new(canvas)); }
         objects.push(object);
     }
@@ -83,7 +83,7 @@ fn author_revision_object_cow_and_active_switch_each_restart_partial_capture() {
     capture.step(&session, &WaterFileHandoff::default());
     let draft = session.draft.as_mut().unwrap();
     let mut incoming = (*draft.terrain_documents.values.remove(&TerrainId::parse("a").unwrap()).unwrap()).clone();
-    incoming.swap(draft);
+    draft.swap_terrain_canvas(&mut incoming);
     let old_id = incoming.identity.as_ref().unwrap().definition.id.clone();
     draft.terrain_documents.values.insert(old_id, Arc::new(incoming));
     capture.step(&session, &WaterFileHandoff::default());

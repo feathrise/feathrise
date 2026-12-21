@@ -41,7 +41,7 @@ fn spatial_post_cursor_modal_cancels_pending_confirmation_and_never_replays_it()
 fn spatial_placement_timeout_releases_pending_click_even_without_a_ground_snapshot() {
     let (mut app, _) = super::tests::app();
     app.init_resource::<VegetationGroundCursor>();
-    let identity = Identity::capture(
+    let identity = capture_identity(
         app.world().resource::<SceneEditorState>(),
         app.world().resource::<EditorAuthoringSession>(),
     )

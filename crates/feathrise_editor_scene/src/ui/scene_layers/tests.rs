@@ -544,7 +544,8 @@ fn scene_layers_water_and_vegetation_menus_use_the_frozen_row_and_original_histo
     };
     let (mut app, _) = crate::ui::scene_inspector::tests::page(0);
     load_author_layers_fixture(&mut app);
-    app.init_resource::<SceneContextMenuState>()
+    app.add_plugins(feathrise_editor_vegetation::VegetationEditorPlugin)
+        .init_resource::<SceneContextMenuState>()
         .init_resource::<crate::authoring::WaterBrushStroke>()
         .init_resource::<crate::authoring::WaterNetworkEditState>()
         .init_resource::<crate::authoring::VegetationBrushStroke>()

@@ -1,7 +1,9 @@
-//! 静水笔刷和水域预设业务。宿主仅注入操作表，输入和文件任务仍由原场景系统调度。
+//! 静水、河流、瀑布及预设的编辑和后台预览。主世界只采用当前修订。
 
 mod catalog;
 mod fields;
+mod network;
+pub use network::NETWORK;
 mod paint;
 mod preview;
 
@@ -22,6 +24,6 @@ pub struct WaterEditorPlugin;
 
 impl Plugin for WaterEditorPlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(OPERATIONS);
+        app.insert_resource(OPERATIONS).insert_resource(NETWORK);
     }
 }

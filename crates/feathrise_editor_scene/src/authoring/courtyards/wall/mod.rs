@@ -1,5 +1,4 @@
 //! 建筑页的沿线围墙工具。路线和门楼位置不进入草稿，确认后复用正式建筑地基任务。
-mod plan;
 mod submission;
 pub(super) use submission::WallSubmission;
 pub(crate) use ui::panel;
@@ -33,7 +32,7 @@ use feathrise_scene::DynamicClipmapGroundSurface;
 use feathrise_scene_content::{
     BuildingPresetCategory, BuildingPresetRegistry, SceneId, SceneTerrainKind,
 };
-use plan::{Module, Plan};
+use feathrise_editor_scene_model::wall::{Module, WallPlan, WallPlanner};
 use std::sync::Arc;
 
 #[derive(Resource, Default)]
@@ -46,12 +45,14 @@ pub(crate) struct WallTool {
     points: Vec<Vec3>,
     gate: Option<(usize, f32)>,
     picking_gate: bool,
-    plan: Arc<Plan>,
+    plan: Option<Arc<dyn WallPlan>>,
 }
 impl WallTool {
+    fn count(&self) -> usize { self.plan.as_ref().map_or(0, |plan| plan.count()) }
+
     #[cfg(feature = "validation")]
     pub(crate) fn observed(&self) -> (usize, usize, bool) {
-        (self.points.len(), self.plan.count, self.gate.is_some())
+        (self.points.len(), self.count(), self.gate.is_some())
     }
     pub(super) fn clear_route(&mut self) {
         self.epoch = self.epoch.wrapping_add(1);
@@ -63,6 +64,7 @@ impl WallTool {
     }
     fn switch_module(
         &mut self,
+        planner: &WallPlanner,
         registry: &BuildingPresetRegistry,
         gate_only: bool,
     ) -> Result<(), String> {
@@ -70,7 +72,7 @@ impl WallTool {
         let old = (self.wall.clone(), self.door.clone(), self.gate);
         if !gate_only {
             self.wall = select(
-                registry,
+                planner, registry,
                 BuildingPresetCategory::Wall,
                 None,
                 self.wall.as_ref(),
@@ -82,7 +84,7 @@ impl WallTool {
                 return current.cloned();
             }
             select(
-                registry,
+                planner, registry,
                 BuildingPresetCategory::Gate,
                 Some(&wall.kind),
                 current,
@@ -91,13 +93,13 @@ impl WallTool {
         if self.door.is_none() {
             self.gate = None;
         }
-        if let Err(error) = self.rebuild() {
+        if let Err(error) = self.rebuild(planner) {
             (self.wall, self.door, self.gate) = old;
             return Err(error);
         }
         Ok(())
     }
-    fn rebuild(&mut self) -> Result<(), String> {
+    fn rebuild(&mut self, planner: &WallPlanner) -> Result<(), String> {
         let wall = self
             .wall
             .as_ref()
@@ -105,13 +107,14 @@ impl WallTool {
         let gate = self
             .gate
             .and_then(|(i, d)| self.door.as_ref().map(|module| (module, i, d)));
-        self.plan = Arc::new(Plan::build(&self.points, wall, gate)?);
+        self.plan = Some((planner.build)(&self.points, wall, gate)?);
         self.epoch = self.epoch.wrapping_add(1);
         Ok(())
     }
 }
 
 fn select(
+    planner: &WallPlanner,
     registry: &BuildingPresetRegistry,
     category: BuildingPresetCategory,
     kind: Option<&str>,
@@ -124,7 +127,7 @@ fn select(
     (0..presets.len())
         .map(|i| &presets[(i + start) % presets.len()])
         .filter(|p| p.category == category)
-        .find_map(|p| Module::resolve(p, kind))
+        .find_map(|p| (planner.resolve)(p, kind))
 }
 
 pub(super) fn install(app: &mut App) {
@@ -155,6 +158,7 @@ struct Ground<'w, 's> {
 #[allow(clippy::too_many_arguments)]
 fn input(
     mut tool: ResMut<WallTool>,
+    planner: Res<WallPlanner>,
     mut mode: ResMut<ViewportModeState>,
     mut editor: ResMut<SceneEditorState>,
     mut cursor_hit: ResMut<SceneCursorHit>,
@@ -194,11 +198,11 @@ fn input(
     if tool.catalog != Some(registry.revision) {
         tool.clear_route();
         tool.catalog = Some(registry.revision);
-        tool.wall = select(registry, BuildingPresetCategory::Wall, None, None);
+        tool.wall = select(&planner, registry, BuildingPresetCategory::Wall, None, None);
         tool.door = tool
             .wall
             .as_ref()
-            .and_then(|w| select(registry, BuildingPresetCategory::Gate, Some(&w.kind), None));
+            .and_then(|w| select(&planner, registry, BuildingPresetCategory::Gate, Some(&w.kind), None));
     }
     let Some(draft) = session.draft.as_ref() else {
         return;
@@ -216,7 +220,7 @@ fn input(
         }
         let status = match action {
             Wall | Gate => tool
-                .switch_module(registry, matches!(action, Gate))
+                .switch_module(&planner, registry, matches!(action, Gate))
                 .map_or_else(|error| error, |_| "已按所选墙段和门楼更新路线".into()),
             Start => {
                 if tool.wall.is_none() {
@@ -230,7 +234,7 @@ fn input(
                 editor.tool = EditorTool::WallLine;
                 "请在地面点选起点、转角和终点".into()
             }
-            ChooseGate if tool.plan.count > 0 && tool.door.is_some() => {
+            ChooseGate if tool.count() > 0 && tool.door.is_some() => {
                 tool.picking_gate = true;
                 tool.epoch = tool.epoch.wrapping_add(1);
                 "请在要放置门楼的墙段上点击".into()
@@ -242,14 +246,14 @@ fn input(
                     tool.gate = None;
                 }
                 tool.picking_gate = false;
-                tool.rebuild()
+                tool.rebuild(&planner)
                     .err()
                     .unwrap_or_else(|| "已撤回上一点".into())
             }
             RemoveGate => {
                 tool.gate = None;
                 tool.picking_gate = false;
-                tool.rebuild()
+                tool.rebuild(&planner)
                     .err()
                     .unwrap_or_else(|| "已移除门楼预留位置".into())
             }
@@ -260,7 +264,7 @@ fn input(
             Confirm if files.as_ref().is_some_and(|files| session.placement_file_locked(files)) => {
                 BLENDER_FILE_BLOCKER.into() // 预览路线可保留，只有确认铺设会改写主 GLB。
             }
-            Confirm if tool.owner.is_some() && tool.plan.count > 0 => {
+            Confirm if tool.owner.is_some() && tool.count() > 0 => {
                 match submit(
                     &tool,
                     &mut session,
@@ -281,15 +285,15 @@ fn input(
     if !armed || tool.owner.is_none() {
         return;
     }
-    tool.plan.draw(&mut gizmos);
+    if let Some(plan) = &tool.plan { plan.draw(&mut gizmos); }
     if let Some(&first) = tool.points.first() {
-        gizmos.cross(tool.plan.end(first), 0.35, Color::srgb(1., 0.8, 0.3));
+        gizmos.cross(tool.plan.as_ref().map_or(first, |plan| plan.end(first)), 0.35, Color::srgb(1., 0.8, 0.3));
         if let Some(cursor) = cursor_hit.cursor_world
             && !tool.picking_gate
             && let Some((start, end)) = tool
                 .wall
                 .as_ref()
-                .and_then(|wall| tool.plan.guide(first, cursor, wall))
+                .and_then(|wall| tool.plan.as_ref()?.guide(first, cursor, wall))
         {
             gizmos.line(start, end, Color::srgb(0.7, 0.9, 0.85));
         }
@@ -327,8 +331,8 @@ fn input(
     let Some(point) = point else { return };
     if tool.picking_gate {
         let old = tool.gate;
-        tool.gate = tool.plan.nearest(point);
-        if let Err(error) = tool.rebuild() {
+        tool.gate = tool.plan.as_ref().and_then(|plan| plan.nearest(point));
+        if let Err(error) = tool.rebuild(&planner) {
             tool.gate = old;
             editor.status = error;
         } else {
@@ -337,7 +341,7 @@ fn input(
         }
     } else {
         tool.points.push(point);
-        if let Err(error) = tool.rebuild() {
+        if let Err(error) = tool.rebuild(&planner) {
             tool.points.pop();
             editor.status = error;
         } else if tool.points.len() == 1 {
@@ -377,13 +381,13 @@ fn submit(
         ticket: state.ticket,
     };
     let wall = WallSubmission::new(tool.epoch, session, draft,
-        submission::GroundStart { plan: tool.plan.clone(), id_prefix: prefix, validator });
+        submission::GroundStart { plan: tool.plan.clone().ok_or("请先绘制围墙路线")?, id_prefix: prefix, validator });
     state.operation_waiting = Some(OperationResult {
         identity,
         source: vec![],
         creates_new: true,
         result: Err(String::new()),
-        description: format!("沿线铺设 {} 个建筑模块", tool.plan.count),
+        description: format!("沿线铺设 {} 个建筑模块", tool.count()),
         required_mode: None,
         ground_work: None,
         input_target: None,

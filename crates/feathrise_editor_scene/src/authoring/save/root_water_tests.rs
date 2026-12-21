@@ -110,7 +110,7 @@ fn root_and_private_water_share_one_save_transaction_and_reopen_without_source_m
     }
     let mut draft = app.world_mut().remove_resource::<EditorAuthoringSession>().unwrap().draft.unwrap();
     assert_eq!(crate::authoring::terrain_documents::root_water::revision(&draft, 900), 31);
-    let (manifest, projections, saved) = bevy::tasks::block_on(crate::authoring::save::terrain_documents::prepare(&draft)).unwrap();
+    let (manifest, projections, saved) = bevy::tasks::block_on(crate::authoring::save::terrain_documents::prepare(&draft, feathrise_editor_terrain::TERRAIN_TOOLS)).unwrap();
     assert_eq!(saved, [object.id.clone()]);
     draft.manifest = manifest.unwrap();
     {
@@ -166,7 +166,7 @@ fn saved_root_water_stays_in_lists_after_selecting_empty_private_clipmap_and_can
         water: Some(crate::authoring::default_water_asset(&draft.scene_id)),
         water_asset_path: object.water_path.clone().unwrap(), structural_dirty: true, ..default()
     }));
-    let (manifest, projections, _) = bevy::tasks::block_on(crate::authoring::save::terrain_documents::prepare(&draft)).unwrap();
+    let (manifest, projections, _) = bevy::tasks::block_on(crate::authoring::save::terrain_documents::prepare(&draft, feathrise_editor_terrain::TERRAIN_TOOLS)).unwrap();
     draft.manifest = manifest.unwrap();
     let mut prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
     for projection in &projections { prepared.writes.extend(prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, projection, None).unwrap().writes); }

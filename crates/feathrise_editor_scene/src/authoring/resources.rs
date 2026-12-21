@@ -174,6 +174,7 @@ pub struct EditorAuthoringSession {
     /// 只在传送点增删、目标修改或草稿换代时递增，双列表稳定帧不扫描完整传送图。
     pub(crate) portal_revision: u64,
     pub(crate) history: Option<feathrise_editor_scene_model::history::SceneHistory>,
+    pub(crate) water_network: Option<feathrise_editor_scene_model::water::WaterNetwork>,
     pub(crate) undo: super::HistoryStack,
     pub(crate) redo: super::HistoryStack,
     pub(crate) placement_previews: BTreeMap<String, Entity>,
@@ -248,9 +249,15 @@ impl EditorAuthoringSession {
         } // 独立作者测试未安装退役资源时保留原清理方式。
     }
 
-    /// 停放或关闭场景时，空白会话沿用当前 App 的历史策略。每个标签只持有自己的历史数据。
+    /// 停放或关闭时只继承当前 App 的插件绑定，历史、掩膜和任务仍归各标签独占。
     pub(crate) fn take_session(&mut self) -> Self {
-        std::mem::replace(self, Self { history: self.history, ..Default::default() })
+        std::mem::replace(self, Self { history: self.history, water_network: self.water_network, ..Default::default() })
+    }
+
+    pub(crate) fn water_network(&self) -> feathrise_editor_scene_model::water::WaterNetwork {
+        #[cfg(test)]
+        if self.water_network.is_none() { return feathrise_editor_water::NETWORK; }
+        self.water_network.expect("作者会话需要安装 WaterEditorPlugin")
     }
 
     pub(crate) fn history_engine(&self) -> feathrise_editor_scene_model::history::SceneHistory {

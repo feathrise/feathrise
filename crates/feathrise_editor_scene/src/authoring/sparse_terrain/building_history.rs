@@ -5,41 +5,15 @@ use crate::ui::placement_instances::PlacementInstanceIndex;
 use feathrise_scene::ScenePlacementInstance;
 
 pub(super) fn start(
+    worker: HeightWorker,
     state: &mut SparseTerrainAuthoringState,
     request: SparseBuildingHistoryRequest,
 ) {
-    let mut author = state.author.take().expect("调用方已证明唯一作者源空闲");
-    let ticket = state.ticket;
+    let author = state.author.take().expect("调用方已证明唯一作者源空闲");
     let scene_id = author.scene_id().clone();
-    state.task = Some(IoTaskPool::get().spawn(async move {
-        let changes = request.change.heights.clone(); // Arc浅复制，输入帧不遍历格点。
-        let result = match author
-            .verify_source_version()
-            .and_then(|()| author.prefetch_prepared_change_tiles(&changes))
-        {
-            Err(error) => Err(error),
-            Ok(_) => {
-                let redo = !request.undoing;
-                let output = AsyncComputeTaskPool::get()
-                    .spawn(async move {
-                        let result = author
-                            .prepare_changes_loaded(changes, redo)
-                            .map(SparseTerrainTaskSuccess::BuildingReplayed);
-                        (author, result)
-                    })
-                    .await;
-                author = output.0;
-                output.1
-            }
-        };
-        SparseTerrainTaskOutput {
-            ticket,
-            scene_id,
-            author: Some(author),
-            context: SparseTerrainTaskContext::BuildingReplay(request),
-            result,
-        }
-    }));
+    // 只共享本次栈顶的高度差分。建筑及其结构修订由场景保留，候选通过后才一起采用。
+    let task = worker(HeightRequest::Building(author, request.change.heights.clone(), request.undoing));
+    state.begin(scene_id, SparseTerrainTaskContext::BuildingReplay(request), task);
 }
 
 /// 作者源已归还，栈顶、作者与高度内容再次同代时，建筑与有限页一起恢复。

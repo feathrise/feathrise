@@ -302,7 +302,7 @@ mod tests {
             view_lod.pixel_thresholds = vec![[1.0, 2.0]; count - 1];
             view_lod.residency_radii = vec![40.0; count];
             view_lod.residency_transition_widths = vec![4.0; count - 1];
-            let draft = feathrise_editor_surface::VEGETATION_PRESETS.draft(PresetDraftMode::Create, descriptor);
+            let draft = feathrise_editor_vegetation::VEGETATION_PRESETS.draft(PresetDraftMode::Create, descriptor);
             let mut world = World::new();
             let mut queue = CommandQueue::default();
             Commands::new(&mut queue, &world)

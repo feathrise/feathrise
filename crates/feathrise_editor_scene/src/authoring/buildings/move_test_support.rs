@@ -34,6 +34,7 @@ pub(crate) fn install_existing_edit_validator(app: &mut App, preset: BuildingPre
     let identity =
         current_identity(app.world().resource::<EditorAuthoringSession>(), &registry).unwrap();
     app.insert_resource(registry)
+        .insert_resource(feathrise_editor_building::FOUNDATIONS)
         .insert_resource(BuildingAuthoringState {
             active_identity: Some(identity),
             active_index: Some(Arc::new(BuildingSpatialIndex::default())),

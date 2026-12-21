@@ -8,7 +8,7 @@ use crate::{
     },
     resources::{SceneCursorHit, SceneEditorState, SceneEditorViewportState},
     types::{EditorTool, WaterNetworkAction},
-    ui::{building_presets::BuildingPlacementControls, terrain_objects::TerrainObjectsEditorState},
+    ui::{building_presets::{BuildingPlacementControls, BuildingPresetEditorState}, terrain_objects::TerrainObjectsEditorState},
 };
 use bevy::prelude::*;
 use feathrise_scene_content::{BuildingPresetRegistry, SceneWaterRiver};
@@ -95,12 +95,13 @@ fn step(world: &mut World, fixture: &mut Fixture) -> Result<(), String> {
         let session = world.resource::<EditorAuthoringSession>();
         let river = current_river(session, fixture).map(|river| (&river.id, river.points.len()));
         return Err(format!(
-            "河流建筑原操作超时：{:?}；点{}；river={river:?}；undo={} redo={}；点击={:?}；{}",
+            "河流建筑原操作超时：{:?}；点{}；river={river:?}；undo={} redo={}；点击={:?}；建筑={}；场景={}",
             fixture.phase,
             fixture.point,
             session.undo.len(),
             session.redo.len(),
             world.resource::<SceneCursorHit>().ground_click_world,
+            world.resource::<BuildingPresetEditorState>().placement_status(),
             editor.status
         ));
     }
@@ -267,11 +268,8 @@ fn step(world: &mut World, fixture: &mut Fixture) -> Result<(), String> {
             fixture.next(Phase::HoverBuilding);
         }
         Phase::HoverBuilding => {
-            // 原空间索引随水网修订重建；等待多帧和真实Collider悬停，不伪造受检落印结果。
-            if fixture.frames >= 12
-                && ground_ready(world, fixture, EditorTool::Building)
-                && !buildings::exit_pending(world)
-            {
+            // 悬停命中与建筑索引必须同时属于水网重做后的修订。
+            if ground_ready(world, fixture, EditorTool::Building) && buildings::placement_ready(world)? {
                 fixture.undo = world.resource::<EditorAuthoringSession>().undo.len();
                 fixture.next(Phase::PressBuilding);
             }

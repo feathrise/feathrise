@@ -202,7 +202,7 @@ fn install_vegetation_compiler(app: &mut App) {
     };
     app.init_resource::<crate::resources::SceneEditorState>()
         .init_resource::<VegetationCompileState>()
-        .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER)
+        .insert_resource(feathrise_editor_vegetation::VEGETATION_COMPILER)
         .add_systems(
             Update,
             (start_vegetation_compile, poll_vegetation_compile)
@@ -213,7 +213,7 @@ fn install_vegetation_compiler(app: &mut App) {
 
 #[test]
 fn empty_container_snapshot_does_not_wait_for_a_nonexistent_vegetation_canvas() {
-    use crate::authoring::{VegetationCompileSource, VegetationCompileState};
+    use crate::authoring::{vegetation_compile_source, VegetationCompileState};
     let mut app = app();
     install_vegetation_compiler(&mut app);
     {
@@ -238,7 +238,7 @@ fn empty_container_snapshot_does_not_wait_for_a_nonexistent_vegetation_canvas() 
         session.vegetation_structure_revision = 11;
         session.vegetation_compiled_structure_revision = 10;
         assert!(
-            VegetationCompileSource::capture(&session).is_none(),
+            vegetation_compile_source(&session).is_none(),
             "正式编译器对无活动画布的容器不会产生回执，捕获门不能等待它"
         );
     }

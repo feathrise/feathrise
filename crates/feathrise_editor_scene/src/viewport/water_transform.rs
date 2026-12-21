@@ -7,7 +7,7 @@ use super::{
         handle_translation_mode, axis_colors, transform_axis_color},
 };
 use crate::{
-    authoring::{EditorAuthoringSession, WaterLevelScrubState, abort_water_level_scrub, begin_water_level_scrub, finish_water_level_scrub, set_water_level},
+    authoring::{EditorAuthoringSession, WaterLevelScrubState, abort_water_level_scrub, begin_water_level_scrub, finish_water_level_scrub},
     components::SceneEditorViewport,
     constants::{MAX_WATER_LEVEL_METERS, MIN_WATER_LEVEL_METERS},
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
@@ -149,8 +149,9 @@ fn input(
             return;
         };
         let request = WaterLevelSetRequest { target: drag.scrub.target.as_ref().unwrap().clone(), water_level: value };
+        let network = session.water_network();
         let result = session.draft.as_mut().and_then(|draft| draft.water.as_mut())
-            .ok_or_else(|| "当前静水文档已失效".to_owned()).and_then(|water| set_water_level(water, &request));
+            .ok_or_else(|| "当前静水文档已失效".to_owned()).and_then(|water| (network.set_level)(water, &request));
         match result {
             Ok((_, before, after)) if before != after => {
                 let before_revision = session.revision;

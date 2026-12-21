@@ -41,6 +41,9 @@ feathrise_editor_subscenes = { workspace = true }
 feathrise_editor_boundary = { workspace = true }
 feathrise_editor_portals = { workspace = true }
 feathrise_editor_environment = { workspace = true }
+feathrise_editor_terrain = { workspace = true }
+feathrise_editor_volume_sculpt = { workspace = true }
+feathrise_editor_vegetation = { workspace = true }
 feathrise_editor_scene = { workspace = true }
 feathrise_editor_animation = { workspace = true }
 feathrise_editor_project_browser = { workspace = true }

@@ -2,15 +2,15 @@
 use super::super::{
     EditorAuthoringSession, EditorCommand,
     paint::vegetation_paint_exposure,
-    terrain_documents::{TerrainCanvas, TerrainDocumentIdentity},
+    terrain_documents::{TerrainBackend, TerrainDocumentIdentity},
     terrain_ground::TerrainGroundCursor,
 };
 use super::types::Press;
-use super::{model::install_values, resources::*, types::*, worker};
+use super::{model::install_values, resources::*, types::*};
 use crate::{resources::SceneEditorState, types::EditorTool};
 use bevy::{
     prelude::*,
-    tasks::{AsyncComputeTaskPool, IoTaskPool, futures::check_ready},
+    tasks::{AsyncComputeTaskPool, futures::check_ready},
 };
 use feathrise_scene_content::*;
 use std::{
@@ -63,7 +63,8 @@ pub(super) fn input(
     time: Res<Time<Real>>,
     cursor: Res<TerrainGroundCursor>,
     settings: Res<VegetationPaintSettings>,
-    compiler: Option<Res<feathrise_editor_surface_model::vegetation::VegetationCompiler>>,
+    brush: Option<Res<CrossBrush>>,
+    terrain: TerrainBackend,
     mut state: ResMut<VegetationPaintState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut editor: ResMut<SceneEditorState>,
@@ -109,7 +110,7 @@ pub(super) fn input(
         }
     }
     if context && mouse.just_pressed(MouseButton::Left) && !state.busy() {
-        let Some(compiler) = compiler.as_deref().copied() else {
+        let Some(brush) = brush.as_deref().copied() else {
             editor.status = "缺少地形植被编译插件".into();
             return;
         };
@@ -156,7 +157,7 @@ pub(super) fn input(
                     .as_ref()
                     .is_some_and(|a| a.definition.id == object.id);
                 let cached = if active {
-                    Some(Arc::new(TerrainCanvas::snapshot(draft)))
+                    Some(Arc::new(draft.terrain_canvas_snapshot()))
                 } else {
                     draft.terrain_documents.values.get(&object.id).cloned()
                 };
@@ -170,7 +171,7 @@ pub(super) fn input(
                         identity: TerrainDocumentIdentity {
                             definition: object.clone(),
                             manifest: object.source_manifest(&draft.manifest),
-                            folder: object.private_folder(&draft.scene_id),
+                            folder: feathrise_editor_scene_model::terrain::author_folder(object, &draft.scene_id, &draft.folder),
                         },
                         cached,
                         saved: draft.terrain_documents.saved.contains(&object.id),
@@ -193,7 +194,7 @@ pub(super) fn input(
                 locked: editor.terrain_locked.clone(),
             };
             let transaction = Transaction {
-                compiler,
+                brush,
                 scene_id: draft.scene_id.clone(),
                 group,
                 groups_before: groups,
@@ -215,9 +216,7 @@ pub(super) fn input(
             state.waiting_exposure = 0.0;
             state.transaction = Some(transaction.clone());
             if !targets.is_empty() {
-                state.work = Some(IoTaskPool::get().spawn(async move {
-                    worker::load_and_paint(transaction, targets, VecDeque::new()).await
-                }));
+                state.work = Some((transaction.brush.load)(transaction, targets, terrain.tools().load_vegetation));
             }
             editor.status = "跨网格笔划已冻结目标；等待真实表面与本地作者画布".into();
         } else {
@@ -293,7 +292,7 @@ fn start_batch(state: &mut VegetationPaintState, session: &EditorAuthoringSessio
         {
             transaction.documents.insert(
                 active.definition.id.clone(),
-                Arc::new(TerrainCanvas::snapshot(draft)),
+                Arc::new(draft.terrain_canvas_snapshot()),
             );
         }
     }
@@ -311,7 +310,7 @@ fn start_batch(state: &mut VegetationPaintState, session: &EditorAuthoringSessio
     let dabs = std::mem::take(&mut state.queue);
     state.in_flight_inputs = dabs.len();
     state.work =
-        Some(AsyncComputeTaskPool::get().spawn(async move { worker::paint(transaction, dabs) }));
+        Some(AsyncComputeTaskPool::get().spawn(async move { (transaction.brush.paint)(transaction, dabs) }));
 }
 
 pub(super) fn poll(

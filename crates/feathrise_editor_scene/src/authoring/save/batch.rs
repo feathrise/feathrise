@@ -91,14 +91,15 @@ struct PreparedDraftWrites<'a> {
 
 pub(super) async fn save_draft_with_volumes(
     io: SceneIo,
+    terrain: feathrise_editor_scene_model::terrain::TerrainTools,
     draft: EditorSceneDraft,
     global_environment: Option<&WorldEnvironmentAsset>,
-    volumes: &[crate::authoring::volume_sculpt::VolumeSaveFile],
+    volumes: super::volume::FrozenVolumes,
     file_access: Option<crate::ui::file_manager::SceneSaveReservation>,
     glb_backend: Option<super::super::source_glbs::deletion::GlbDeletionBackend>,
 ) -> Result<DraftSaveSuccess, DraftSaveError> {
-    let verified_volumes = super::volume::verify_async(volumes).await?; // CPU等值面校验完成前不持有作者IO锁，不创建stage。
-    let (terrain_manifest, object_drafts, terrain_saved) = super::terrain_documents::prepare(&draft).await?;
+    let verified_volumes = volumes.verify_async().await?; // CPU等值面校验完成前不持有作者IO锁，不创建stage。
+    let (terrain_manifest, object_drafts, terrain_saved) = super::terrain_documents::prepare(&draft, terrain).await?;
     let manifest_bytes = if let Some(manifest) = &terrain_manifest {
         let snapshot = manifest.clone();
         let target = workspace_asset_root().join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME);
@@ -136,7 +137,7 @@ pub(super) async fn save_draft_with_volumes(
         prepared.writes.retain(|write| write.path != path);
         prepared.writes.push(PreparedWrite::new(path, bytes)); // CPU编码后的独占清单最后发布，不把借用延伸到成功结果。
     }
-    let generated = super::volume::prepare_verified(&root, &draft, volumes, &verified_volumes)?;
+    let generated = volumes.prepare_verified(&root, &draft, &verified_volumes)?;
     prepared.writes.splice(0..0, generated); // 生成GLB先于引用它的placement JSON提交，回滚仍覆盖同一批。
     // 多源拖动、安全重命名和节点变换同场景一起暂存，任何一份过期都拒绝这批保存。
     let mut source_glbs = super::super::source_glbs::SourceGlbSave::prepare(&root, &draft.source_glb_edits)?;
@@ -217,7 +218,7 @@ fn prepare_draft_writes<'a>(
     let canvas_only = draft.terrain_documents.detached;
     let container = draft.manifest.terrains.is_some() && !canvas_only;
     let root_water = super::super::terrain_documents::root_water::source(draft);
-    if canvas_only { super::super::terrain_documents::TerrainCanvas::snapshot(draft).validate_paths(root, &draft.folder)?; }
+    if canvas_only { draft.terrain_canvas_snapshot().validate_paths(root, &draft.folder)?; }
     feathrise_scene_content::validate_terrain_objects(&draft.manifest)?;
     let relative_folder = draft.folder.trim_end_matches('/');
     // 只拦截不安全的路径分量，合法目录名中的连续点仍应沿原作者路径保存。

@@ -1,7 +1,5 @@
 //! 独立积水作者层入口；后台整笔处理、GPU预览与保存共享完整R8快照。
 mod files;
-mod helpers; // 无逐像素历史树的连续圆头笔迹纯算法。
-mod image; // 预览与正式保存共用R8全Mip。
 mod resources; // 单在途任务和作者笔划身份。
 mod systems; // 输入与完整GPU画布采用。
 mod types; // 不含ECS借用的完整版本与后台完成值。 // 后台源读取及统一事务写入。

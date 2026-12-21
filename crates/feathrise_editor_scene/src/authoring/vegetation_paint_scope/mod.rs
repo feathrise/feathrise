@@ -6,7 +6,6 @@ mod systems;
 #[cfg(test)]
 mod tests;
 mod types;
-mod worker;
 #[cfg(test)]
 pub(crate) use tests::painted_draft;
 

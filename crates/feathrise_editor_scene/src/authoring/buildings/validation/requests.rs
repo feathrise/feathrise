@@ -20,7 +20,7 @@ pub(in crate::authoring::buildings) fn request_from_viewport(
     transform_state: Res<PlacementTransformInputState>,
     clipmap: Option<Res<DynamicClipmapGroundSurface>>,
     mut ground_cursor: Option<ResMut<crate::viewport::VegetationGroundCursor>>,
-    mut state: ResMut<BuildingAuthoringState>,
+    (mut state, foundations): (ResMut<BuildingAuthoringState>, Res<BuildingFoundations>),
     mut building_ui: ResMut<BuildingPresetEditorState>,
     files: Option<Res<FileWriteReservations>>,
 ) {
@@ -276,8 +276,9 @@ pub(in crate::authoring::buildings) fn request_from_viewport(
     let task_request = request.clone(); // 状态反馈仍可读取短身份，任务拥有独立小快照。
     state.last_validation = None; // 旧红色结果不能继续冒充本次点击。
     state.validation_target = None; // 新建建筑不持有已有实例的临时移动预览。
+    let foundations = *foundations;
     state.validation_task = Some(AsyncComputeTaskPool::get().spawn(async move {
-        validate_with_ground(task_request, index.as_ref(), &sampler, scene_bounds, None).into()
+        validate_with_ground(foundations, task_request, index.as_ref(), &sampler, scene_bounds, None).into()
     }));
     let message = snap_feedback.map_or_else(
         || {
@@ -307,7 +308,7 @@ pub(in crate::authoring::buildings) fn request_existing_edit(
     registry: Option<Res<BuildingPresetRegistry>>,
     controls: Res<BuildingPlacementControls>,
     clipmap: Option<Res<DynamicClipmapGroundSurface>>,
-    mut state: ResMut<BuildingAuthoringState>,
+    (mut state, foundations): (ResMut<BuildingAuthoringState>, Res<BuildingFoundations>),
     mut building_ui: ResMut<BuildingPresetEditorState>,
     files: Option<Res<FileWriteReservations>>,
 ) {
@@ -538,8 +539,9 @@ pub(in crate::authoring::buildings) fn request_existing_edit(
     let task_request = request.clone();
     state.last_validation = None;
     state.validation_target = edit_target;
+    let foundations = *foundations;
     state.validation_task = Some(AsyncComputeTaskPool::get().spawn(async move {
-        validate_with_ground(task_request, index.as_ref(), &sampler, scene_bounds, None).into()
+        validate_with_ground(foundations, task_request, index.as_ref(), &sampler, scene_bounds, None).into()
     }));
     report(
         &mut editor,

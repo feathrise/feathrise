@@ -1,10 +1,10 @@
 //! 网格创建的轻量规格预检；公共输入下限与后端格式约束分开，按钮和后台读取同一规格。
 use feathrise_scene_content::SceneTerrainKind;
-pub(super) use feathrise_editor_surface_model::terrain::creation::{
+pub(super) use feathrise_editor_scene_model::terrain::creation::{
     MAX_SPACING, MIN_SPACING, normalized, validate_input,
 };
 #[cfg(test)]
-use feathrise_editor_surface_model::terrain::creation::validate;
+use feathrise_editor_scene_model::terrain::creation::validate;
 use super::{components::Field, resources::TerrainObjectsEditorState, types::{CreationSource, CreationPlacementMode}};
 
 pub(super) fn field_visible(field: Field, state: &TerrainObjectsEditorState) -> bool {

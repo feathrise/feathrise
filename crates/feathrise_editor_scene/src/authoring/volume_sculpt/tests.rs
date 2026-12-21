@@ -1,6 +1,6 @@
 //! 作者侧完整段、线性历史、唯一源预算及重开真实源验证。
 use super::*;
-use crate::authoring::volume_sculpt::{jobs, types::Stroke};
+use feathrise_editor_volume_sculpt::test_support as jobs;
 use feathrise_terrain::volume::sparse::{
     VolumeSource, build_author_volume_mesh, encode_author_volume_glb,
 };
@@ -10,6 +10,21 @@ use feathrise_terrain::volume::*;
 mod sparse_tests;
 #[path = "spatial_tests.rs"]
 mod spatial_tests;
+
+fn adopt(
+    state: &mut VolumeAuthoringState,
+    session: &mut EditorAuthoringSession,
+    editor: &mut SceneEditorState,
+    pending: Adoption,
+) -> Result<(), String> {
+    super::adopt(
+        state,
+        session,
+        editor,
+        pending,
+        &feathrise_editor_volume_sculpt::VOLUME_SCULPT_TOOLS,
+    )
+}
 
 fn snapshot(source: VolumeData) -> VolumeSnapshot {
     let record = serde_json::from_value(serde_json::json!({
@@ -21,7 +36,11 @@ fn snapshot(source: VolumeData) -> VolumeSnapshot {
         source: Arc::new(source.into()),
     }
 }
-fn fixture() -> (EditorAuthoringSession, VolumeAuthoringState, SceneEditorState) {
+fn fixture() -> (
+    EditorAuthoringSession,
+    VolumeAuthoringState,
+    SceneEditorState,
+) {
     let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
     draft.manifest.terrain.kind = feathrise_scene_content::SceneTerrainKind::SparseClipmap;
     let map = draft.scene_id.clone();
@@ -119,7 +138,8 @@ fn volume_brush_waits_for_its_main_glb_but_accepts_input_with_another_glb_leased
     world.init_resource::<crate::viewport::VegetationGroundCursor>();
     world.init_resource::<crate::authoring::WaterFileHandoff>();
     world.init_resource::<feathrise_scene::TerrainVolumeStreamControl>();
-    let _other = reserve_blender(&mut world, &root.join("models/independent-volume-test.glb")).unwrap();
+    let _other =
+        reserve_blender(&mut world, &root.join("models/independent-volume-test.glb")).unwrap();
     let main = reserve_blender(&mut world, &path).unwrap();
     crate::authoring::volume_sculpt::run_brush_for_test(&mut world);
     assert!(world.resource::<VolumeAuthoringState>().stroke.is_none());
@@ -148,8 +168,13 @@ fn volume_ready_candidate_keeps_its_main_glb_until_cancellation() {
     world.insert_resource(state);
     world.init_resource::<TerrainVolumePreviewRequest>();
     world.init_resource::<Time<Real>>();
-    let _other = reserve_blender(&mut world, &root.join("models/independent-volume-test.glb")).unwrap();
-    assert!(reserve_blender(&mut world, &path).unwrap_err().contains("三维地形"));
+    let _other =
+        reserve_blender(&mut world, &root.join("models/independent-volume-test.glb")).unwrap();
+    assert!(
+        reserve_blender(&mut world, &path)
+            .unwrap_err()
+            .contains("三维地形")
+    );
     assert!(world.resource::<VolumeAuthoringState>().adoption.is_some());
     world.resource_mut::<EditorAuthoringSession>().revision += 1; // 作者上下文变更走原联合候选取消门。
     world.run_system_once(validate).unwrap();
@@ -190,7 +215,7 @@ fn volume_accepted_segments_update_one_history_command_and_release_does_not_dupl
     assert!(change.before.is_none());
     assert!(Arc::ptr_eq(&change.after.source, &next.source));
     state.stroke.as_mut().unwrap().released = true;
-    finish_stroke(&mut state, &mut session);
+    state.finish_stroke();
     assert!(state.stroke.is_none());
     assert_eq!(session.undo.len(), 1);
     assert_eq!(
@@ -236,6 +261,127 @@ fn volume_stale_revision_or_history_stack_cannot_partially_publish_author_record
 }
 
 #[test]
+fn volume_invalid_cutout_leaves_preview_files_revision_and_history_unchanged() {
+    let (mut session, mut state, mut editor) = fixture();
+    let mut world = World::new();
+    let root = world.spawn_empty().id();
+    let original = snapshot(flat());
+    let first = pending(&session, Some(original.clone()), root);
+    adopt(&mut state, &mut session, &mut editor, first).unwrap();
+    let revision = session.revision;
+    let file = state.files[0].bytes.clone();
+    let mut invalid = snapshot(flat());
+    invalid
+        .record
+        .terrain_patch
+        .as_mut()
+        .unwrap()
+        .cutout
+        .as_mut()
+        .unwrap()
+        .max = [0.; 2];
+    let malformed = pending(&session, Some(invalid), world.spawn_empty().id());
+    assert!(adopt(&mut state, &mut session, &mut editor, malformed).is_err());
+    assert_eq!(session.revision, revision);
+    assert_eq!(
+        session.draft.as_ref().unwrap().placements.placements[0],
+        original.record
+    );
+    assert_eq!(session.placement_previews[&original.record.id], root);
+    assert_eq!(state.root, Some(root));
+    assert!(Arc::ptr_eq(&state.files[0].bytes, &file));
+    assert!(state.retired_files.is_empty());
+    assert_eq!(session.undo.len(), 1);
+    let EditorCommand::VolumeSculptChanged(change) = &session.undo[0] else {
+        panic!()
+    };
+    assert!(Arc::ptr_eq(&change.after.source, &original.source));
+}
+
+#[test]
+fn volume_undo_after_terrain_refocus_rejects_wrong_owner_and_rebuilds_partial_index() {
+    use crate::authoring::volume_sculpt::test_terrain_canvas;
+    let (mut session, mut state, mut editor) = fixture();
+    let root = World::new().spawn_empty().id();
+    let draft = session.draft.as_mut().unwrap();
+    test_terrain_canvas(draft, 0);
+    let mut before = snapshot(flat());
+    let owner = draft
+        .terrain_documents
+        .active
+        .as_ref()
+        .unwrap()
+        .definition
+        .id
+        .clone();
+    before.record.terrain_patch.as_mut().unwrap().terrain_id = Some(owner);
+    before.record.asset_path = format!("{}/volume_sculpt/first.glb", draft.terrain_folder());
+    draft.placements.placements.push(before.record.clone());
+    for index in 1..RECORD_SCAN {
+        let mut ordinary = before.record.clone();
+        ordinary.terrain_patch = None;
+        ordinary.id = format!("ordinary-{index}");
+        draft.placements.placements.push(ordinary);
+    }
+    let mut distant = before.record.clone();
+    distant.id = "second-volume".into();
+    let cutout = distant
+        .terrain_patch
+        .as_mut()
+        .unwrap()
+        .cutout
+        .as_mut()
+        .unwrap();
+    cutout.min = [8.; 2];
+    cutout.max = [10.; 2];
+    draft.placements.placements.push(distant.clone());
+    let mut after = before.clone();
+    after.record.asset_path = format!("{}/volume_sculpt/edited.glb", draft.terrain_folder());
+    state.stroke.as_mut().unwrap().before = Some(before.clone());
+    let edit = pending(&session, Some(after.clone()), root);
+    adopt(&mut state, &mut session, &mut editor, edit).unwrap();
+    state.stroke.as_mut().unwrap().released = true;
+    state.finish_stroke();
+    let undo = |session: &EditorAuthoringSession| {
+        let EditorCommand::VolumeSculptChanged(change) = session.undo[0].clone() else {
+            panic!()
+        };
+        let mut candidate = pending(session, Some(before.clone()), root);
+        candidate.history = Some((true, change));
+        candidate
+    };
+    test_terrain_canvas(session.draft.as_mut().unwrap(), 1);
+    state.retarget_terrain_canvas();
+    let stale = undo(&session);
+    assert!(adopt(&mut state, &mut session, &mut editor, stale).is_err());
+    assert_eq!(
+        session.draft.as_ref().unwrap().placements.placements[0],
+        after.record
+    );
+    assert_eq!(session.undo.len(), 1);
+    assert!(session.redo.is_empty());
+
+    test_terrain_canvas(session.draft.as_mut().unwrap(), 0);
+    state.retarget_terrain_canvas();
+    jobs::scan_records(&mut state, &document(&session).unwrap());
+    assert!(!state.index.ready && state.index.records.len() == 1);
+    let restored = undo(&session);
+    adopt(&mut state, &mut session, &mut editor, restored).unwrap();
+    assert!(
+        !state.index.ready,
+        "切回地形后不能把未扫描的后半段当成没有体积区域"
+    );
+    assert!(session.undo.is_empty());
+    assert_eq!(session.redo.len(), 1);
+    assert_eq!(state.files[0].path, before.record.asset_path);
+    jobs::scan_records(&mut state, &document(&session).unwrap());
+    jobs::scan_records(&mut state, &document(&session).unwrap());
+    assert!(state.index.ready && state.index.error.is_none());
+    assert_eq!(state.index.records.len(), 2);
+    assert_eq!(state.index.records[1].1, distant);
+}
+
+#[test]
 fn volume_confirmed_line_carves_middle_and_records_one_complete_undo() {
     let (mut session, mut state, mut editor) = fixture();
     let before = snapshot(flat());
@@ -271,7 +417,7 @@ fn volume_confirmed_line_carves_middle_and_records_one_complete_undo() {
     let root = World::new().spawn_empty().id();
     let adoption = pending(&session, Some(after.clone()), root);
     adopt(&mut state, &mut session, &mut editor, adoption).unwrap();
-    finish_stroke(&mut state, &mut session);
+    state.finish_stroke();
     assert!(state.stroke.is_none());
     assert_eq!(session.undo.len(), 1);
     let EditorCommand::VolumeSculptChanged(change) = &session.undo[0] else {

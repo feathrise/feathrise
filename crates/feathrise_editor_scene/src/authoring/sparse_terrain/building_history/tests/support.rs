@@ -7,7 +7,7 @@ pub(super) fn fixture() -> (
     ScenePlacementRecord,
     Arc<Vec<SparseTerrainHeightChange>>,
 ) {
-    let (root, scene_id) = crate::authoring::sparse_terrain::tests::test_scene();
+    let (root, scene_id) = feathrise_editor_terrain::test_support::test_scene();
     let author = SparseTerrainAuthorSession::load(&root, &scene_id).unwrap();
     let changes = Arc::new(
         [(255, 255), (256, 255), (255, 256), (256, 256)]
@@ -153,6 +153,7 @@ pub(super) fn request(app: &mut App, undoing: bool) -> SparseBuildingHistoryRequ
 pub(super) fn replay_in_background(app: &mut App, undoing: bool) {
     let request = request(app, undoing);
     start(
+        feathrise_editor_terrain::TERRAIN_TOOLS.height,
         &mut app
             .world_mut()
             .resource_mut::<SparseTerrainAuthoringState>(),

@@ -534,7 +534,8 @@ fn spatial_next_start_reuses_fixed_brush_after_execution_without_placing_again()
             request.identity.revision,
             app.world().resource::<EditorAuthoringSession>().revision
         );
-        assert!(request.matches(
+        assert!(request_matches(
+            &request,
             app.world().resource::<SceneEditorState>(),
             app.world().resource::<EditorAuthoringSession>()
         ));

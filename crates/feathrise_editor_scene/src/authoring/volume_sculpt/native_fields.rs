@@ -18,7 +18,8 @@ pub(super) struct NativeFieldGesture {
 }
 
 pub(super) fn input(
-    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
+    tools: Option<Res<feathrise_editor_scene_model::terrain::TerrainTools>>,
+    volume_tools: Option<Res<super::types::VolumeSculptTools>>,
     mut editor: ResMut<SceneEditorState>,
     cursor_hit: Res<SceneCursorHit>,
     mut session: ResMut<EditorAuthoringSession>,
@@ -112,6 +113,10 @@ pub(super) fn input(
         gesture.elapsed = 0.;
         return;
     }
+    let Some(volume_tools) = volume_tools.as_deref() else {
+        editor.status = "缺少体积雕刻插件，三维字段未修改".into();
+        return;
+    };
     gesture.elapsed += time.delta_secs().min(0.1);
     if selection.preparing()
         || selection.transforming
@@ -195,7 +200,7 @@ pub(super) fn input(
         &mut session,
         &mut editor,
         &mut selection,
-        TerrainRequest::Field(id, input),
+        TerrainRequest::Field(id, input, volume_tools.edit_fields),
         tools.as_deref(),
     );
     selection.brushing = true;

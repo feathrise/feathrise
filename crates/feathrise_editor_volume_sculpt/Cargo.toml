@@ -1,0 +1,20 @@
+# 局部体积雕刻及原生体素编辑。宿主并列装配，场景会话只依赖共享契约。
+[package]
+name = "feathrise_editor_volume_sculpt"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+feathrise_scene_core = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_terrain = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+test-support = []

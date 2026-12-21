@@ -32,6 +32,7 @@ pub(in crate::authoring) use placement_snapshot::PlacementSaveCapture;
 #[derive(SystemParam)]
 pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     io: Res<'w, feathrise_editor_scene_model::io::SceneIo>,
+    terrain: crate::authoring::terrain_documents::TerrainBackend<'w>,
     mesh: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>, // 首次转换也要等历史接管后才能冻结场景。
     scene_motion: Option<Res<'w, crate::ui::scene_motion::Workbench>>, // 等待已释放的关键帧拖动整笔采用后再冻结保存快照。
     placement_previews: placement_snapshot::PlacementPreviewRoots<'w, 's>,
@@ -41,6 +42,7 @@ pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     sparse_terrain: Option<Res<'w, crate::authoring::SparseTerrainAuthoringState>>,
     scene_objects: Option<Res<'w, crate::ui::scene_objects::SceneObjectState>>,
     terrain_content: Option<Res<'w, crate::authoring::content_bindings::ContentTerrainFollowState>>,
+    volume_tools: Option<Res<'w, feathrise_editor_scene_model::volume_sculpt::VolumeSculptTools>>,
     volume: Option<Res<'w, crate::authoring::volume_sculpt::VolumeAuthoringState>>, // 尚未dirty的冻结点击和联合碰撞也必须先收口。
     folder_persistence: Option<Res<'w, crate::resources::SceneFolderPersistence>>, // 名称事务不能与旧清单保存并发。
     boundary_capture: Local<'s, boundary_snapshot::BoundarySaveCapture>, // 复用系统参数组，不突破系统参数数量。
@@ -475,16 +477,20 @@ pub(crate) fn start_draft_save(
     }
     session.saving = true;
     session.loaded_migration_revision = None; // 文件事务开始后必须保留成功/失败及正式交接责任，不能按未编辑加载草稿离开。
-    let volume_files = readiness.volume.as_ref().map_or_else(Vec::new, |state| state.save_files());
+    let volumes = super::volume::FrozenVolumes {
+        files: readiness.volume.as_ref().map_or_else(Vec::new, |state| state.save_files()),
+        tools: readiness.volume_tools.as_deref().copied(),
+    };
     let file_access = readiness.file_writes.as_deref_mut().map(|files| files.begin_scene_save());
     if let Some(access) = &file_access { readiness.external_file_authors.observe_scene_save(access); }
     let io = *readiness.io;
+    let terrain = readiness.terrain.tools();
     let glb_backend = readiness.glb_backend.as_deref().copied();
     save.task = Some(IoTaskPool::get().spawn(async move {
         (
             ticket,
             revision,
-            super::batch::save_draft_with_volumes(io, draft, global_environment_snapshot.as_ref(), &volume_files, file_access, glb_backend).await, // 自动GLB与placements同批发布，失败共同回滚。
+            super::batch::save_draft_with_volumes(io, terrain, draft, global_environment_snapshot.as_ref(), volumes, file_access, glb_backend).await, // 自动GLB与placements同批发布，失败共同回滚。
         )
     }));
     // 高度作者源由分页事务保存；场景模型继续使用既有scene.glb保存，不派生旧地形GLB/Blend。

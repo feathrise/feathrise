@@ -14,9 +14,7 @@ mod tests; // 跨模块纯逻辑回归与连接派生测试。
 mod types; // 多网格延后单击只属于按下时的场景、画布、河流及输入代次。
 
 pub(crate) use actions::apply_water_network_actions; // 输入阶段消费一帧面板动作。
-pub(crate) use connections::sync_water_network_connections; // 水位、撤销和静水结构共享唯一连接派生入口。
 pub(crate) use edit::edit_water_network_from_viewport; // Presentation阶段读取最终地形光标。
-pub(crate) use helpers::validate_intermediate_water as validate_water_network_edit; // 静水结构与预览共享未完成水网校验。
 pub(crate) use numeric_input::{
     WaterNetworkNumericInputSlot, WaterNetworkNumericInputState, WaterNetworkNumericKind,
     handle_water_network_numeric_inputs, setup_water_network_numeric_inputs,

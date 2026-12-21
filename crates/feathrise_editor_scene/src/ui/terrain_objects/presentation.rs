@@ -252,13 +252,13 @@ fn lod_row_description(
     column: LodColumn,
 ) -> String {
     let field = 8 + index * 2;
-    let Some(multiplier) = super::jobs::field_value(object, field + 1, display) else {
+    let Some(multiplier) = super::terrain_fields::field_value(object, field + 1, display) else {
         return String::new();
     };
     match column {
         LodColumn::Layer => index.to_string(), // 列标题已说明LOD，编号与运行时真实下标一致，从LOD0开始。
         LodColumn::Multiplier => multiplier.to_string(),
-        LodColumn::Range => super::jobs::field_value(object, field, display)
+        LodColumn::Range => super::terrain_fields::field_value(object, field, display)
             .map_or_else(|| "网格边界".to_owned(), |value| format!("{value}")), // 单位只在表头显示。
     }
 }

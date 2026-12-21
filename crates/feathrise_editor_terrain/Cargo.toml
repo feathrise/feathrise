@@ -1,0 +1,20 @@
+# 地形对象、画布、承托与高度编辑的后台实现。两个作者入口共用同一插件。
+[package]
+name = "feathrise_editor_terrain"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+test-support = []
+validation = []
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_surface_model = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+serde = { workspace = true }
+serde_json = { workspace = true }

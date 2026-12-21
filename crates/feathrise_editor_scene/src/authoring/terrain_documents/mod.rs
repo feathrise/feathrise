@@ -1,7 +1,5 @@
 //! 多地形共享既有作者工具，每个对象独立持有画布、源版本与脏责任；场景文档始终保留容器清单。
 use crate::resources::SceneCursorHit;
-mod load;
-pub(crate) use load::load_vegetation_canvas;
 mod resources;
 mod systems;
 mod transitions;
@@ -15,7 +13,7 @@ mod paint_space;
 mod tests;
 #[cfg(test)]
 mod root_water_focus_tests;
-pub(crate) use load::prepare_sources;
+pub(crate) use resources::TerrainBackend;
 pub(crate) use paint_space::{PaintMetricSpace, canvas_transform, canvas_visible, canvas_writable};
 pub(crate) use resources::{TerrainDocumentTask, TreeLayerAction, TreeLayerRequest};
 pub(crate) use resources::CanvasIdle; // 列表/场景树恢复水源也必须服从原画布的笔划与后台事务门。

@@ -1,7 +1,10 @@
 //! 无窗口真实同步系统回归：新建层不读取不存在的磁盘KTX2，关闭后仍完整发布。
 
 use feathrise_editor_ui::UiInteraction;
-use super::*; // 生产快照类型与任务状态。
+use bevy::prelude::*;
+use feathrise_scene_content::{SceneId, SceneVegetationAsset};
+use feathrise_scene::DynamicBladeDraft;
+use crate::authoring::EditorAuthoringSession;
 use crate::authoring::live_density::{LiveBladeDensityState, sync_live_blade_density}; // 测试实际调度入口。
 use crate::resources::{SceneCursorHit, SceneEditorState};
 use bevy::asset::{AssetApp, AssetPlugin}; // 真实资产注册服务，用于断言没有文件加载请求。
@@ -40,6 +43,7 @@ fn setup() -> (App, SceneId) {
     ); // 非零刷印。
     let mut app = App::new(); // 无窗口即可验证作者与运行时输入交接。
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .add_plugins(feathrise_editor_vegetation::VegetationEditorPlugin)
         .init_asset::<Image>(); // 后台池与真实资产容器。
     app.insert_resource(EditorAuthoringSession {
         draft: Some(draft),              // 未保存草稿。
@@ -149,8 +153,7 @@ fn new_blade_without_ktx2_publishes_after_editor_closed_and_updates_clearance_so
     ); // 旧源不原位修改，迟到净空任务不可混用。
 }
 
-#[test]
-fn clipmap_mesh_density_publishes_with_blade_in_one_immutable_draft() {
+fn setup_mixed_clipmap() -> (App, SceneId) {
     let (mut app, scene_id) = setup();
     {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
@@ -186,6 +189,36 @@ fn clipmap_mesh_density_publishes_with_blade_in_one_immutable_draft() {
         session.vegetation_revision = 2;
         session.vegetation_compiled_revision = 2;
     }
+    (app, scene_id)
+}
+
+#[test]
+fn interrupted_partial_upload_retries_the_same_revision_without_publishing_half_a_canvas() {
+    let (mut app, scene_id) = setup_mixed_clipmap();
+    wait_for(&mut app, |world| {
+        world.resource::<LiveBladeDensityState>().dynamic.handles.len() == 1
+    });
+    // 第一张图已登记但尚未发布，地形开始切换后再退回同一画布和修订。
+    let set_loading = |app: &mut App, loading| {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        session.draft.as_mut().unwrap().terrain_documents.loading = loading;
+    };
+    set_loading(&mut app, true);
+    app.update();
+    let state = &app.world().resource::<LiveBladeDensityState>().dynamic;
+    assert!(state.handles.is_empty() && state.staging.is_none());
+    assert!(app.world().resource::<DynamicBladeDraft>().for_scene(&scene_id).is_none());
+
+    set_loading(&mut app, false);
+    wait_for(&mut app, |world| {
+        world.resource::<DynamicBladeDraft>().for_scene(&scene_id)
+            .is_some_and(|snapshot| snapshot.source_revision == 2 && snapshot.densities.len() == 2)
+    });
+}
+
+#[test]
+fn clipmap_mesh_density_publishes_with_blade_in_one_immutable_draft() {
+    let (mut app, scene_id) = setup_mixed_clipmap();
     wait_for(&mut app, |world| {
         world
             .resource::<DynamicBladeDraft>()
@@ -520,8 +553,7 @@ fn clipmap_brush_erase_compile_and_closed_editor_publish_same_density() {
         app.init_resource::<ButtonInput<MouseButton>>()
             .init_resource::<ButtonInput<KeyCode>>()
             .init_resource::<VegetationBrushStroke>()
-            .init_resource::<VegetationCompileState>()
-            .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER); // 正式输入与编译状态。
+            .init_resource::<VegetationCompileState>(); // 正式输入与编译状态。
         app.init_resource::<crate::resources::SceneEditorNumericScrubMouseGuard>()
             .init_resource::<VegetationBlankLayerAllocation>()
             .init_resource::<crate::ui::sidebars::SceneEditorSidebarState>()
@@ -691,8 +723,7 @@ fn clipmap_ground_wait_press_release_and_delayed_segment() {
     app.init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<VegetationBrushStroke>()
-        .init_resource::<VegetationGroundCursor>()
-        .insert_resource(feathrise_editor_surface::VEGETATION_COMPILER); // 完整输入资源。
+        .init_resource::<VegetationGroundCursor>(); // 完整输入资源。
     app.world_mut().spawn((
         crate::components::SceneEditorViewport,
         bevy::ui::RelativeCursorPosition {

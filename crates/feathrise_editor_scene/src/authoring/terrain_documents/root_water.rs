@@ -164,7 +164,7 @@ pub(crate) fn focus_cached(draft: &mut EditorSceneDraft, terrain: Option<&feathr
         canvas.terrain_overwrite_authorized_sha256 = None;
     } // 仅采用本缓存保存后的正式基线，未保存的新来源继续保留其实际读盘摘要。
     draft.terrain_documents.dirty_stored.remove(terrain);
-    canvas.swap(draft);
+    draft.swap_terrain_canvas(&mut canvas);
     Ok(true)
 }
 

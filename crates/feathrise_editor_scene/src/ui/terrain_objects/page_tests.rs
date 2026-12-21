@@ -106,7 +106,7 @@ fn page_with_render(render: bool, standalone_tree_input: bool) -> (App, Entity) 
     ));
     if render { app.add_plugins(bevy::ui_render::UiRenderPlugin); }
     app.add_plugins(feathrise_editor_ui::EditorUiPlugin);
-    app.insert_resource(feathrise_editor_surface::TERRAIN_TOOLS);
+    app.insert_resource(feathrise_editor_terrain::TERRAIN_TOOLS);
     if !render {
         // GPU夹具保留正式插件安装的默认图像和句柄分配器；再次init_asset会重置它们。
         app.init_asset::<Image>()
@@ -1067,7 +1067,7 @@ fn inline_native_lod_first_click_and_drag_edit_the_hit_cell_for_both_usages() {
             key(&mut app, window, KeyCode::Digit8, Key::Character("8".into()), Some("8"));
             key(&mut app, window, KeyCode::Enter, Key::Enter, None);
             complete(&mut app);
-            assert_eq!(jobs::field_value(&current_object(&app), 9 + 2 * 2, display), Some(8.0));
+            assert_eq!(terrain_fields::field_value(&current_object(&app), 9 + 2 * 2, display), Some(8.0));
             let distance = field(&mut app, Field::Lod(display, 8 + 3 * 2));
             point_at(&mut app, window, distance);
             let start = app.world().get::<Window>(window).unwrap().cursor_position().unwrap();
@@ -1080,13 +1080,13 @@ fn inline_native_lod_first_click_and_drag_edit_the_hit_cell_for_both_usages() {
             mouse(&mut app, window, MouseButton::Left, ButtonState::Released);
             complete(&mut app);
             let after = current_object(&app);
-            assert_eq!(jobs::field_value(&after, 8 + 3 * 2, display), Some(188.0));
-            assert_eq!(jobs::field_value(&after, 9 + 2 * 2, display), Some(8.0));
+            assert_eq!(terrain_fields::field_value(&after, 8 + 3 * 2, display), Some(188.0));
+            assert_eq!(terrain_fields::field_value(&after, 9 + 2 * 2, display), Some(8.0));
             for index in 0..6 {
                 for column in 0..2 {
                     if (index, column) == (2, 1) || (index, column) == (3, 0) { continue; }
                     let field = 8 + index * 2 + column;
-                    assert_eq!(jobs::field_value(&after, field, display), jobs::field_value(&before, field, display));
+                    assert_eq!(terrain_fields::field_value(&after, field, display), terrain_fields::field_value(&before, field, display));
                 }
             }
             assert_other_lod_usage_preserved(&before, &after, display);

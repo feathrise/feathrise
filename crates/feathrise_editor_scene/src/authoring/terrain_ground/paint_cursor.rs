@@ -1,13 +1,6 @@
 //! 连续画笔与严格悬停分离：后台完成点保持原射线，只有已证实的同表面路径可插值。
 
-use super::{
-    TerrainGroundSnapshot,
-    resources::{CursorIdentity, CursorPaintAnchor},
-};
-use bevy::prelude::*;
-use feathrise_scene_content::TerrainId;
-use feathrise_scene::{ClipmapGroundHit, TerrainObjectRaySnapshot};
-use std::collections::BTreeSet;
+use super::resources::CursorIdentity;
 
 /// 本笔自己会推进作者修订；消费方仍负责校验预期修订，光标连续性只放行这一字段。
 pub(super) fn same_context(previous: &CursorIdentity, current: &CursorIdentity) -> bool {
@@ -43,65 +36,13 @@ fn same_display_source(a: &feathrise_scene_content::SceneTerrainObject, b: &feat
             == b.voxel.as_ref().map(|v| (v.cell_size_meters, v.min, v.max, &v.source_path))
 }
 
-pub(super) fn author_point(
-    ground: &TerrainGroundSnapshot,
-    terrain: &TerrainId,
-    point: Vec3,
-    volume_surface: bool,
-) -> Option<Vec3> {
-    match ground.object_query(terrain)? {
-        TerrainObjectRaySnapshot::Clipmap(snapshot, frame) => {
-            // 只用这次真实最近面的来源，后方贴得很近的洞面也不能拿走高度面的二维资格。
-            if volume_surface {
-                return None;
-            }
-            let local = frame.to_local(point);
-            match snapshot.sample_authoritative_surface(local.xz()) {
-                ClipmapGroundHit::Hit(point) => Some(frame.to_world(point)),
-                _ => None,
-            }
-        }
-        TerrainObjectRaySnapshot::Mesh(..) => Some(point),
-    }
-}
-
-pub(super) fn connected_from(
-    ground: &TerrainGroundSnapshot,
-    hidden: &BTreeSet<TerrainId>,
-    anchor: Option<&CursorPaintAnchor>,
-    terrain: &TerrainId,
-    point: Vec3,
-    identity: &CursorIdentity,
-) -> Option<Vec3> {
-    let previous = anchor
-        .filter(|anchor| anchor.hit.terrain == *terrain)?
-        .hit
-        .point;
-    let query = ground.object_query(terrain)?;
-    // 沿原真实承托层追踪完整线段；缺页、洞口、网格空隙和另一层都不能借两个端点补线。
-    let ClipmapGroundHit::Hit(target) = query.sample_support_along_surface(previous, point.xz())
-    else {
-        return None;
-    };
-    if target.distance(point) > 0.01 {
-        return None;
-    }
-    ground
-        .paint_segment_unobstructed(
-            terrain,
-            previous,
-            point,
-            identity.camera,
-            identity.orthographic,
-            hidden,
-        )
-        .then_some(previous)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::super::resources::{CursorGroundSnapshot, CursorPaintHit, CursorRay};
-    use super::*;
+    use super::super::TerrainGroundSnapshot;
+    use bevy::prelude::*;
+    use feathrise_editor_scene_model::terrain::GroundRay;
+    use feathrise_scene_content::TerrainId;
+    use std::collections::BTreeSet;
     use feathrise_scene_content::{SceneId, TerrainObjectTransform};
     use std::sync::Arc;
 
@@ -117,47 +58,25 @@ mod tests {
         )
     }
 
-    fn identity(ground: &Arc<TerrainGroundSnapshot>) -> CursorIdentity {
-        CursorIdentity {
-            wall_epoch: None,
-            scene_id: ground.scene_id.clone(),
-            revision: 0,
-            terrain_revision: ground.revision,
-            tool: crate::types::EditorTool::Surface,
-            ground_snapshot: Some(CursorGroundSnapshot::capture(ground)),
-            asset: None,
-            asset_target: None,
-            portal: None,
-            camera: Transform::from_xyz(0.0, 10.0, 4.0)
-                .looking_at(Vec3::ZERO, Vec3::Y)
-                .to_matrix(),
-            size: UVec2::splat(128),
-            camera_entity: Entity::PLACEHOLDER,
-            projection: Mat4::IDENTITY,
-            view: crate::types::EditorView::Perspective,
-            orthographic: false,
-            extent: 16.0_f32.to_bits(),
-            visibility: 0,
-            relocation: None,
-            translation_snap: None,
-        }
+    fn camera() -> Mat4 {
+        Transform::from_xyz(0.0, 10.0, 4.0).looking_at(Vec3::ZERO, Vec3::Y).to_matrix()
     }
 
-    fn anchor(identity: &CursorIdentity, owner: &TerrainId, point: Vec3) -> CursorPaintAnchor {
-        CursorPaintAnchor {
-            identity: identity.clone(),
-            authority: 1,
-            ray: CursorRay {
-                origin: Vec3::Y * 10.0,
-                direction: Vec3::NEG_Y,
-                epoch: 1,
-            },
-            hit: CursorPaintHit {
-                terrain: owner.clone(),
-                point,
-                from: None,
-            },
-        }
+    /// 真实射线命中后才检查连续性，跨对象或遮挡都不能产生插值起点。
+    fn paint_from(ground: &TerrainGroundSnapshot, hidden: &BTreeSet<TerrainId>, owner: &TerrainId, from: Vec3, to: Vec3) -> Option<Vec3> {
+        let camera = camera();
+        let origin = camera.w_axis.truncate();
+        let ray = GroundRay {
+            origin,
+            direction: (to - origin).normalize(),
+            camera,
+            orthographic: false,
+            paint: Some(crate::types::EditorTool::Surface),
+            previous: Some((owner.clone(), from)),
+        };
+        let hit = (feathrise_editor_terrain::TERRAIN_TOOLS.trace)(ground, hidden, ray).unwrap();
+        assert!(hit.point.distance(to) < 0.001);
+        hit.paint_from
     }
 
     #[test]
@@ -182,28 +101,24 @@ mod tests {
                 TerrainObjectTransform::default(),
                 avian3d::prelude::Collider::trimesh(vertices, faces),
             );
-            let identity = identity(&ground);
             let from = Vec3::new(-3.0, 0.0, 0.0);
-            let anchor = anchor(&identity, &owner, from);
             assert_eq!(
-                connected_from(
+                paint_from(
                     &ground,
                     &BTreeSet::new(),
-                    Some(&anchor),
                     &owner,
+                    from,
                     Vec3::new(3.0, 0.0, 0.0),
-                    &identity
                 ),
                 (!gap).then_some(from)
             );
             assert!(
-                connected_from(
+                paint_from(
                     &ground,
                     &BTreeSet::new(),
-                    Some(&anchor),
                     &TerrainId::parse("other-grid").unwrap(),
+                    from,
                     Vec3::new(3.0, 0.0, 0.0),
-                    &identity
                 )
                 .is_none()
             );
@@ -232,36 +147,32 @@ mod tests {
             &[target.clone(), blocker.clone()],
             avian3d::prelude::Collider::trimesh(vertices, faces),
         );
-        let identity = identity(&ground);
         let from = Vec3::new(-2.0, 0.0, 0.0);
         let to = Vec3::new(2.0, 0.0, 0.0);
-        let anchor = anchor(&identity, &target.id, from);
         for point in [from, to] {
-            let eye = identity.camera.w_axis.truncate();
+            let eye = camera().w_axis.truncate();
             assert_eq!(
                 ground.ray(eye, (point - eye).normalize()).unwrap().0,
                 target.id
             );
         }
         assert!(
-            connected_from(
+            paint_from(
                 &ground,
                 &BTreeSet::new(),
-                Some(&anchor),
                 &target.id,
+                from,
                 to,
-                &identity
             )
             .is_none()
         );
         assert_eq!(
-            connected_from(
+            paint_from(
                 &ground,
                 &BTreeSet::from([blocker.id]),
-                Some(&anchor),
                 &target.id,
+                from,
                 to,
-                &identity
             ),
             Some(from)
         );

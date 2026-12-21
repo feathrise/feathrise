@@ -4,7 +4,7 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use feathrise_scene_content::{SceneId, ScenePortalRecord, TerrainObjectTransform};
+use feathrise_scene_content::{SceneId, ScenePortalRecord};
 use std::sync::Arc;
 #[derive(Clone, PartialEq)]
 struct Identity {
@@ -92,6 +92,7 @@ pub(super) fn reconcile(
     mut session: ResMut<EditorAuthoringSession>,
     preview: Option<Res<super::EditorPreviewAssets>>,
     mut state: ResMut<ContentTerrainFollowState>,
+    backend: super::terrain_documents::TerrainBackend,
 ) {
     let Some(current) = identity(&session) else {
         if let Some(retired) = state.capture.take() {
@@ -194,45 +195,13 @@ pub(super) fn reconcile(
     }
     let capture = state.capture.take().unwrap();
     let task_ground = capture.ground.clone();
+    let follow_portals = backend.tools().follow_portals;
     state.work = Some(Work {
         identity: capture.identity,
         ground: capture.ground,
         task: AsyncComputeTaskPool::get().spawn(async move {
             let mut records = capture.records;
-            for record in &mut records {
-                if let Some(binding) = record.terrain_binding.as_ref() {
-                    let pose = task_ground.bindings.resolve(binding)?;
-                    record.position = pose.translation;
-                    record.arrow_degrees = pose.yaw_degrees;
-                    if record.arrival_terrain_binding.is_none() {
-                        let (id, y) = task_ground
-                            .support_identity(
-                                record.arrival[0],
-                                record.arrival[2],
-                                Some(record.arrival[1] + 0.5),
-                            )?
-                            .ok_or_else(|| {
-                                format!(
-                                    "传送点{}的安全到达位置没有真实承托面，请调整到达点",
-                                    record.id
-                                )
-                            })?;
-                        record.arrival[1] = y;
-                        record.arrival_terrain_binding = Some(task_ground.bind(
-                            &id,
-                            TerrainObjectTransform {
-                                translation: record.arrival,
-                                yaw_degrees: 0.,
-                                scale: [1.; 3],
-                                ..Default::default()
-                            },
-                        )?);
-                    }
-                }
-                if let Some(binding) = record.arrival_terrain_binding.as_ref() {
-                    record.arrival = task_ground.bindings.resolve(binding)?.translation;
-                }
-            }
+            follow_portals(&task_ground, &mut records)?;
             let domain = capture.domain.map(|mut domain| {
                 domain.value = (domain.ops.follow_terrain)(&*domain.value, &task_ground)?;
                 Ok::<_, String>(domain)

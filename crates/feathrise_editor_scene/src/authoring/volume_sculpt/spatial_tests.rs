@@ -27,7 +27,12 @@ fn staged_app() -> (App, VolumeSnapshot, VolumeSnapshot) {
         radius: 0.5,
         ..default()
     };
-    let request = SpatialBrushRequest::for_test(&editor, &session, brush);
+    let request = SpatialBrushRequest {
+        identity: crate::viewport::spatial_brush::capture_identity(&editor, &session)
+            .expect("测试必须使用真实场景作者身份"),
+        brush,
+        path: None,
+    };
     let stroke = state.stroke.as_mut().unwrap();
     stroke.spatial = Some(request.clone());
     stroke.before = Some(before.clone());
@@ -51,7 +56,7 @@ fn staged_app() -> (App, VolumeSnapshot, VolumeSnapshot) {
         changed: true,
     };
     let mut app = App::new();
-    app.add_plugins(MinimalPlugins);
+    app.add_plugins((MinimalPlugins, feathrise_editor_volume_sculpt::VolumeSculptPlugin));
     state.work = Some(crate::authoring::volume_sculpt::types::Work {
         task: IoTaskPool::get().spawn(async move { Ok(JobOutput::Staged(Box::new(transaction))) }),
         scene_id: state.scope.clone().unwrap(),
@@ -128,7 +133,7 @@ fn volume_spatial_private_batch_keeps_formal_source_until_complete_and_records_o
     adoption.spatial = state.stroke.as_ref().unwrap().spatial.clone();
     state.spatial_transaction = None; // 完整后台结果已取代私有进度，正式采用只执行一次。
     adopt(&mut state, &mut session, &mut editor, adoption).unwrap();
-    finish_stroke(&mut state, &mut session);
+    state.finish_stroke();
     assert!(state.stroke.is_none());
     assert_eq!(session.undo.len(), 1);
     let EditorCommand::VolumeSculptChanged(change) = &session.undo[0] else {

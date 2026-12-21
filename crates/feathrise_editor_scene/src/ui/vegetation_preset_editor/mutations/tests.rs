@@ -19,7 +19,7 @@ fn state_with_blade() -> VegetationPresetEditorState {
         .find(|preset| preset.id == "hn01_ordinary_grass")
         .unwrap();
     let mut state = VegetationPresetEditorState::default();
-    state.open_draft(&mut Default::default(), feathrise_editor_surface::VEGETATION_PRESETS.draft(PresetDraftMode::Create, preset));
+    state.open_draft(&mut Default::default(), feathrise_editor_vegetation::VEGETATION_PRESETS.draft(PresetDraftMode::Create, preset));
     state
 }
 

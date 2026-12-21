@@ -6,7 +6,7 @@ use feathrise_scene_content::{
     SceneWaterSegmentKind, SceneWaterSplinePoint, SceneWaterfall,
 }; // 构造最小冻结水网验证端点连续性。
 
-use super::connections::{next_endpoint_choice, sync_water_network_connections};
+use super::connections::next_endpoint_choice;
 use super::helpers::{
     DEFAULT_POINT_DEPTH, DEFAULT_POINT_SPEED, DEFAULT_POINT_WIDTH, allocate_water_id,
     horizontal_plane_intersection, nearest_projected_point,
@@ -113,12 +113,12 @@ fn horizontal_plane_hit_supports_perspective_and_orthographic_rays() {
 #[test]
 fn single_river_point_prefers_source_until_target_has_its_own_point() {
     let mut water = connected_water();
-    sync_water_network_connections(&mut water);
+    (feathrise_editor_water::NETWORK.sync)(&mut water);
     assert_eq!(water.rivers[0].points[0].position[1], 10.0); // 单点两端连接时源水位优先。
     water.rivers[0]
         .points
         .push(point("river-end", [5.0, 0.0, 6.0]));
-    sync_water_network_connections(&mut water);
+    (feathrise_editor_water::NETWORK.sync)(&mut water);
     assert_eq!(water.rivers[0].points[0].position[1], 10.0); // 多点首端继续跟随源。
     assert_eq!(water.rivers[0].points[1].position[1], 2.0); // 多点末端开始独立跟随目标。
 }
@@ -146,7 +146,7 @@ fn waterfall_copies_river_xyz_but_only_still_water_y() {
         base_color_srgba: [0.055, 0.24, 0.29, 0.72], // 使用正式默认范围内材质。
         perceptual_roughness: DEFAULT_SCENE_WATER_PERCEPTUAL_ROUGHNESS, // 使用清晰反射正式默认粗糙度。
     });
-    sync_water_network_connections(&mut water);
+    (feathrise_editor_water::NETWORK.sync)(&mut water);
     assert_eq!(water.waterfalls[0].points[0].position, [1.0, 10.0, 2.0]); // 河端完整吸附。
     assert_eq!(water.waterfalls[0].points[1].position, [300.0, 2.0, 400.0]); // 静水保留XZ。
 }
@@ -167,6 +167,6 @@ fn waterfall_disconnects_when_referenced_river_becomes_empty() {
         perceptual_roughness: DEFAULT_SCENE_WATER_PERCEPTUAL_ROUGHNESS, // 使用清晰反射正式默认粗糙度。
     });
     water.rivers[0].points.clear(); // 模拟删除最后一个被引用河流控制点。
-    sync_water_network_connections(&mut water);
+    (feathrise_editor_water::NETWORK.sync)(&mut water);
     assert!(water.waterfalls[0].source.is_none()); // 同一事务显式断开，不留下悬空河端引用。
 }

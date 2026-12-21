@@ -23,7 +23,7 @@ pub(crate) fn ensure_primary_canvas(draft: &mut EditorSceneDraft) {
 
 pub(super) fn park(draft: &mut EditorSceneDraft) {
     let mut previous = TerrainCanvas::default();
-    previous.swap(draft);
+    draft.swap_terrain_canvas(&mut previous);
     if let Some(id) = previous
         .identity
         .as_ref()
@@ -66,7 +66,7 @@ pub(crate) fn restore_legacy(draft: &mut EditorSceneDraft) -> Result<(), String>
             .terrain_documents
             .dirty_stored
             .remove(&TerrainId::legacy());
-        primary.swap(draft);
+        draft.swap_terrain_canvas(&mut primary);
     }
     if let Some(digest) = draft
         .terrain_documents

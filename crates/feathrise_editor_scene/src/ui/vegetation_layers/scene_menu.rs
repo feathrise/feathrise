@@ -16,6 +16,7 @@ use crate::{
     viewport::LayerCandidateState,
 };
 use bevy::prelude::*;
+use feathrise_editor_scene_model::vegetation::VegetationLayerWrites;
 use feathrise_editor_ui::EditorButtonClick;
 use feathrise_scene_content::VegetationPresetRegistry;
 
@@ -41,6 +42,7 @@ pub(in crate::ui) fn input(
     rows: Query<&SceneObjectRow>,
     catalog: VegetationCatalogAssets,
     presets: Option<Res<VegetationPresetRegistry>>,
+    writes: Option<Res<VegetationLayerWrites>>,
     candidates: Option<Res<LayerCandidateState>>,
     eyes: (Option<Res<LayerCategoryVisibility>>, Option<ResMut<SceneLayerEyesRequest>>),
 ) {
@@ -207,6 +209,8 @@ pub(in crate::ui) fn input(
         &mut editor,
         &mut session,
         None,
+        None,
+        writes.as_deref(),
     ) {
         Ok(outcome) => editor.status = outcome.status,
         Err(error) => editor.status = error,

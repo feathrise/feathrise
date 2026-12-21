@@ -17,6 +17,7 @@ feathrise_editor_documents_model = { workspace = true }
 feathrise_editor_weights_model = { workspace = true }
 bevy = { workspace = true }
 feathrise_editor_core = { workspace = true }
+feathrise_editor_surface_model = { workspace = true }
 feathrise_scene_core = { workspace = true }
 feathrise_scene_content = { workspace = true }
 sha2 = { workspace = true }

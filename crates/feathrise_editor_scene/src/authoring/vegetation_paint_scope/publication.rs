@@ -1,6 +1,6 @@
 //! 跨网格图片逐帧登记，全部成员就绪后一次采用；撤销也走相同完整发布边界。
-use super::super::{EditorAuthoringSession, terrain_documents::TerrainCanvas};
-use super::{resources::VegetationPaintState, systems, types::*, worker};
+use super::super::EditorAuthoringSession;
+use super::{resources::VegetationPaintState, systems, types::*};
 use crate::resources::SceneEditorState;
 use bevy::{
     prelude::*,
@@ -48,6 +48,7 @@ pub(super) fn publish(
     mut images: ResMut<Assets<Image>>,
     active: Res<ActiveDynamicScene>,
     mut outputs: TerrainVegetationDrafts,
+    brush: Option<Res<CrossBrush>>,
 ) {
     if let Some(mut batch) = state.staging.take() {
         let current = session
@@ -129,6 +130,11 @@ pub(super) fn publish(
             state.refresh.clear();
             return;
         };
+        let Some(brush) = brush.as_deref().copied() else {
+            editor.status = "缺少跨网格植被绘制插件，无法重建历史预览".into();
+            state.refresh.clear();
+            return;
+        };
         let values = state
             .refresh
             .iter()
@@ -139,7 +145,7 @@ pub(super) fn publish(
                     .as_ref()
                     .is_some_and(|a| a.definition.id == *id)
                 {
-                    Arc::new(TerrainCanvas::snapshot(draft))
+                    Arc::new(draft.terrain_canvas_snapshot())
                 } else {
                     draft.terrain_documents.values.get(id)?.clone()
                 };
@@ -157,7 +163,7 @@ pub(super) fn publish(
                 values
                     .iter()
                     .filter(|(id, _)| enabled.as_ref().is_none_or(|ids| ids.contains(id)))
-                    .map(|(id, canvas)| worker::prepare_images(id, canvas))
+                    .map(|(id, canvas)| (brush.prepare)(id, canvas))
                     .collect()
             }),
         ));

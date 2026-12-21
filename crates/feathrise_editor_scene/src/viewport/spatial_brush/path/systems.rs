@@ -8,7 +8,7 @@ use crate::{
         placement_move::MoveInputContext,
         spatial_brush::{
             resources::SpatialBrushState,
-            types::{ApplyMode, Identity, SpatialBrushRequest},
+            types::{ApplyMode, capture_identity, SpatialBrushRequest},
         },
     },
 };
@@ -155,7 +155,7 @@ pub(in crate::viewport::spatial_brush) fn drive(
     }
     let active = state.enabled
         && state.mode == ApplyMode::Path
-        && Identity::capture(&editor, &session).is_some();
+        && capture_identity(&editor, &session).is_some();
     if !active
         || session.saving
         || volume.busy()
@@ -233,7 +233,7 @@ pub(in crate::viewport::spatial_brush) fn build_request(
     if !editor.brush_strength.is_finite() || !(0.01..=1.).contains(&editor.brush_strength) {
         return Err("路径雕刻强度无效".into());
     }
-    let identity = Identity::capture(editor, session).ok_or("路径作者场景已失效")?;
+    let identity = capture_identity(editor, session).ok_or("路径作者场景已失效")?;
     let path = state.path.plan.as_ref().unwrap().clone();
     let (bounds, source_to_world) = source_frame(session.draft.as_ref().unwrap());
     if !path.matches_source(bounds, source_to_world) {

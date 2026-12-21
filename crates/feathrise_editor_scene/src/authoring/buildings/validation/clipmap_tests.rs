@@ -89,6 +89,7 @@ fn clipmap_foundation_uses_highest_of_five_points_and_model_base_for_both_rotati
         let request = request(yaw);
         let sampler = PlacementTerrainSampler::from_clipmap_samples([7; 7], samples(&request));
         let result = validate_with_ground(
+            feathrise_editor_building::FOUNDATIONS,
             request,
             &BuildingSpatialIndex::default(),
             &sampler,
@@ -110,6 +111,7 @@ fn clipmap_foundation_rejects_excess_slope_and_incomplete_corner_samples() {
     request.preset.foundation.max_ground_height_delta = 0.5;
     let sampler = PlacementTerrainSampler::from_clipmap_samples([7; 7], heights.clone());
     let invalid = validate_with_ground(
+        feathrise_editor_building::FOUNDATIONS,
         request.clone(),
         &BuildingSpatialIndex::default(),
         &sampler,
@@ -121,6 +123,7 @@ fn clipmap_foundation_rejects_excess_slope_and_incomplete_corner_samples() {
     let incomplete = PlacementTerrainSampler::from_clipmap_samples([7; 7], heights);
     assert!(
         validate_with_ground(
+            feathrise_editor_building::FOUNDATIONS,
             request,
             &BuildingSpatialIndex::default(),
             &incomplete,

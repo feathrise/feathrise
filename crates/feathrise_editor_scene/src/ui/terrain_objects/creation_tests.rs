@@ -459,7 +459,7 @@ fn creation_spacing_invalid_direct_request_never_starts_background_or_history() 
                     &mut editor,
                     &mut state,
                     Mutation::Add(SceneTerrainKind::SparseClipmap),
-                    Some(&feathrise_editor_surface::TERRAIN_TOOLS),
+                    Some(&feathrise_editor_terrain::TERRAIN_TOOLS),
                 );
                 assert!(state.pending.is_none());
                 assert_eq!(session.next_serial, serial);

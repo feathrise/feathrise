@@ -1,8 +1,10 @@
 //! 地形植被的作者画布编译与贡献查询契约。预设交互、选区和画布会话由各自的编辑器持有。
 
 pub mod preset;
+mod preview;
+pub use preview::{PreparedDensityImages, PreviousDensities};
 
-use bevy::prelude::{Resource, Vec2};
+use bevy::prelude::{Resource, Vec2, Vec3};
 use feathrise_scene_content::SceneVegetationAsset;
 use std::collections::{BTreeMap, BTreeSet}; // 正式输出、非零身份和冲突图按稳定ID保存，结果采用顺序确定。
 use std::sync::Arc; // 完成值移动共享像素，不在主线程复制整张密度图。
@@ -59,8 +61,34 @@ pub struct DensityBrush<'a> {
 #[derive(Resource, Clone, Copy)]
 pub struct VegetationCompiler {
     pub paint: fn(DensityBrush<'_>) -> bool,
+    /// 正式草稿、跨地形和临时眼睛覆盖共用同一 R8 准备与模型预览失效规则。
+    pub prepare: fn(&SceneVegetationAsset, &BTreeMap<String, Arc<Vec<u8>>>,
+        Option<PreviousDensities<'_>>, Option<&BTreeSet<String>>) -> Result<PreparedDensityImages, String>,
     pub compile: fn(&SceneVegetationAsset, &BTreeMap<String, Arc<Vec<u8>>>, [f32; 2], [f32; 2])
         -> Result<CompiledVegetation, String>,
     pub contributors: fn(&SceneVegetationAsset, &BTreeMap<String, Arc<Vec<u8>>>, [f32; 2], [f32; 2], Vec2)
         -> Vec<String>,
+}
+
+/// 选中地形和跨地形笔划共用裁剪规则，事务只掌握本笔首次修改的像素。
+#[allow(clippy::too_many_arguments)]
+pub fn paint_density_neighborhood_with_flow(
+    compiler: &VegetationCompiler,
+    density: &mut [u8],
+    resolution: [u32; 2],
+    world_min: [f32; 2],
+    world_max: [f32; 2],
+    world: Vec3,
+    radius: f32,
+    erase: bool,
+    amount: f32,
+    flow_exposure: f32,
+    before: &mut BTreeMap<usize, u8>,
+) -> bool {
+    let Some(bounds) = feathrise_editor_core::brush::brush_bounds(world, radius, resolution, world_min, world_max) else {
+        return false;
+    };
+    (compiler.paint)(DensityBrush {
+        density, width: resolution[0], bounds, radius, erase, amount, flow_exposure, before,
+    })
 }

@@ -65,7 +65,7 @@ pub(super) fn install(app: &mut App) {
 }
 #[allow(clippy::too_many_arguments)]
 fn input(
-    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
+    tools: Option<Res<feathrise_editor_scene_model::terrain::TerrainTools>>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut selection: ResMut<TerrainObjectsEditorState>,

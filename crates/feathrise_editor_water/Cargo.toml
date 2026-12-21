@@ -6,6 +6,8 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+feathrise_editor_scene_model = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
 feathrise_editor_core = { workspace = true }
 bevy = { workspace = true }
 feathrise_scene_content = { workspace = true }

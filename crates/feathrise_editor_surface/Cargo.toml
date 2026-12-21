@@ -9,7 +9,6 @@ license = "MIT OR Apache-2.0"
 validation = ["feathrise_editor_surface_model/validation"]
 
 [dependencies]
-feathrise_terrain = { workspace = true }
 bevy = { workspace = true }
 feathrise_editor_surface_model = { workspace = true }
 feathrise_editor_assets = { workspace = true }

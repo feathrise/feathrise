@@ -17,7 +17,7 @@ pub(in crate::authoring::buildings) fn poll_validation(
     registry: Option<Res<BuildingPresetRegistry>>,
     controls: Res<BuildingPlacementControls>,
     clipmap: Option<feathrise_scene::TerrainObjectClipmapGround>,
-    mut state: ResMut<BuildingAuthoringState>,
+    (mut state, foundations): (ResMut<BuildingAuthoringState>, Res<BuildingFoundations>),
     mut building_ui: ResMut<BuildingPresetEditorState>,
     mut sparse: Option<ResMut<crate::authoring::SparseTerrainAuthoringState>>,
     mut live: Option<ResMut<feathrise_scene_content::SparseHeightLiveOverride>>,
@@ -159,8 +159,9 @@ pub(in crate::authoring::buildings) fn poll_validation(
         let index = state.active_index.as_ref().unwrap().clone();
         let bounds = draft.manifest.world_bounds().unwrap();
         let request = result.request;
+        let foundations = *foundations;
         state.validation_task = Some(AsyncComputeTaskPool::get().spawn(async move {
-            validate_with_ground(request, &index, &sampler, bounds, query).into()
+            validate_with_ground(foundations, request, &index, &sampler, bounds, query).into()
         }));
         return; // 等待只占原点击槽；主线程不遍历五点或IO。
     }
@@ -189,7 +190,7 @@ pub(in crate::authoring::buildings) fn poll_validation(
             .unwrap()
             .clone();
         state.validation_task = Some(super::sparse_leveling::start(
-            result, index, bounds, lease, snapshot,
+            *foundations, result, index, bounds, lease, snapshot,
         ));
         return;
     }
@@ -709,6 +710,7 @@ mod tests {
             .init_resource::<BuildingPresetEditorState>()
             .init_resource::<EditorGltfBrowserState>()
             .init_resource::<PlacementInstanceIndex>()
+            .insert_resource(feathrise_editor_building::FOUNDATIONS)
             .add_systems(Update, poll_validation);
         let _other = reserve_blender(app.world_mut(), &asset_root.join("gltf/test.glb")).unwrap();
         let main = reserve_blender(app.world_mut(), &main_path).unwrap();
@@ -804,6 +806,7 @@ mod tests {
                 .init_resource::<EditorGltfBrowserState>()
                 .init_resource::<PlacementInstanceIndex>()
                 .init_resource::<DynamicClipmapGroundSurface>()
+                .insert_resource(feathrise_editor_building::FOUNDATIONS)
                 .add_systems(Update, poll_validation);
             app.world_mut()
                 .resource_mut::<EditorGltfBrowserState>()

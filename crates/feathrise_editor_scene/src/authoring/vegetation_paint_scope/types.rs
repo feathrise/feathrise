@@ -1,32 +1,15 @@
-//! 跨网格笔划的冻结输入、纯数据完成值和场景级历史快照。
-use super::super::{
-    terrain_documents::{TerrainCanvas, TerrainDocumentIdentity},
-    terrain_ground::{CursorIdentity, TerrainGroundSnapshot},
-    vegetation_compile::{CompiledDensityImage, CompiledDensityStats},
-};
-use bevy::prelude::*;
-use feathrise_scene_content::{SceneId, SceneVegetationAsset, SceneVegetationPaintGroup, TerrainId};
-use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    sync::Arc,
-};
+//! 场景侧只保留按压状态及已提交的历史，后台笔划和像素所有权由植被协议约定。
+use super::super::terrain_ground::CursorIdentity;
+pub(super) use feathrise_editor_scene_model::vegetation::scope::{Batch, CrossBrush, Dab, PreparedCanvas, Target, Transaction};
+pub(crate) use feathrise_editor_scene_model::vegetation::scope::VegetationValues;
+use feathrise_scene_content::{SceneVegetationPaintGroup, TerrainId};
+use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum PaintScope {
     #[default]
     Current,
     Cross,
-}
-
-/// 只持有植被域，历史应用不能覆盖后来移动的姿态、地表或雕刻结果。
-#[derive(Clone, Default)]
-pub(crate) struct VegetationValues {
-    pub definition: Option<SceneVegetationAsset>,
-    pub authors: BTreeMap<String, Arc<Vec<u8>>>,
-    pub outputs: BTreeMap<String, Arc<Vec<u8>>>,
-    pub nonzero: BTreeSet<String>,
-    pub stats: BTreeMap<String, CompiledDensityStats>,
-    pub conflicts: BTreeMap<String, CompiledDensityImage>,
 }
 
 #[derive(Clone)]
@@ -52,35 +35,6 @@ impl VegetationPaintChange {
     }
 }
 
-pub(super) struct Target {
-    pub identity: TerrainDocumentIdentity,
-    pub cached: Option<Arc<TerrainCanvas>>,
-    pub saved: bool,
-}
-#[derive(Clone)]
-pub(super) struct Dab {
-    pub from: Vec3,
-    pub to: Vec3,
-    pub radius: f32,
-    pub amount: f32,
-    pub exposure: f32,
-    pub erase: bool,
-    pub camera: Mat4,
-    pub orthographic: bool,
-}
-#[derive(Clone)]
-pub(super) struct Transaction {
-    // 一次跨网格按压的加载、刷段与末次编译使用同一个地形画布编译器。
-    pub compiler: feathrise_editor_surface_model::vegetation::VegetationCompiler,
-    pub scene_id: SceneId,
-    pub group: SceneVegetationPaintGroup,
-    pub groups_before: Arc<[SceneVegetationPaintGroup]>,
-    pub documents: BTreeMap<TerrainId, Arc<TerrainCanvas>>,
-    pub before: BTreeMap<TerrainId, VegetationValues>,
-    pub changed: BTreeSet<TerrainId>,
-    pub ground: Arc<TerrainGroundSnapshot>,
-    pub hidden: Arc<BTreeSet<TerrainId>>,
-}
 pub(super) struct Press {
     pub identity: CursorIdentity,
     pub authority: u64,
@@ -92,24 +46,4 @@ pub(super) struct Press {
     pub objects: Arc<[feathrise_scene_content::SceneTerrainObject]>,
     pub hidden: Arc<BTreeSet<TerrainId>>,
     pub locked: BTreeSet<TerrainId>,
-}
-pub(super) struct PreparedCanvas {
-    pub id: TerrainId,
-    pub definition: SceneVegetationAsset,
-    pub images: VecDeque<(String, Image)>,
-    pub handles: BTreeMap<String, Handle<Image>>,
-    pub sources: BTreeMap<String, Arc<[u8]>>,
-    pub nonzero: BTreeSet<String>,
-}
-pub(super) struct Batch {
-    pub transaction: Transaction,
-    pub prepared: Vec<PreparedCanvas>,
-    pub waiting: VecDeque<Dab>, // 同一作者源的高度页未就绪时保留整批刷段，不能漏掉跨缝半笔。
-    pub remaining: VecDeque<Dab>, // 已处理固定前缀之后的原轨迹，采用后继续，不稀释成长间隔圆印。
-}
-pub(super) enum SurfaceEligibility {
-    Paint,
-    Skip,
-    Waiting,
-    Failed,
 }

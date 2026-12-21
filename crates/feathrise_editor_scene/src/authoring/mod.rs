@@ -42,7 +42,6 @@ mod image_io; // 旧场景PNG密度与高度单元在IO边界归一成统一作�
 pub(crate) use image_io::encode_density_png; // 内存工程快照与正式保存共用唯一PNG编码，不另造数值纹理格式。
 mod ktx2; // Rust直接生成地表、密度和高度单元的未压缩KTX2派生纹理。
 mod live_density; // 活动Blade层局部写入正式Image，复用现有GPU四级窗口即时显示。
-mod live_density_dynamic; // 新建动态Blade层以后台内存快照进入正式运行时。
 mod live_water_dynamic; // Clipmap完整水网以同修订定义、R8和GPU图片发布给静水环带与Ribbon后端。
 mod load; // 当前场景JSON、动态terrain.glb与兼容高度资产的有界后台加载。
 pub(crate) mod puddles; // 独立积水层后台笔刷、完整预览与同事务保存。
@@ -140,7 +139,7 @@ pub(crate) use environment_input::{
     sync_library_sky_inputs, GlobalEnvironmentNumericInputSlot,
     sync_environment_numeric_inputs,
 }; // 右栏只组合固定槽位，场景环境事务和天气预览值由独立模块处理。
-pub(crate) use files::{atomic_write, safe_asset_path};
+pub(crate) use files::safe_asset_path;
 pub use files::workspace_asset_root; // 全局预设和scene_browser复用同一项目根、路径门与原子替换实现。
 pub(crate) use live_density::{LiveBladeDensityState, sync_live_blade_density};
 pub(crate) use live_water_dynamic::{LiveClipmapWaterState, sync_live_clipmap_water};
@@ -171,7 +170,6 @@ pub(crate) use resources::{
     VegetationBrushStroke, VegetationPreviewState, WaterBrushStroke, WaterLevelScrubState,
     WaterMaskMaterializeTask, WaterNetworkEditState, WaterPreviewState,
 };
-pub(crate) use save::transaction::commit_owned_files; // 全局目录和数组必须作为一批stage并可逆发布。
 pub(crate) use save::{
     EnvironmentSaveInputs, PortalPreviewHandoff,
     poll_draft_save, poll_global_environment_save,
@@ -206,7 +204,7 @@ pub(crate) use vegetation_compile::{
     VegetationCompileState, poll_vegetation_compile, start_vegetation_compile,
 };
 #[cfg(test)]
-pub(crate) use vegetation_compile::VegetationCompileSource; // 空图捕获回归核对真实编译来源门，不公开内部编译模块。
+pub(crate) use vegetation_compile::capture as vegetation_compile_source; // 空图捕获回归核对真实编译来源门，不公开内部编译模块。
 pub(crate) use vegetation_compile::density_canvas_is_active; // 批量作者操作和预览共用二维载体资格。
 pub(crate) use vegetation_layers::selected_vegetation_layer;
 pub(crate) use vegetation_paint::apply_vegetation_brush;
@@ -218,14 +216,13 @@ pub(crate) use water_handoff::{
 };
 pub(crate) use water_level::{
     abort_water_level_scrub, apply_water_level_requests, apply_water_level_scrub,
-    begin_water_level_scrub, finish_water_level_scrub, set_water_level,
+    begin_water_level_scrub, finish_water_level_scrub,
 }; // 数值框和视口Y轴手柄共用同一水位写入、连接同步与整笔历史事务。
 pub(crate) use water_network::{
     WaterNetworkNumericInputSlot, WaterNetworkNumericInputState, WaterNetworkNumericKind,
     apply_water_network_actions, draw_water_network, edit_water_network_from_viewport,
     handle_water_network_numeric_inputs, setup_water_network_numeric_inputs,
-    sync_water_network_connections, sync_water_network_numeric_inputs, sync_water_network_text,
-    validate_water_network_edit,
+    sync_water_network_numeric_inputs, sync_water_network_text,
 };
 pub(crate) use water_paint::apply_water_brush;
 pub(crate) use water_preview::{

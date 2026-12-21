@@ -29,7 +29,7 @@ fn exact_signed_water_level_targets_the_stable_layer_id() {
     pond.water_level = 37.125; // 第二层必须保持。
     water.layers.push(pond); // 完成双层测试数据。
     let (label, before, after) =
-        set_water_level(&mut water, &exact_request(&scene_id, "lake", -2.75))
+        (feathrise_editor_water::NETWORK.set_level)(&mut water, &exact_request(&scene_id, "lake", -2.75))
             .expect("负数精确水位应合法"); // 只修改lake。
     assert_eq!(label, "湖泊"); // 返回稳定层标签。
     assert_eq!(before, 0.0); // 记录原值。
@@ -45,7 +45,7 @@ fn invalid_exact_water_level_does_not_mutate_the_asset() {
     let mut water =
         crate::authoring::water_asset_with_layer_for_tests(&scene_id, "scenes/MAP-water-level-test"); // 构造含静水体的水域夹具。
     for invalid in [f32::NAN, f32::INFINITY, MAX_WATER_LEVEL_METERS + 0.001] {
-        let result = set_water_level(&mut water, &exact_request(&scene_id, "lake", invalid)); // 依次验证异常值。
+        let result = (feathrise_editor_water::NETWORK.set_level)(&mut water, &exact_request(&scene_id, "lake", invalid)); // 依次验证异常值。
         assert!(result.is_err()); // 异常值全部拒绝。
         assert_eq!(water.layers[0].water_level, 0.0); // 资产保持原值。
     }
@@ -56,7 +56,7 @@ fn same_layer_id_from_another_scene_is_rejected_without_mutation() {
     let scene_a = feathrise_scene_content::SceneId::parse("MAP-water-a").expect("测试场景ID有效"); // 请求场景。
     let scene_b = feathrise_scene_content::SceneId::parse("MAP-water-b").expect("测试场景ID有效"); // 当前场景。
     let mut water = crate::authoring::water_asset_with_layer_for_tests(&scene_b, "scenes/MAP-water-b"); // 当前水域属于B且含同名层。
-    let result = set_water_level(&mut water, &exact_request(&scene_a, "lake", 2.5)); // 使用A请求。
+    let result = (feathrise_editor_water::NETWORK.set_level)(&mut water, &exact_request(&scene_a, "lake", 2.5)); // 使用A请求。
     assert!(result.is_err()); // 跨场景同层ID也拒绝。
     assert_eq!(water.layers[0].water_level, 0.0); // B场景不变。
 }
@@ -119,7 +119,7 @@ fn one_ulp_water_level_difference_remains_a_real_author_change() {
         crate::authoring::water_asset_with_layer_for_tests(&scene_id, "scenes/MAP-water-ulp"); // 显式单层水域夹具。
     water.layers[0].water_level = 1.0; // 设定可表示起点。
     let next = f32::from_bits(1.0f32.to_bits() + 1); // 相邻一个ULP。
-    let (_, before, after) = set_water_level(&mut water, &exact_request(&scene_id, "lake", next))
+    let (_, before, after) = (feathrise_editor_water::NETWORK.set_level)(&mut water, &exact_request(&scene_id, "lake", next))
         .expect("相邻可表示水位仍是有效作者修改"); // 验证不做近似同值。
     assert_ne!(before, after); // 一ULP仍是变更。
     assert_eq!(water.layers[0].water_level, next); // 保留精确值。

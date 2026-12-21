@@ -186,7 +186,8 @@ mod tests {
         let definition = draft.manifest.terrains.as_ref().unwrap()[0].clone();
         draft.terrain_documents.active = Some(crate::authoring::terrain_documents::TerrainDocumentIdentity {
             manifest: definition.source_manifest(&draft.manifest),
-            folder: definition.private_folder(&draft.scene_id), definition: Arc::new(definition),
+            folder: feathrise_editor_scene_model::terrain::author_folder(&definition, &draft.scene_id, &draft.folder),
+            definition: Arc::new(definition),
         });
         let folder = draft.terrain_folder().to_owned();
         let output = SceneVegetationLayer { id: "grass".into(), label: "草".into(), kind: SceneVegetationKind::Blade,

@@ -20,11 +20,12 @@ use feathrise_scene_content::{
 use super::{PresetChangeSelection, Targets, batch_canvas_locked, validate_target};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use feathrise_editor_surface_model::vegetation::VegetationCompiler;
+use feathrise_editor_scene_model::vegetation::layers::{VegetationLayerWrites, output_uses_preset};
 use crate::{
     authoring::{
         AuthoringRetirement, EditorAuthoringSession, EditorCommand, VegetationBrushStroke,
         density_canvas_is_active,
-        terrain_documents::{TerrainCanvas, TerrainDocumentIdentity, load_vegetation_canvas},
+        terrain_documents::{TerrainCanvas, TerrainDocumentIdentity},
         vegetation_paint_scope::{
             self, VegetationPaintChange, VegetationPaintState, VegetationValues,
         },
@@ -32,10 +33,7 @@ use crate::{
     resources::SceneEditorState,
     ui::{
         sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState},
-        vegetation_layers::{
-            VegetationBlankLayerAllocation,
-            operations::{output_uses_preset, replace_preset_outputs},
-        },
+        vegetation_layers::VegetationBlankLayerAllocation,
         vegetation_preset_editor::VegetationUsageState,
     },
 };
@@ -65,6 +63,8 @@ impl PresetChangeWork {
         session: &EditorAuthoringSession,
         registry: Option<&VegetationPresetRegistry>,
         compiler: Option<VegetationCompiler>,
+        terrain_tools: feathrise_editor_scene_model::terrain::TerrainTools,
+        writes: VegetationLayerWrites,
     ) -> Result<(), String> {
         if self.0.is_some() {
             return Err("正在完成上一批植被预设处理，请稍候".into());
@@ -108,7 +108,7 @@ impl PresetChangeWork {
                         .ok_or("场景根植被画布尚未载入")?,
                 ),
                 _ => {
-                    cached.insert(terrain.clone(), Arc::new(TerrainCanvas::snapshot(draft)));
+                    cached.insert(terrain.clone(), Arc::new(draft.terrain_canvas_snapshot()));
                     continue;
                 }
             };
@@ -141,9 +141,9 @@ impl PresetChangeWork {
                     let identity = TerrainDocumentIdentity {
                         definition: Arc::new(object.clone()),
                         manifest: object.source_manifest(&manifest),
-                        folder: object.private_folder(&manifest.id),
+                        folder: feathrise_editor_scene_model::terrain::author_folder(object, &manifest.id, &root_folder),
                     };
-                    let canvas = Arc::new(load_vegetation_canvas(identity, None, false)?);
+                    let canvas = Arc::new((terrain_tools.load_vegetation)(identity, None, false)?);
                     cached.insert(key, canvas.clone());
                     cold.insert(object.id.clone(), canvas);
                 }
@@ -159,6 +159,7 @@ impl PresetChangeWork {
                         &source,
                         &destination,
                         compiler,
+                        writes,
                     )
                 })
                 .await
@@ -184,6 +185,7 @@ fn prepare(
     source: &VegetationPresetDescriptor,
     destination: &VegetationPresetDescriptor,
     compiler: Option<VegetationCompiler>,
+    writes: VegetationLayerWrites,
 ) -> Result<Prepared, String> {
     let mut change = VegetationPaintChange {
         before_groups: manifest.vegetation_paint_groups.clone(),
@@ -236,12 +238,12 @@ fn prepare(
             .identity
             .as_ref()
             .map_or(root_folder, |identity| identity.folder.as_str());
-        replaced += replace_preset_outputs(
+        replaced += (writes.replace)(
             destination,
             folder,
             &mut definition.layers,
             authoring,
-            indices,
+            &indices,
         )?;
         authoring.validate(&definition.layers)?;
         if terrain.is_some() || manifest.terrains.is_none() {

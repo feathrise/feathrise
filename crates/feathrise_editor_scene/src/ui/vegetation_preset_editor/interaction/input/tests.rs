@@ -15,7 +15,7 @@ fn switching_fields_reads_the_previous_official_value_before_commit() {
         .unwrap(); // 完整正式预设夹具。
     let mut state = VegetationPresetEditorState::default(); // 单次独立编辑会话。
     let mut workspace = PresetWorkspaceState::default();
-    state.open_draft(&mut workspace, feathrise_editor_surface::VEGETATION_PRESETS.draft(
+    state.open_draft(&mut workspace, feathrise_editor_vegetation::VEGETATION_PRESETS.draft(
         PresetDraftMode::Create,
         catalog.presets.into_iter().next().unwrap(),
     )); // 进入真实活动标签。

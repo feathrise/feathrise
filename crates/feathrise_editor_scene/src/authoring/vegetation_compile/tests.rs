@@ -22,7 +22,7 @@ fn compilation_checks_active_strokes_revisions_and_saved_canvas_pixels() {
         }
         // 走真实插件装配，漏装编译器时不能靠测试手工插入函数表掩盖。
         let mut app = App::new();
-        app.add_plugins(feathrise_editor_surface::SurfaceEditorPlugin);
+        app.add_plugins(feathrise_editor_vegetation::VegetationEditorPlugin);
         let world = app.world_mut();
         world.insert_resource(EditorAuthoringSession { draft: Some(draft), vegetation_revision: 1, ..default() });
         world.insert_resource(SceneEditorState::default());

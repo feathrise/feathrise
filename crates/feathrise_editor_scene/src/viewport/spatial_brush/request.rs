@@ -13,7 +13,7 @@ pub(super) fn build_request(
     start: Option<Vec3>,
     end: Option<Vec3>,
 ) -> Result<SpatialBrushRequest, String> {
-    let identity = Identity::capture(editor, session)
+    let identity = capture_identity(editor, session)
         .ok_or("请在Clipmap场景的三维雕刻编辑模式使用空间笔刷")?;
     let (from, to) = match mode {
         ApplyMode::Point => {

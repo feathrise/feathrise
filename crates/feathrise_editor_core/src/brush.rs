@@ -2,6 +2,18 @@
 
 use bevy::prelude::Vec3;
 
+pub const MAX_INTERPOLATED_DABS_PER_FRAME: u32 = 32; // 极端鼠标跳跃仍保持有界，不让一帧复制无界笔刷工作。
+
+pub fn interpolated_dab_count(from: Vec3, to: Vec3, radius: f32) -> u32 {
+    brush_path_dab_count(from, to, radius).min(MAX_INTERPOLATED_DABS_PER_FRAME as usize) as u32
+}
+
+/// 共用圆刷轨迹采样距离；后台点位散布消费完整路径，不继承R8每帧工作预算。
+pub fn brush_path_dab_count(from: Vec3, to: Vec3, radius: f32) -> usize {
+    // 小半径也按刷宽补点；0.25米下限会让0.1米细刷自身断成圆斑。毫厘托底仅防非法零半径除零。
+    feathrise_author_tools::brush_path_dab_count(from.distance(to), radius)
+}
+
 /// 一次笔刷换算后的离散包围盒与世界步长；具名字段避免调用侧依赖长元组顺序。
 #[derive(Clone, Copy)]
 pub struct BrushBounds {

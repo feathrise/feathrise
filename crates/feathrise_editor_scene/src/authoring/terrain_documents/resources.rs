@@ -1,4 +1,5 @@
 //! 对象画布加载仅一份在途任务；完成值冻结对象定义、场景修订与请求票据。
+use feathrise_editor_scene_model::terrain::TerrainTools;
 use super::TerrainCanvas;
 use bevy::{prelude::*, tasks::Task};
 use feathrise_scene_content::{SceneId, SceneSurfaceAsset, SceneTerrainObject, SceneVegetationAsset, TerrainId};
@@ -207,4 +208,18 @@ fn vegetation_compile_pending(session: &super::super::EditorAuthoringSession) ->
                 && (draft.terrain_documents.active_dirty
                     || !draft.vegetation_author_dirty_layers.is_empty())
         })
+}
+
+/// 只读借用当前 App 的地形操作表。单系统夹具不装完整插件组，也运行同一后端。
+#[derive(bevy::ecs::system::SystemParam)]
+pub(crate) struct TerrainBackend<'w>(Option<bevy::prelude::Res<'w, TerrainTools>>);
+
+impl TerrainBackend<'_> {
+    pub(crate) fn tools(&self) -> TerrainTools {
+        #[cfg(test)]
+        if self.0.is_none() {
+            return feathrise_editor_terrain::TERRAIN_TOOLS;
+        }
+        *self.0.as_deref().expect("地形编辑需要安装 TerrainEditorPlugin")
+    }
 }

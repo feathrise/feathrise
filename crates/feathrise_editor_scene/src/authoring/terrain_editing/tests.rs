@@ -93,12 +93,13 @@ fn clipmap_object_sculpt_publishes_a_reopenable_private_version_and_leaves_origi
     document.save_dirty().unwrap();
     let path = object.terrain.height_path.as_ref().unwrap();
     let baseline = std::fs::read(temporary.0.join(path)).unwrap();
-    let edited = bevy::tasks::block_on(edit(
+    let edited = bevy::tasks::block_on(feathrise_editor_terrain::edit(
         temporary.0.clone(),
         owner.clone(),
         object.clone(),
         brush(EditorTool::Raise),
         "edit-test".into(),
+        None,
     ))
     .unwrap();
     assert_eq!(std::fs::read(temporary.0.join(path)).unwrap(), baseline);
@@ -150,12 +151,13 @@ fn voxel_object_dig_writes_hashed_density_without_mutating_the_original_source()
     write(&temporary.0, &path, &baseline);
     let mut input = brush(EditorTool::VolumeDig);
     input.radius = 1.;
-    let edited = bevy::tasks::block_on(edit(
+    let edited = bevy::tasks::block_on(feathrise_editor_terrain::edit(
         temporary.0.clone(),
         owner,
         object,
         input,
         "edit-test".into(),
+        Some(feathrise_editor_volume_sculpt::VOLUME_SCULPT_TOOLS.edit_voxel),
     ))
     .unwrap();
     assert_eq!(std::fs::read(temporary.0.join(&path)).unwrap(), baseline);
@@ -245,7 +247,7 @@ fn native_surface_fields_reopen_without_a_clipmap_and_preserve_the_previous_sour
             source_to_world: Mat3::IDENTITY,
         },
     };
-    let next = bevy::tasks::block_on(edit_fields(
+    let next = bevy::tasks::block_on((feathrise_editor_volume_sculpt::VOLUME_SCULPT_TOOLS.edit_fields)(
         temporary.0.clone(),
         owner,
         object.clone(),

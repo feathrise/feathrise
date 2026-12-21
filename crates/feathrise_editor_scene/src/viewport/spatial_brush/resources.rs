@@ -47,7 +47,7 @@ impl SpatialBrushState {
         let Some(request) = self.pending.take() else {
             return Ok(None);
         };
-        if !self.enabled || !request.matches(editor, session) {
+        if !self.enabled || !request_matches(&request, editor, session) {
             return Err("空间雕刻请求已过期，当前地形保持不变".into());
         }
         Ok(Some(request))
@@ -76,7 +76,7 @@ impl SpatialBrushState {
         if self
             .pending
             .as_ref()
-            .is_some_and(|p| !p.matches(editor, session))
+            .is_some_and(|p| !request_matches(p, editor, session))
         {
             self.pending = None;
         }

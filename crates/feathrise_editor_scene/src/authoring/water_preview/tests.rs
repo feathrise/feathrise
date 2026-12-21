@@ -5,8 +5,6 @@ use feathrise_scene_content::{
     SceneWaterRiver, SceneWaterSegmentKind, SceneWaterSplinePoint,
 };
 
-use super::super::water_network::validate_water_network_edit;
-use super::build::append_completed_spline_builds;
 
 #[test]
 fn incomplete_spline_is_a_valid_preview_intermediate_without_mesh() {
@@ -33,11 +31,13 @@ fn incomplete_spline_is_a_valid_preview_intermediate_without_mesh() {
         }],
         waterfalls: Vec::new(),
     };
-    let mut builds = Vec::new();
-
-    validate_water_network_edit(&water, &scene_id).expect("单点路径应允许继续编辑");
-    append_completed_spline_builds(&water, &mut builds).expect("单点路径应被预览安全跳过");
-
+    let input = feathrise_editor_scene_model::water::WaterPreviewInput {
+        scene_id, water: Some(water), layers: Ok(Vec::new()), heights: None,
+        terrain_resolution: [0; 2], world_min: [0.; 2], world_max: [0.; 2],
+        base_height: 0., height_scale: 1.,
+    };
+    let builds = (feathrise_editor_water::NETWORK.build_preview)(input)
+        .expect("单点路径应允许继续编辑且不生成预览");
     assert!(builds.is_empty());
 }
 

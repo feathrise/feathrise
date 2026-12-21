@@ -10,54 +10,17 @@ mod tests;
 mod transaction; // 冲突或量化回起点时只恢复稳定水层的水位字段。 // 业务范围、历史收口与owned-value回滚回归。
 
 use bevy::prelude::*; // 公共数字消息、编辑器资源和ECS查询。
-use feathrise_scene_content::{SceneTerrainKind, SceneWaterAsset}; // 水位只修改正式共享水域描述中的稳定层。
+use feathrise_scene_content::SceneTerrainKind; // 水位只修改正式共享水域描述中的稳定层。
 use feathrise_editor_ui::{
     ActiveNumericInputScrub, NumericInputChanged, NumericInputCommitSource, NumericInputCommitted,
 }; // Changed驱动实时水面，全局捕获身份防止异常后重绑。
 
 use super::resources::{EditorAuthoringSession, EditorCommand, WaterLevelScrubState}; // 水位拖动共享草稿修订、撤销栈和稳定事务身份。
-use super::water_network::sync_water_network_connections; // 静水位与河流首尾、瀑布静水端保持同一作者事务连续。
 use crate::components::SceneEditorWaterLevelInput; // 只消费F12水位根的公共数字消息。
 use crate::constants::{MAX_WATER_LEVEL_METERS, MIN_WATER_LEVEL_METERS}; // 输入与作者应用共享防损坏范围。
 use crate::resources::{SceneCursorHit, SceneEditorState}; // 精确请求、dirty门和用户可见状态。
 use crate::types::{WaterLevelInputTarget, WaterLevelSetRequest}; // 场景、修订和稳定层联合身份。
 use transaction::rollback_water_level_scrub_if_owned; // 异常不用完整旧水网快照覆盖外部结构。
-
-/// 按场景与稳定层ID修改一份水域描述；失败时保证任何层均不发生变化。
-pub(crate) fn set_water_level(
-    water: &mut SceneWaterAsset,
-    request: &WaterLevelSetRequest,
-) -> Result<(String, f32, f32), String> {
-    if !request.water_level.is_finite()
-        || !(MIN_WATER_LEVEL_METERS..=MAX_WATER_LEVEL_METERS).contains(&request.water_level)
-    {
-        return Err(format!(
-            "水位必须是{MIN_WATER_LEVEL_METERS:.0}～{MAX_WATER_LEVEL_METERS:.0}m之间的有限数字"
-        ));
-    }
-    if water.scene_id != request.target.scene_id {
-        return Err(format!(
-            "水位输入属于场景{}，当前水域文件属于{}；过期请求已丢弃",
-            request.target.scene_id, water.scene_id
-        ));
-    }
-    let (label, before) = {
-        let layer = water
-            .layers
-            .iter_mut()
-            .find(|layer| layer.id == request.target.layer_id)
-            .ok_or_else(|| format!("水域层{}已不存在，水位请求已丢弃", request.target.layer_id))?;
-        let before = layer.water_level;
-        if before != request.water_level {
-            layer.water_level = request.water_level; // 真实位级变化才写作者描述。
-        }
-        (layer.label.clone(), before) // 先结束层可变借用，再同步引用该层的全部连接端点。
-    };
-    if before != request.water_level {
-        sync_water_network_connections(water); // 精确输入、取地形水位和实时scrub共用这一原子派生步骤。
-    }
-    Ok((label, before, request.water_level))
-}
 
 /// 作者应用失败时阻止同帧保存旧值，并保留真正失败原因供用户修正。
 fn reject_water_level_request(editor: &mut SceneEditorState, reason: impl Into<String>) {
@@ -176,6 +139,7 @@ pub(crate) fn apply_water_level_requests(
         );
         return;
     }
+    let network = session.water_network();
     let result = session
         .draft
         .as_mut()
@@ -192,7 +156,7 @@ pub(crate) fn apply_water_level_requests(
                 .water
                 .as_mut()
                 .ok_or_else(|| "当前场景没有可编辑湖泊/池塘".to_owned())
-                .and_then(|water| set_water_level(water, &request))
+                .and_then(|water| (network.set_level)(water, &request))
         });
     let (label, before, after) = match result {
         Ok(change) => change,
@@ -362,6 +326,7 @@ pub(crate) fn apply_water_level_scrub(
             target: target.clone(),
             water_level,
         };
+        let network = session.water_network();
         let result = session
             .draft
             .as_mut()
@@ -378,7 +343,7 @@ pub(crate) fn apply_water_level_scrub(
                     .water
                     .as_mut()
                     .ok_or_else(|| "当前场景没有可编辑湖泊/池塘".to_owned())
-                    .and_then(|water| set_water_level(water, &request))
+                    .and_then(|water| (network.set_level)(water, &request))
             });
         let (label, before, after) = match result {
             Ok(change) => change,

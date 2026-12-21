@@ -133,7 +133,7 @@ fn canvas(
 
 fn fixture() -> (App, Entity) {
     let (mut app, panel) = app();
-    app.insert_resource(feathrise_editor_surface::VEGETATION_COMPILER);
+    app.insert_resource(feathrise_editor_vegetation::VEGETATION_COMPILER);
     app.add_plugins(AssetPlugin {
         file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into(),
         watch_for_changes_override: Some(false),

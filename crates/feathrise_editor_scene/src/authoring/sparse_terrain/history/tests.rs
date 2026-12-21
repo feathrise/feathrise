@@ -6,7 +6,7 @@ use feathrise_scene_content::{SparseHeightDocument, TerrainId};
 fn world() -> (World, std::path::PathBuf, TerrainId) {
     IoTaskPool::get_or_init(TaskPool::new);
     AsyncComputeTaskPool::get_or_init(TaskPool::new);
-    let (root, map) = crate::authoring::sparse_terrain::tests::test_scene();
+    let (root, map) = feathrise_editor_terrain::test_support::test_scene();
     let legacy_author = SparseTerrainAuthorSession::load(&root, &map).unwrap();
     let id = TerrainId::parse("canvas-b").unwrap();
     let mut document = SparseHeightDocument::create_for_terrain(
@@ -113,7 +113,7 @@ fn same_source_transform_and_lod_revisions_keep_real_raise_and_lower_available()
         assert_ne!(live.revision(), session.terrain_revision);
         assert_eq!(world.resource::<SparseTerrainAuthoringState>().current_live_height_revision(session, live), Some(live.revision()),
             "仅几何换代不能要求尚未发生的高度发布");
-        start_brush_task(&mut world.resource_mut::<SparseTerrainAuthoringState>(), SparseTerrainBrushInput {
+        start_brush_task(feathrise_editor_terrain::TERRAIN_TOOLS.height, &mut world.resource_mut::<SparseTerrainAuthoringState>(), SparseTerrainBrushInput {
             kind, center_xz: [0.; 2], radius_meters: 0.5, strength: 1., speed_meters_per_second: 20.,
             delta_seconds: 0.05, flatten_target_meters: None,
         }, [1.; 2]);
@@ -137,7 +137,7 @@ fn smoothing_cross_page_peak_publishes_real_heights_and_replays_one_stroke() {
         flatten_target_meters: None,
     };
     // 原点位于四页共享边；先由正式后台抬高建立10米尖峰，不能用手改编码冒充平滑输入。
-    start_brush_task(&mut world.resource_mut::<SparseTerrainAuthoringState>(), input, [1.; 2]);
+    start_brush_task(feathrise_editor_terrain::TERRAIN_TOOLS.height, &mut world.resource_mut::<SparseTerrainAuthoringState>(), input, [1.; 2]);
     finish_task(&mut world);
     let spec = world.resource::<SparseTerrainAuthoringState>().author.as_ref().unwrap().spec().clone();
     let original = world.resource::<SparseHeightLiveOverride>().clone();
@@ -145,7 +145,7 @@ fn smoothing_cross_page_peak_publishes_real_heights_and_replays_one_stroke() {
         let mut state = world.resource_mut::<SparseTerrainAuthoringState>();
         state.stroke = SparseTerrainStroke { active: true, tool: Some(EditorTool::Smooth), ..default() };
     }
-    start_brush_task(&mut world.resource_mut::<SparseTerrainAuthoringState>(), SparseTerrainBrushInput {
+    start_brush_task(feathrise_editor_terrain::TERRAIN_TOOLS.height, &mut world.resource_mut::<SparseTerrainAuthoringState>(), SparseTerrainBrushInput {
         kind: SparseTerrainBrushKind::Smooth, radius_meters: 0.5, speed_meters_per_second: 24., ..input
     }, [1.; 2]);
     finish_task(&mut world);
@@ -221,7 +221,7 @@ fn current_live_height_rejects_wrong_source_namespace_loading_and_scene() {
 #[test]
 fn failed_live_publication_does_not_reuse_an_old_matching_live_version() {
     let (mut world, root, _) = world();
-    start_brush_task(&mut world.resource_mut::<SparseTerrainAuthoringState>(), SparseTerrainBrushInput {
+    start_brush_task(feathrise_editor_terrain::TERRAIN_TOOLS.height, &mut world.resource_mut::<SparseTerrainAuthoringState>(), SparseTerrainBrushInput {
         kind: SparseTerrainBrushKind::Raise, center_xz: [0.; 2], radius_meters: 0.5, strength: 1.,
         speed_meters_per_second: 20., delta_seconds: 0.05, flatten_target_meters: None,
     }, [1.; 2]);

@@ -1,6 +1,7 @@
 //! 从正式围墙确认运行真实 GLB 地基任务，检查捕获、迟到、退役与一次交换。
 use super::*;
-use super::super::{Module, WallTool, submit};
+use super::super::{WallTool, submit};
+use feathrise_editor_building::WALL_PLANNER;
 use crate::authoring::{buildings::{BuildingAuthoringState, move_test_support::install_existing_edit_validator},
     courtyards::operations::poll_operation, test_heightfield_draft};
 use crate::types::EditorTool;
@@ -36,12 +37,12 @@ fn fixture() -> (App, Vec<ScenePlacementRecord>) {
     preset.connections = [("west", -half, 270.0), ("east", half, 90.0)].map(|(id, x, yaw)| BuildingConnectionPointDescriptor {
         id: id.into(), kind: "wall".into(), position: [x, 0.], outward_yaw_degrees: yaw,
     }).into();
-    let module = Module::resolve(&preset, None).unwrap();
+    let module = (WALL_PLANNER.resolve)(&preset, None).unwrap();
     let points = vec![Vec3::new(1., 1., 5.), Vec3::new(1. + SEGMENTS as f32 * 2. * half, 1., 5.)];
-    let plan = Arc::new(Plan::build(&points, &module, None).unwrap());
-    assert_eq!(plan.count, SEGMENTS);
+    let plan = (WALL_PLANNER.build)(&points, &module, None).unwrap();
+    assert_eq!(plan.count(), SEGMENTS);
     install_existing_edit_validator(&mut app, preset);
-    app.init_resource::<CourtyardAuthoringState>().insert_resource(WallTool { epoch: 8, plan, points, ..default() });
+    app.init_resource::<CourtyardAuthoringState>().insert_resource(WallTool { epoch: 8, plan: Some(plan), points, ..default() });
     request(&mut app).unwrap();
     (app, originals)
 }

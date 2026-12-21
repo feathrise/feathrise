@@ -1,10 +1,8 @@
 //! F12 对共享稀疏高度作者核心的薄适配层。
 //!
 //! 笔刷、分页缓存、世界采样与撤销数据均由 `feathrise_scene_content` 提供；本模块只保留
-//! Bevy ECS、输入、单飞后台任务和 F12 历史/保存接线，未来独立编辑器无需依赖游戏 UI。
+//! ECS 输入、单飞票据、场景历史与保存采用。独立编辑器和 F12 共用地形插件执行后台任务。
 
-#[cfg(test)] // 缓存与候选预算只由适配层回归测试直接断言。
-pub(crate) use feathrise_scene_content::{MAX_SPARSE_AUTHOR_CLEAN_TILES, MAX_SPARSE_BRUSH_CANDIDATES};
 pub(crate) use feathrise_scene_content::{
     SparseTerrainAuthorSession, SparseTerrainBrushInput, SparseTerrainBrushKind,
     SparseTerrainHeightChange,
@@ -19,6 +17,3 @@ pub(crate) use integration::{
     start_sparse_terrain_save, sync_sparse_terrain_authoring,
 };
 pub(crate) use types::SparseTerrainAuthorLease; // 上层 authoring 插件只看见 F12 所需系统和状态资源。
-
-#[cfg(test)] // 共享核心继续通过真实 F12 适配入口验证保存、历史、平滑与缓存边界。
-mod tests;

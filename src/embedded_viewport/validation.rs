@@ -283,7 +283,7 @@ fn drive(world: &mut World) {
                     "current":embedded_snapshot::ready_is_current(world)},
                 "game":format!("{:?}",world.resource::<EmbeddedStatus>()),
                 "previews":super::previews::diagnostic(world),
-                "geometry":{"revision":geometry.revision,"rect":geometry.rect,"visible":geometry.visible},
+                "geometry":{"revision":geometry.revision,"rect":geometry.rect,"visible":geometry.visible,"focused":geometry.focused},
             }));
         }
         if let Err(error) = result {
@@ -367,8 +367,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             plan.world_id = world_id;
             record(world, plan, "resident_game_3d_ready")?;
             if plan.empty_fixture {
-                press_preview(world, plan)?;
-                plan.advance(Phase::EmptyPlaying);
+                plan.advance(Phase::PreviewFocus);
             } else {
                 author::request_cuboid(world, POSITION)?;
                 plan.advance(Phase::Added);
@@ -495,16 +494,8 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
                 let Some(evidence)=handle_hover::exercise(world,&plan.directory)? else {return Ok(())};
                 plan.tool_evidence.as_mut().unwrap()["terrain_hover"]=evidence;
             }
-            {
-                record(world, plan, "semantic_tools_rendered_and_cleared")?;
-                if plan.live_fixture {
-                    plan.advance(Phase::LivePreview);
-                } else {
-                    plan.ticks_before = ticks;
-                    press_preview(world, plan)?;
-                    plan.advance(Phase::Playing);
-                }
-            }
+            record(world, plan, "semantic_tools_rendered_and_cleared")?;
+            plan.advance(if plan.live_fixture { Phase::LivePreview } else { Phase::PreviewFocus });
         }
         Phase::LivePreview => {
             same_world(plan, pid, world_id)?;
@@ -526,9 +517,14 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             };
             plan.added = Some(author::probe(world)?);
             record(world, plan, stage)?;
+            plan.advance(Phase::PreviewFocus);
+        }
+        // 原生交接只允许从前台作者窗发起。沿用宿主的真实前台回读，等待时不重复驱动工具或按钮。
+        Phase::PreviewFocus if world.resource::<crate::viewport_mode::ViewportGeometry>().focused => {
+            same_world(plan, pid, world_id)?;
             plan.ticks_before = ticks;
             press_preview(world, plan)?;
-            plan.advance(Phase::Playing);
+            plan.advance(if plan.empty_fixture { Phase::EmptyPlaying } else { Phase::Playing });
         }
         Phase::Playing
             if playing && observed_mode == Some(Mode::Playing) && ticks > plan.ticks_before + 3 =>

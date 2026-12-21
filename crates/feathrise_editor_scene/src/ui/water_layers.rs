@@ -14,7 +14,7 @@ use feathrise_scene_content::{
 
 use crate::authoring::{
     EditorAuthoringSession, EditorCommand, WaterBrushStroke, WaterLayersChange,
-    WaterNetworkEditState, default_water_layer, sync_water_network_connections, validate_water_network_edit,
+    WaterNetworkEditState, default_water_layer,
 }; // 水层结构与遮罩表作为一次可撤销事务。
 use crate::components::{SceneEditorActionButton, SceneEditorViewport}; // 静态按钮和视口命中水位来源。
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneCursorHit, SceneEditorState}; // 当前鼠标所有权、选择、状态和统一脏标记。
@@ -412,12 +412,13 @@ fn apply_water_structure_action(
         // 首次创建把R8地址域写进水层，不能以空容器的1米占位范围限制静水画布。
         after.layers[next_selected].canvas_bounds.get_or_insert(bounds);
     }
-    sync_water_network_connections(&mut after); // 静水结构变化与河流/瀑布断连或重吸附进入同一完整快照。
+    let network = session.water_network();
+    (network.sync)(&mut after); // 静水结构变化与河流/瀑布断连或重吸附进入同一完整快照。
     let mut still_water_only = after.clone();
     still_water_only.rivers.clear();
     still_water_only.waterfalls.clear();
     still_water_only.validate(&scene_id)?; // 静水层自身仍走正式路径、分辨率、水位和材质校验。
-    validate_water_network_edit(&after, &scene_id)?; // 未完成河流或瀑布不阻止作者继续修整静水连接。
+    (network.validate)(&after, &scene_id)?; // 未完成河流或瀑布不阻止作者继续修整静水连接。
     validate_water_masks(&after, &after_masks)?;
     let draft = session
         .draft

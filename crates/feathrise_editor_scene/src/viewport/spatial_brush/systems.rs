@@ -58,7 +58,7 @@ pub(super) fn handles(
     let camera = viewport.as_ref().and_then(|v| {
         node.and_then(|(_, n)| scene_move_camera(&editor, v, n.inverse_scale_factor()))
     });
-    let identity = Identity::capture(&editor, &session);
+    let identity = capture_identity(&editor, &session);
     let available = state.enabled
         && (state.mode != ApplyMode::Path || state.drag.is_some() || !state.path.busy())
         && context.sculpt_available(&editor)
@@ -219,7 +219,7 @@ pub(super) fn place(
     state.authoring_available = state.enabled
         && context.sculpt_parameters_available(&editor)
         && !session.saving
-        && Identity::capture(&editor, &session).is_some();
+        && capture_identity(&editor, &session).is_some();
     if state.pending.is_some() && !state.authoring_available {
         state.pending = None;
         editor.status = "编辑状态已变化，空间雕刻已取消；请重新确认执行".into();
@@ -230,7 +230,7 @@ pub(super) fn place(
     if !state.enabled
         || !context.sculpt_available(&editor)
         || session.saving
-        || state.click_identity.as_ref() != Identity::capture(&editor, &session).as_ref()
+        || state.click_identity.as_ref() != capture_identity(&editor, &session).as_ref()
     {
         state.click_pending = false;
         state.click_identity = None;
@@ -281,7 +281,7 @@ pub(super) fn draw(
     mut gizmos: Gizmos<SpatialBrushGizmos>,
     mut frame: ResMut<crate::viewport::tool_preview::AuthorToolFrame>,
 ) {
-    if !state.enabled || Identity::capture(&editor, &session).is_none() {
+    if !state.enabled || capture_identity(&editor, &session).is_none() {
         return;
     }
     let Some(center) = state.center else {

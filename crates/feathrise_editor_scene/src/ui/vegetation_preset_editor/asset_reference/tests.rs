@@ -38,7 +38,7 @@ pub(super) fn state(mesh: bool) -> VegetationPresetEditorState {
         .find(|preset| matches!(preset.runtime, VegetationPresetRuntime::Mesh { .. }) == mesh)
         .unwrap(); // 分别覆盖Blade与Mesh后端。
     let mut state = VegetationPresetEditorState::default(); // 独立会话，不访问运行时注册表。
-    state.open_draft(&mut Default::default(), feathrise_editor_surface::VEGETATION_PRESETS.draft(PresetDraftMode::Create, descriptor)); // 和生产打开标签使用同一身份生成。
+    state.open_draft(&mut Default::default(), feathrise_editor_vegetation::VEGETATION_PRESETS.draft(PresetDraftMode::Create, descriptor)); // 和生产打开标签使用同一身份生成。
     state
 }
 

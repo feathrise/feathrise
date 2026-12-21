@@ -44,7 +44,7 @@ pub(super) fn field_value(
                 // 通用网格属性显示变换倍率；作者height_scale是源编码范围，不能冒充实际几何高度。
                 return Some(object.transform.scale[index - 3]);
             }
-            super::jobs::field_value(
+            super::terrain_fields::field_value(
                 object,
                 index,
                 true,
@@ -53,7 +53,7 @@ pub(super) fn field_value(
         Field::Selected(_) => None,
         Field::Lod(display, index) => systems::selected(session, state)
             .filter(|object| index >= 8 && super::presentation::native_lods(object))
-            .and_then(|object| super::jobs::field_value(object, index + state.lod(display).start * 2, display)),
+            .and_then(|object| super::terrain_fields::field_value(object, index + state.lod(display).start * 2, display)),
         Field::Policy(index) => {
             systems::selected(session, state).and_then(|object| policy_value(object, index))
         }
@@ -172,7 +172,7 @@ pub(super) fn freeze(
 }
 
 pub(super) fn input(
-    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
+    tools: Option<Res<feathrise_editor_scene_model::terrain::TerrainTools>>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut state: ResMut<TerrainObjectsEditorState>,

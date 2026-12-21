@@ -522,6 +522,7 @@ fn saving_shared_global_values_in_another_tab_does_not_dirty_a_clean_scene_on_re
     let mut app = document_app();
     app.insert_resource(EditorAuthoringSession {
         history: Some(feathrise_editor_scene_history::HISTORY),
+        water_network: Some(feathrise_editor_water::NETWORK),
         draft: Some(draft(&a)),
         undo: vec![EditorCommand::GlobalCelestialLightingChanged {
             sequence: 1,
@@ -546,9 +547,16 @@ fn saving_shared_global_values_in_another_tab_does_not_dirty_a_clean_scene_on_re
     app.world_mut().resource_mut::<DraftLoadTask>().task =
         Some(AsyncComputeTaskPool::get().spawn(async move { (ticket, Ok(fresh)) }));
     await_document(&mut app, &b);
-    // 停放和恢复都须保留正式插件注入的历史策略，防止测试默认后端掩盖丢失。
-    assert!(app.world().resource::<EditorAuthoringSession>().history.is_some());
-    assert!(app.world().resource::<SceneDocuments>().parked[&a].session.history.is_some());
+    // 检查标签内实际保存的插件绑定，避免测试默认操作表掩盖恢复后丢失的生产依赖。
+    let assert_bindings = |app: &App, parked: &SceneId| {
+        for session in [
+            app.world().resource::<EditorAuthoringSession>(),
+            &app.world().resource::<SceneDocuments>().parked[parked].session,
+        ] {
+            assert!(session.history.is_some() && session.water_network.is_some());
+        }
+    };
+    assert_bindings(&app, &a);
     assert!(!app.world().resource::<SceneDocuments>().parked[&a].dirty);
     app.world_mut()
         .resource_mut::<GlobalEnvironmentAuthoringState>()
@@ -561,8 +569,7 @@ fn saving_shared_global_values_in_another_tab_does_not_dirty_a_clean_scene_on_re
     app.insert_resource(Target(a.clone()));
     app.world_mut().run_system_once(pause_to_target).unwrap();
     await_document(&mut app, &a);
-    assert!(app.world().resource::<EditorAuthoringSession>().history.is_some());
-    assert!(app.world().resource::<SceneDocuments>().parked[&b].session.history.is_some());
+    assert_bindings(&app, &b);
     assert!(!app.world().resource::<SceneEditorState>().dirty);
     assert!(
         app.world()

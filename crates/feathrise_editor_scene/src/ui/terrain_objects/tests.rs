@@ -31,7 +31,7 @@ fn app() -> App {
         ..default()
     })
     .init_resource::<TerrainObjectsEditorState>()
-    .insert_resource(feathrise_editor_surface::TERRAIN_TOOLS)
+    .insert_resource(feathrise_editor_terrain::TERRAIN_TOOLS)
     .init_resource::<crate::viewport::LayerCandidateState>()
     .init_resource::<feathrise_scene::TerrainObjectTransformPreview>()
     .add_systems(Update, systems::poll);
@@ -97,7 +97,7 @@ fn scene_context_menu_terrain_uses_original_name_delete_and_session_protection_p
     }
 }
 fn begin(app: &mut App, mutation: Mutation) {
-    let tools = app.world().get_resource::<feathrise_editor_surface_model::terrain::TerrainTools>().copied();
+    let tools = app.world().get_resource::<feathrise_editor_scene_model::terrain::TerrainTools>().copied();
     app.world_mut()
         .resource_scope(|world, mut session: Mut<EditorAuthoringSession>| {
             world.resource_scope(|world, mut state: Mut<TerrainObjectsEditorState>| {
@@ -123,7 +123,7 @@ fn complete(app: &mut App) {
 fn missing_terrain_tools_keeps_the_original_collection_and_task_slot_free() {
     let mut app = app();
     select_first(&mut app);
-    app.world_mut().remove_resource::<feathrise_editor_surface_model::terrain::TerrainTools>();
+    app.world_mut().remove_resource::<feathrise_editor_scene_model::terrain::TerrainTools>();
     let before = app.world().resource::<EditorAuthoringSession>().next_serial;
     let id = app.world().resource::<TerrainObjectsEditorState>().selected.clone().unwrap();
     begin(&mut app, Mutation::Remove(id.clone()));
@@ -163,10 +163,9 @@ fn non_divisible_clipmap_creation_in_empty_container_adopts_the_full_background_
         state.pending = Some(types::Pending {
             preview_stitch: false, stitching: false, stroke: None, target: None,
             affects_terrain: true, lod_navigation: None, scene_id: map.clone(), revision, before,
-            task: bevy::tasks::IoTaskPool::get().spawn(jobs::prepare_at(
+            task: (feathrise_editor_terrain::TERRAIN_TOOLS.prepare)(
                 root.clone(), owner, objects, Mutation::Add(SceneTerrainKind::SparseClipmap).into(), creation, 1,
-                feathrise_editor_surface::TERRAIN_TOOLS,
-            )),
+            ),
         });
     }
     assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());

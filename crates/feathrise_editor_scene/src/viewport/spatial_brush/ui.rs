@@ -225,7 +225,7 @@ pub(super) fn input(
 ) {
     state.sync_scope(&editor, &session);
     let available = context.sculpt_parameters_available(&editor)
-        && Identity::capture(&editor, &session).is_some()
+        && capture_identity(&editor, &session).is_some()
         && !session.saving
         && !volume.busy()
         && state.pending.is_none()
@@ -362,7 +362,7 @@ pub(super) fn sync(
 ) {
     let visible = editor.open
         && editor.tool.is_volume_sculpt()
-        && Identity::capture(&editor, &session).is_some();
+        && capture_identity(&editor, &session).is_some();
     let available = visible
         && context.sculpt_parameters_available(&editor)
         && !session.saving

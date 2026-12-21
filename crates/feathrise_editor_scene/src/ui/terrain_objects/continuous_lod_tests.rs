@@ -229,8 +229,8 @@ fn continuous_native_lods_scroll_all_128_author_layers_without_pages_and_commit_
                 (0..128)
                     .map(|index| {
                         (
-                            jobs::field_value(object, 8 + index * 2, display),
-                            jobs::field_value(object, 9 + index * 2, display).unwrap() as u32,
+                            terrain_fields::field_value(object, 8 + index * 2, display),
+                            terrain_fields::field_value(object, 9 + index * 2, display).unwrap() as u32,
                         )
                     })
                     .collect()
@@ -382,7 +382,7 @@ fn continuous_native_lod_structure_adoption_invalidates_late_values_on_layers_be
                     &mut editor,
                     &mut state,
                     types::Mutation::RemoveLod(id.clone(), true, 5),
-                    Some(&feathrise_editor_surface::TERRAIN_TOOLS),
+                    Some(&feathrise_editor_terrain::TERRAIN_TOOLS),
                 );
             });
         });

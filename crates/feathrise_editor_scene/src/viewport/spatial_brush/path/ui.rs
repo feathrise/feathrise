@@ -10,7 +10,7 @@ use crate::{
         placement_move::MoveInputContext,
         spatial_brush::{
             resources::SpatialBrushState,
-            types::{ApplyMode, Identity},
+            types::{ApplyMode, capture_identity},
         },
     },
 };
@@ -187,7 +187,7 @@ pub(in crate::viewport::spatial_brush) fn input(
     state.sync_scope(&editor, &session);
     let available = state.enabled
         && state.mode == ApplyMode::Path
-        && Identity::capture(&editor, &session).is_some()
+        && capture_identity(&editor, &session).is_some()
         && context.sculpt_parameters_available(&editor)
         && !session.saving
         && !volume.busy()
@@ -365,7 +365,7 @@ pub(in crate::viewport::spatial_brush) fn sync(
 ) {
     let available = state.enabled
         && state.mode == ApplyMode::Path
-        && Identity::capture(&editor, &session).is_some()
+        && capture_identity(&editor, &session).is_some()
         && context.sculpt_parameters_available(&editor)
         && !session.saving
         && !volume.busy()

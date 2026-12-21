@@ -9,12 +9,12 @@ use feathrise_scene_content::{
 }; // 正式点数预算、最短段与冻结数据结构。
 use feathrise_scene::ClipmapGroundHit; // Clipmap新增点只消费所选对象已采用的真实三角面。
 
-use super::connections::{endpoint_height, sync_water_network_connections}; // 首点和每帧拖动共用唯一端点连续性派生。
+use feathrise_editor_scene_model::water::WaterNetwork;
 use super::helpers::{
     DEFAULT_POINT_DEPTH, DEFAULT_POINT_SPEED, DEFAULT_POINT_WIDTH, POINT_PICK_RADIUS_PIXELS,
     active_feature_identity, active_points, active_points_mut, allocate_water_id,
     commit_water_change, horizontal_plane_intersection, nearest_projected_point, point_mut_by_id,
-    point_position_by_id, validate_intermediate_water,
+    point_position_by_id,
 }; // 视口编辑复用稳定ID、命中、默认参数和原子事务。
 use crate::authoring::resources::{EditorAuthoringSession, EditorCommand, WaterNetworkEditState}; // 当前水域草稿、统一撤销栈和跨帧拖动身份。
 use crate::components::{SceneEditorCamera, SceneEditorViewport}; // 独立相机提供真实屏幕投影和鼠标世界射线。
@@ -23,6 +23,7 @@ use crate::types::{EditorTool, EditorView}; // 连续水网只在独立工具及
 
 /// 返回新控制点Y：首点优先吸附源连接，其余点默认不高于上一点。
 fn next_point_height(
+    network: WaterNetwork,
     water: &feathrise_scene_content::SceneWaterAsset,
     editor: &SceneEditorState,
     cursor_y: f32,
@@ -41,7 +42,7 @@ fn next_point_height(
             .waterfalls
             .get(editor.selected_waterfall)
             .and_then(|waterfall| waterfall.source.as_ref())
-            .and_then(|endpoint| endpoint_height(water, endpoint)),
+            .and_then(|endpoint| (network.endpoint_height)(water, endpoint)),
         _ => None,
     };
     source_height.unwrap_or(cursor_y + 0.05) // 无源连接时略高于当前地形，避免共面。
@@ -88,7 +89,7 @@ fn finish_drag(
         editor.status = "水网控制点位置未改变".to_owned();
         return;
     }
-    if let Err(error) = validate_intermediate_water(&after, &after.scene_id) {
+    if let Err(error) = (session.water_network().validate)(&after, &after.scene_id) {
         if let Some(draft) = session.draft.as_mut() {
             draft.water = Some(before); // 非法完成值原子恢复拖动前完整定义。
         }
@@ -119,7 +120,7 @@ fn append_water_network_point(
         return;
     };
     let points = active_points(&before, editor).unwrap_or_default();
-    let y = next_point_height(&before, editor, cursor.y);
+    let y = next_point_height(session.water_network(), &before, editor, cursor.y);
     let candidate = Vec3::new(cursor.x, y, cursor.z); // 高度来自真实Clipmap三角或GLB命中，统一只加五厘米防共面。
     if points.last().is_some_and(|point| {
         Vec3::from_array(point.position).distance(candidate) < MIN_SCENE_WATER_SPLINE_SEGMENT_METERS
@@ -144,8 +145,8 @@ fn append_water_network_point(
         });
         points.len()
     };
-    sync_water_network_connections(&mut after);
-    if let Err(error) = validate_intermediate_water(&after, &after.scene_id) {
+    (session.water_network().sync)(&mut after);
+    if let Err(error) = (session.water_network().validate)(&after, &after.scene_id) {
         editor.status = format!("水网控制点未添加：{error}");
         return;
     }
@@ -453,6 +454,7 @@ pub(crate) fn edit_water_network_from_viewport(
             return; // 与控制点Y平面平行或交点在相机背后时不更新中间态。
         };
         let next = [cursor.x, before_position[1], cursor.z]; // 左拖只改变XZ，作者Y保持逐位不变。
+        let network = session.water_network();
         let changed = if next == before_position {
             false
         } else if let Some(water) = session
@@ -462,7 +464,7 @@ pub(crate) fn edit_water_network_from_viewport(
         {
             if let Some(point) = point_mut_by_id(water, &feature_id, &point_id, edit.waterfall) {
                 point.position = next; // 先应用直接操控点，再统一推进所有依赖端点。
-                sync_water_network_connections(water); // 河流端点拖动同帧带动所连接瀑布的完整XYZ。
+                (network.sync)(water); // 河流端点拖动同帧带动所连接瀑布的完整XYZ。
                 point_position_by_id(water, &feature_id, &point_id, edit.waterfall)
                     != Some(before_position) // 连接规则若把受约束端点吸回原位，则不制造虚假修订。
             } else {

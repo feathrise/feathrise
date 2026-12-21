@@ -7,7 +7,7 @@ use crate::{
 };
 use bevy::{
     prelude::*,
-    tasks::{IoTaskPool, futures::check_ready},
+    tasks::futures::check_ready,
 };
 use feathrise_scene_content::{
     SceneTerrainCollection, SceneTerrainDescriptor, SceneTerrainObject,
@@ -73,7 +73,7 @@ pub(crate) fn start(
     editor: &mut SceneEditorState,
     state: &mut TerrainObjectsEditorState,
     request: impl Into<TerrainRequest>,
-    tools: Option<&feathrise_editor_surface_model::terrain::TerrainTools>,
+    tools: Option<&feathrise_editor_scene_model::terrain::TerrainTools>,
 ) {
     if !enabled(editor, session, state) {
         return;
@@ -99,7 +99,7 @@ pub(crate) fn start(
         editor.status="请先保存高度编辑，再从完整作者版本建立拼接".into();return;
     }
     let target = match &request {
-        Brush(id, _) | Field(id, _) => Some(id.clone()),
+        Brush(id, ..) | Field(id, ..) => Some(id.clone()),
         Edit(Mutation::StitchNearest(id, _) | Mutation::Unstitch(id)
             | Mutation::Enabled(id, _) | Mutation::Rename(id, _)
             | Mutation::LodPolicy(id, _) | Mutation::Replace(id, _)
@@ -121,7 +121,7 @@ pub(crate) fn start(
     if target.as_ref() == Some(&feathrise_scene_content::TerrainId::legacy())
         && matches!(
             &request,
-            Brush(_, _) | Edit(Mutation::Value(_, 7, _, _))
+            Brush(..) | Edit(Mutation::Value(_, 7, _, _))
         )
         && (draft.terrain_dirty || session.sparse_terrain_dirty)
     {
@@ -135,8 +135,8 @@ pub(crate) fn start(
     let creation = creation_kind.map_or(state.creation, |kind| super::creation::normalized(kind, state.creation));
     let revision = session.revision;
     let stroke = match &request {
-        Brush(_, input) => Some(input.stroke),
-        Field(_, input) => Some(input.stroke),
+        Brush(_, input, _) => Some(input.stroke),
+        Field(_, input, _) => Some(input.stroke),
         _ => None,
     };
     let lod_navigation = match &request {
@@ -156,17 +156,15 @@ pub(crate) fn start(
         scene_id: map,
         revision,
         before,
-        task: IoTaskPool::get().spawn(async move {
-            super::jobs::prepare_at(
-                crate::authoring::workspace_asset_root(), owner, objects, request, creation, serial, tools,
-            ).await
-        }),
+        task: (tools.prepare)(
+            crate::authoring::workspace_asset_root(), owner, objects, request, creation, serial,
+        ),
     });
     editor.status = "正在后台准备网格；完整校验后采用".into();
 }
 
 pub(super) fn input(
-    tools: Option<Res<feathrise_editor_surface_model::terrain::TerrainTools>>,
+    tools: Option<Res<feathrise_editor_scene_model::terrain::TerrainTools>>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut state: ResMut<TerrainObjectsEditorState>,

@@ -1,5 +1,5 @@
 //! 沿线确认先分帧冻结原有摆放，再由原地基任务准备最终数组、历史和显示队列。
-use super::plan::Plan;
+use feathrise_editor_scene_model::wall::WallPlan;
 use super::super::{CourtyardAuthoringState, PendingVisualSync, operations::run_ground_operation,
     state::{OperationIdentity, OperationResult}, types::CourtyardGroundWork};
 use crate::authoring::{CourtyardBatchChange, EditorAuthoringSession, EditorCommand, EditorSceneDraft,
@@ -13,7 +13,7 @@ use std::sync::Arc;
 mod tests;
 
 pub(in crate::authoring::courtyards) struct GroundStart {
-    pub(super) plan: Arc<Plan>,
+    pub(super) plan: Arc<dyn WallPlan>,
     pub(super) id_prefix: String,
     pub(super) validator: CourtyardBuildingValidator,
 }
@@ -34,7 +34,7 @@ pub(in crate::authoring::courtyards) struct WallSubmission {
     source: PlacementSource,
     document: PlacementDeletionIdentity,
     pose_revision: u64,
-    _route: Arc<Plan>, // 取消或成功清空工具路线时，最后一份复杂折线也留给本任务后台退役。
+    _route: Arc<dyn WallPlan>, // 取消或成功清空工具路线时，最后一份复杂折线也留给本任务后台退役。
     prefix: Vec<ScenePlacementRecord>,
     pub(in crate::authoring::courtyards) start: Option<GroundStart>,
     pub(in crate::authoring::courtyards) ready: Option<WallAddition>,

@@ -13,6 +13,7 @@ bevy = { workspace = true }
 
 serde = { workspace = true }
 feathrise_settings = { workspace = true }
+feathrise_author_tools = { workspace = true } # 所有作者圆刷沿用 SDK 的补点间距。
 feathrise_scene_core = { workspace = true } # 场景基础契约统一按模块消费。
 
 [dev-dependencies]
