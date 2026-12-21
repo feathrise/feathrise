@@ -9,7 +9,7 @@ use crate::{components::SceneEditorActionButton, types::EditorAction};
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use bevy::{ecs::system::SystemParam, prelude::*};
-use super::animation_controller::Studio;
+use super::animation_controller::ControllerActivity;
 use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState, ui::asset_preview::weights::WeightCommands};
 use crate::authoring::mesh_edit::MeshEditState;
 use feathrise_editor_ui::{EditorButtonClick, workspace_tabs::WorkspaceTabButton};
@@ -112,7 +112,7 @@ fn current(documents: &DocumentState) -> Option<&Document> {
         && owns_document(doc))
 }
 
-fn status(documents: &DocumentState, studio: Option<&Studio>) -> Option<super::types::UiDocumentCommandStatus> {
+fn status(documents: &DocumentState, studio: Option<&ControllerActivity>) -> Option<super::types::UiDocumentCommandStatus> {
     let doc = current(documents)?;
     let saving = documents.io.is_some() || documents.pending_load.is_some();
     // 公共历史和保存保护当前演出的未应用表单及正在采用的编辑。
@@ -121,7 +121,7 @@ fn status(documents: &DocumentState, studio: Option<&Studio>) -> Option<super::t
     } else {
         (saving || documents.json.exit_pending() || documents.file_change_pending(&doc.path)
             || !super::cinematic::is_path(&doc.path)
-                && studio.is_some_and(|studio| studio.command_busy() || studio.modal_open()))
+                && studio.is_some_and(|studio| studio.task.is_some() || studio.modal_open))
             .then_some("当前文档操作尚未完成")
     };
     Some(super::types::UiDocumentCommandStatus {
@@ -237,7 +237,7 @@ fn glb_status<'a>(
 pub(crate) struct DocumentCommands<'w> {
     pub(in crate::ui) mesh_edit: Option<Res<'w, MeshEditState>>,
     documents: Option<Res<'w, DocumentState>>,
-    studio: Option<Res<'w, Studio>>,
+    studio: Option<Res<'w, ControllerActivity>>,
     layouts: Option<Res<'w, UiLayouts>>,
     workspace: Option<Res<'w, PresetWorkspaceState>>,
     text_guard: Option<Res<'w, crate::resources::EditorTextInputGuard>>,
@@ -313,7 +313,7 @@ impl DocumentCommands<'_> {
     }
 
     pub(in crate::ui) fn modal_open(&self) -> bool {
-        self.studio.as_ref().is_some_and(|studio| studio.modal_open())
+        self.studio.as_ref().is_some_and(|studio| studio.modal_open)
     }
 
     pub(in crate::ui) fn request(&self, action: EditorAction) -> Option<RequestDocumentCommand> {
@@ -340,7 +340,7 @@ impl DocumentCommands<'_> {
 pub(super) fn receive(
     mut requests: MessageReader<RequestDocumentCommand>,
     mut documents: ResMut<DocumentState>,
-    studio: Option<Res<Studio>>,
+    studio: Option<Res<ControllerActivity>>,
     mut editor: ResMut<SceneEditorState>,
     workspace: Option<Res<PresetWorkspaceState>>,
     media: Option<Res<AssetPreviewWorkspace>>,
@@ -633,6 +633,50 @@ mod tests {
         app.update();
         assert_eq!(app.world().resource::<DocumentState>().current().unwrap().source_text(), "{}");
         assert!(!app.world().resource::<SceneEditorState>().undo_requested);
+    }
+
+    #[test]
+    fn controller_state_edits_reach_global_undo_redo_and_save() {
+        use feathrise_editor_animation_controller::testing::{self, settled, wait};
+        use feathrise_editor_document_session::testing::{drive_tasks, json};
+        use feathrise_editor_documents_model::session::DocumentStage;
+        use feathrise_scene::character_animation::ControllerDefinition;
+
+        let fixture = super::super::tests::Fixture::new();
+        let path = "角色.animation_controller.json";
+        fixture.write_at(path, serde_json::to_vec_pretty(&ControllerDefinition::empty()).unwrap());
+        let doc = fixture.document_at(path);
+        let original = doc.source.clone();
+        let mut app = App::new();
+        testing::install(&mut app, fixture.root.clone(), doc);
+        app.insert_resource(SceneEditorState { open: true, ..default() })
+            .insert_resource(feathrise_editor_documents::content_operations())
+            .add_systems(Update, (drive_tasks, json::drive).chain()
+                .in_set(DocumentStage::Drive).in_set(crate::SceneEditorSystemSet::Tasks));
+        install(&mut app);
+        wait(&mut app, settled);
+        let id = testing::create_state(&mut app, "待机");
+        let source = |app: &App| app.world().resource::<DocumentState>().current().unwrap().source.clone();
+        let edited = source(&app);
+        assert_ne!(edited, original);
+        // 在场景边界真实发出并消费顶栏命令，防止控制器独立后误改隐藏场景。
+        let global = |app: &mut App, action| {
+            let request = app.world_mut().run_system_once(move |commands: DocumentCommands| {
+                commands.request(action).expect("当前控制器应接受顶栏命令")
+            }).unwrap();
+            app.world_mut().write_message(request);
+            wait(app, settled);
+            let editor = app.world().resource::<SceneEditorState>();
+            assert!(!editor.save_requested && !editor.undo_requested && !editor.redo_requested);
+        };
+        global(&mut app, EditorAction::Undo);
+        assert_eq!(source(&app), original);
+        global(&mut app, EditorAction::Redo);
+        assert_eq!(source(&app), edited);
+        global(&mut app, EditorAction::Save);
+        wait(&mut app, |world| !world.resource::<DocumentState>().current().unwrap().dirty());
+        let saved: ControllerDefinition = serde_json::from_slice(&std::fs::read(fixture.root.join(path)).unwrap()).unwrap();
+        assert_eq!(saved.layers[0].states[0].id, id);
     }
 
     #[test]

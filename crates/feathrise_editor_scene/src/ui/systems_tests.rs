@@ -140,7 +140,7 @@ fn domain_status_scroll_shows_full_summary_without_scrolling_the_form() {
 fn collision_matrix_scroll_routes_horizontal_and_vertical_gestures_once() {
     let (mut app, form, cursor) = scroll_workspace_fixture();
     let matrix = app.world_mut().spawn((
-        crate::ui::collision_layers::MatrixHorizontalScroll,
+        feathrise_editor_preset_workspace::collision::MatrixHorizontalScroll,
         DomainHorizontalScroll,
         cursor,
         ScrollPosition::default(),

@@ -1,8 +1,13 @@
 //! 两个独立的真实编辑器进程通过场景树菜单、轨道按钮、原生输入和 GPU 回读验证创建、存盘与重开。
-use super::{
-    view::{Action, Field, Panel, PropertiesHost, Splitter, Subtitle},
-    *,
+use super::{CinematicPreview, DocumentState, in_scene};
+use bevy::prelude::*;
+use feathrise_editor_documents_model::session::cinematic::{
+    Lane,
+    components::{self as view, Action, Bind, BindingField, Field, Panel, PropertiesHost, Splitter,
+        StoryboardCard, Subtitle, ToggleBinding},
+    validation::{ReadStudio, StudioView},
 };
+use std::sync::Arc;
 use crate::ui::{
     file_manager::{
         FileAction, FileManagerButton, FileNameInput,
@@ -253,11 +258,16 @@ fn type_in<T: Component>(world: &mut World, select: impl Fn(&T) -> bool, value: 
 fn set(world: &mut World, field: Field, v: &str) -> bool {
     type_in(world, |f: &Field| *f == field, v)
 }
+fn read_studio(world: &World) -> Option<StudioView<'_>> {
+    (world.get_resource::<ReadStudio>()?.0)(world)
+}
+
+fn studio(world: &World) -> StudioView<'_> {
+    read_studio(world).expect("演出实窗验收需要安装剧情演出插件")
+}
+
 fn stable(world: &World) -> bool {
-    world
-        .get_resource::<Studio>()
-        .is_some_and(|s| s.job.is_none() && s.timeline.is_some()
-            && s.key == active(world.resource::<DocumentState>()))
+    read_studio(world).is_some_and(|s| !s.busy && s.film.is_some() && s.current)
 }
 fn drive(world: &mut World) {
     world.resource_scope(|world, mut run: Mut<Run>| {
@@ -272,7 +282,7 @@ fn drive(world: &mut World) {
             return;
         };
         let result = if run.since.elapsed() > Duration::from_secs(35) {
-            let state = world.get_resource::<Studio>();
+            let state = read_studio(world);
             let doc = world
                 .get_resource::<DocumentState>()
                 .and_then(|d| d.current())
@@ -283,9 +293,9 @@ fn drive(world: &mut World) {
                 run.tree_step,
                 run.saved_camera_step,
                 run.preview_step,
-                state.map(|s| (&s.notice, s.draft.lane, s.draft.kind, s.cursor, s.job.is_some(), s.previewing)),
-                state.and_then(|s| s.timeline.as_ref()).map(|timeline| timeline.film.camera.len()),
-                state.and_then(|s| s.timeline.as_ref()).map(|timeline| &timeline.film.scene_animations),
+                state.map(|s| (s.notice, s.lane, s.kind, s.cursor, s.busy, s.previewing)),
+                state.and_then(|s| s.film).map(|film| film.camera.len()),
+                state.and_then(|s| s.film).map(|film| &film.scene_animations),
                 doc,
                 world
                     .get_resource::<crate::resources::SceneEditorState>()
@@ -346,8 +356,8 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
                 if !stable(world) {
                     return Ok(false);
                 }
-                let s = world.resource::<Studio>();
-                let f = &s.timeline.as_ref().unwrap().film;
+                let s = studio(world);
+                let f = s.film.unwrap();
                 if f.camera.len() != 2
                     || f.actors.len() != 1
                     || f.objects.len() != 1
@@ -355,13 +365,13 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
                 {
                     return Err("新进程五轨回读结果不完整".into());
                 }
-                policy_validation::check_policy(&f)?;
+                policy_validation::check_policy(f)?;
                 if !f.dialogue[0].wait {
                     return Err("新进程字幕等待选项没有保留".into());
                 }
                 true
             }
-            2 => fit_reopen_lanes(world, r, w) && select_lane(world, r, w, Lane::Dialogue),
+            2 => fit_lanes(world, r, w) && select_lane(world, r, w, Lane::Dialogue),
             3 => panel_action(world, r, w, timeline_panel::Action::NextKey),
             4 => {
                 let Some(field) = visible(world, |f: &Field| *f == Field::Name) else {
@@ -413,8 +423,7 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
                 let Some(scene) = movie_control(world, "CinematicExportScene") else {
                     return Ok(false);
                 };
-                let default_output = world.resource::<Studio>().timeline.as_ref()
-                    .map(|timeline| format!("{}.mp4", timeline.film.name));
+                let default_output = studio(world).film.map(|film| format!("{}.mp4", film.name));
                 let path = movie_control(world, "CinematicExportFile")
                     .and_then(|field| world.get::<EditableText>(field))
                     .map(|entry| PathBuf::from(entry.value().to_string()));
@@ -492,7 +501,7 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
             24 => type_in(world, |field: &Field| *field == Field::At, "2.375"),
             25 => {
                 if r.scene_before.is_none() { r.scene_before = scene_layout(world); }
-                r.scene_before.is_some() && world.resource::<Studio>().has_form_edits()
+                r.scene_before.is_some() && studio(world).edited
                     && action(world, r, w, Action::Close)
             }
             26 => {
@@ -513,7 +522,7 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
                     let time = visible(world, |field: &Field| *field == Field::At)
                         .and_then(|entity| world.get::<EditableText>(entity));
                     if time.is_none_or(|input| input.value() != "2.375")
-                        || !world.resource::<Studio>().has_form_edits()
+                        || !studio(world).edited
                     {
                         return Err("重开演出后未恢复右侧属性的待应用输入".into());
                     }
@@ -598,38 +607,38 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
         }
         6 => {
             // 等待文档完成重建。单次输入释放可能和工具栏重新布局落在同一帧。
-            if stable(world) && world.resource::<Studio>().timeline.as_ref().unwrap().film.camera.is_empty() {
+            if stable(world) && studio(world).film.unwrap().camera.is_empty() {
                 action(world, r, w, Action::Capture);
             }
-            stable(world) && world.resource::<Studio>().timeline.as_ref().unwrap().film.camera.len() == 1
+            stable(world) && studio(world).film.unwrap().camera.len() == 1
         }
         7 => drag_playhead(world, r, w, 4.),
         8 => {
             if !stable(world) { return Ok(false); }
-            let state = world.resource::<Studio>();
+            let state = studio(world);
             if state.previewing {
                 return Err("拖动时间尺接管了自由构图相机".into());
             }
-            if state.timeline.as_ref().unwrap().film.camera.len() == 2 {
+            if state.film.unwrap().camera.len() == 2 {
                 return Ok(true);
             }
             if !r.viewport_verified && !probe_shared_viewport(world, r, w) {
                 return Ok(false);
             }
             // 新增不填位置与旋转，直接记录改过构图的透视视口。关闭平滑后验证硬切的两端姿态。
-            if world.resource::<Studio>().draft.form.smooth {
+            if studio(world).smooth {
                 action(world, r, w, Action::Smooth);
                 return Ok(false);
             }
             let camera = world.resource::<crate::resources::SceneEditorViewportState>().camera;
             r.base = world.get::<Transform>(camera).copied();
-            r.captured_time = Some(world.resource::<Studio>().cursor);
+            r.captured_time = Some(studio(world).cursor);
             action(world, r, w, Action::New);
             false
         }
         9 => {
-            let s = world.resource::<Studio>();
-            let [first, second] = s.timeline.as_ref().unwrap().film.camera.as_slice() else {
+            let s = studio(world);
+            let [first, second] = s.film.unwrap().camera.as_slice() else {
                 return Ok(false);
             };
             let base = r.base.as_ref().ok_or("记录前没有可用的自由视口机位")?;
@@ -642,7 +651,7 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
             }
             play_saved_cameras(world, r, w)?
         }
-        10 => select_lane(world, r, w, Lane::Actor),
+        10 => fit_lanes(world, r, w) && select_lane(world, r, w, Lane::Actor),
         11 => {
             set(world, Field::Target, "guard_point#0")
                 && set(world, Field::Position, "4, 0, 3")
@@ -678,8 +687,8 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
         26 => set(world, Field::Name, "守卫接过剑") && set(world, Field::At, "0.125"),
         27 => drag_playhead(world, r, w, 2.),
         28 => {
-            let s = world.resource::<Studio>();
-            if s.draft.form.name != "守卫接过剑" || s.draft.form.at != "0.125" || s.previewing {
+            let s = studio(world);
+            if s.name != "守卫接过剑" || s.at != "0.125" || s.previewing {
                 return Err("拖动时间尺抹掉了未应用的字幕属性或接管了相机".into());
             }
             let Some(save) = public_button(world, EditorAction::Save) else { return Ok(false); };
@@ -705,8 +714,8 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
             if film_camera(world).is_none() {
                 return Ok(false);
             }
-            let s = world.resource::<Studio>();
-            let t = &s.timeline.as_ref().unwrap().film;
+            let s = studio(world);
+            let t = s.film.unwrap();
             let Some(sample) = t.sample(s.cursor).camera else {
                 return Err("未能重建中段机位".into());
             };
@@ -746,7 +755,7 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
         }
         34 => panel_action(world, r, w, timeline_panel::Action::Play),
         35 => {
-            let s = world.resource::<Studio>();
+            let s = studio(world);
             if !s.playing {
                 return Ok(false);
             }
@@ -762,30 +771,23 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
             let cam = world
                 .resource::<crate::resources::SceneEditorViewportState>()
                 .camera;
-            !world.resource::<Studio>().previewing && world
+            !studio(world).previewing && world
                 .get::<Transform>(cam)
                 .zip(r.base.as_ref())
                 .is_some_and(|(a, b)| a.translation.distance(b.translation) < 0.01
                     && a.rotation.angle_between(b.rotation) < 0.01)
         }
         37 => {
-            r.film_id = world
-                .resource::<Studio>()
-                .timeline
-                .as_ref()
-                .unwrap()
-                .film
-                .id
-                .clone();
+            r.film_id = studio(world).film.unwrap().id.clone();
             binding_fields(world, r, w)
         }
         38 => type_in(
             world,
-            |b: &super::binding::BindingField| *b == super::binding::BindingField::Target,
+            |b: &BindingField| *b == BindingField::Target,
             "east_gate",
         ),
         39 => {
-            let b = visible(world, |_: &super::binding::Bind| true);
+            let b = visible(world, |_: &Bind| true);
             click(world, &mut r.click, w, b)
         }
         40 => {
@@ -811,11 +813,11 @@ fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, String> {
         42 => binding_fields(world, r, w),
         43 => type_in(
             world,
-            |b: &super::binding::BindingField| *b == super::binding::BindingField::Target,
+            |b: &BindingField| *b == BindingField::Target,
             "east_gate",
         ),
         44 => {
-            let bind = visible(world, |_: &super::binding::Bind| true);
+            let bind = visible(world, |_: &Bind| true);
             click(world, &mut r.click, w, bind)
         }
         45 => {
@@ -870,7 +872,7 @@ fn play_saved_cameras(world: &mut World, r: &mut Run, w: Entity) -> Result<bool,
         }
         2 | 3 => {
             let Some(frame) = world.resource::<CinematicPreview>().active.as_ref() else { return Ok(false); };
-            let film = &world.resource::<Studio>().timeline.as_ref().unwrap().film;
+            let film = studio(world).film.unwrap();
             let [first, second] = film.camera.as_slice() else { return Err("试播的两个镜头已改变".into()); };
             let before_cut = frame.time < second.time;
             if r.saved_camera_step == 2 && !before_cut {
@@ -893,7 +895,7 @@ fn play_saved_cameras(world: &mut World, r: &mut Run, w: Entity) -> Result<bool,
             if !action(world, r, w, Action::Stop) { return Ok(false); }
         }
         SAVED_CAMERA_PLAYBACK_DONE => {
-            return Ok(!world.resource::<Studio>().previewing && drag_playhead(world, r, w, 0.05));
+            return Ok(!studio(world).previewing && drag_playhead(world, r, w, 0.05));
         }
         _ => return Ok(false),
     }
@@ -903,10 +905,10 @@ fn play_saved_cameras(world: &mut World, r: &mut Run, w: Entity) -> Result<bool,
 }
 
 fn binding_fields(world: &mut World, r: &mut Run, w: Entity) -> bool {
-    if visible(world, |_: &super::binding::Bind| true).is_some() {
+    if visible(world, |_: &Bind| true).is_some() {
         return true;
     }
-    let toggle = visible(world, |_: &super::binding::ToggleBinding| true);
+    let toggle = visible(world, |_: &ToggleBinding| true);
     click(world, &mut r.click, w, toggle)
 }
 
@@ -1045,7 +1047,7 @@ fn reopen_from_tree(world: &mut World, r: &mut Run, w: Entity, path: &std::path:
             if !menu_action(world, r, w, SceneMenuAction::OpenCinematic) { return Ok(false); }
         }
         10 if stable(world) => {
-            if world.resource::<Studio>().timeline.as_ref().unwrap().film.id != MENU_FILM_ID {
+            if studio(world).film.unwrap().id != MENU_FILM_ID {
                 return Err("右键打开了其他演出的时间轴".into());
             }
             if visible(world, |_: &super::super::components::DocumentPanel| true).is_some() {
@@ -1317,32 +1319,41 @@ fn drag_playhead(world: &mut World, r: &mut Run, window: Entity, time: f32) -> b
     let Some(ruler) = visible(world, |row: &timeline_panel::Lane| row.0.is_none()) else { return false; };
     let origin = world.get::<UiGlobalTransform>(ruler).unwrap().translation.as_dvec2();
     let width = world.get::<ComputedNode>(ruler).unwrap().size().x;
-    let duration = world.resource::<Studio>().timeline.as_ref().unwrap().film.duration;
+    let duration = studio(world).film.unwrap().duration;
     let offset = f64::from(width * (time / duration - 0.5));
     let destination = origin + bevy::math::DVec2::new(offset, 0.);
     if !pointer_drag(world, window, origin, destination, &mut r.drag_step) {
         return false;
     }
     r.drag_step = 0;
-    (world.resource::<Studio>().cursor - time).abs() < 0.02
+    (studio(world).cursor - time).abs() < 0.02
 }
 
 fn camera_time(world: &World) -> Option<f32> {
     if !stable(world) {
         return None;
     }
-    world
-        .resource::<Studio>()
-        .timeline
-        .as_ref()?
-        .film
-        .camera
-        .get(1)
+    studio(world).film?.camera.get(1)
         .map(|k| k.time)
 }
 
+fn storyboard_thumbnails(world: &mut World) -> Vec<(usize, Handle<Image>)> {
+    let mut cards = world
+        .query_filtered::<(&ChildOf, &Node, &ComputedNode, &ImageNode), With<StoryboardCard>>();
+    cards
+        .iter(world)
+        .filter_map(|(parent, node, computed, image)| {
+            (node.display != Display::None && !computed.is_empty()).then_some(())?;
+            // 验收从当前时间轴 UI 读取实际展示的图片，槽序号只用来标识镜头轨时间顺序。
+            let marker = world.get::<timeline_panel::Marker>(parent.parent())?;
+            Some((marker.index?, image.image.clone()))
+        })
+        .collect()
+}
+
+
 fn storyboard_images_ready(world: &mut World) -> bool {
-    let visible = super::thumbnails::storyboard_thumbnails(world);
+    let visible = storyboard_thumbnails(world);
     let images = world.resource::<Assets<Image>>();
     let pixels = |index| {
         let (_, handle) = visible.iter().find(|(key, _)| *key == index)?;
@@ -1367,8 +1378,8 @@ fn storyboard_images_ready(world: &mut World) -> bool {
     first != second && has_ground(first) && has_ground(second) && has_fixture_model
 }
 
-fn fit_reopen_lanes(world: &mut World, r: &mut Run, window: Entity) -> bool {
-    // 片段子轨可能把对白挤出首屏。使用公共分隔条把对白和分镜同时纳入截图。
+fn fit_lanes(world: &mut World, r: &mut Run, window: Entity) -> bool {
+    // 首窗工具栏换行和重开后的片段子轨都会挤掉末行。拖动公共分隔条，等实际行按钮挂载后再点选。
     if r.resize_origin.is_none() && lane_button(world, Lane::Dialogue).is_some() {
         return true;
     }
@@ -1398,11 +1409,10 @@ fn preview_retimed_camera(world: &mut World, r: &mut Run, window: Entity) -> boo
         // 公共画布必须仍绑定活动相机。构图取自该相机的 Transform 与 Projection。
         if film_camera(world).is_none() { return false; }
         let camera = world.resource::<crate::resources::SceneEditorViewportState>().camera;
-        let studio = world.resource::<Studio>();
-        let timeline = studio.timeline.as_ref().unwrap();
-        let shot = &timeline.film.camera[1];
+        let studio = studio(world);
+        let shot = &studio.film.unwrap().camera[1];
         let frame = world.resource::<CinematicPreview>().active.as_ref();
-        if frame.is_none_or(|frame| frame.time != shot.time || !Arc::ptr_eq(&frame.bytes, &timeline.bytes))
+        if frame.is_none_or(|frame| frame.time != shot.time || !Arc::ptr_eq(&frame.bytes, studio.bytes.unwrap()))
             || world.get::<Transform>(camera).is_none_or(|pose| {
                 pose.translation.distance(Vec3::from(shot.pose.translation)) > 0.01
                     || pose.rotation.angle_between(Quat::from_array(shot.pose.rotation).normalize()) > 0.01
@@ -1444,7 +1454,7 @@ fn drag_camera(world: &mut World, r: &mut Run, w: Entity) -> bool {
             mouse(world, w, ButtonState::Pressed);
             r.drag_step += 1;
         }
-        2 if world.resource::<Studio>().draft.selection == Some(Item::Camera(1)) => {
+        2 if studio(world).camera == Some(1) => {
             r.pointer = Some(to);
             move_cursor(world, w, to);
             r.drag_step += 1;
@@ -1454,7 +1464,7 @@ fn drag_camera(world: &mut World, r: &mut Run, w: Entity) -> bool {
             let sidebar_time = visible(world, |field: &Field| *field == Field::At)
                 .and_then(|field| world.get::<EditableText>(field))
                 .and_then(|entry| entry.value().to_string().parse::<f32>().ok());
-            let studio = world.resource::<Studio>();
+            let studio = studio(world);
             let marker_moved = world.get::<UiGlobalTransform>(marker).is_some_and(|transform| {
                 (transform.translation.x as f64 - r.pointer.unwrap().x).abs() < 4.0
             });

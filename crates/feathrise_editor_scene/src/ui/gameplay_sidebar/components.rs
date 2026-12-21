@@ -7,8 +7,7 @@ use bevy::prelude::*;
 pub(super) struct GameplaySidebarRoot;
 
 /// 工程规则表单在右栏的宿主，三个工具共用同一个文档草稿。
-#[derive(Component, Clone, Default)]
-pub(crate) struct InteractionRulesHost;
+pub(crate) use feathrise_editor_documents_model::session::rules::InteractionRulesHost;
 
 #[derive(Component, Clone, Default)]
 pub(super) struct ViewportFeedback;

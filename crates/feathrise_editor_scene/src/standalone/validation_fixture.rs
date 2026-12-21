@@ -64,11 +64,10 @@ use crate::{
     resources::SceneEditorState,
     types::EditorAction,
 };
-use bevy::{
-    input::{ButtonState, keyboard::{Key, KeyboardInput}},
-    prelude::*,
-    window::WindowEvent,
-};
+pub(crate) use feathrise_editor_file_manager_model::validation::{key_state, window_event};
+use bevy::prelude::*;
+#[cfg(feature = "validation")]
+use bevy::input::{ButtonState, keyboard::{Key, KeyboardInput}};
 use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget};
 use std::{
     path::PathBuf,
@@ -76,10 +75,6 @@ use std::{
 };
 
 const POSITION: [f32; 3] = [4.0, 1.0, 0.0];
-
-pub(crate) fn key_state(world: &mut World, window: Entity, key_code: KeyCode, logical_key: Key, state: ButtonState) {
-    window_event(world, KeyboardInput { window, key_code, logical_key, state, repeat: false, text: None });
-}
 
 /// 窗口后端可能覆盖合成事件。场景和模型验收都要求窗口与画布实际采到同一物理像素。
 #[cfg(feature = "validation")]
@@ -111,13 +106,6 @@ pub(crate) fn type_numeric(world: &mut World, entity: Option<Entity>, text: &str
     key_state(world, window, KeyCode::Enter, Key::Enter, ButtonState::Pressed);
     key_state(world, window, KeyCode::Enter, Key::Enter, ButtonState::Released);
     Ok(true)
-}
-
-/// 与真实窗口后端一致，验收输入同时投递独立输入事件和聚合窗口事件。
-pub(crate) fn window_event(world: &mut World, event: impl Message + Clone + Into<WindowEvent>) {
-    let window_event: WindowEvent = event.clone().into();
-    world.write_message(window_event);
-    world.write_message(event);
 }
 
 /// 使用已绑定当前标签的正式顶栏按钮，临时按钮会被公共工作区判作过期手势。

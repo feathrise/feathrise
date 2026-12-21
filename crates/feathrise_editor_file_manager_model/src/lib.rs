@@ -12,6 +12,8 @@ pub mod paths;
 pub mod resources;
 pub mod shortcuts;
 pub mod types;
+#[cfg(feature = "validation")]
+pub mod validation;
 
 use bevy::prelude::*;
 

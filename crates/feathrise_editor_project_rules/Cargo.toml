@@ -1,0 +1,24 @@
+# 工程规则表单、作用域、地点取点和文档修订核验。
+[package]
+name = "feathrise_editor_project_rules"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_documents_model = { workspace = true }
+feathrise_editor_file_manager_model = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_scene_content = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+validation = []
+test-support = []
+
+[dev-dependencies]
+feathrise_editor_documents_model = { workspace = true, features = ["test-support"] }
+feathrise_runtime = { workspace = true }

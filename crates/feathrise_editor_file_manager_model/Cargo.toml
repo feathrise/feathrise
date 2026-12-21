@@ -19,6 +19,10 @@ feathrise_scene_content = { workspace = true }
 feathrise_project = { workspace = true }
 serde = { workspace = true }
 
+image = { workspace = true, optional = true }
+sha2 = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+
 [features]
-validation = []
-test-support = []
+validation = ["dep:image", "dep:sha2", "dep:serde_json"]
+test-support = ["validation"]

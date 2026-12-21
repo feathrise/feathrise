@@ -1,8 +1,8 @@
 //! 真实GPU鼠标验证缺失检查入口、虚拟结果、两种IDE意图与修复后的零结果收缩。
 
-use super::super::{
-    components::*, constants::*, gpu_tests as gpu, resources::AssetSearchState, types::ResultRow,
-};
+use super::super::gpu_tests as gpu;
+use feathrise_editor_documents_model::search::{components::*, constants::*};
+use feathrise_editor_project_search::testing::{AssetSearchState, ResultRow};
 use crate::ui::{
     asset_preview::documents::resources::DocumentState,
     external_files::{self, ExternalEditor, ExternalEditors},

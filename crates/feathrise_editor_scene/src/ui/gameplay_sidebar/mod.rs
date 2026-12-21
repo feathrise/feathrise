@@ -13,7 +13,6 @@ use crate::SceneEditorSystemSet;
 use bevy::prelude::*;
 
 pub(crate) use resources::GameplaySidebarState;
-pub(crate) use components::InteractionRulesHost;
 pub(crate) use scene::gameplay_tools_panel;
 pub(crate) use types::GameplaySidebarPage;
 

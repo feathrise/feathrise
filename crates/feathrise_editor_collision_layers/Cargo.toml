@@ -1,0 +1,21 @@
+# 工程碰撞管理、分栏与矩阵、跨场景引用和保存。
+[package]
+name = "feathrise_editor_collision_layers"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_editor_preset_workspace = { workspace = true }
+feathrise_scene_content = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+validation = []
+test-support = []

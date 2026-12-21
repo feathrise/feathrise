@@ -2,16 +2,17 @@
 
 use feathrise_editor_ui::UiInteraction;
 use super::super::super::resources::DocumentState;
-use super::super::{
-    components::*, constants::ROW_SLOTS, gpu_tests as gpu, resources::AssetSearchState,
-    types::{ContentIdentity, ResultRow},
-    workspace::{self, OpenAssetReferences, ReferenceTabAction, ReferenceWorkspace},
+use super::super::gpu_tests as gpu;
+use feathrise_editor_documents_model::{
+    project_search::{OpenAssetReferences, ReferenceTabAction},
+    search::{components::*, constants::ROW_SLOTS},
 };
+use feathrise_editor_project_search::testing::{self, AssetSearchState, ContentIdentity, ReferenceWorkspace, ResultRow};
 use crate::ui::{
     asset_context_menu,
     external_files::{self, ExternalEditor, ExternalEditors},
 };
-use bevy::{ecs::system::RunSystemOnce, input::ButtonState, prelude::*, text::EditableText};
+use bevy::{input::ButtonState, prelude::*, text::EditableText};
 use feathrise_editor_core::PresetWorkspaceState;
 use sha2::{Digest, Sha256};
 
@@ -31,7 +32,7 @@ fn return_to_references(app: &mut App, window: Entity, camera: Entity) {
         if state == ButtonState::Pressed {
             assert_eq!(*app.world().get::<UiInteraction>(entity).unwrap(), UiInteraction::Pressed);
         }
-        app.world_mut().run_system_once(workspace::input).unwrap();
+        testing::reference_input(app.world_mut());
     });
     gpu::settle(app);
 }
@@ -230,7 +231,7 @@ pub(in super::super::super) fn gpu_assert_references(
         assert!(!text.is_empty() && text.iter().all(|&e| world.get::<Node>(e).unwrap().display == Display::None));
         assert!(!references.is_empty() && references.iter().all(|&e| world.get::<Node>(e).unwrap().display == Display::Flex));
     }
-    gpu::assert_result_height(app, super::super::constants::VIEW_HEIGHT);
+    gpu::assert_result_height(app, feathrise_editor_documents_model::search::constants::VIEW_HEIGHT);
     snapshot(
         app,
         target.clone(),
@@ -352,7 +353,7 @@ pub(in super::super::super) fn gpu_assert_references(
     assert_eq!(result.files[0].path, path);
     assert!(matches!(&result.files[0].identity, ContentIdentity::ProjectSource(actual) if *actual == digest));
     assert_eq!((result.files[0].hits[0].line, result.files[0].hits[0].column), (28, 34));
-    gpu::assert_result_height(app, super::super::constants::ROW_HEIGHT * 2.0);
+    gpu::assert_result_height(app, feathrise_editor_documents_model::search::constants::ROW_HEIGHT * 2.0);
     snapshot(app, target.clone(), "asset-browser-references-source-without-ide.png", width);
     let tabs = app.world().resource::<DocumentState>().tab_count();
     let requests = app.world().resource::<external_files::ExternalRequestProbe>().0.len();

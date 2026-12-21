@@ -48,7 +48,7 @@ pub(crate) fn install_workbench_presentation(app: &mut App) {
 pub(crate) use scene::{
     vegetation_preset_editor_panel, vegetation_preset_feedback,
 }; // 左栏全局库、唯一诊断与中央静态挂载点由同一功能域提供。
-pub use types::{VegetationPresetEditorState, PresetWorkspaceTabHost, PresetWorkspaceEditorHost};
+pub use types::VegetationPresetEditorState;
 pub use feathrise_editor_core::PresetWorkspaceDynamicRoot;
 pub(crate) use interaction::activate_scene_tab;
 pub(super) use types::BladeLodPreview;

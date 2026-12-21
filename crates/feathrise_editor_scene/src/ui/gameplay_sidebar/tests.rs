@@ -64,6 +64,8 @@ fn page(shell: bool) -> (App, Entity) {
         .init_resource::<feathrise_editor_core::EditorSettings>()
         .init_asset::<SceneManifestAsset>()
         .init_asset::<ScenePortalsAsset>()
+        // 侧栏夹具不安装完整文档编辑器，显式接入其正式的规则定位消息。
+        .add_message::<feathrise_editor_documents_model::session::rules::ShowBoundRule>()
         .add_message::<KeyboardInput>()
         .add_message::<NumericInputSetValue>()
         .insert_resource(UiScale(1.0));

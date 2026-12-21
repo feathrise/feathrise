@@ -1,0 +1,331 @@
+//! 原生表单、轨道选区与任意时间试播。每次确认只产生一笔异步文档历史。
+use super::{model::*, view::*, *};
+use bevy::{input_focus::InputFocus, text::EditableText};
+use feathrise_cinematic::{CameraKey, Pose};
+use feathrise_editor_ui::EditorButtonClick;
+use feathrise_editor_file_manager_model::{
+    messages::OpenAnimationPicker, resources::FileManagerState, types::ProjectMotionTarget,
+};
+pub(super) fn control_pose(t: &Transform) -> Pose {
+    Pose {
+        translation: t.translation.to_array(),
+        rotation: t.rotation.to_array(),
+        scale: t.scale.to_array(),
+    }
+}
+pub(super) fn capture_input(
+    mut s: ResMut<Studio>,
+    mut docs: ResMut<DocumentState>,
+    fields: Query<(&Field, Ref<EditableText>)>,
+) {
+    if s.timeline.is_none() || active(&docs).as_ref() != s.key.as_ref()
+        || s.rendered_form != Some(s.form_revision)
+    { return; }
+    s.pending_text = false;
+    for (kind, input) in &fields {
+        if label(*kind, &s).is_none() { continue; }
+        if *kind == Field::At && s.drag_preview.is_some() { continue; }
+        if feathrise_editor_documents_model::ui_layout::input_pending(&input) {
+            s.pending_text = true;
+            continue;
+        }
+        if !input.is_changed() || s.busy() { continue; }
+        let d = &mut s.draft;
+        let dest = match kind {
+            Field::At => &mut d.form.at,
+            Field::Length => &mut d.form.length,
+            Field::Target => &mut d.form.target,
+            Field::Instance => &mut d.form.instance,
+            Field::Name => &mut d.form.name,
+            Field::Position => &mut d.form.position,
+            Field::Rotation => &mut d.form.rotation,
+            Field::Scale => &mut d.form.scale,
+            Field::Fov => &mut d.form.fov,
+            Field::Policy(field) => {
+                let Some(dest) = d.policy.field(*field) else { continue };
+                dest
+            }
+        };
+        if input.value() != dest.as_str() {
+            *dest = input.value().to_string();
+            d.policy_changed |= matches!(kind, Field::Policy(_));
+        }
+    }
+    s.protect_form(&mut docs);
+}
+
+fn show_settings(s: &mut Studio, t: &Timeline) {
+    s.draft = FormDraft {
+        settings: true,
+        lane: s.draft.lane,
+        form: Form { name: t.film.name.clone(), length: t.film.duration.to_string(), ..default() },
+        control_camera: t.film.control_camera,
+        control_player: t.film.control_player,
+        policy: policy::Policy::load(&t.film),
+        ..default()
+    };
+    s.reset_form_baseline();
+}
+pub(super) fn input(
+    mut s: ResMut<Studio>,
+    mut docs: ResMut<DocumentState>,
+    mut focus: ResMut<InputFocus>,
+    actions: Query<(&Action, &EditorButtonClick), Changed<EditorButtonClick>>,
+    scene: Res<SceneInputs>,
+    camera: Query<(&Transform, &Projection)>,
+    mut exports: MessageWriter<
+        feathrise_editor_documents_model::cinematic_export::OpenCinematicExport,
+    >,
+    editor: Res<DocumentContext>,
+    workspace: Res<PresetWorkspaceState>,
+    mut sidebar: ResMut<SceneEditorSidebarState>,
+) {
+    if !super::active_in_scene(&docs, &editor, workspace.active_tab) { return; }
+    let action = actions.iter().find(|(_, click)| click.is_clicked()).map(|(action, _)| *action);
+    if action == Some(Action::Close) {
+        if s.pending_text {
+            s.notice = "请先确认当前输入再关闭时间轴".into();
+            return;
+        }
+        // 关闭停靠区时后台仍可结清已确认的编辑，未应用的字段随原修订暂存。
+        docs.cinematic = None;
+        sidebar.leave_cinematic_properties();
+        focus.clear();
+        return;
+    }
+    if active(&docs).is_none_or(|key| Some(&key) != s.key.as_ref()) {
+        return;
+    }
+    let Some(a) = action else {
+        return;
+    };
+    if s.pending_text {
+        s.notice = "请先确认当前输入再操作".into();
+        return;
+    }
+    if matches!(a, Action::Settings | Action::UseSelection) {
+        sidebar.reveal_cinematic_properties();
+    }
+    focus.clear();
+    let result = (|| -> Result<(), String> {
+        if s.has_form_edits() && matches!(a, Action::Settings | Action::Export | Action::Remove)
+        {
+            return Err(FORM_NOTICE.into());
+        }
+        let t = s
+            .timeline
+            .clone()
+            .ok_or("请先修复演出文件，或等待加载完成")?;
+        if s.job.is_some() {
+            return Err("演出编辑正在处理，请稍候".into());
+        }
+        match a {
+            Action::PreviewFrame => {
+                s.playing = false;
+                s.previewing = true;
+            }
+            Action::Stop => {
+                s.playing = false;
+                s.sampling = false;
+                s.previewing = false;
+            }
+            Action::Go => {
+                let sec = number(&s.draft.form.at)?;
+                s.seek(sec);
+            }
+            Action::Export => {
+                let d = docs.current().ok_or("请先保存演出")?;
+                if d.dirty() || docs.saved_play_pending() || d.external.warning {
+                    return Err("请先保存演出并完成磁盘冲突处理，再导出视频".into());
+                }
+                if feathrise_editor_documents_model::session::source::is_project(&d.path) {
+                    return Err("视频导出需要位于工程资产根内的演出".into());
+                }
+                exports.write(
+                    feathrise_editor_documents_model::cinematic_export::OpenCinematicExport {
+                        asset_root: docs.root.clone(),
+                        asset_path: d.disk.path.clone(),
+                        name: t.film.name.clone(),
+                        scene: scene.motion.as_ref().map(|motion| motion.scene.as_str().to_owned()),
+                    },
+                );
+            }
+            Action::Settings => show_settings(&mut s, &t),
+            Action::Discard if s.draft.settings => show_settings(&mut s, &t),
+            Action::Discard if s.draft.lane == Lane::Animation && s.draft.selection.is_none() => {
+                s.draft.form = s.draft.baseline.clone();
+                s.refresh();
+                s.notice.clear();
+            }
+            Action::Discard => {
+                let (lane, item, marker, cursor) = (s.draft.lane, s.draft.selection, s.draft.selected_marker, s.cursor);
+                s.select(lane, item);
+                s.draft.selected_marker = marker;
+                s.cursor = cursor;
+                s.notice.clear();
+            }
+            Action::ControlCamera => {
+                s.draft.control_camera = !s.draft.control_camera;
+                s.refresh();
+            }
+            Action::ControlPlayer => {
+                s.draft.control_player = !s.draft.control_player;
+                s.refresh();
+            }
+            Action::ApplySettings => {
+                let e = Edit::Settings {
+                    name: s.draft.form.name.trim().to_owned(),
+                    duration: number(&s.draft.form.length)?,
+                    control_camera: s.draft.control_camera,
+                    control_player: s.draft.control_player,
+                    policy: s.draft.policy.clone(),
+                };
+                start(&mut s, &docs, Some(e))?;
+            }
+            Action::Smooth => {
+                s.draft.form.smooth = !s.draft.form.smooth;
+                s.refresh();
+            }
+            Action::Wait => {
+                s.draft.form.wait = !s.draft.form.wait;
+                s.refresh();
+            }
+            Action::SceneAnimationAction(action) => {
+                s.draft.form.scene_action = action;
+                s.refresh();
+            }
+            Action::Policy(action) => {
+                if s.draft.settings {
+                    s.draft.policy.act(action);
+                    use policy::Action::*;
+                    s.draft.policy_changed |= !matches!(action, ConditionPrevious | ConditionNext | FinishPrevious | FinishNext);
+                    s.refresh();
+                }
+            }
+            Action::Pose | Action::Clip | Action::Subtitle | Action::Yarn => {
+                s.draft.kind = match a {
+                    Action::Clip => Kind::Clip,
+                    Action::Yarn => Kind::Yarn,
+                    Action::Subtitle => Kind::Subtitle,
+                    _ => Kind::Pose,
+                };
+                s.refresh();
+            }
+            Action::UseSelection => {
+                s.draft.form.target = scene.selected_placement_id.clone()
+                    .ok_or("请先在场景树选中要绑定的摆放")?;
+                s.refresh();
+            }
+            Action::New | Action::Replace | Action::Capture => {
+                let draft = &s.draft;
+                let mut form = draft.form.clone();
+                if draft.lane == Lane::Animation {
+                    scene_animation::check_binding(scene.motion.as_ref(), &t.film, &form)?;
+                }
+                let baseline = &draft.baseline;
+                let pose_edited = form.position != baseline.position
+                    || form.rotation != baseline.rotation
+                    || form.scale != baseline.scale
+                    || form.fov != baseline.fov;
+                // 新机位未手填构图时，沿用「记录视口机位」的取景逻辑，避免把空表单的原点写入时间轴。
+                let new_from_viewport = a == Action::New && draft.lane == Lane::Camera
+                    && draft.selection.is_none() && !pose_edited;
+                let camera_key = if a == Action::Capture || new_from_viewport {
+                    if s.previewing {
+                        return Err("退出试播后，才能记录自由视口机位".into());
+                    }
+                    if pose_edited { return Err(FORM_NOTICE.into()); }
+                    let viewport = scene.camera.ok_or("等待活动场景视口")?;
+                    let (transform, projection) =
+                        camera.get(viewport).map_err(|_| "活动机位不可用")?;
+                    let Projection::Perspective(p) = projection else {
+                        return Err("请先将场景视口切到透视，再记录镜头".into());
+                    };
+                    let time = if a == Action::Capture || form.at == baseline.at {
+                        s.cursor
+                    } else {
+                        number(&form.at)?
+                    };
+                    form.at = time.to_string();
+                    Some(CameraKey {
+                        time,
+                        pose: control_pose(transform),
+                        fov_y_degrees: p.fov.to_degrees(),
+                        smooth: form.smooth,
+                    })
+                } else {
+                    None
+                };
+                // 显式重录才覆盖同一时刻的机位。普通新增仍走文档的键校验。
+                let replacement = match a {
+                    Action::Replace => Some(draft.selection.ok_or("请先选择要更新的标记")?),
+                    Action::Capture => t.film.camera.binary_search_by(|old| {
+                        old.time.total_cmp(&s.cursor)
+                    }).ok().map(Item::Camera),
+                    _ => None,
+                };
+                let edit = Edit::Set {
+                    lane: s.draft.lane,
+                    kind: s.draft.kind,
+                    form,
+                    replace: replacement,
+                    camera: camera_key,
+                };
+                start(&mut s, &docs, Some(edit))?;
+            }
+            Action::Remove => {
+                let item = s.draft.selection.ok_or("请先选定要删除的标记")?;
+                start(&mut s, &docs, Some(Edit::Remove(item)))?;
+            }
+            Action::PickClip | Action::PickSceneAnimation | Action::Close => {}
+        };
+        Ok(())
+    })();
+    s.protect_form(&mut docs);
+    if let Err(e) = result {
+        s.notice = e;
+    }
+}
+/// 文件窗口已在后台按真实 GLB 动画表构造行。只接受同一演出、该次属性与工程仍有效的选择。
+pub(super) fn picker(
+    mut s: ResMut<Studio>,
+    mut docs: ResMut<DocumentState>,
+    manager: Option<ResMut<FileManagerState>>,
+    buttons: Query<(&Action, &EditorButtonClick), Changed<EditorButtonClick>>,
+    mut picked: MessageReader<PickCinematicClip>,
+    mut open: Option<ResMut<Messages<OpenAnimationPicker>>>,
+) {
+    let Some(mut manager) = manager else { return };
+    let current = active(&docs).filter(|key| Some(key) == s.key.as_ref() && s.draft.kind == Kind::Clip).map(|k| {
+        ProjectMotionTarget {
+            asset_root: docs.root.clone(),
+            path: k.path,
+            generation: k.generation,
+            tab: s.form_revision,
+        }
+    });
+    manager.close_stale_animation_picker(|target| {
+        !is_path(&target.path) || Some(target) == current.as_ref()
+    });
+    if let Some(p) = picked.read().last()
+        && Some(&p.target) == current.as_ref()
+    {
+        manager.finish_animation_picker(&p.target);
+        s.draft.form.name = p.name.clone();
+        s.refresh();
+        s.protect_form(&mut docs);
+        return;
+    }
+    if let Some(target) = current
+        && buttons
+            .iter()
+            .any(|(a, c)| *a == Action::PickClip && c.is_clicked())
+        && let Some(open) = open.as_deref_mut()
+    {
+        open.write(OpenAnimationPicker {
+            context: manager.service_context(),
+            directory: docs.root.clone(),
+            target,
+        });
+    }
+}

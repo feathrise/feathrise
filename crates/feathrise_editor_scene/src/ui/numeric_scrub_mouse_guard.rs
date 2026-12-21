@@ -16,11 +16,11 @@ pub(crate) fn track_floating_panel_pointer(
     host_panels: Query<(), With<WorkbenchFloatingPanel>>,
     mouse: Res<ButtonInput<MouseButton>>,
     files: FileInput,
-    studio: Option<Res<super::asset_preview::documents::animation_controller::Studio>>,
+    studio: Option<Res<super::asset_preview::documents::animation_controller::ControllerActivity>>,
     mut guard: ResMut<SceneEditorNumericScrubMouseGuard>,
 ) {
     let hovered = panels.hovered().is_some_and(|entity| host_panels.contains(entity));
-    let modal = studio.as_ref().is_some_and(|studio| studio.modal_open());
+    let modal = studio.as_ref().is_some_and(|studio| studio.modal_open);
     feathrise_editor_input::pointer::claim(&mut guard, &mouse, hovered, modal || files.owns_keys());
 }
 

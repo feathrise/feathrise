@@ -613,7 +613,7 @@ pub(super) fn create_builtin_at(
 pub(crate) struct PlacementViewportContext<'w> {
     mesh_snap: Option<ResMut<'w, crate::viewport::snapping::MeshSnapCursor>>,
     shapes: Option<Res<'w, super::basic_shapes::BasicShapeState>>,
-    collision_layers: crate::ui::collision_layers::LayerSelection<'w>,
+    collision_layers: feathrise_editor_preset_workspace::collision::LayerSelection<'w>,
     browser: Option<ResMut<'w, crate::ui::gltf_browser::EditorGltfBrowserState>>,
     sidebars: Option<ResMut<'w, crate::ui::sidebars::SceneEditorSidebarState>>,
     selection: Option<ResMut<'w, crate::resources::EditorViewportSelectionState>>,

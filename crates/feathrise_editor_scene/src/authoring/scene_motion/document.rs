@@ -3,6 +3,7 @@
 use super::*;
 use bevy::gltf::gltf::binary::Glb;
 use feathrise_editor_animation_model::data::{GlbExternalSnapshot, new_scene_clip_id};
+use feathrise_editor_documents_model::session::cinematic::SavedClips;
 use feathrise_scene_content::{SCENE_MOTION_MATERIAL_TRACKS_EXTRA as MATERIALS, SceneMotionMaterialTracks};
 use crate::ui::gltf_browser::{main_file::MainFile, mounted::MountedFile};
 
@@ -68,7 +69,31 @@ struct SavedCinematicClip {
     tracks: Tracks,
 }
 
-fn saved_cinematic_clips(clips: &[SceneClip]) -> Arc<Vec<SavedCinematicClip>> {
+#[derive(Default)]
+struct CinematicCatalog(Vec<SavedCinematicClip>);
+
+impl CinematicCatalog {
+    fn find(&self, id: &str) -> Option<&SavedCinematicClip> {
+        let index = self.0.binary_search_by(|clip| clip.id.as_str().cmp(id)).ok()?;
+        self.0.get(index)
+    }
+}
+
+/// 目录和预览读取同一个已保存快照；时间轴仅借用名字，实际轨道留在场景动画域。
+impl SavedClips for CinematicCatalog {
+    fn count(&self) -> usize { self.0.len() }
+
+    fn at(&self, index: usize) -> Option<(&str, &str)> {
+        let clip = self.0.get(index)?;
+        Some((&clip.id, &clip.name))
+    }
+
+    fn name(&self, id: &str) -> Option<&str> {
+        self.find(id).map(|clip| clip.name.as_str())
+    }
+}
+
+fn saved_cinematic_clips(clips: &[SceneClip]) -> Arc<CinematicCatalog> {
     let mut playable: Vec<_> = clips.iter().filter(|clip| !clip.tracks.is_empty())
         .map(|clip| SavedCinematicClip {
             id: clip.id.clone(),
@@ -77,7 +102,7 @@ fn saved_cinematic_clips(clips: &[SceneClip]) -> Arc<Vec<SavedCinematicClip>> {
             tracks: clip.tracks.clone(),
         }).collect();
     playable.sort_unstable_by(|a, b| a.id.cmp(&b.id));
-    Arc::new(playable)
+    Arc::new(CinematicCatalog(playable))
 }
 
 /// 历史共享轨道，不复制整份 GLB；插入和删除保留目录位置。
@@ -98,7 +123,7 @@ pub(crate) struct SceneMotionDocument {
     file: Option<Arc<MainFile>>,
     /// 已读取的文件提供索引和再绑定依据，删除草稿仍须移除对应的原片段。
     original: Arc<BTreeMap<String, EditableClip>>,
-    saved_cinematic_clips: Arc<Vec<SavedCinematicClip>>,
+    saved_cinematic_clips: Arc<CinematicCatalog>,
     has_saved_animation: bool,
     available: bool,
     pub(crate) dirty: bool,
@@ -306,26 +331,12 @@ impl SceneMotionDocument {
             .map(|clip| (clip.id.as_str(), clip.name.as_str()))
     }
 
-    pub(crate) fn cinematic_clip_count(&self) -> usize {
-        self.saved_cinematic_clips.len()
-    }
-
-    pub(crate) fn cinematic_clip_at(&self, index: usize) -> Option<(&str, &str)> {
-        let clip = self.saved_cinematic_clips.get(index)?;
-        Some((&clip.id, &clip.name))
-    }
-
-    fn saved_cinematic_clip(&self, id: &str) -> Option<&SavedCinematicClip> {
-        let index = self.saved_cinematic_clips.binary_search_by(|clip| clip.id.as_str().cmp(id)).ok()?;
-        self.saved_cinematic_clips.get(index)
-    }
-
-    pub(crate) fn cinematic_clip_name(&self, id: &str) -> Option<&str> {
-        self.saved_cinematic_clip(id).map(|clip| clip.name.as_str())
+    pub(crate) fn cinematic_clips(&self) -> Arc<dyn SavedClips> {
+        self.saved_cinematic_clips.clone()
     }
 
     pub(crate) fn cinematic_clip(&self, id: &str) -> Option<(SceneMotionTiming, &[Arc<SceneMotionTrack>])> {
-        let clip = self.saved_cinematic_clip(id)?;
+        let clip = self.saved_cinematic_clips.find(id)?;
         Some((clip.timing, clip.tracks.as_slice()))
     }
     fn index(&self, id: &str) -> Option<usize> {

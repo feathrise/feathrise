@@ -70,7 +70,7 @@ pub(crate) struct PointerCapture<'w, 's> {
     mesh: Option<Res<'w, authoring::mesh_edit::MeshEditState>>,
     rules: Query<'w, 's, &'static Node, With<ui::asset_preview::documents::RulesEditorDialogOverlay>>,
     resize: Option<Res<'w, ResizeCapture>>,
-    studio: Option<Res<'w, ui::asset_preview::documents::animation_controller::Studio>>,
+    studio: Option<Res<'w, ui::asset_preview::documents::animation_controller::ControllerActivity>>,
     dock: Option<Res<'w, TimelineDockPointer>>,
 }
 
@@ -88,7 +88,7 @@ impl PointerCapture<'_, '_> {
             || self.mesh.as_ref().is_some_and(|state| state.guards_other_mouse())
             || self.rules.iter().any(|node| node.display != Display::None)
             || self.resize.as_ref().is_some_and(|state| state.owns_mouse())
-            || self.studio.as_ref().is_some_and(|state| state.modal_open())
+            || self.studio.as_ref().is_some_and(|state| state.modal_open)
             || self.dock.as_ref().is_some_and(|state| state.owned_this_frame)
     }
 

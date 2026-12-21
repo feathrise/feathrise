@@ -14,8 +14,8 @@ mod scene_residency; // 作者派生实体、相机和GPU预览的完整场景�
 mod resources; // 编辑会话、资产目录和后台任务槽。
 mod types; // 工具、视图、动作和后台结果普通类型。
 mod ui; // BSN静态布局、固定动态行池与交互系统。
-pub use ui::asset_preview::documents::animation_controller::OpenAnimationController;
-pub use ui::collision_layers::OpenCollisionSettings;
+pub use feathrise_editor_domain_api::OpenAnimationController;
+pub use feathrise_editor_preset_workspace::collision::OpenCollisionSettings;
 pub use ui::sidebars::{SceneEditorSidebarState, SceneTreeOption, SceneTreeSettings};
 mod viewport; // 独立RTT相机与透视/正交CAD式导航。
 mod world_environment_controls; // 从 F1 迁入的时间、月份和运行时天气调试控件。
@@ -812,7 +812,7 @@ impl Plugin for SceneEditorPlugin {
         ui::scene_sidebar::install(app); // 浏览身份和真实操作反馈只读显示，不建立第二份场景或目录。
         ui::subscenes::install(app); // 完整子场景只拥有引用和整体变换，内部内容仍走源场景文档。
         ui::terrain_objects::install(app);
-        ui::collision_layers::install(app);
+        ui::collision_sources::install(app);
         authoring::terrain_ground::install(app);
         authoring::terrain_editing::install(app);
         authoring::terrain_documents::install(app);

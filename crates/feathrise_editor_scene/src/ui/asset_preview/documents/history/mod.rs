@@ -13,7 +13,9 @@ pub(super) use tests::{gpu_assert_history, gpu_chord, gpu_click_history};
 use feathrise_editor_document_session::testing::history as resources;
 #[cfg(any(test, feature = "validation"))]
 pub(super) use feathrise_editor_documents_model::session::history::validation_lengths;
-pub(super) use feathrise_editor_documents_model::session::history::{EditContext, HistorySystemSet, Selection};
+pub(super) use feathrise_editor_documents_model::session::history::{HistorySystemSet, Selection};
+#[cfg(any(test, feature = "validation"))]
+pub(super) use feathrise_editor_documents_model::session::history::EditContext;
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(

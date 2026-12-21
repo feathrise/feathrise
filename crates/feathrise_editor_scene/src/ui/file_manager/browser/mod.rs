@@ -5,9 +5,9 @@ pub(super) use feathrise_editor_file_manager_model::browser::resources;
 mod control;
 mod services;
 
-pub(crate) use components::{BrowserButton, BrowserNavigate};
+pub(crate) use components::BrowserNavigate;
 #[cfg(feature = "validation")]
-pub(crate) use components::{BrowserChoice, BrowserOverlay, ClipExpander, RowHint};
+pub(crate) use components::{BrowserButton, BrowserChoice, BrowserOverlay, ClipExpander, RowHint};
 #[cfg(feature = "validation")]
 pub(crate) use types::BrowserAction;
 pub(crate) use resources::BrowserSessions;
@@ -25,7 +25,9 @@ pub(super) fn install_windows(app: &mut App) {
             .after(super::FileManagerInput)
             .before(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
             .in_set(BrowserInput).in_set(crate::SceneEditorSystemSet::Input))
-        .add_systems(Update, services::mount.before(feathrise_editor_file_manager_model::WindowPresentation)
+        .add_systems(Update, services::mount
+            .in_set(feathrise_editor_documents_model::project_search::SearchStage::Mount)
+            .before(feathrise_editor_file_manager_model::WindowPresentation)
             .in_set(crate::SceneEditorSystemSet::Presentation));
 }
 

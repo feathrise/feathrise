@@ -296,7 +296,10 @@ fn native_app(fixture: &Fixture, doc: Document) -> (App, Entity) {
         )
         .add_systems(
             Update,
-            native::bind.in_set(crate::SceneEditorSystemSet::Presentation),
+            // 与正式文档会话同序，先绑定原生输入，再读取展示状态并定位诊断。
+            native::bind
+                .before(super::super::DocumentStage::ReadDisplay)
+                .in_set(crate::SceneEditorSystemSet::Presentation),
         );
     app.init_resource::<feathrise_editor_document_session::testing::history::HistoryCapture>()
         .add_systems(Update, feathrise_editor_document_session::testing::prepare.before(bevy::text::apply_text_edits))

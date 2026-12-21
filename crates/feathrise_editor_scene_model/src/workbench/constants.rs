@@ -11,3 +11,6 @@ pub const EDITOR_WORKSPACE_MIN_WIDTH: f32 = 360.0;
 pub const EDITOR_SPLITTER_WIDTH: f32 = 6.0;
 
 pub const STATUS_BAR_HEIGHT: f32 = 24.0;
+
+/// 与 24px 紧凑工具按钮及行距一致，侧栏和独立文档弹窗共用。
+pub const EDITOR_SCROLL_LINE_HEIGHT: f32 = 27.0;

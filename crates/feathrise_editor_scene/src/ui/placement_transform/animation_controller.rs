@@ -1,14 +1,72 @@
 //! 完整模型的控制器绑定，走场景记录的保存和撤销事务。
 
 use bevy::{input_focus::{FocusCause, InputFocus}, prelude::*, text::{EditableText, FontSourceTemplate}};
+use feathrise_editor_documents_model::session::{DocumentStage, DocumentState, animation_controller::is_path};
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton, single_line_input};
 
 use super::{PlacementTransformTarget, property_button, property_panel_layout, selected_target};
 use crate::{
+    OpenAnimationController, SceneEditorSystemSet,
     authoring::{EditorAuthoringSession, EditorCommand},
     resources::SceneEditorState,
     ui::{gltf_browser::EditorGltfBrowserState, scene::FONT_PATH, theme},
 };
+
+/// 场景摆放与领域插件发送同一打开请求，文件会话仍由中央标签统一载入。
+pub(crate) fn install(app: &mut App) {
+    app.add_message::<OpenAnimationController>()
+        .add_systems(Update, open.before(DocumentStage::Selection).in_set(SceneEditorSystemSet::Tasks));
+}
+
+fn open(
+    mut requests: MessageReader<OpenAnimationController>,
+    mut documents: ResMut<DocumentState>,
+    mut workspace: ResMut<feathrise_editor_core::PresetWorkspaceState>,
+    mut editor: ResMut<SceneEditorState>,
+) {
+    let Some(request) = requests.read().last() else { return; };
+    if !editor.open || editor.close_requested { return; }
+    let path = &request.path;
+    if !is_path(path) || path.contains(['\\', ':'])
+        || std::path::Path::new(path).components().any(|part| !matches!(part, std::path::Component::Normal(_)))
+    {
+        editor.status = "动画控制器需要当前工程内的 .animation_controller.json 相对路径".into();
+        return;
+    }
+    match documents.expand(path.clone(), &mut workspace) {
+        Ok(()) => editor.selected_asset = Some(path.clone()),
+        Err(error) => editor.status = error,
+    }
+}
+
+#[test]
+fn controller_open_requests_keep_the_current_tab_on_invalid_paths_and_exit() {
+    use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
+
+    let mut app = App::new();
+    app.init_resource::<DocumentState>()
+        .init_resource::<PresetWorkspaceState>()
+        .insert_resource(SceneEditorState { open: true, ..default() });
+    install(&mut app);
+    let request = |app: &mut App, path: &str| {
+        app.world_mut().write_message(OpenAnimationController { path: path.into() });
+        app.update();
+    };
+    let path = "角色/主角.animation_controller.json";
+    request(&mut app, path);
+    let tab = app.world().resource::<DocumentState>().active_tab_id().unwrap();
+    assert_eq!(app.world().resource::<PresetWorkspaceState>().active_tab, PresetWorkspaceTab::Document);
+    request(&mut app, path);
+    request(&mut app, "../越界.animation_controller.json");
+    request(&mut app, "角色/普通.json");
+    app.world_mut().resource_mut::<SceneEditorState>().close_requested = true;
+    request(&mut app, "角色/其他.animation_controller.json");
+    let documents = app.world().resource::<DocumentState>();
+    assert_eq!(documents.tab_count(), 1);
+    assert_eq!(documents.active_tab_id(), Some(tab));
+    assert_eq!(documents.expanded.as_ref().unwrap().path, path);
+    assert_eq!(app.world().resource::<SceneEditorState>().selected_asset.as_deref(), Some(path));
+}
 
 #[derive(Component, Default, Clone, Copy)]
 pub(crate) struct Panel;
@@ -73,7 +131,7 @@ pub(crate) fn edit(
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     browser: Res<EditorGltfBrowserState>,
-    mut open: MessageWriter<crate::OpenAnimationController>,
+    mut open: MessageWriter<OpenAnimationController>,
     diagnostic: Option<Res<crate::standalone::embedded_scene_tree::ProjectAnimationDiagnostic>>,
     files: Option<Res<crate::ui::file_manager::FileWriteReservations>>,
     mut diagnostic_text: Query<&mut Text, With<DiagnosticText>>,
@@ -113,12 +171,12 @@ pub(crate) fn edit(
         Control::Focus => focus.set(field, FocusCause::Navigated),
         Control::Open => {
             if let Some(path) = record.asset_target.animation_controller() {
-                open.write(crate::OpenAnimationController { path: path.to_owned() });
+                open.write(OpenAnimationController { path: path.to_owned() });
             }
         }
         Control::Apply | Control::UseSelected => {
             let value = if matches!(action, Control::UseSelected) {
-                let Some(path) = editor.selected_asset.as_ref().filter(|path| path.ends_with(".animation_controller.json")) else {
+                let Some(path) = editor.selected_asset.as_ref().filter(|path| is_path(path)) else {
                     editor.status = "请先在工程文件列表选中动画控制器".into();
                     return;
                 };

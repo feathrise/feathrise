@@ -41,6 +41,11 @@ impl PluginGroup for EditorAuthoringPlugins {
             .add(feathrise_editor_surface::SurfaceEditorPlugin)
             .add(feathrise_editor_documents::DocumentsEditorPlugin)
             .add(feathrise_editor_document_session::DocumentSessionPlugin)
+            .add(feathrise_editor_project_search::ProjectSearchPlugin)
+            .add(feathrise_editor_project_rules::ProjectRulesPlugin)
+            .add(feathrise_editor_cinematic::CinematicPlugin)
+            .add(feathrise_editor_animation_controller::AnimationControllerPlugin)
+            .add(feathrise_editor_collision_layers::CollisionLayersPlugin)
             .add(feathrise_editor_weights::WeightPanelPlugin)
             .add(feathrise_editor_glb::GlbEditorPlugin)
     }
@@ -90,6 +95,11 @@ mod tests {
             assert!(app.is_plugin_added::<feathrise_editor_scene_browser::SceneBrowserPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_file_manager::FileManagerPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_document_session::DocumentSessionPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_project_search::ProjectSearchPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_project_rules::ProjectRulesPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_cinematic::CinematicPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_animation_controller::AnimationControllerPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_collision_layers::CollisionLayersPlugin>());
             // 只初始化真实系统图，避免无窗口夹具运行磁盘任务。
             app.world_mut().schedule_scope(Update, |world, schedule| {
                 schedule.initialize(world).expect("插件装配后作者系统应能按依赖排序");

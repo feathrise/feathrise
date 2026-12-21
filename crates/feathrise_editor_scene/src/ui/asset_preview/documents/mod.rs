@@ -8,17 +8,18 @@ use bevy::prelude::*;
 mod access;
 mod components;
 mod commands; // 公共工具栏绑定文件身份，继续复用原保存和历史入口。
-pub(crate) mod animation_controller;
+pub(crate) use feathrise_editor_documents_model::session::animation_controller;
 pub(crate) mod cinematic;
-mod rules;
+use feathrise_editor_documents_model::session::rules;
 mod batch_save; // 本批/全部草稿共享唯一IO槽，逐文件校验并保留失败项。
+#[cfg(test)]
 mod constants;
 mod external; // 返回聚焦窗口或重新打开F12时核对磁盘，保留未保存草稿。
 mod history; // 文件独立的有界历史与保存点，保留原生单一输入。
 mod interaction;
+#[cfg(test)]
 mod io {
     pub(super) use feathrise_editor_documents_model::session::io::*;
-    #[cfg(test)]
     pub(super) use feathrise_editor_document_session::testing::{save, save_source};
 }
 #[cfg(test)]
@@ -62,10 +63,7 @@ pub(crate) use project_files::OpenProjectDocument;
 pub(crate) use rules::RulesEditorDialogOverlay;
 #[cfg(test)]
 pub(crate) use rules::open_sidebar_project_rules_section;
-pub(crate) use rules::{
-    ProjectRulesSection, load_sidebar_project_rules_document, select_loaded_sidebar_project_rules_section,
-    set_sidebar_project_rules_error, set_sidebar_project_rules_page, sidebar_project_rules_ready,
-};
+pub(crate) use rules::Tab as ProjectRulesSection;
 pub(crate) use feathrise_editor_documents_model::session::source::is_project as is_project_document;
 pub(crate) use search::{AssetSearchState, OpenAssetReferences};
 #[cfg(feature = "validation")]
@@ -86,12 +84,27 @@ pub(super) fn install(app: &mut App) {
     if !app.is_plugin_added::<feathrise_editor_document_session::DocumentSessionPlugin>() {
         app.add_plugins(feathrise_editor_document_session::DocumentSessionPlugin);
     }
+    #[cfg(test)]
+    if !app.is_plugin_added::<feathrise_editor_project_search::ProjectSearchPlugin>() {
+        app.add_plugins(feathrise_editor_project_search::ProjectSearchPlugin);
+    }
+    #[cfg(test)]
+    if !app.is_plugin_added::<feathrise_editor_project_rules::ProjectRulesPlugin>() {
+        app.add_plugins(feathrise_editor_project_rules::ProjectRulesPlugin);
+    }
+    #[cfg(test)]
+    if !app.is_plugin_added::<feathrise_editor_cinematic::CinematicPlugin>() {
+        app.add_plugins(feathrise_editor_cinematic::CinematicPlugin);
+    }
+    #[cfg(test)]
+    if !app.is_plugin_added::<feathrise_editor_animation_controller::AnimationControllerPlugin>() {
+        app.add_plugins(feathrise_editor_animation_controller::AnimationControllerPlugin);
+    }
     crate::ui::input_ownership::TextEscape::install(app);
     commands::install(app);
     project_files::install(app);
-    animation_controller::install(app);
+    crate::ui::placement_transform::animation_controller::install(app);
     cinematic::install(app);
-    rules::install(app);
     source_location::install(app);
     history::install(app);
     minimap::install(app);
@@ -107,7 +120,7 @@ pub(super) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            (interaction::actions, interaction::scroll)
+            (interaction::actions.in_set(DocumentStage::Actions), interaction::scroll)
                 .chain()
                 .after(crate::scene_browser::handle_scene_browser_input)
                 .after(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)

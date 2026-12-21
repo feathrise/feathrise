@@ -126,3 +126,21 @@ pub enum SaveRequest {
     One { path: String, generation: u64, revision: u64, disk: DiskIdentity, pages: Vec<Arc<str>> },
     Batch { ticket: u64, inputs: Vec<super::batch_save::types::SaveInput>, content: crate::DocumentContentOperations },
 }
+
+/// 表单、时间轴和后台任务共同使用完整版本。同路径重开和原地撤销都会使旧写入失效。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DocumentVersion {
+    pub path: String,
+    pub generation: u64,
+    pub revision: u64,
+}
+
+impl DocumentVersion {
+    pub fn of(doc: &Document) -> Self {
+        Self { path: doc.path.clone(), generation: doc.generation, revision: doc.revision }
+    }
+
+    pub fn matches(&self, doc: &Document) -> bool {
+        self.generation == doc.generation && self.revision == doc.revision && self.path == doc.path
+    }
+}

@@ -18,10 +18,7 @@ use super::{
     vegetation_preset_editor::VegetationPresetEditorState,
 };
 
-pub(crate) use feathrise_editor_thumbnails_model::{
-    RenderReceipt, SharedDemandSet, ThumbnailViewProbe,
-    TILE_HEIGHT, TILE_GAP, ViewModeButton,
-};
+pub(crate) use feathrise_editor_thumbnails_model::{SharedDemandSet, TILE_HEIGHT, TILE_GAP, ViewModeButton};
 #[cfg(feature = "validation")]
 pub(crate) use feathrise_editor_thumbnails_model::{
     validation_cached_thumbnail, validation_lod_progress, validation_visible_thumbnail,

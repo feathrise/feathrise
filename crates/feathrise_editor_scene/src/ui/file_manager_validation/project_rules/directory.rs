@@ -200,7 +200,8 @@ impl SceneTool {
     fn marker(self) -> &'static str {
         match self {
             Self::Portal => "1 · 当前源点（已有）",
-            Self::Boundary => "1 · 空气墙对象",
+            // 空气墙正文使用原生创建按钮，标题栏不再带步骤编号。
+            Self::Boundary => "新建空气墙",
             Self::MotionTrigger => "动画触发",
         }
     }

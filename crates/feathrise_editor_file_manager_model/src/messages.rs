@@ -13,6 +13,18 @@ pub struct OpenAnimationPicker {
     pub directory: PathBuf,
     pub target: ProjectMotionTarget,
 }
+/// 片段选择回执携带打开时锁定的文档和表单身份，切换演出或控制器后由各自的接收方拒收迟到结果。
+#[derive(Message)]
+pub struct PickCinematicClip {
+    pub target: ProjectMotionTarget,
+    pub name: String,
+}
+#[derive(Message)]
+pub struct PickControllerClip {
+    pub target: ProjectMotionTarget,
+    pub path: String,
+    pub name: Option<String>,
+}
 #[derive(Message)]
 pub struct PickedSceneGlb { pub window: u64, pub path: String }
 /// 只返回图片路径和选面时冻结的票据，实际模型和选区由网格工作台复核。

@@ -7,11 +7,12 @@ license = "MIT OR Apache-2.0"
 
 [features]
 # 有限验收工作流不进入普通发行构建；真实作者校验仍属于常规功能。
-validation = ["feathrise_editor_file_manager_model/validation", "feathrise_editor_documents_model/validation", "feathrise_editor_thumbnails_model/validation", "feathrise_editor_scene_model/validation", "feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_scene_core/validation"]
+validation = ["dep:feathrise_editor_animation_controller", "feathrise_editor_animation_controller/validation", "feathrise_editor_file_manager_model/validation", "feathrise_editor_documents_model/validation", "feathrise_editor_thumbnails_model/validation", "feathrise_editor_scene_model/validation", "feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_scene_core/validation"]
 # 作者工具测试使用中性场景夹具。
 runtime_test_support = ["feathrise_editor_scene_model/runtime_test_support"]
 
 [dependencies]
+feathrise_editor_animation_controller = { workspace = true, optional = true } # 仅内置验收驱动需要访问专用面板。
 feathrise_editor_file_manager_model = { workspace = true }
 feathrise_editor_preset_workspace = { workspace = true }
 feathrise_editor_workbench = { workspace = true }
@@ -58,10 +59,13 @@ image = { workspace = true }
 gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] } # 复用Bevy已锁定解析器，仅后台读取旧场景实际地形三角。
 sha2 = { workspace = true } # 保存前后比较terrain.glb精确摘要，阻止覆盖Blender并发导出。
 regex = "=1.13.1" # 复用已锁定引擎，仅后台处理转义后的字面查询、Unicode大小写及全词边界。
-proc-macro2 = { version = "=1.0.107", features = ["span-locations"] } # 后台识别Rust路径字面量与原文位置，避免把注释当引用。
-syn = { version = "=2.0.119", default-features = false, features = ["parsing"] } # 只解码字符串字面量，不构建完整源码AST。
 
 [dev-dependencies]
+feathrise_editor_project_search = { workspace = true, features = ["test-support"] }
+feathrise_editor_project_rules = { workspace = true, features = ["test-support"] }
+feathrise_editor_cinematic = { workspace = true, features = ["test-support"] }
+feathrise_editor_animation_controller = { workspace = true, features = ["test-support"] }
+feathrise_editor_collision_layers = { workspace = true, features = ["test-support"] }
 feathrise_editor_document_session = { workspace = true, features = ["test-support"] }
 feathrise_editor_documents_model = { workspace = true, features = ["test-support"] }
 feathrise_editor_scene_browser = { workspace = true, features = ["test-support"] }

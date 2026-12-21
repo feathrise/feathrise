@@ -226,7 +226,7 @@ pub(crate) fn handle_placement_transform_actions(
     batch: Option<Res<crate::authoring::placement_batch::PlacementBatchState>>,
     selection: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
     mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
-    terrain_context: (feathrise_scene::TerrainObjectQueries, Option<Res<crate::ui::terrain_objects::TerrainObjectsEditorState>>, crate::ui::collision_layers::LayerSelection, Option<Res<crate::ui::file_manager::FileWriteReservations>>),
+    terrain_context: (feathrise_scene::TerrainObjectQueries, Option<Res<crate::ui::terrain_objects::TerrainObjectsEditorState>>, feathrise_editor_preset_workspace::collision::LayerSelection, Option<Res<crate::ui::file_manager::FileWriteReservations>>),
 ) {
     if mesh_edit.as_ref().is_some_and(|state| state.active()) { return; } // 点边面会话冻结完整对象，不接收其他配方操作。
     let Some(action) = buttons.iter().find_map(|(interaction, button)| {

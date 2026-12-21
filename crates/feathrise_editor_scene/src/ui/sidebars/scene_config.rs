@@ -29,8 +29,7 @@ pub(crate) enum SceneConfigRegion {
     Waiting,
 }
 
-#[derive(Clone, Component, Default)]
-pub(crate) struct SceneConfigRulesHost;
+pub(crate) use feathrise_editor_documents_model::session::rules::SceneConfigRulesHost;
 
 #[derive(Clone, Component, Default)]
 pub(crate) struct SceneConfigEntries;

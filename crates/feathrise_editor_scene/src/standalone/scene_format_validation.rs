@@ -167,8 +167,7 @@ pub fn request_cuboid_at(world: &mut World, scene: &SceneId, center: Vec3) -> Re
 /// 自有碰撞夹具只返回正式标签的关闭按钮。输入仍经编辑器点击系统处理。
 pub fn collision_close_button(world: &mut World) -> Result<Option<Entity>, String> {
     require_owned(world)?;
-    Ok(world.query::<(Entity, &crate::ui::collision_layers::Action)>().iter(world).find_map(|(entity, action)|
-        (matches!(action, crate::ui::collision_layers::Action::Close) && ui_visible(world, entity)).then_some(entity)))
+    Ok(world.query_filtered::<Entity, With<feathrise_editor_preset_workspace::collision::CloseCollisionSettings>>().iter(world).find(|entity| ui_visible(world, *entity)))
 }
 
 /// 目录右键菜单必须从真实布局中的根行打开，菜单按钮本身没有常驻入口。

@@ -20,7 +20,7 @@ pub(super) struct CreationContext<'w, 's> {
     files: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
     commands: Commands<'w, 's>,
     asset_server: Res<'w, AssetServer>,
-    layers: crate::ui::collision_layers::LayerSelection<'w>,
+    layers: feathrise_editor_preset_workspace::collision::LayerSelection<'w>,
     browser: ResMut<'w, EditorGltfBrowserState>,
     selection: Option<ResMut<'w, crate::resources::EditorViewportSelectionState>>,
     placements: Option<ResMut<'w, crate::viewport::multi_select::PlacementSelectionSet>>,

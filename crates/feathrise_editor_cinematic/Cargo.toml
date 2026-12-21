@@ -1,0 +1,27 @@
+# 剧情演出的作者系统，场景和文件窗口只交换共享身份、意图和只读片段目录。
+[package]
+name = "feathrise_editor_cinematic"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+validation = ["feathrise_editor_documents_model/validation"]
+test-support = []
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_cinematic = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_documents_model = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+feathrise_editor_file_manager_model = { workspace = true }
+feathrise_editor_preset_workspace = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_thumbnails_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_scene_content = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+
+[dev-dependencies]
+feathrise_editor_documents_model = { workspace = true, features = ["test-support"] }

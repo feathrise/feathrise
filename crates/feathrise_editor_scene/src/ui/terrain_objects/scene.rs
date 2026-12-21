@@ -174,8 +174,8 @@ pub(crate) fn panel() -> impl Scene {
                     row_gap: px(3), flex_shrink: 0.0 } Children [
                     @caption("几何")-- @slot(Field::CuboidCreation(0))-- @slot(Field::CuboidCreation(1))-- @slot(Field::CuboidCreation(2))--
                     @caption("材质")-- @slot(Field::CuboidCreation(3))-- @slot(Field::CuboidCreation(4))-- @slot(Field::CuboidCreation(5))-- @slot(Field::CuboidCreation(6))--
-                    @crate::ui::collision_layers::selector::row(
-                        crate::ui::collision_layers::selector::Location::Creation,
+                    @feathrise_editor_preset_workspace::collision::selector_row(
+                        feathrise_editor_preset_workspace::collision::Location::Creation,
                         button("盒碰撞：开", Action::CuboidCollision)
                     )
                 ]--

@@ -3,6 +3,7 @@ pub mod audio;
 pub mod browser;
 pub mod input;
 pub mod workbench;
+pub mod collision;
 pub mod external_files;
 pub mod scene_identity;
 pub mod sessions;

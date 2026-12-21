@@ -47,7 +47,7 @@ pub(crate) mod scene_transition; // 新建与显式“进入场景”共用等�
 pub(crate) mod new_scene_dialog; // 名称、米制长宽与创建事务状态弹框。
 pub(crate) mod input_ownership;
 pub(crate) mod numeric_scrub_mouse_guard; // 数值拖动延迟到三键全松后的静默帧再归还场景编辑器鼠标。
-pub(crate) mod collision_layers;
+pub(crate) mod collision_sources;
 pub(crate) mod placement_transform; // 完整摆放实例的变换、复制、删除与视口移动作者桥。
 pub(crate) mod scene_motion; // 当前场景对象的变换关键帧、时间线与原保存入口。
 pub(crate) use feathrise_editor_mesh_projection_model as mesh_projection; // 三种来源共用同一组表面和交接凭据。

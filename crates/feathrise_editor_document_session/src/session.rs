@@ -1,12 +1,11 @@
 //! 后台读写、按身份采用回执及确认原生输入。
 use super::{components::DocumentSource, io, resources::DocumentState, types::*};
-use feathrise_editor_documents_model::{types::DocumentFormat, document_format};
+use feathrise_editor_documents_model::types::DocumentFormat;
 use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool, futures::check_ready},
     text::EditableText,
 };
-use std::sync::Arc;
 
 /// 本帧官方输入先应用，然后捕获完整业务值，最后才允许保存或切换资产。
 pub fn capture_edits(
@@ -91,34 +90,16 @@ pub fn drive_tasks(
                             state.load_error(&request.path, error.into(), central, sidebar_load);
                         }
                         Ok((disk, pages)) => {
-                            let format =
-                                document_format(&request.path).expect("IO只采用白名单文本文档");
-                            let document = Document {
-                                path: request.path.clone(),
-                                format,
-                                generation: request.ticket,
-                                disk,
-                                pages: pages.pages,
-                                source: pages.text,
-                                revision: 0,
-                                saved_revision: 0,
-                                history: default(),
-                                mode: ViewMode::Preview,
-                                preview_scroll: Vec2::ZERO,
-                                preview: Arc::new(Vec::new()),
-                                preview_revision: None,
-                                preview_clipped: false,
-                                confirm_reload: false,
-                                external: default(),
-                                status: if super::cinematic::is_path(&request.path) {
-                                    ""
-                                } else if format == DocumentFormat::Markdown {
-                                    "Markdown排版预览 · UTF-8 · 保存写回完整文件"
-                                } else {
-                                    "原文预览 · UTF-8 · 保存写回完整文件"
-                                }
-                                .into(),
-                            };
+                            let mut document = Document::from_loaded(
+                                request.path.clone(), request.ticket, disk, pages, ViewMode::Preview,
+                            );
+                            document.status = if super::cinematic::is_path(&request.path) {
+                                ""
+                            } else if document.format == DocumentFormat::Markdown {
+                                "Markdown排版预览 · UTF-8 · 保存写回完整文件"
+                            } else {
+                                "原文预览 · UTF-8 · 保存写回完整文件"
+                            }.into();
                             if let Some(old) = state
                                 .documents
                                 .iter_mut()

@@ -9,7 +9,6 @@ mod ui;
 
 pub(super) use asset_reference::*; // 仅供植被预设域使用，不暴露到运行时目录协议。
 
-pub use ui::{PresetWorkspaceTabHost, PresetWorkspaceEditorHost};
 pub(crate) use ui::*;
 
 use std::collections::{HashSet, VecDeque}; // GLTF 树按预算遍历，访问集阻止损坏层级形成循环。

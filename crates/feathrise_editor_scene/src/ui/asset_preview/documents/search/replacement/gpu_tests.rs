@@ -2,11 +2,11 @@
 
 use feathrise_editor_ui::UiInteraction;
 use super::super::super::resources::DocumentState;
-use super::super::{
-    components::{SearchAction, SearchField},
-    gpu_tests as search_gpu,
+use super::super::gpu_tests as search_gpu;
+use feathrise_editor_documents_model::search::{
+    components::{SearchAction, SearchField}, constants::MAX_HITS, replacement::{components::*, constants::*},
 };
-use super::{components::*, constants::*, control, resources::AssetReplaceState};
+use feathrise_editor_project_search::testing::{self, AssetReplaceState, AssetSearchState};
 use bevy::{
     ecs::system::RunSystemOnce,
     input::ButtonState,
@@ -99,18 +99,19 @@ pub(in super::super::super) fn gpu_assert_cross_replacement(
             .single(world)
             .unwrap()
     };
-    let outer = {
+    // 资产详情挂在公共检查器内，实际滚动宿主是唯一的 InspectorBody。
+    let (outer, outer_before) = {
         let world = app.world_mut();
-        world
-            .query_filtered::<Entity, (
+        let (entity, node, scroll) = world
+            .query_filtered::<(Entity, &ComputedNode, &ScrollPosition), (
                 With<crate::components::SceneEditorRightPanelScroll>,
-                With<crate::ui::sidebars::SceneEditorSidebarPage>,
+                With<crate::ui::scene_inspector::InspectorBody>,
             )>()
-            .iter(world)
-            .find(|entity| world.get::<Node>(*entity).unwrap().display != Display::None)
-            .unwrap()
+            .single(world)
+            .unwrap();
+        assert!(node.size().y > 0.0, "右侧检查器必须实际可见");
+        (entity, scroll.y)
     };
-    let outer_before = app.world().get::<ScrollPosition>(outer).unwrap().y;
     app.world_mut()
         .get_mut::<bevy::ui::RelativeCursorPosition>(view)
         .unwrap()
@@ -123,8 +124,9 @@ pub(in super::super::super) fn gpu_assert_cross_replacement(
             window,
             phase: bevy::input::touch::TouchPhase::Moved,
         });
-    app.world_mut().run_system_once(control::scroll).unwrap();
+    testing::replace_scroll(app.world_mut());
     assert!(app.world().resource::<AssetReplaceState>().owns_wheel());
+    assert!(app.world().get::<ScrollPosition>(view).unwrap().y > 0.0);
     app.world_mut()
         .init_resource::<crate::resources::SceneBrowserDragState>();
     app.world_mut()
@@ -315,7 +317,7 @@ pub(in super::super::super) fn gpu_assert_cross_replacement(
     );
 
     // 重现用户“b换成c”的上限场景：真正达到1024条后，按钮仍可点击，只改列出项。
-    let maximum = super::super::constants::MAX_HITS;
+    let maximum = MAX_HITS;
     let original = "b\n".repeat(maximum + 5);
     std::fs::write(root.join("超出显示上限.txt"), &original).unwrap();
     search_gpu::set_field(app, query, "b");
@@ -323,7 +325,7 @@ pub(in super::super::super) fn gpu_assert_cross_replacement(
     search_gpu::settle(app);
     assert!(
         app.world()
-            .resource::<super::super::resources::AssetSearchState>()
+            .resource::<AssetSearchState>()
             .current()
             .unwrap()
             .limited
@@ -427,8 +429,7 @@ fn settle(app: &mut App) {
         search_gpu::frames(app, 1);
         let state = app.world().resource::<AssetReplaceState>();
         let docs = app.world().resource::<DocumentState>();
-        if state.task.is_none()
-            && state.pending.is_none()
+        if !state.exit_pending()
             && docs.io.is_none()
             && docs.pending_load.is_none()
         {
@@ -501,7 +502,7 @@ fn click(app: &mut App, window: Entity, camera: Entity, action: ReplaceAction) {
                 "真实鼠标未命中：{action:?}"
             );
         }
-        app.world_mut().run_system_once(control::input).unwrap();
+        testing::replace_input(app.world_mut());
     });
     search_gpu::frames(app, 3);
 }

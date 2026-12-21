@@ -1,0 +1,33 @@
+# 角色状态机编辑与预览。场景摆放与文件窗口通过共享契约接入。
+[package]
+name = "feathrise_editor_animation_controller"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_documents_model = { workspace = true }
+feathrise_editor_file_manager_model = { workspace = true }
+feathrise_editor_project_browser_model = { workspace = true, optional = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_thumbnails_model = { workspace = true, optional = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_scene = { workspace = true }
+serde_json = { workspace = true }
+
+[features]
+validation = [
+    "feathrise_editor_documents_model/validation",
+    "feathrise_editor_file_manager_model/validation",
+    "dep:feathrise_editor_project_browser_model",
+    "dep:feathrise_editor_thumbnails_model",
+]
+test-support = []
+
+[dev-dependencies]
+feathrise_editor_documents = { workspace = true }
+feathrise_editor_document_session = { workspace = true, features = ["test-support"] }
+feathrise_editor_documents_model = { workspace = true, features = ["test-support"] }

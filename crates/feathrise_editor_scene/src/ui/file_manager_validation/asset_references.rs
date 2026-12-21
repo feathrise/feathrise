@@ -8,11 +8,11 @@ use crate::{
     ui::{
         asset_preview::documents::{REFERENCES_TAB, ReferenceTabAction, ReferenceWorkspace},
         project_browser::{ProjectBrowserState, ProjectFileRow},
-        vegetation_preset_editor::PresetWorkspaceEditorHost,
     },
 };
 use bevy::prelude::*;
 use feathrise_editor_core::WorkspaceDomainState;
+use feathrise_editor_domain_api::mounts::PresetWorkspaceEditorHost;
 use feathrise_editor_documents_model::search::components::{ReferencePanel, SearchBody};
 use serde_json::json;
 

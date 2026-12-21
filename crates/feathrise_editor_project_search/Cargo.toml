@@ -1,0 +1,30 @@
+# 跨文件搜索、路径引用与原子草稿替换。保存由文档会话接管。
+[package]
+name = "feathrise_editor_project_search"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_documents_model = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+feathrise_editor_file_manager_model = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+regex = "=1.13.1"
+proc-macro2 = { version = "=1.0.107", features = ["span-locations"] } # 获取 Rust 字面量的真实行列。
+syn = { version = "=2.0.119", default-features = false, features = ["parsing"] } # 只解码字符串字面量。
+
+[features]
+validation = ["feathrise_editor_documents_model/validation"]
+test-support = []
+
+[dev-dependencies]
+feathrise_scene_content = { workspace = true }
+serde_json = { workspace = true }
+feathrise_editor_documents = { workspace = true }
+feathrise_editor_documents_model = { workspace = true, features = ["test-support"] }
+feathrise_editor_scene_model = { workspace = true, features = ["runtime_test_support"] }

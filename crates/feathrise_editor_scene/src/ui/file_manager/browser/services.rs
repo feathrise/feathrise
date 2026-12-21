@@ -58,13 +58,6 @@ pub(super) fn mount(world: &mut World) {
     if !valid && let Some(mut browser) = world.get_resource_mut::<BrowserSessions>() {
         browser.service = None;
     }
-    let hosted = target.is_some_and(|(_, search)| search);
-    if let Some(mut search) = world.get_resource_mut::<crate::ui::asset_preview::AssetSearchState>()
-        && search.floating_hosted() != hosted
-    {
-        // 输入系统先处理通常的交接；本处收口同帧关闭/最小化，归还时不闪出浮窗搜索正文。
-        search.set_floating_host(hosted);
-    }
     let hosts: Vec<_> = world
         .query::<(Entity, &BrowserOverlay)>()
         .iter(world)

@@ -1,6 +1,6 @@
 //! 通过演出设置的原生控件新增播放条件与收尾动作，并验证字幕等待及独立进程回读。
 
-use super::super::policy::{
+use feathrise_editor_documents_model::session::cinematic::policy::{
     Action as PolicyAction, ConditionKind, Field as PolicyField, FinishKind, Repeat, ValueKind,
 };
 use super::*;
@@ -138,7 +138,7 @@ pub(super) fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, St
             Ok(true)
         }
         Applied => {
-            check_policy(&world.resource::<Studio>().timeline.as_ref().unwrap().film)?;
+            check_policy(studio(world).film.unwrap())?;
             Ok(true)
         }
         Save => Ok(public_action(world, r, w, EditorAction::Save)),
@@ -147,7 +147,7 @@ pub(super) fn step(world: &mut World, r: &mut Run, w: Entity) -> Result<bool, St
             .current()
             .is_some_and(|doc| !doc.dirty() && doc.status.contains("已保存"))),
         Complete => {
-            let film = &world.resource::<Studio>().timeline.as_ref().unwrap().film;
+            let film = studio(world).film.unwrap();
             check_policy(film)?;
             if !film.dialogue[0].wait {
                 return Err("字幕等待控件未写入演出".into());

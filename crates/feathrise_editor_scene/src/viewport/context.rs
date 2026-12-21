@@ -159,7 +159,7 @@ pub(crate) struct Views<'w, 's> {
     vegetation: Option<Res<'w, crate::ui::vegetation_preset_editor::VegetationPresetEditorState>>,
     workspace_model: Option<Res<'w, feathrise_editor_core::WorkspacePreviewModel>>,
     controller: Option<Res<'w, crate::ui::asset_preview::documents::animation_controller::ControllerPreviewRequest>>,
-    cinematic: Option<Res<'w, crate::ui::asset_preview::documents::cinematic::Studio>>,
+    cinematic: Option<Res<'w, feathrise_editor_documents_model::session::cinematic::CinematicPreview>>,
     tool_hosts: Query<'w, 's, &'static crate::game_authoring::DomainToolPreviewHost>,
     windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
     canvases: Query<'w, 's, (&'static ViewportCanvas, &'static ComputedNode)>,
@@ -203,8 +203,9 @@ impl Views<'_, '_> {
         match host {
             // 资产中的拖动与释放帧不能落到背后的场景；资产视口本身则不检查自己的捕获。
             ViewportHost::Scene => self.viewport.is_some() && self.scene_active()
-                && !self.cinematic.as_deref().zip(self.documents.as_deref()).is_some_and(|(studio, documents)|
-                    crate::ui::asset_preview::documents::cinematic::locks_viewport(studio, documents))
+                // 只有显式试播接管活动相机，单纯拖动时间尺仍可自由构图。
+                && !self.cinematic.as_deref().zip(self.documents.as_deref()).is_some_and(|(preview, documents)|
+                    preview.active.is_some() && feathrise_editor_documents_model::session::cinematic::in_scene(documents))
                 && self.navigation.as_ref().is_none_or(|navigation| !navigation.dragging()),
             ViewportHost::Asset => {
                 let Some(preview) = self.preview.as_deref() else { return false; };

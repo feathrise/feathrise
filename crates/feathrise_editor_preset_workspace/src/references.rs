@@ -85,7 +85,16 @@ pub enum HistoryLayer<'a> {
 }
 
 /// 读取作者私有的场景与历史，无需为预设删除复制草稿、地形或历史栈。
+/// 每步只借一条摆放。空历史命令也前进一步，保证扫描不跨越帧预算。
+pub enum PlacementStep<'a> {
+    Draft(&'a ScenePlacementRecord),
+    History(&'a ScenePlacementRecord),
+    NextCommand,
+    End,
+}
+
 pub trait ReferenceSession {
+    fn placement(&self, index: usize, snapshot: usize, history: bool) -> PlacementStep<'_>;
     fn identity(&self, kind: ReferenceKind) -> SourceIdentity;
     fn scene(&self) -> Option<(&str, bool)>;
     fn active_layer(&self, kind: ReferenceKind, index: usize) -> Option<&str>;

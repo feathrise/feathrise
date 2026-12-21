@@ -97,6 +97,27 @@ fn command_layer(
 }
 
 impl ReferenceSession for EditorAuthoringSession {
+    fn placement(&self, index: usize, snapshot: usize, history: bool) -> feathrise_editor_preset_workspace::references::PlacementStep<'_> {
+        use feathrise_editor_preset_workspace::references::PlacementStep;
+        let Some(draft) = &self.draft else { return PlacementStep::End };
+        let records = &draft.placements.placements;
+        if let Some(record) = records.get(index) {
+            return PlacementStep::Draft(record);
+        }
+        if !history {
+            return PlacementStep::End;
+        }
+        let index = index - records.len();
+        let command = if index < self.undo.len() {
+            self.undo.get(index)
+        } else {
+            self.redo.get(index - self.undo.len())
+        };
+        let Some(command) = command else { return PlacementStep::End };
+        command.placement_snapshot(snapshot)
+            .map_or(PlacementStep::NextCommand, PlacementStep::History)
+    }
+
     fn identity(&self, kind: ReferenceKind) -> SourceIdentity {
         SourceIdentity {
             scene_id: self.draft.as_ref().map(|draft| draft.scene_id.clone()),

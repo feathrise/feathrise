@@ -19,17 +19,20 @@ use super::sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarTa
 use super::status_bar::{ITEMS_PER_PAGE, StatusAction, StatusButton, StatusPopup, StatusText, StatusTextRole};
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState};
 use crate::standalone::validation_fixture::{key_state, window_event};
+pub(crate) use feathrise_editor_file_manager_model::validation::{
+    click, fixed_blank_position, fixture_focus, mouse, move_cursor, pointer_click, right_click, visible,
+};
+use feathrise_editor_file_manager_model::validation::raw_click;
 use bevy::{
     app::AppExit,
-    input::{ButtonState, keyboard::Key, mouse::MouseButtonInput},
+    input::{ButtonState, keyboard::Key},
     input_focus::InputFocus,
     math::DVec2,
     prelude::*,
     text::{EditableText, TextLayoutInfo},
-    window::{Ime, PrimaryWindow, WindowFocused},
+    window::{Ime, PrimaryWindow},
 };
 use feathrise_editor_project_browser_model::file_operations::{FileOperationKind, FileOperationService, FileSources};
-use feathrise_editor_ui::UiInteraction;
 use serde_json::{Map, Value, json};
 use std::{fs, path::{Path, PathBuf}, time::{Duration, Instant}};
 
@@ -117,7 +120,7 @@ pub fn install(app: &mut App, work: PathBuf, project: PathBuf) -> Result<(), Str
         return super::asset_preview::documents::cinematic::validation::install(app,work,phase);
     }
     if let Ok(phase) = std::env::var("FEATHRISE_ANIMATION_CONTROLLER_AUTHOR_VALIDATION") {
-        return super::asset_preview::documents::animation_controller::validation::install(app, work, phase);
+        return feathrise_editor_animation_controller::validation::install(app, work, phase);
     }
     // 归属仍使用 canonical 身份核验；浏览行遵循展示路径，统一移除 Windows 扩展前缀再比较。
     let project = crate::ui::external_files::platform_path(&project);
@@ -153,16 +156,6 @@ fn hold_pointer(world: &mut World) {
     let Some(window) = world.query_filtered::<Entity, With<PrimaryWindow>>().iter(world).next() else { return; };
     // 与原绑骨实窗专项一致，防止Winit重报实体光标覆盖逐帧内部指针；不改变生产捕获状态。
     move_cursor(world, window, destination);
-}
-
-pub(crate) fn fixture_focus(world: &mut World) {
-    let mut windows = world.query_filtered::<(Entity, &mut Window), With<PrimaryWindow>>();
-    let Ok((entity, mut window)) = windows.single_mut(world) else { return; };
-    if !window.focused {
-        // 内部键鼠走正式焦点门。恢复夹具窗口状态时与窗口后端一样同时投递两种焦点事件。
-        window.focused = true;
-        window_event(world, WindowFocused { window: entity, focused: true });
-    }
 }
 
 fn drive(world: &mut World) {
@@ -1017,15 +1010,6 @@ fn select(world: &mut World, run: &mut Run, window: Entity, id: u64, path: &Path
     false
 }
 
-pub(crate) fn fixed_blank_position(world: &mut World) -> Option<DVec2> {
-    let view = world.get_resource::<super::project_browser::ProjectBrowserState>()?.view;
-    let entity = visible(world, |page: &super::project_browser::ProjectBrowserContent| page.0 == view)?;
-    let node = world.get::<ComputedNode>(entity)?;
-    let center = world.get::<UiGlobalTransform>(entity)?.translation;
-    // 路径栏在滚动区外，正文顶部摘要没有行交互，可用于验证空白右键。
-    Some((center - node.size() * 0.5 + Vec2::new(18., 8.)).as_dvec2())
-}
-
 fn context_position(world: &mut World, id: Option<u64>, action: FileAction) -> Option<DVec2> {
     let Some(id) = id else { return fixed_blank_position(world); };
     if matches!(action, FileAction::Copy | FileAction::Cut | FileAction::Rename | FileAction::Delete) {
@@ -1155,25 +1139,6 @@ fn click_menu_button(world: &mut World, run: &mut Run, window: Entity, button: E
     Ok(true)
 }
 
-pub(crate) fn right_click(world: &mut World, pending: &mut Option<(DVec2, u8)>, window: Entity, position: DVec2) -> bool {
-    pointer_click(world, pending, window, position, MouseButton::Right)
-}
-
-pub(crate) fn pointer_click(
-    world: &mut World, pending: &mut Option<(DVec2, u8)>, window: Entity, position: DVec2, button: MouseButton,
-) -> bool {
-    let (position, frame) = *pending.get_or_insert((position, 0));
-    move_cursor(world, window, position);
-    match frame {
-        0 => {}
-        1 => window_event(world, MouseButtonInput { window, button, state: ButtonState::Pressed }),
-        2 => window_event(world, MouseButtonInput { window, button, state: ButtonState::Released }),
-        _ => { *pending = None; return true; }
-    }
-    *pending = Some((position, frame + 1));
-    false
-}
-
 fn button(world: &mut World, run: &mut Run, window: Entity, id: Option<u64>, action: FileAction) -> bool {
     let target = visible(world, |button: &FileManagerButton| button.window == id && button.action == action);
     click(world, &mut run.click, window, target)
@@ -1236,59 +1201,6 @@ fn name_prompt(world: &mut World, run: &mut Run, window: Entity, value: &str) ->
     Ok(click(world, &mut run.click, window, confirm))
 }
 
-pub(crate) fn visible<C: Component>(world: &mut World, predicate: impl Fn(&C) -> bool) -> Option<Entity> {
-    world.query::<(Entity, &C, &ComputedNode, &InheritedVisibility)>().iter(world)
-        .find(|(_, component, node, visibility)| predicate(component) && node.size().min_element() > 1. && visibility.get())
-        .map(|(entity, ..)| entity)
-}
-
-pub(crate) fn click(world: &mut World, pending: &mut Option<(Entity, bool)>, window: Entity, target: Option<Entity>) -> bool {
-    let Some(entity) = target else { release_pending_click(world, pending, window); return false; };
-    if pending.is_some_and(|(previous, _)| previous != entity) {
-        release_pending_click(world, pending, window);
-        return false;
-    }
-    let Some(position) = world.get::<UiGlobalTransform>(entity).map(|transform| transform.translation.as_dvec2()) else {
-        release_pending_click(world, pending, window);
-        return false;
-    };
-    move_cursor(world, window, position);
-    match *pending {
-        None => *pending = Some((entity, false)),
-        Some((_, false)) if world.get::<UiInteraction>(entity) == Some(&UiInteraction::Hovered) => {
-            mouse(world, window, ButtonState::Pressed); *pending = Some((entity, true));
-        }
-        Some((_, true)) if world.get::<UiInteraction>(entity) == Some(&UiInteraction::Pressed) => {
-            mouse(world, window, ButtonState::Released); *pending = None; return true;
-        }
-        _ => {}
-    }
-    false
-}
-
-fn raw_click(world: &mut World, pending: &mut Option<(Entity, bool)>, window: Entity, entity: Entity) -> bool {
-    if pending.is_some_and(|(previous, _)| previous != entity) {
-        release_pending_click(world, pending, window);
-        return false;
-    }
-    let Some(position) = world.get::<UiGlobalTransform>(entity).map(|transform| transform.translation.as_dvec2()) else {
-        release_pending_click(world, pending, window);
-        return false;
-    };
-    move_cursor(world, window, position);
-    match *pending {
-        None => *pending = Some((entity, false)),
-        Some((_, false)) => { mouse(world, window, ButtonState::Pressed); *pending = Some((entity, true)); }
-        Some((_, true)) => { mouse(world, window, ButtonState::Released); *pending = None; return true; }
-    }
-    false
-}
-
-fn release_pending_click(world: &mut World, pending: &mut Option<(Entity, bool)>, window: Entity) {
-    // 布局重挂或目标换绑不能遗留内部按住状态；先收口旧Press，再允许后续帧重新定位。
-    if pending.take().is_some_and(|(_, pressed)| pressed) { mouse(world, window, ButtonState::Released); }
-}
-
 pub(crate) fn drag(world: &mut World, pending: &mut Option<(Entity, DVec2, DVec2, u8)>, window: Entity, target: Option<Entity>, destination: DVec2) -> bool {
     if pending.is_none() {
         let Some(entity) = target else { return false; };
@@ -1318,18 +1230,4 @@ pub(crate) fn pointer_drag(world: &mut World, window: Entity, origin: DVec2, des
 fn key(world: &mut World, window: Entity, code: KeyCode, logical: Key) {
     key_state(world, window, code, logical.clone(), ButtonState::Pressed);
     key_state(world, window, code, logical, ButtonState::Released);
-}
-
-pub(crate) fn mouse(world: &mut World, window: Entity, state: ButtonState) {
-    window_event(world, MouseButtonInput { window, button: MouseButton::Left, state });
-}
-
-pub(crate) fn move_cursor(world: &mut World, window: Entity, physical: DVec2) {
-    // 窗口后端只能把光标放到物理像素。先取整再同时发布窗口值和事件，
-    // 避免半像素合成 Press 随后的系统回报被误认为用户移动（高 DPI 分隔条复验）。
-    let physical = physical.round();
-    let mut target = world.get_mut::<Window>(window).unwrap();
-    target.set_physical_cursor_position(Some(physical));
-    let position = physical.as_vec2() / target.scale_factor();
-    window_event(world, CursorMoved { window, position, delta: None });
 }

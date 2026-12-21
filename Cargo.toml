@@ -125,6 +125,11 @@ feathrise_editor_scene_browser = { path = "crates/feathrise_editor_scene_browser
 feathrise_editor_file_manager = { path = "crates/feathrise_editor_file_manager" }
 feathrise_editor_file_manager_model = { path = "crates/feathrise_editor_file_manager_model" }
 feathrise_editor_document_session = { path = "crates/feathrise_editor_document_session" }
+feathrise_editor_project_search = { path = "crates/feathrise_editor_project_search" }
+feathrise_editor_project_rules = { path = "crates/feathrise_editor_project_rules" }
+feathrise_editor_cinematic = { path = "crates/feathrise_editor_cinematic" }
+feathrise_editor_animation_controller = { path = "crates/feathrise_editor_animation_controller" }
+feathrise_editor_collision_layers = { path = "crates/feathrise_editor_collision_layers" }
 feathrise_editor_scene = { path = "crates/feathrise_editor_scene" }
 feathrise_editor_scene_model = { path = "crates/feathrise_editor_scene_model" }
 feathrise_editor_domain_api = { path = "crates/feathrise_editor_domain_api" }

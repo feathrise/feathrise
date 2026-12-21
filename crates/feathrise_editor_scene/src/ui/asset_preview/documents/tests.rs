@@ -8,15 +8,9 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, IoTaskPool},
     text::EditableText,
 };
-use std::{
-    path::PathBuf,
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use std::sync::{Arc, atomic::Ordering};
 
-static COUNTER: AtomicU64 = AtomicU64::new(0);
+pub(super) use feathrise_editor_documents_model::session::testing::Fixture;
 mod workspace; // 中央放大/还原与完整草稿和输入隔离回归。
 mod continuous; // 超过旧页边界的完整输入、混合换行及有界正文构造/退役。
 mod history_save; // 真实保存回执、历史保存点与按未保存状态批量关闭。
@@ -25,68 +19,6 @@ mod themes; // 三套正式主题的GPU绘制、设置模态与原生草稿保�
 mod external; // 外部修改提示、真实菜单命中与单一原生输入刷新。
 mod reload; // 真实重载期间的输入冻结、失败恢复及保存/核对/其他会话的可编辑边界。
 mod shared_controls; // 中央UI公共按钮复用原文件IO，切标签和换代取消旧手势。
-pub(super) struct Fixture {
-    pub(super) root: PathBuf,
-    parent: PathBuf,
-    owner: String,
-}
-impl Fixture {
-    pub(super) fn new() -> Self {
-        let parent = std::env::temp_dir().canonicalize().unwrap();
-        let owner = format!(
-            "rpg-markdown-{}-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),
-            COUNTER.fetch_add(1, Ordering::Relaxed)
-        );
-        let root = parent.join(&owner);
-        std::fs::create_dir(&root).unwrap(); // 独占创建失败即停止，不能接管旧验收留下的目录。
-        let root = root.canonicalize().unwrap();
-        std::fs::write(root.join(".feathrise-test-owner"), &owner).unwrap();
-        Self { root, parent, owner }
-    }
-    fn write(&self, value: impl AsRef<[u8]>) {
-        std::fs::write(self.root.join("说明.md"), value).unwrap();
-    }
-    fn document(&self) -> Document {
-        self.document_at("说明.md")
-    }
-    pub(super) fn document_at(&self, path: &str) -> Document {
-        let (disk, pages) = io::load(&self.root, path).unwrap();
-        Document {
-            path: path.into(),
-            format: document_format(path).unwrap(),
-            generation: 1,
-            disk,
-            pages: pages.pages,
-            source: pages.text,
-            revision: 0,
-            saved_revision: 0,
-            history: default(),
-            preview: Arc::new(Vec::new()),
-            preview_revision: None,
-            preview_clipped: false,
-            mode: ViewMode::Edit,
-            preview_scroll: Vec2::ZERO,
-            confirm_reload: false,
-            external: default(),
-            status: String::new(),
-        }
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        // 递归清理前复核绝对路径、临时父根与本轮标记；目录被替换或改归属时保留现场。
-        if self.root.is_absolute()
-            && self.root.parent() == Some(self.parent.as_path())
-            && self.root.canonicalize().ok().as_ref() == Some(&self.root)
-            && std::fs::read_to_string(self.root.join(".feathrise-test-owner")).ok().as_deref() == Some(self.owner.as_str())
-        {
-            let _ = std::fs::remove_dir_all(&self.root);
-        }
-    }
-}
-
 fn app(fixture: &Fixture) -> App {
     let mut app = App::new();
     app.insert_resource(feathrise_editor_documents::content_operations());

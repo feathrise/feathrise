@@ -89,8 +89,6 @@ pub(crate) struct PresetNumericField(pub(crate) PresetField);
 
 pub(crate) use feathrise_editor_core::PresetNotesScroll;
 
-pub use feathrise_editor_domain_api::mounts::{PresetWorkspaceEditorHost, PresetWorkspaceTabHost};
-
 pub(crate) use feathrise_editor_preset_workspace::PresetWorkspaceScenePage;
 #[cfg(test)]
 pub(crate) use feathrise_editor_preset_workspace::PresetWorkspaceTabBar;

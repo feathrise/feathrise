@@ -4,6 +4,7 @@ mod layout;
 pub mod numeric;
 mod presentation;
 pub mod references;
+pub mod collision;
 
 pub use components::{PresetWorkspaceScenePage, PresetWorkspaceTabBar};
 pub use layout::{editor_page, tab_bar};

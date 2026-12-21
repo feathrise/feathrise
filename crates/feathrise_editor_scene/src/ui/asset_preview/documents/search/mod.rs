@@ -1,58 +1,125 @@
-//! assets内跨文件字面搜索；固定表单、虚拟结果和原文档中央定位共用既有输入边界。
+//! 搜索的工作台适配。采样真实模态、核验标签返回目标，并让定位沿用统一的文档打开入口。
+use super::DocumentState;
+use crate::{
+    SceneEditorSystemSet,
+    components::SceneEditorLeftPanelScroll,
+    resources::{EditorTextInputGuard, SceneEditorNumericScrubMouseGuard, SceneEditorState},
+    ui::{
+        asset_preview::{AssetPreviewWorkspace, AssetTabMenuState, workspace::MediaReturnTabs},
+        input_ownership::EditorModals,
+        sidebars::SceneEditorSidebarState,
+    },
+};
+use bevy::{ecs::system::SystemParam, prelude::*};
+use feathrise_editor_core::PresetWorkspaceState;
+use feathrise_editor_documents_model::project_search::{SearchAccess, SearchIntent, SearchStage};
 
-use bevy::prelude::*;
-mod components;
-mod constants;
-mod control;
+pub(crate) use feathrise_editor_documents_model::project_search::{
+    OpenAssetReferences, ReplacementPanel as AssetReplaceState, SearchPanel as AssetSearchState,
+};
+#[cfg(feature = "validation")]
+pub(crate) use feathrise_editor_documents_model::project_search::{
+    ReferenceReport as ReferenceWorkspace, ReferenceTabAction, REFERENCES_TAB,
+};
+mod scene;
+pub(crate) use scene::panel;
+
 #[cfg(test)]
 mod gpu_tests;
-mod jump;
-mod missing_assets; // 只检查config/scenes的明确路径，复用只读导航和唯一搜索槽。
-mod presentation;
-mod references; // JSON明确路径引用复用搜索槽；不进入跨文件替换。
-mod resources;
-pub(super) mod replacement; // 有界中央差异预览与原子草稿替换，不自动写盘。
-mod scene;
-mod tasks;
-#[cfg(test)]
-mod tests;
 #[cfg(test)]
 pub(super) use gpu_tests::gpu_assert_search;
 #[cfg(test)]
+mod references {
+    mod gpu_tests;
+    pub(in super::super) use gpu_tests::gpu_assert_references;
+}
+#[cfg(test)]
 pub(super) use references::gpu_assert_references;
 #[cfg(test)]
+mod missing_assets {
+    mod gpu_tests;
+    pub(in super::super) use gpu_tests::gpu_assert_missing_assets;
+}
+#[cfg(test)]
 pub(super) use missing_assets::gpu_assert_missing_assets;
-mod types;
-mod worker;
-mod workspace;
-
-pub(crate) use resources::AssetSearchState;
-pub(super) use control::{SearchGate, busy}; // 批量保存复用同一模态与未确认输入门。
-pub(crate) use replacement::AssetReplaceState;
-pub(crate) use scene::panel;
-pub(crate) use workspace::OpenAssetReferences;
-#[cfg(feature = "validation")]
-pub(crate) use workspace::{ReferenceTabAction, ReferenceWorkspace, TAB as REFERENCES_TAB};
+#[cfg(test)]
+pub(super) mod replacement {
+    mod gpu_tests;
+    pub(in super::super) use gpu_tests::{gpu_assert_cross_replacement, gpu_click_save_batch, gpu_prepare_save_batch};
+}
 
 pub(super) fn install(app: &mut App) {
     crate::ui::external_files::register_requests(app);
-    replacement::install(app);
-    app.init_resource::<AssetSearchState>()
-        .init_resource::<workspace::ReferenceWorkspace>()
-        .add_message::<OpenAssetReferences>()
-        .add_systems(Update, (workspace::input, control::input, control::scroll).chain()
+    // 搜索输入、文档动作和后台采用之间都可能打开模态，采用前重新采样当前所有者。
+    app.add_systems(Update, sample
             .after(crate::ui::file_manager::browser::BrowserInput)
             .after(crate::scene_browser::handle_scene_browser_input)
             .after(super::super::AssetTabMenuInputSet)
+            .before(SearchStage::Input)
+            .in_set(SceneEditorSystemSet::Input))
+        .add_systems(Update, sample.after(super::DocumentStage::Actions).before(SearchStage::Replace)
+            .in_set(SceneEditorSystemSet::Input))
+        .add_systems(Update, sample.before(super::DocumentStage::Drive).in_set(SceneEditorSystemSet::Tasks))
+        .add_systems(Update, open
+            .after(SearchStage::Input)
             .before(crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard)
-            .before(super::navigation::NavigationSystemSet::Input)
             .before(crate::ui::systems::scroll_editor_side_panels)
-            .in_set(crate::SceneEditorSystemSet::Input))
-        .add_systems(Update, tasks::drive.after(super::DocumentStage::Drive).in_set(crate::SceneEditorSystemSet::Tasks))
-        .add_systems(Update, jump::prepare.before(super::DocumentStage::Bind).in_set(crate::SceneEditorSystemSet::Presentation))
-        .add_systems(Update, jump::select.after(super::navigation::NavigationSystemSet::Navigate).in_set(crate::SceneEditorSystemSet::Presentation))
-        .add_systems(Update, (workspace::present, presentation::setup, presentation::sync).chain()
-            .in_set(crate::SceneEditorSystemSet::Presentation))
-        .add_systems(PostUpdate, jump::reveal.after(super::navigation::NavigationSystemSet::Reveal)
-            .before(bevy::ui_widgets::ImeSystems::UpdatePosition).in_set(bevy::ui::UiSystems::PostLayout));
+            .in_set(SearchStage::Open)
+            .in_set(SceneEditorSystemSet::Input))
+        .add_systems(Update, select_file.after(SearchStage::Replace)
+            .before(crate::ui::systems::scroll_editor_side_panels)
+            .in_set(SceneEditorSystemSet::Input));
+}
+
+#[derive(SystemParam)]
+pub(super) struct SearchGate<'w> {
+    guard: Res<'w, EditorTextInputGuard>,
+    mouse: Res<'w, SceneEditorNumericScrubMouseGuard>,
+    modals: EditorModals<'w>,
+    menu: Option<Res<'w, AssetTabMenuState>>,
+}
+
+impl SearchGate<'_> {
+    fn modal(&self, editor: &SceneEditorState) -> bool {
+        self.modals.blocks_background(editor) || self.menu.as_ref().is_some_and(|menu| menu.owns_mouse())
+    }
+
+    pub(super) fn blocked(&self, editor: &SceneEditorState) -> bool {
+        self.modal(editor) || self.guard.block_shortcuts || self.mouse.blocked()
+    }
+}
+
+fn sample(gate: SearchGate, editor: Res<SceneEditorState>, mut access: ResMut<SearchAccess>) {
+    access.set_if_neq(SearchAccess { blocked: gate.modal(&editor) });
+}
+
+fn open(
+    mut intent: ResMut<SearchIntent>, mut editor: ResMut<SceneEditorState>,
+    mut documents: ResMut<DocumentState>, mut workspace: ResMut<PresetWorkspaceState>,
+    mut sidebar: ResMut<SceneEditorSidebarState>,
+    media: Option<Res<AssetPreviewWorkspace>>, tabs: MediaReturnTabs,
+    mut scrolls: Query<&mut ScrollPosition, With<SceneEditorLeftPanelScroll>>,
+) {
+    if intent.review_return {
+        // 只在关闭引用页时核验返回目标，避免稳定帧遍历旧标签。
+        workspace.active_tab = tabs.resolve(
+            workspace.active_tab, documents.expanded.is_some(), media.as_ref().is_some_and(|media| media.expanded.is_some()),
+        );
+        intent.review_return = false;
+    }
+    if intent.reset_scroll {
+        for mut scroll in &mut scrolls { scroll.y = 0.0; }
+        intent.reset_scroll = false;
+    }
+    if intent.open.is_some() && let Some((path, center)) = intent.open.take() {
+        let result = super::session::open_file(&mut documents, path.clone(), &mut workspace, &editor, Some(&mut sidebar));
+        if result.is_ok() { editor.selected_asset = Some(path); }
+        intent.opened = Some((center, result));
+    }
+}
+
+fn select_file(mut intent: ResMut<SearchIntent>, mut editor: ResMut<SceneEditorState>) {
+    if intent.selected_asset.is_some() {
+        editor.selected_asset = intent.selected_asset.take();
+    }
 }

@@ -3,10 +3,11 @@
 use super::super::{
     components::DocumentAction,
     resources::DocumentState,
-    search::{SearchGate, busy},
+    search::SearchGate,
 };
 use super::{SaveAllDocuments, components::*, resources::DocumentBatchSaveState, types::*};
 use super::request;
+use feathrise_editor_documents_model::ui_layout::input_pending;
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     resources::SceneEditorState,
@@ -74,7 +75,7 @@ pub(super) fn input(
         state.hint = "正在采用上一笔界面编辑".into();
         return;
     }
-    if sources.iter().any(busy) {
+    if sources.iter().any(input_pending) {
         state.shown = true;
         state.hint = "请先确认中文输入或等待粘贴完成，再保存草稿".into();
         return;

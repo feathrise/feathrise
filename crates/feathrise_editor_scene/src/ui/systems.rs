@@ -31,7 +31,7 @@ use super::actions::focus_new_scene_field; // F12关闭、字段切换与中文�
 use super::vegetation_preset_editor::PresetNotesScroll; // 多行备注先在自身有限视区内滚动，到边界才交给正文。
 use super::viewport_toolbar::ViewportToolbarScroll; // 同排工具条复用标签条横滚与原鼠标所有权门。
 
-pub(super) const EDITOR_SCROLL_LINE_HEIGHT: f32 = 27.0; // 与24px紧凑工具按钮及行距一致。
+pub(super) use feathrise_editor_scene_model::workbench::constants::EDITOR_SCROLL_LINE_HEIGHT;
 
 pub(super) type EditableTextScroll = (
     &'static RelativeCursorPosition, &'static ComputedNode, &'static TextLayoutInfo, &'static mut EditableText,
@@ -77,7 +77,7 @@ pub(crate) fn scroll_editor_side_panels(
             &RelativeCursorPosition,
             &ComputedNode,
             &mut ScrollPosition,
-            Option<&super::collision_layers::MatrixHorizontalScroll>,
+            Option<&feathrise_editor_preset_workspace::collision::MatrixHorizontalScroll>,
         ),
         (
             Or<(

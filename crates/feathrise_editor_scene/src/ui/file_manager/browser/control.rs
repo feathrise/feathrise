@@ -8,6 +8,7 @@ use super::super::{
 };
 use super::{components::*, resources::*, types::*};
 use feathrise_editor_core::PresetWorkspaceState;
+use feathrise_editor_file_manager_model::messages::{PickCinematicClip, PickControllerClip};
 use crate::{
     resources::{EditorAssetCatalog, SceneEditorLayoutState, SceneEditorState},
     ui::{
@@ -77,8 +78,8 @@ pub(super) fn control(
     focus: Res<InputFocus>,
     mut wheels: MessageReader<MouseWheel>,
     mut clips: Option<ResMut<Messages<PickProjectAnimationClip>>>,
-    mut cine: Option<ResMut<Messages<crate::ui::asset_preview::documents::cinematic::PickCinematicClip>>>,
-    mut controller: Option<ResMut<Messages<crate::ui::asset_preview::documents::animation_controller::PickControllerClip>>>,
+    mut cine: Option<ResMut<Messages<PickCinematicClip>>>,
+    mut controller: Option<ResMut<Messages<PickControllerClip>>>,
     mut glbs: MessageWriter<PickedSceneGlb>,
     mut textures: (Option<ResMut<Messages<PickedSurfaceTexture>>>, MessageWriter<super::super::PickedSkybox>,
         Option<ResMut<Messages<super::super::PickedMeshTexture>>>),
@@ -278,12 +279,12 @@ pub(super) fn control(
             let index = clip.index;
             let target = window.animation_picker().unwrap().target.clone();
             if crate::ui::asset_preview::documents::cinematic::is_path(&target.path) {
-                if let Some(cine)=cine.as_deref_mut(){cine.write(crate::ui::asset_preview::documents::cinematic::PickCinematicClip{target,name:clip.label.clone()});}
+                if let Some(cine)=cine.as_deref_mut(){cine.write(PickCinematicClip{target,name:clip.label.clone()});}
                 return;
             }
             if crate::ui::asset_preview::documents::animation_controller::is_path(&target.path) {
                 if let Some(controller) = controller.as_deref_mut() {
-                    controller.write(crate::ui::asset_preview::documents::animation_controller::PickControllerClip {
+                    controller.write(PickControllerClip {
                         target, path, name: clip.unique_name.clone(),
                     });
                 }

@@ -4,6 +4,32 @@ use crate::constants::MAX_DOCUMENTS;
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 
 impl Document {
+    /// 单文档载入和批量替换首次纳入磁盘文件都从相同的干净保存点起步。
+    /// 文件已经在后台通过格式与根目录核验，主线程只接管现成的正文和分页。
+    pub fn from_loaded(
+        path: String, generation: u64, disk: DiskIdentity, source: SourceContents, mode: ViewMode,
+    ) -> Self {
+        Self {
+            format: crate::document_format(&path).expect("IO只采用白名单文本文档"),
+            path,
+            generation,
+            disk,
+            pages: source.pages,
+            source: source.text,
+            revision: 0,
+            saved_revision: 0,
+            history: Default::default(),
+            mode,
+            preview_scroll: Default::default(),
+            preview: Default::default(),
+            preview_revision: None,
+            preview_clipped: false,
+            confirm_reload: false,
+            external: Default::default(),
+            status: String::new(),
+        }
+    }
+
     pub fn dirty(&self) -> bool {
         self.content_revision() != self.saved_revision
     }
@@ -144,26 +170,30 @@ impl DocumentState {
         Ok(())
     }
 
-    /// 尚未读完的后台标签也预留会话槽；快速双击多个文件不能绕过8份草稿预算。
+    /// 预留中的中央标签、工程规则侧栏和演出同样占用文档槽。同一路径只算一次。
+    /// 先只读核对整批，跨文件替换不能靠淘汰文档换取空间。
+    pub fn has_capacity_for<'a>(&'a self, additional: impl IntoIterator<Item = &'a str>) -> bool {
+        let mut paths = [""; MAX_DOCUMENTS];
+        let mut count = 0;
+        for path in self.documents.iter().map(|doc| doc.path.as_str())
+            .chain(self.tabs().map(|tab| tab.path.as_str()))
+            .chain(self.sidebar_rules.reserved_path())
+            .chain(self.cinematic.as_ref().map(|film| film.path.as_str()))
+            .chain(additional)
+        {
+            if paths[..count].contains(&path) { continue; }
+            if count == MAX_DOCUMENTS { return false; }
+            paths[count] = path;
+            count += 1;
+        }
+        true
+    }
+
+    /// 单文件显式打开仍可淘汰未占用的干净缓存，不能挤掉已打开页面或未确认输入。
     pub fn reserve_slot(&mut self, path: &str) -> Result<(), String> {
-        loop {
-            let unloaded_tabs = self.tabs().filter(|tab| {
-                !self.documents.iter().any(|doc| doc.path == tab.path)
-            }).count();
-            let new_path = !self.documents.iter().any(|doc| doc.path == path)
-                && !self.tabs().any(|tab| tab.path == path);
+        while !self.has_capacity_for([path]) {
             let sidebar = self.sidebar_rules.reserved_path();
-            let unloaded_sidebar = sidebar.is_some_and(|key| key != path
-                && !self.tabs().any(|tab| tab.path == key)
-                && !self.documents.iter().any(|doc| doc.path == key));
             let cinematic = self.cinematic.as_ref().map(|film| film.path.as_str());
-            let unloaded_cinematic = cinematic.is_some_and(|key| key != path
-                && !self.documents.iter().any(|doc| doc.path == key));
-            if self.documents.len() + unloaded_tabs + usize::from(new_path) + usize::from(unloaded_sidebar)
-                + usize::from(unloaded_cinematic) <= MAX_DOCUMENTS
-            {
-                return Ok(());
-            }
             if let Some(index) = self.documents.iter().position(|doc| {
                 !doc.dirty()
                     && !self.has_pending_form(doc)
@@ -179,6 +209,7 @@ impl DocumentState {
                 return Err("8份文档会话已占满，请先保存或丢弃草稿，并关闭一个文档标签后再打开新文件".into());
             }
         }
+        Ok(())
     }
 
     pub fn request_load(&mut self, path: String) {

@@ -43,8 +43,8 @@ pub fn seed_cinematic_animation(placements: &mut ScenePlacementsAsset, path: &st
 const CUES: [(&str, SceneAnimationAction); 3] = [("0.5", Play), ("1.25", Pause), ("2.5", Resume)];
 
 pub(super) fn has_cues(world: &World, count: usize) -> bool {
-    stable(world) && world.resource::<Studio>().timeline.as_ref().is_some_and(|timeline| {
-        matches!(timeline.film.scene_animations.as_slice(), [track]
+    stable(world) && studio(world).film.is_some_and(|film| {
+        matches!(film.scene_animations.as_slice(), [track]
             if track.instance.is_none() && track.cues.len() == count
                 && track.cues.iter().zip(CUES).all(|(cue, (time, action))|
                     cue.action == action && cue.time.to_string() == time))
@@ -60,7 +60,7 @@ pub(super) fn at_x(world: &mut World, x: f32) -> bool {
 }
 
 fn cue(world: &mut World, r: &mut Run, w: Entity, local: usize, time: &str, command: SceneAnimationAction) -> bool {
-    use super::super::scene_animation::Entry;
+    use feathrise_editor_documents_model::session::cinematic::components::Entry;
     match local {
         0 => select_lane(world, r, w, Lane::Animation),
         1 => action(world, r, w, Action::PickSceneAnimation),

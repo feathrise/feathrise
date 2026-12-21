@@ -9,6 +9,7 @@ pub mod batch_save;
 pub mod history;
 pub mod json;
 pub mod project_rules;
+pub mod project_search;
 pub mod navigation;
 pub mod search;
 

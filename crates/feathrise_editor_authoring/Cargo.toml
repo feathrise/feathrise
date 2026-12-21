@@ -20,6 +20,11 @@ feathrise_editor_project_save = { workspace = true }
 feathrise_editor_scene_browser = { workspace = true }
 feathrise_editor_file_manager = { workspace = true }
 feathrise_editor_document_session = { workspace = true }
+feathrise_editor_project_search = { workspace = true }
+feathrise_editor_project_rules = { workspace = true }
+feathrise_editor_cinematic = { workspace = true }
+feathrise_editor_animation_controller = { workspace = true }
+feathrise_editor_collision_layers = { workspace = true }
 feathrise_editor_scene = { workspace = true }
 feathrise_editor_animation = { workspace = true }
 feathrise_editor_project_browser = { workspace = true }
@@ -29,4 +34,10 @@ feathrise_editor_weights = { workspace = true }
 feathrise_editor_glb = { workspace = true }
 
 [features]
-validation = ["feathrise_editor_viewport/validation", "feathrise_editor_thumbnails/validation"]
+validation = ["feathrise_editor_viewport/validation", "feathrise_editor_thumbnails/validation",
+    "feathrise_editor_project_search/validation",
+    "feathrise_editor_project_rules/validation",
+    "feathrise_editor_cinematic/validation",
+    "feathrise_editor_animation_controller/validation",
+    "feathrise_editor_collision_layers/validation",
+]

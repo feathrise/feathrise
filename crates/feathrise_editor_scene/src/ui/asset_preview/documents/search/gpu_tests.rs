@@ -2,8 +2,8 @@
 
 use feathrise_editor_ui::UiInteraction;
 use super::super::{components::DocumentSource, resources::DocumentState};
-use super::{components::*, constants::*, control, resources::AssetSearchState, types::ResultRow};
-use super::workspace::{PanelScope, ReferenceWorkspace};
+use feathrise_editor_documents_model::search::{components::*, constants::*};
+use feathrise_editor_project_search::testing::{self, AssetSearchState, PanelScope, ReferenceWorkspace, ResultRow};
 use feathrise_editor_core::PresetWorkspaceState;
 use bevy::{
     ecs::system::RunSystemOnce,
@@ -29,9 +29,9 @@ pub(in super::super) fn gpu_assert_search(
 ) {
     crate::ui::external_files::install_probe(app);
     // 同一作者会话可以停放工程源码，但资产搜索不能将它当成第四份资产结果。
-    let project = super::tests::Fixture::new();
-    project.write("src/main.rs", "// 长剑源码\n");
-    let mut code = project.doc("src/main.rs");
+    let project = super::super::tests::Fixture::new();
+    project.write_at("src/main.rs", "// 长剑源码\n");
+    let mut code = project.document_at("src/main.rs");
     code.path = "project://src/main.rs".into();
     code.edit("// 长剑源码草稿\n");
     app.world_mut().resource_mut::<DocumentState>().documents.push(code);
@@ -48,7 +48,7 @@ pub(in super::super) fn gpu_assert_search(
     });
     frames(app, 2);
     chord(app, window, KeyCode::Enter, false);
-    assert!(app.world().resource::<AssetSearchState>().task.is_none());
+    assert!(app.world().resource::<AssetSearchState>().idle());
     app.world_mut().write_message(bevy::window::Ime::Commit {
         window,
         value: "长剑".into(),
@@ -77,7 +77,7 @@ pub(in super::super) fn gpu_assert_search(
     assert_eq!(state.ticket, ticket, "停放的工程源码变更不能取消资产搜索");
     assert!(std::sync::Arc::ptr_eq(state.result.as_ref().unwrap(), &result));
     assert!(state.current().is_some());
-    assert_eq!(std::fs::read_to_string(project.0.join("src/main.rs")).unwrap(), "// 长剑源码\n");
+    assert_eq!(std::fs::read_to_string(project.root.join("src/main.rs")).unwrap(), "// 长剑源码\n");
     assert_layout(app, query);
     let (ticket, index, path, line) = {
         let state = app.world().resource::<AssetSearchState>();
@@ -172,7 +172,7 @@ pub(in super::super) fn gpu_assert_search(
         window,
         phase: bevy::input::touch::TouchPhase::Moved,
     });
-    app.world_mut().run_system_once(control::scroll).unwrap();
+    testing::search_scroll(app.world_mut());
     assert!(app.world().resource::<AssetSearchState>().owns_wheel());
     app.world_mut()
         .init_resource::<crate::resources::SceneBrowserDragState>();
@@ -356,8 +356,7 @@ pub(super) fn frames(app: &mut App, n: usize) {
 pub(super) fn settle(app: &mut App) {
     for _ in 0..200 {
         frames(app, 1);
-        let idle = |state: &AssetSearchState| state.task.is_none() && state.pending.is_none()
-            && !state.reference_requested && state.jump.is_none();
+        let idle = AssetSearchState::idle;
         let documents = app.world().resource::<DocumentState>();
         if idle(app.world().resource::<AssetSearchState>())
             && app.world().get_resource::<ReferenceWorkspace>().is_none_or(|tab| idle(&tab.search))
@@ -483,12 +482,21 @@ pub(super) fn click(app: &mut App, window: Entity, camera: Entity, action: Searc
     let (entity, position) = {
         let world = app.world_mut();
         let active = panel_entities::<SearchAction>(world);
-        world
-            .query::<(Entity, &SearchAction, &UiGlobalTransform, &ComputedNode)>()
+        let (entity, _, _) = world
+            .query::<(Entity, &SearchAction, &ComputedNode)>()
             .iter(world)
-            .find(|(entity, candidate, _, node)| active.contains(entity) && **candidate == action && node.size().y > 0.0)
-            .map(|(entity, _, transform, _)| (entity, transform.affine().translation))
-            .unwrap()
+            .find(|(entity, candidate, node)| active.contains(entity) && **candidate == action && node.size().y > 0.0)
+            .unwrap();
+        // 缺失行中点可能落在“重新关联”按钮上。点击同一行的正文容器，仍检查行本身收到按下。
+        let target = if matches!(action, SearchAction::Row { .. }) {
+            world.query::<(&SearchLabel, &ChildOf)>().iter(world)
+                .find(|(label, host)| matches!(label, SearchLabel::Row(_))
+                    && world.get::<ChildOf>(host.parent()).is_some_and(|row| row.parent() == entity))
+                .expect("可见搜索行必须包含正文").1.parent()
+        } else {
+            entity
+        };
+        (entity, world.get::<UiGlobalTransform>(target).unwrap().affine().translation)
     };
     super::super::tests::gpu_click(app, window, camera, position, MouseButton::Left, |app, state| {
         if state == ButtonState::Pressed {
@@ -498,7 +506,7 @@ pub(super) fn click(app: &mut App, window: Entity, camera: Entity, action: Searc
                 "真实鼠标未命中搜索行或按钮：{action:?}"
             );
         }
-        app.world_mut().run_system_once(control::input).unwrap();
+        testing::search_input(app.world_mut());
     });
     frames(app, 2);
 }

@@ -1,14 +1,12 @@
-//! 场景的跨文件定位复用文档导航的数据、匹配与视区规则。
+//! 编译诊断的源码定位沿用统一导航视区规则。
 pub(super) use feathrise_editor_documents_model::navigation::{
-    query::literal_regex, reveal::reveal_selection, types::{NavigationSystemSet, ReplacedContent},
+    reveal::reveal_selection, types::NavigationSystemSet,
 };
 
 #[cfg(test)]
 use feathrise_editor_document_session::testing::navigation::{control, resources, types};
 #[cfg(test)]
 use feathrise_editor_documents_model::navigation::components;
-#[cfg(test)]
-pub(super) use feathrise_editor_documents::prepare_ranges;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

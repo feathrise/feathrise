@@ -12,9 +12,10 @@ pub(crate) use tests::{ExternalRequestProbe, install_probe};
 
 pub(crate) use components::ExternalFileTab;
 pub(crate) use feathrise_editor_project_browser_model::file_operations::platform_path;
+#[cfg(test)]
+pub(crate) use feathrise_editor_scene_model::external_files::ExternalEditor;
 pub(crate) use feathrise_editor_scene_model::external_files::{
-    EXTERNAL_MENU_ITEMS, ExternalEditor, ExternalEditors, ExternalFileAction, OpenExternalFile, OpenExternalProjectFile, checked_project,
-    is_project_source, read_project_source,
+    EXTERNAL_MENU_ITEMS, ExternalEditors, ExternalFileAction, OpenExternalFile, OpenExternalProjectFile,
 };
 
 pub(crate) fn install(app: &mut App) {

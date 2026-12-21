@@ -16,7 +16,7 @@ pub(crate) fn collect(
         || state.json.exit_pending() {
         snapshot.pending("文件载入、保存或JSON格式化尚未完成");
     }
-    if world.get_resource::<super::rules::Studio>().is_some_and(super::rules::Studio::edit_pending) {
+    if state.sidebar_rules.edit_pending {
         snapshot.pending("工程规则正在处理已提交的修改");
     }
     if world.get_resource::<super::ui_layout::UiLayouts>().is_some_and(super::ui_layout::UiLayouts::edit_pending) {
