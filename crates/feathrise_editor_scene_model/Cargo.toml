@@ -1,0 +1,25 @@
+# 各编辑入口共享的场景、实例和工具身份。
+[package]
+name = "feathrise_editor_scene_model"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_scene_core = { workspace = true }
+feathrise_scene_content = { workspace = true }
+sha2 = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true, optional = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+avian3d = { workspace = true, optional = true }
+
+[features]
+validation = ["dep:serde_json"]
+runtime_test_support = ["dep:avian3d"]
+
+[dev-dependencies]
+avian3d = { workspace = true }
+serde_json = { workspace = true }

@@ -1,0 +1,21 @@
+# 资产试听的解码、播放、控件和设备回收独立编译。
+[package]
+name = "feathrise_editor_audio"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+# 仅场景集成回归需要注入迟到任务、设备超时并检查唯一输出。
+test-support = []
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_animation_model = { workspace = true } # 图片、模型与音频使用同一份媒体标签。
+feathrise_editor_core = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+symphonia = { version = "=0.5.5", default-features = false, features = ["ogg", "vorbis", "wav", "pcm", "flac", "mp3"] }
+
+[dev-dependencies]
+sha2 = { workspace = true } # 核对官方音频夹具的版本与内容。

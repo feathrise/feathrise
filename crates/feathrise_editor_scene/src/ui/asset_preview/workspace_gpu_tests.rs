@@ -21,43 +21,14 @@ use gltf::binary::{Glb, Header};
 const MODEL_GLTF: &str = "预览模型.gltf";
 const EMPTY_SCENE_GLB: &str = "空场景静态图元.glb";
 
-#[test]
-#[ignore = "需要真实GPU；用--ignored --test-threads=1运行"]
-fn gpu_asset_center_image_and_model_real_load_expand_restore() {
-    let root = std::env::temp_dir().join(format!(
-        "rpg-central-media-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    ));
-    std::fs::create_dir_all(&root).unwrap();
-    image::RgbaImage::from_fn(512, 256, |x, y| {
-        if (x / 64 + y / 64) % 2 == 0 {
-            image::Rgba([179, 129, 61, 255])
-        } else {
-            image::Rgba([235, 223, 192, 255])
-        }
-    })
-    .save(root.join("预览图片.png"))
-    .unwrap();
-    // 使用中央画布可辨识的真实尺寸；原生16×8图即使安全显示，也不足以通过中央亮像素验收。
-    let indices: Vec<_> = (0..512 * 256)
-        .flat_map(|pixel| [if pixel % 512 < 256 { 0u32 } else { 1 }, 2, 3, 0])
-        .flat_map(u32::to_le_bytes)
-        .collect();
-    let (indices, _) = feathrise_editor_assets::ktx2::encode_surface_maps(
-        &indices, &[200, 40, 15, 0].repeat(512 * 256), [512, 256], 4,
-    ).unwrap();
-    std::fs::write(root.join("数值索引.ktx2"), indices).unwrap();
-    write_model(&root);
+/// 图片、模型和音频使用同一个预览面板、媒体工作区和相机，离屏测试也共用完整装配。
+pub(super) fn media_gpu_app(root: &std::path::Path, selected: &str) -> App {
     let target_font = root.join(crate::ui::scene::FONT_PATH);
     std::fs::create_dir_all(target_font.parent().unwrap()).unwrap();
     std::fs::write(target_font, feathrise_runtime::app::default_font::DEFAULT_FONT_BYTES).unwrap();
     let mut app = App::new();
     app.add_plugins(
-        DefaultPlugins
+        crate::authoring_default_plugins()
             .set(WindowPlugin {
                 primary_window: None,
                 exit_condition: ExitCondition::DontExit,
@@ -65,10 +36,9 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
             })
             .set(AssetPlugin {
                 file_path: root.to_string_lossy().into(),
+                watch_for_changes_override: Some(false),
                 ..default()
             })
-            // 与 native_editor_config 同步。公共作者菜单不使用 Bevy 菜单的显隐、焦点和排版顺序。
-            .disable::<bevy::ui_widgets::MenuPlugin>()
             .disable::<WinitPlugin>()
             .disable::<bevy::log::LogPlugin>(),
     )
@@ -101,7 +71,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     .init_resource::<bevy::input_focus::InputFocus>()
     .insert_resource(SceneEditorState {
         open: true,
-        selected_asset: Some("预览图片.png".into()),
+        selected_asset: Some(selected.into()),
         ..default()
     })
     .configure_sets(
@@ -117,6 +87,8 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     // 与正式编辑器一致装载共享控件依赖，动作编辑的数值输入也随唯一预览面板常驻。
     app.add_plugins((
         feathrise_editor_ui::EditorUiPlugin,
+        feathrise_editor_mesh_projection::MeshProjectionPlugin,
+        feathrise_editor_audio::AudioPreviewPlugin,
         feathrise_editor_documents::DocumentsEditorPlugin,
         feathrise_editor_glb::GlbEditorPlugin,
         feathrise_editor_project_browser::ProjectBrowserPlugin,
@@ -125,7 +97,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     // 动画IO使用正式宿主发布的工程资产根，与AssetServer读取同一份临时模型。
     app.world_mut()
         .resource_mut::<super::DocumentState>()
-        .set_asset_root_for_tests(root.clone());
+        .set_asset_root_for_tests(root.to_owned());
     crate::viewport::instances::install(&mut app); // 真实公共相机工厂、控制器和视图同步。
     app.add_systems(Update, crate::viewport::sync_editor_camera_activity.in_set(crate::SceneEditorSystemSet::Cursor));
     app.add_systems(PostUpdate, (
@@ -139,6 +111,41 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         .resource_mut::<SceneEditorSidebarState>()
         .right = EditorRightSidebarTab::Assets;
     app.add_plugins(feathrise_editor_viewport::ViewportPlugin);
+    app
+}
+
+#[test]
+#[ignore = "需要真实GPU；用--ignored --test-threads=1运行"]
+fn gpu_asset_center_image_and_model_real_load_expand_restore() {
+    let root = std::env::temp_dir().join(format!(
+        "rpg-central-media-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&root).unwrap();
+    image::RgbaImage::from_fn(512, 256, |x, y| {
+        if (x / 64 + y / 64) % 2 == 0 {
+            image::Rgba([179, 129, 61, 255])
+        } else {
+            image::Rgba([235, 223, 192, 255])
+        }
+    })
+    .save(root.join("预览图片.png"))
+    .unwrap();
+    // 使用中央画布可辨识的真实尺寸；原生16×8图即使安全显示，也不足以通过中央亮像素验收。
+    let indices: Vec<_> = (0..512 * 256)
+        .flat_map(|pixel| [if pixel % 512 < 256 { 0u32 } else { 1 }, 2, 3, 0])
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let (indices, _) = feathrise_editor_assets::ktx2::encode_surface_maps(
+        &indices, &[200, 40, 15, 0].repeat(512 * 256), [512, 256], 4,
+    ).unwrap();
+    std::fs::write(root.join("数值索引.ktx2"), indices).unwrap();
+    write_model(&root);
+    let mut app = media_gpu_app(&root, "预览图片.png");
     app.finish();
     app.cleanup();
     let target = app.world_mut().resource_mut::<Assets<Image>>().add({
@@ -194,7 +201,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         ))
         .id();
     app.world_mut()
-        .run_system_once::<_, (), _>((|| super::scene::asset_preview_panel(&feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes())).spawn())
+        .run_system_once::<_, (), _>((|| super::scene::asset_preview_panel(&feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes(), &feathrise_editor_audio::scenes())).spawn())
         .unwrap();
     let panel = {
         let world = app.world_mut();
@@ -617,13 +624,15 @@ fn snapshot(app: &mut App, target: Handle<Image>, filename: &str, matches_pixel:
     save_snapshot(std::mem::take(&mut bytes), filename);
 }
 
-fn save_snapshot(mut bytes: Vec<u8>, filename: &str) {
+pub(super) fn save_snapshot(mut bytes: Vec<u8>, filename: &str) {
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
     // 每次验收单独留存，避免并行工作树或上次验收的快照被覆盖。
-    let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/validation").join(format!("central-media-{}", std::process::id()));
+    let output = std::env::var_os("RPG_EDITOR_VALIDATION_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/validation").join(format!("central-media-{}", std::process::id())));
     std::fs::create_dir_all(&output).unwrap();
     image::RgbaImage::from_raw(1280, 768, bytes)
         .unwrap()

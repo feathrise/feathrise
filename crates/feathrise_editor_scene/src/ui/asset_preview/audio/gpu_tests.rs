@@ -1,28 +1,30 @@
 //! 真实GPU和鼠标命中验证音频侧栏/中央迁移；临时静音PCM避免验证时干扰作者，输出设备缺失必须明确失败。
 
-use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
-use super::super::{components::*, resources::*, types::*, workspace};
-use super::{components::*, resources::AudioPreviewState, source::PreviewAudio, types::*};
+use super::super::{
+    components::*, resources::*, tab_menu::gpu_pointer_frame, types::*, workspace,
+    workspace_gpu_tests::{media_gpu_app, save_snapshot},
+};
+use feathrise_editor_audio::test_support::*;
+use feathrise_editor_scene_model::audio::{AudioClock, AudioReadout};
 use crate::{
     components::{SceneEditorAssetRow, SceneEditorPresetTabScroll, SceneEditorRoot},
     resources::*,
     types::EditorAssetEntry,
-    ui::sidebars::*,
+    ui::sidebars::{EditorNavigatorTab, SceneEditorSidebarState},
 };
 use bevy::{
-    asset::AssetPlugin,
     audio::AudioSinkPlayback,
     ecs::system::RunSystemOnce,
+    input::ButtonState,
     prelude::*,
     render::{
         gpu_readback::{Readback, ReadbackComplete},
         render_resource::{TextureFormat, TextureUsages},
     },
     ui::{FocusPolicy, RelativeCursorPosition},
-    window::{ExitCondition, PrimaryWindow, WindowPlugin},
-    winit::WinitPlugin,
+    window::PrimaryWindow,
 };
 use std::{
     path::PathBuf,
@@ -321,60 +323,9 @@ impl Fixture {
         std::fs::create_dir_all(root.join("音频")).unwrap();
         write_wav(&root.join(FIRST));
         write_wav(&root.join(SECOND));
-        let target_font = root.join(crate::ui::scene::FONT_PATH);
-        std::fs::create_dir_all(target_font.parent().unwrap()).unwrap();
-        std::fs::write(target_font, feathrise_runtime::app::default_font::DEFAULT_FONT_BYTES).unwrap();
-        let mut sidebar_state = SceneEditorSidebarState::default();
-        sidebar_state.right = EditorRightSidebarTab::Assets;
-        let mut app = App::new();
-        app.add_plugins(
-            DefaultPlugins
-                .set(WindowPlugin {
-                    primary_window: None,
-                    exit_condition: ExitCondition::DontExit,
-                    ..default()
-                })
-                .set(AssetPlugin {
-                    file_path: root.to_string_lossy().into(),
-                    watch_for_changes_override: Some(false),
-                    ..default()
-                })
-                .disable::<WinitPlugin>()
-                .disable::<bevy::log::LogPlugin>(),
-        )
-        .init_resource::<feathrise_editor_core::EditorSettings>()
-        .init_resource::<SceneBrowserIndexState>()
-        .init_resource::<EditorTextInputGuard>()
-        .init_resource::<SceneEditorNumericScrubMouseGuard>()
-        .init_resource::<feathrise_editor_ui::ActiveNumericInputScrub>()
-        .init_resource::<SceneBrowserDragState>()
-        .init_resource::<SceneBrowserState>()
-        .init_resource::<SceneDeletionTask>()
-        .init_resource::<crate::authoring::TerrainExternalChangeState>()
-        .init_resource::<PresetWorkspaceState>()
-        .init_resource::<SceneEditorLayoutState>()
-        .init_resource::<EditorAssetCatalog>()
-        .insert_resource(sidebar_state)
-        .insert_resource(SceneEditorState {
-            open: true,
-            selected_asset: Some(FIRST.into()),
-            ..default()
-        })
-        .configure_sets(
-            Update,
-            (
-                crate::SceneEditorSystemSet::Input,
-                crate::SceneEditorSystemSet::Tasks,
-                crate::SceneEditorSystemSet::Presentation,
-            )
-                .chain(),
-        );
-        // 完整预览面板还含动作数值控件，沿正式入口装载共享UI插件，避免夹具缺少输入资源。
-        app.add_plugins((feathrise_editor_ui::EditorUiPlugin, feathrise_editor_documents::DocumentsEditorPlugin));
-        super::super::install(&mut app);
-        app.world_mut()
-            .resource_mut::<super::super::DocumentState>()
-            .set_asset_root_for_tests(root.clone());
+        let mut app = media_gpu_app(&root, FIRST);
+        // 只有当前目录的可见文件行才能接收双击，与右侧属性的播放权限独立。
+        app.world_mut().resource_mut::<SceneEditorSidebarState>().navigator = EditorNavigatorTab::Assets;
         app.add_systems(
             Update,
             crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard
@@ -520,7 +471,7 @@ impl Fixture {
                 ));
         }
         app.world_mut()
-            .run_system_once::<_, (), _>((|| super::super::scene::asset_preview_panel(&feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes())).spawn())
+            .run_system_once::<_, (), _>((|| super::super::scene::asset_preview_panel(&feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes(), &feathrise_editor_audio::scenes())).spawn())
             .unwrap();
         let panel = preview_panel(&mut app);
         let sidebar_frame = app.world().get::<ChildOf>(panel).unwrap().parent();
@@ -696,8 +647,7 @@ fn playback_diagnostic(app: &App) -> String {
     let cursor = state
         .cursor
         .as_ref()
-        .zip(state.data.as_ref())
-        .map(|(cursor, data)| (cursor.position(data), cursor.finished()));
+        .map(|cursor| (cursor.position(), cursor.finished()));
     format!(
         "position={:.4}, playing={}, owner={:?}, output={:?}, sink(paused,empty)={sink:?}, cursor(position,finished)={cursor:?}, phase={:?}, status={}",
         state.position, state.playing, state.owner, state.output, preview.content, preview.status
@@ -791,35 +741,13 @@ fn workspace_button(app: &mut App, action: AssetPreviewWorkspaceAction) -> Entit
         .0
 }
 
-fn pointer(test: &mut Fixture, position: Vec2) {
-    test.app
-        .world_mut()
-        .get_mut::<Window>(test.window)
-        .unwrap()
-        .set_physical_cursor_position(Some(position.as_dvec2()));
-    let target = test
-        .app
-        .world()
-        .get::<bevy::camera::RenderTarget>(test.camera)
-        .unwrap()
-        .clone();
-    *test
-        .app
-        .world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(test.camera)
-        .unwrap() =
-        bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(test.window));
-    test.app
-        .world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    test.app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    *test
-        .app
-        .world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(test.camera)
-        .unwrap() = target;
+fn pointer(test: &mut Fixture, position: Vec2, button: Option<ButtonState>) {
+    gpu_pointer_frame(
+        &mut test.app, test.window, test.camera, position,
+        button.map(|state| (MouseButton::Left, state)),
+    );
 }
+
 fn center(test: &Fixture, entity: Entity) -> Vec2 {
     test.app
         .world()
@@ -845,15 +773,7 @@ fn finish_mouse(test: &mut Fixture) {
             playback_diagnostic(&test.app)
         );
     }
-    // press/release必须分成两个真实输入边沿；同时保留两种just标记时ui_focus会先清Pressed再重新按下。
-    test.app
-        .world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .clear();
-    test.app
-        .world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(MouseButton::Left);
+    // 与标签菜单共用窗口事件和真实拾取，按下与释放各走一轮 First、PreUpdate。
     let position = test
         .app
         .world()
@@ -861,7 +781,7 @@ fn finish_mouse(test: &mut Fixture) {
         .unwrap()
         .physical_cursor_position()
         .unwrap_or(Vec2::ZERO);
-    pointer(test, position); // 真实释放命中先清Pressed，正式Update和缓存输入都只看到松开边沿。
+    pointer(test, position, Some(ButtonState::Released));
     {
         let world = test.app.world_mut();
         assert!(
@@ -878,10 +798,7 @@ fn finish_mouse(test: &mut Fixture) {
             playback_diagnostic(&test.app)
         );
     }
-    test.app
-        .world_mut()
-        .run_system_cached(super::control::input)
-        .unwrap();
+    run_input(test);
     test.app.world_mut().run_system_once(workspace::actions).unwrap();
     test.app.world_mut().run_system_once(crate::asset_catalog::handle_asset_row_clicks).unwrap();
     test.app.world_mut().run_system_once(super::super::opening::open).unwrap();
@@ -902,27 +819,25 @@ fn finish_mouse(test: &mut Fixture) {
     }
 }
 
+fn run_input(test: &mut Fixture) {
+    test.app.world_mut().run_system_once(super::context::publish).unwrap();
+    test.app.world_mut().run_system_cached(input).unwrap();
+}
+
 fn click_audio(test: &mut Fixture, entity: Entity) {
     eprintln!(
         "音频点击前 Interaction={:?}，{}",
         test.app.world().get::<UiInteraction>(entity).unwrap(),
         playback_diagnostic(&test.app)
     );
-    test.app
-        .world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
     let position = center(test, entity);
-    pointer(test, position);
+    pointer(test, position, Some(ButtonState::Pressed));
     assert_eq!(
         *test.app.world().get::<UiInteraction>(entity).unwrap(),
         UiInteraction::Pressed,
         "鼠标必须真正命中音频按钮"
     );
-    test.app
-        .world_mut()
-        .run_system_cached(super::control::input)
-        .unwrap();
+    run_input(test);
     eprintln!(
         "音频按下input后 Interaction={:?}，{}",
         test.app.world().get::<UiInteraction>(entity).unwrap(),
@@ -930,7 +845,7 @@ fn click_audio(test: &mut Fixture, entity: Entity) {
     );
     test.app
         .world_mut()
-        .run_system_once(super::drive::drive)
+        .run_system_once(drive)
         .unwrap();
     eprintln!(
         "音频按下drive后 Interaction={:?}，{}",
@@ -941,12 +856,8 @@ fn click_audio(test: &mut Fixture, entity: Entity) {
 }
 
 fn click_workspace(test: &mut Fixture, entity: Entity) {
-    test.app
-        .world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
     let position = center(test, entity);
-    pointer(test, position);
+    pointer(test, position, Some(ButtonState::Pressed));
     assert_eq!(
         *test.app.world().get::<UiInteraction>(entity).unwrap(),
         UiInteraction::Pressed
@@ -962,26 +873,22 @@ fn slider_drag(test: &mut Fixture, entity: Entity, fractions: &[f32]) {
     let at = center(test, entity);
     let size = test.app.world().get::<ComputedNode>(entity).unwrap().size();
     assert!(size.x > 100.0 && size.y > 10.0);
-    test.app
-        .world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(MouseButton::Left);
     for (index, fraction) in fractions.iter().enumerate() {
-        pointer(test, at + Vec2::new((*fraction - 0.5) * size.x, 0.0));
+        pointer(
+            test, at + Vec2::new((*fraction - 0.5) * size.x, 0.0),
+            (index == 0).then_some(ButtonState::Pressed),
+        );
         if index == 0 {
             assert_eq!(
                 *test.app.world().get::<UiInteraction>(entity).unwrap(),
                 UiInteraction::Pressed
             );
         }
-        test.app
-            .world_mut()
-            .run_system_cached(super::control::input)
-            .unwrap();
+        run_input(test);
         assert!(
             test.app
                 .world()
-                .resource::<AudioPreviewState>()
+                .resource::<AudioReadout>()
                 .owns_mouse()
         );
         if !(0.0..=1.0).contains(fraction) {
@@ -1012,7 +919,7 @@ fn slider_drag(test: &mut Fixture, entity: Entity, fractions: &[f32]) {
         !test
             .app
             .world()
-            .resource::<AudioPreviewState>()
+            .resource::<AudioReadout>()
             .owns_mouse()
     );
 }
@@ -1028,12 +935,8 @@ fn double_click(test: &mut Fixture, index: usize) {
             .0
     };
     for _ in 0..2 {
-        test.app
-            .world_mut()
-            .resource_mut::<ButtonInput<MouseButton>>()
-            .press(MouseButton::Left);
         let position = center(test, entity);
-        pointer(test, position);
+        pointer(test, position, Some(ButtonState::Pressed));
         assert_eq!(
             *test.app.world().get::<UiInteraction>(entity).unwrap(),
             UiInteraction::Pressed
@@ -1087,7 +990,7 @@ fn snapshot(app: &mut App, target: Handle<Image>, filename: &str) {
         })
         .id();
     let start = Instant::now();
-    let mut bytes = loop {
+    let bytes = loop {
         frames(app, 1);
         if let Ok(bytes) = receiver.try_recv() {
             assert_eq!(bytes.len(), (WIDTH * HEIGHT * 4) as usize);
@@ -1105,13 +1008,5 @@ fn snapshot(app: &mut App, target: Handle<Image>, filename: &str) {
         );
     };
     app.world_mut().entity_mut(readback).despawn();
-    for pixel in bytes.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-    }
-    let output = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation");
-    std::fs::create_dir_all(&output).unwrap();
-    image::RgbaImage::from_raw(WIDTH, HEIGHT, bytes)
-        .unwrap()
-        .save(output.join(filename))
-        .unwrap();
+    save_snapshot(bytes, filename);
 }

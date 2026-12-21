@@ -1,0 +1,14 @@
+# 游戏作者、独立编辑器与场景服务的交互接口。
+[package]
+name = "feathrise_editor_domain_api"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_scene_content = { workspace = true }

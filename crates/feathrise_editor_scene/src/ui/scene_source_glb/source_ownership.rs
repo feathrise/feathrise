@@ -114,7 +114,7 @@ impl SurfaceSync {
 fn sync_surfaces(world: &mut World, mut sync: Local<SurfaceSync>) {
     use bevy::tasks::{AsyncComputeTaskPool, futures::check_ready};
     let input = world.get_resource::<EditorAuthoringSession>().and_then(|s| s.draft.as_ref()).and_then(|draft| {
-        let session = world.get_resource::<SceneDocuments>()?.session_identity(&draft.scene_id)?.clone();
+        let session = world.get_resource::<SceneDocuments>()?.sessions.identity(&draft.scene_id)?.clone();
         Some((draft, session))
     });
     let Some((draft, session)) = input else {
@@ -214,7 +214,7 @@ pub(super) fn matches_surface(world: &World, scene: &SceneId, path: &str, edits:
 /// 调用者先完成来源、实例、画面和草稿的同版证明；本层负责文档和来源表的唯一所有权。
 pub(super) fn publish(world: &mut World, scene: &SceneId, session: &Arc<()>, path: String,
     candidate: FrozenSceneCandidate) -> Result<(), (FrozenSceneCandidate, &'static str)> {
-    let current = world.get_resource::<SceneDocuments>().and_then(|documents| documents.session_identity(scene));
+    let current = world.get_resource::<SceneDocuments>().and_then(|documents| documents.sessions.identity(scene));
     if current.is_none_or(|current| !Arc::ptr_eq(current, session)) {
         return Err((candidate, "场景文档会话已变化"));
     }
@@ -355,7 +355,7 @@ pub(super) fn retire_sources(
         .or_else(|| state.closing.first_key_value()).map(|(scene, revision)| (scene.clone(), *revision));
     if let Some((scene, revision)) = next {
         state.closing_cursor = Some(scene.clone());
-        let open = documents.session_identity(&scene).is_some()
+        let open = documents.sessions.identity(&scene).is_some()
             || editor.pending_scene_transition.as_ref() == Some(&scene);
         if !open && !state.pending.contains_key(&scene)
             && scenes.as_ref().is_none_or(|scenes| !scenes.contains(&scene)) {
@@ -431,7 +431,7 @@ mod tests {
             let mut documents = app.world_mut().resource_mut::<SceneDocuments>();
             documents.upsert(scene.clone(), "旧场景".into(), false);
             documents.close_requested = Some(scene.clone());
-            documents.session_identity(&scene).unwrap().clone()
+            documents.sessions.identity(&scene).unwrap().clone()
         };
         (app, scene, old_session)
     }
@@ -490,7 +490,7 @@ mod tests {
         // 新文档的打开请求已建立，但还没有场景根、标签或第一次来源 set。
         app.world_mut().resource_mut::<SceneEditorState>().queue_scene_transition(scene.clone(), "重开来源场景");
         app.world_mut().run_system_once(crate::ui::scene_transition::drive_pending_scene_transition).unwrap();
-        let current = app.world().resource::<SceneDocuments>().session_identity(&scene).unwrap().clone();
+        let current = app.world().resource::<SceneDocuments>().sessions.identity(&scene).unwrap().clone();
         assert!(!Arc::ptr_eq(&current, &old_session));
         assert!(!app.world().resource::<SceneDocuments>().contains(&scene));
         let deadline = Instant::now() + Duration::from_secs(10);

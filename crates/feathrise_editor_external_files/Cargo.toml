@@ -1,0 +1,17 @@
+# 外部编辑器发现、受检启动与系统文件浏览器独立编译。
+[package]
+name = "feathrise_editor_external_files"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_project_browser_model = { workspace = true } # 系统调用与复制路径共用盘符及 UNC 转换。
+feathrise_editor_scene_model = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Com", "Win32_UI_Shell_Common",
+] }

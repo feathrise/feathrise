@@ -8,10 +8,8 @@ use crate::native_plugins::{
 };
 use feathrise_editor_core::{AssetPreviewFocus, WorkspaceDomainState};
 use feathrise_editor_core::PresetWorkspaceState;
-use feathrise_editor_scene::game_authoring::scene_api::{
-    resources::SceneEditorState,
-    ui::{sidebars::SceneEditorSidebarState},
-};
+use feathrise_editor_scene::game_authoring::scene_api::resources::SceneEditorState;
+use feathrise_editor_domain_api::sidebars::SceneEditorSidebarState;
 
 pub(super) fn install(app: &mut App) {
     notifications::install(app);

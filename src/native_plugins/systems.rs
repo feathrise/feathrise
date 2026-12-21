@@ -1,20 +1,17 @@
 //! 主线程处理真实控件输入并非阻塞采用有界响应；磁盘及插件调用始终在串行后台线程。
-use feathrise_editor_core::PresetWorkspaceState;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use super::resources::Event;
 use super::types::{CONFIRM_PLAY, NEW_FROM_GLB, TRIAL, TRIAL_FROM_GLB, PlayConfirmation};
 use super::{components::*, resources::*};
 use bevy::{input_focus::InputFocus, prelude::*, text::EditableText};
 use feathrise_editor_core::{AssetPreviewFocus, EditorTextInputGuard, WorkspaceDomainState};
+use feathrise_editor_domain_api as game_authoring;
 use feathrise_editor_scene::game_authoring::{
-    self,
-    scene_api::{
-        resources::{EditorAssetCatalog, SceneEditorState},
-        types::EditorTool,
-        ui::{
-            sidebars::{EditorLeftSidebarTab, EditorRightSidebarTab, SceneEditorSidebarState},
-            vegetation_preset_editor::*,
-        },
-    },
+    access::AuthorAssetCatalog,
+    scene_api::{asset_catalog::SelectedProjectAsset, resources::SceneEditorState},
+};
+use feathrise_editor_scene_model::{
+    EditorTool, sidebars::{EditorLeftSidebarTab, EditorRightSidebarTab, SceneEditorSidebarState},
 };
 use feathrise_editor_ui::{
     EditorButtonClick, NumericInputCommitOutcome, NumericInputCommitted, NumericValue,
@@ -39,8 +36,7 @@ pub(super) fn input(
     mut preview_focus: ResMut<AssetPreviewFocus>,
     numeric: Res<feathrise_editor_ui::ActiveNumericInput>,
     scrub: Res<feathrise_editor_ui::ActiveNumericInputScrub>,
-    (mut catalog, selection, play): (ResMut<EditorAssetCatalog>,
-        game_authoring::scene_api::asset_catalog::SelectedProjectAsset, StandalonePlayRequest),
+    (mut catalog, selection, play): (AuthorAssetCatalog, SelectedProjectAsset, StandalonePlayRequest),
 ) {
     let clicked = buttons
         .iter()
@@ -92,9 +88,7 @@ pub(super) fn input(
         if valid && unique && let Some((entity, path)) = row {
             // 按钮可能暂时取得InputFocus；还给本行才能避免下一帧失焦被误当作字段提交。
             focus.set(entity, bevy::input_focus::FocusCause::Pressed);
-            if let Err(error) = game_authoring::scene_api::asset_catalog::request_asset_reveal(
-                &mut catalog, &mut editor, &mut sidebar, path.trim(),
-            ) {
+            if let Err(error) = catalog.reveal(&mut editor, &mut sidebar, path.trim()) {
                 editor.status = error;
             }
         } else {
@@ -358,7 +352,7 @@ pub(super) fn input(
         }
         if matches!(action.as_str(), NEW_FROM_GLB | TRIAL_FROM_GLB) {
             if *document != 0 || !tool.library_open { return; }
-            match selection.saved_glb(&catalog, &editor) {
+            match catalog.saved_glb(&selection, &editor) {
                 Ok(path) => *value = path,
                 Err(reason) => {
                     editor.status = reason.clone();

@@ -1,4 +1,5 @@
 use super::*;
+use feathrise_editor_mesh_projection::test_glb;
 use bevy::{asset::{AssetApp, AssetEventSystems}, world_serialization::{WorldAsset, WorldAssetRoot, WorldInstance, WorldSerializationPlugin}};
 use crate::{authoring::{EditorAuthoringSession, source_glbs::{self, NativeChange, surface::{MeshCommitKind, open_node_fixture}, SourceGlbTarget,
     SourceNodeAddress, SourcePrimitivePositionEdit}},
@@ -28,7 +29,7 @@ fn ready_primitives_share_frame_bytes_and_stop_at_the_first_pending_proof() {
     // 每份位置数据占整帧 3/4。第二份只能比较前 1/4，第三项不能提前开始。
     let mut mesh = Mesh::new(PrimitiveTopology::TriangleList, RenderAssetUsages::default());
     mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[0.0f32; 3]; BYTES_PER_FRAME / 16]);
-    let mut proofs = [(); 3].map(|_| MeshEquivalence::begin(&mesh, &mesh, pair).unwrap());
+    let mut proofs = [(); 3].map(|_| (test_glb::operations().compare)(&mesh, &mesh, pair).unwrap());
     let mut seen = Vec::new();
     compare_ready_primitives(proofs.len(), |bytes| {
         seen.push(*bytes);
@@ -85,6 +86,7 @@ fn persistent_source_proof_waits_for_backlog_and_rejects_changed_global_barrier(
 #[test]
 fn source_recheck_restarts_at_the_first_primitive_and_rejects_changed_geometry() {
     let (mut app, _, _) = fixture::app();
+    app.insert_resource(test_glb::operations());
     app.init_asset::<Mesh>().init_resource::<MeshAssetVersions>().init_resource::<AuthoringRetirement>()
         .init_resource::<HierarchyWatch>()
         .add_systems(PostUpdate, mesh_asset_versions::before_flush.before(AssetEventSystems))
@@ -164,7 +166,7 @@ fn saved_source_rechecks_full_mesh_and_rejects_a_late_real_change() {
         let versions = app.world().resource::<MeshAssetVersions>().pair(source.id(), baseline.id()).unwrap();
         let meshes = app.world().resource::<Assets<Mesh>>();
         SourceComparison { mesh: baseline.clone(), expected: versions,
-            proof: MeshEquivalence::begin(meshes.get(&source).unwrap(), meshes.get(&baseline).unwrap(), versions).unwrap() }
+            proof: (test_glb::operations().compare)(meshes.get(&source).unwrap(), meshes.get(&baseline).unwrap(), versions).unwrap() }
     };
     let mut different = comparison(&app);
     loop {
@@ -255,7 +257,8 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     assert!(!presented_history_rebuild(Some(&draft), &before, &unrelated));
 
     let (mut app, _, _) = fixture::app();
-    app.add_plugins(WorldSerializationPlugin).init_asset::<Mesh>()
+    app.insert_resource(test_glb::operations())
+        .add_plugins(WorldSerializationPlugin).init_asset::<Mesh>()
         .init_resource::<MeshAssetVersions>().init_resource::<DisplayedIndex>().init_resource::<AuthoringRetirement>()
         .add_observer(remember_displayed).add_observer(forget_displayed)
         .add_systems(Update, (retire_sources, crate::authoring::poll_authoring_retirement))

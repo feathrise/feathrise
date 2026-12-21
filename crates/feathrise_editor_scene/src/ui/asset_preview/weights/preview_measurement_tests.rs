@@ -9,7 +9,7 @@ use std::time::Instant;
 fn measure_weight_preview_refresh_with_many_surfaces() {
     for count in [513, 8_192, 32_768] {
         let (mut world, mut session) = preview_test_world();
-        crate::ui::mesh_projection::instance_scan::install_hierarchy_watch(&mut world);
+        feathrise_editor_mesh_projection::test_glb::install_hierarchy_watch(&mut world);
         let root = session.owner.root;
         let key = session.key.clone();
         let gltf = session.gltf.clone();

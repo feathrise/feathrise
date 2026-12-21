@@ -553,7 +553,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         return;
     }
     let main_scene_locked = writes.as_deref().zip(session.draft.as_ref()).is_some_and(|(writes, draft)|
-        writes.blocks_main_scene(draft));
+        draft.placement_file_locked(writes));
     let selected = frame.builtin_index.and_then(|index|
         Some((index, session.draft.as_ref()?.placements.placements.get(index)?)));
     let active_blocker = state.target.as_ref().and_then(|target| match target {

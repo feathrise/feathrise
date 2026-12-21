@@ -110,7 +110,7 @@ impl ApplyGuards<'_> {
             || editor.close_requested
             || editor.new_scene_dialog_open
             || session.saving
-            || self.files.as_ref().is_some_and(|files| files.blocks_scene_placements(session))
+            || self.files.as_ref().is_some_and(|files| session.placement_file_locked(files))
             || session.vegetation_cross_busy
             || self.batch.busy()
             || self.transforms.transaction_active()

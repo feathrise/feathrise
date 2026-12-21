@@ -425,8 +425,7 @@ mod tests {
 
     #[test]
     fn scene_gesture_embeds_the_frozen_external_geometry_and_image() {
-        use crate::{authoring::source_glbs::{SourceNodeAddress, SourceGlbOperation, surface::{MeshCommitKind, open_node_fixture}},
-            ui::mesh_projection::candidate_asset};
+        use crate::authoring::source_glbs::{SourceNodeAddress, SourceGlbOperation, surface::{MeshCommitKind, open_node_fixture}};
         use bevy::tasks::block_on;
 
         struct Fixture(std::path::PathBuf);
@@ -492,8 +491,9 @@ mod tests {
         let (preview, metadata) = block_on(candidate.prepare(Arc::new(AtomicBool::new(false)))).unwrap().unwrap();
         assert!(Arc::ptr_eq(&preview, &metadata.unwrap()));
         let geometry_snapshot = preview.structure_snapshot().unwrap();
-        let geometry_ops = crate::ui::mesh_projection::test_glb::geometry_operations();
-        candidate_asset::prepare(Some(geometry_ops), &geometry_snapshot, 0, false, &cancel).unwrap();
+        let geometry_ops = feathrise_editor_mesh_projection::test_glb::geometry_operations();
+        feathrise_editor_mesh_projection::test_glb::operations().assets
+            .prepare(Some(geometry_ops), &geometry_snapshot, 0, false, &cancel).unwrap();
         assert_eq!(geometry_snapshot.primitive_geometry(0, 0).unwrap().0, moved);
         let confirm = || block_on(scene.commit_document(&fixture.0, &cancel, preview.clone(), MeshCommitKind::Geometry));
         assert!(confirm().err().unwrap().contains("外部修改"));

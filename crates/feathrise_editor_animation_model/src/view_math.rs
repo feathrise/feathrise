@@ -62,6 +62,27 @@ pub fn frame_thumbnail_camera(minimum: Vec3, maximum: Vec3, flat: bool, transfor
     apply_model_preview_frame(minimum, maximum, 1.0, view, transform, projection);
 }
 
+/// 将一个局部Aabb八角经过完整世界仿射后加入联合范围。
+pub fn include_transformed_aabb(
+    minimum: &mut Vec3,
+    maximum: &mut Vec3,
+    transform: &GlobalTransform,
+    aabb: &bevy::camera::primitives::Aabb,
+) {
+    let center = Vec3::from(aabb.center);
+    let half = Vec3::from(aabb.half_extents);
+    let affine = transform.affine(); // 非均匀缩放和父级旋转都必须参与实际取景。
+    for x in [-1.0, 1.0] {
+        for y in [-1.0, 1.0] {
+            for z in [-1.0, 1.0] {
+                let corner = affine.transform_point3(center + half * Vec3::new(x, y, z));
+                *minimum = minimum.min(corner);
+                *maximum = maximum.max(corner);
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 #[path = "view_math_tests.rs"]
 mod tests;

@@ -3,8 +3,8 @@
 use super::*;
 use crate::ui::mesh_projection::instance_scan::{
     HierarchyWatch, begin_weight_hierarchy_watch, end_weight_hierarchy_watch,
-    install_hierarchy_watch,
 };
+use feathrise_editor_mesh_projection::test_glb::install_hierarchy_watch;
 
 #[test]
 fn preview_retirement_restores_unaffected_parts_after_another_branch_is_reparented() {

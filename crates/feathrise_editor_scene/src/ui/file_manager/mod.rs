@@ -4,6 +4,7 @@ pub(crate) mod browser;
 mod components;
 mod context_menu;
 mod file_identity;
+pub(crate) use file_identity::scene_handles_match;
 mod reference_sessions;
 mod input;
 mod messages;

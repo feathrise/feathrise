@@ -34,7 +34,7 @@ pub(crate) struct PanelWheel<'w, 's> {
     search: Option<Res<'w, AssetSearchState>>,
     replace: Option<Res<'w, AssetReplaceState>>,
     batch: Option<Res<'w, DocumentBatchSaveState>>,
-    audio: Option<Res<'w, AudioPreviewState>>,
+    audio: Option<Res<'w, AudioReadout>>,
     background: BackgroundInput<'w>,
     popup: Option<Res<'w, ProjectBrowserPopup>>,
     drag: Option<Res<'w, SceneBrowserDragState>>,

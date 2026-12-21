@@ -38,7 +38,7 @@ impl Version {
         let docs = world.get_resource::<SceneDocuments>();
         Self {
             slot: slot.clone(),
-            document: docs.and_then(|docs| docs.session_identity(&slot.scene)).cloned(),
+            document: docs.and_then(|docs| docs.sessions.identity(&slot.scene)).cloned(),
             undo: session.undo.revision().clone(),
             redo: session.redo.revision().clone(),
             edits: session.draft.as_ref().unwrap().source_glb_edits.clone(),
@@ -51,7 +51,7 @@ impl Version {
         let Some(session) = owner.slot.session(world) else { return false; };
         if self.slot != owner.slot { return false; }
         let docs = world.get_resource::<SceneDocuments>();
-        same_identity(self.document.as_ref(), docs.and_then(|docs| docs.session_identity(&owner.slot.scene)))
+        same_identity(self.document.as_ref(), docs.and_then(|docs| docs.sessions.identity(&owner.slot.scene)))
             && Arc::ptr_eq(&self.undo, session.undo.revision())
             && Arc::ptr_eq(&self.redo, session.redo.revision())
             && self.edits.same_working_copy(&session.draft.as_ref().unwrap().source_glb_edits)

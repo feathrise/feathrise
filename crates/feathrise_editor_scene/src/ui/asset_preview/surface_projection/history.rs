@@ -1,7 +1,8 @@
 //! 节点几何历史分帧准备图元组，保留原节点、材质、动画和骨架实体。
 
 use super::*;
-use super::candidate_asset::{self, MeshCandidateAsset, PreparedMeshAsset};
+use super::candidate_asset::{MeshCandidateAsset, PreparedMeshAsset};
+use crate::ui::mesh_projection::MeshProjection;
 use super::instance_transition::InstanceTransition;
 #[cfg(test)]
 use super::instance_transition::rebind_morph;
@@ -775,6 +776,7 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
         history.static_view = unskinned;
         let recover_scene = history.recovery.is_some();
         let geometry = world.get_resource().copied();
+        let assets = world.resource::<MeshProjection>().assets;
         let cancel = Arc::new(AtomicBool::new(false));
         let task_cancel = cancel.clone();
         let task = AsyncComputeTaskPool::get().spawn(async move {
@@ -783,11 +785,11 @@ pub(super) fn prepare(world: &mut World, surface: &mut SurfaceProjection) -> boo
                 PreparedBefore::Scene(draft_projection::check_self_contained(before.encode_self_contained_preview()?)?)
             } else {
                 let snapshot = before.structure_snapshot()?;
-                PreparedBefore::Node(candidate_asset::prepare(geometry, &snapshot, node, false, &task_cancel)?.asset)
+                PreparedBefore::Node(assets.prepare(geometry, &snapshot, node, false, &task_cancel)?.asset)
             };
             let snapshot = document.structure_snapshot()?;
-            let full = candidate_asset::prepare(geometry, &snapshot, node, false, &task_cancel)?;
-            let base = unskinned.then(|| candidate_asset::prepare(geometry, &snapshot, node, true, &task_cancel)).transpose()?;
+            let full = assets.prepare(geometry, &snapshot, node, false, &task_cancel)?;
+            let base = unskinned.then(|| assets.prepare(geometry, &snapshot, node, true, &task_cancel)).transpose()?;
             Ok((before, full, base))
         });
         history.task = Some((task, cancel));
@@ -1165,7 +1167,7 @@ mod tests {
             MeshMorphWeights::Reference(node), ChildOf(group))).id();
         let second = world.spawn((Mesh3d(old.clone()), ChildOf(group))).id();
         let bounds = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
-        let mut swap = GeometrySwap::new(group, 2);
+        let mut swap = super::super::test_glb::swap(group, None, 2);
         swap.record(&world, source, new.clone(), bounds).unwrap();
         swap.record(&world, second, new.clone(), bounds).unwrap();
         assert!(!swap.apply(&mut world, 1).unwrap());

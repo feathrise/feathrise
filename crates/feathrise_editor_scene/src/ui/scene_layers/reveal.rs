@@ -27,7 +27,8 @@ pub(crate) fn tree_key(selection: &ViewportTreeSelection) -> Option<SceneObjectK
         LayerTarget::Boundary(id) => SceneObjectKey::Boundary { index, id: id.clone() },
         LayerTarget::Domain(id) => SceneObjectKey::Domain {
             // 导航仅核对角色层身份，不携带菜单执行动作的授权。
-            kind: DomainItemKind::Layer, index, id: id.clone(), hash: String::new(), actions: 0, copy_locked: false,
+            kind: DomainItemKind::Layer, index, id: id.clone(), document_domain: "", generation: 0,
+            hash: String::new(), actions: 0, copy_locked: false,
         },
         _ => return None, // 玩法属性页独有的对象没有可定位的树行。
     })

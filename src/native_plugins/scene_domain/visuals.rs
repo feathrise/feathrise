@@ -6,9 +6,7 @@ use feathrise_runtime::project::author_visuals::{
     self as render, AuthorPrefabError, AuthorPrefabReady,
 };
 use feathrise_scene_content::{SceneId, author_visuals::*};
-use feathrise_editor_scene::game_authoring::scene_api::{
-    resources::SceneEditorViewportState, types::EditorTool,
-};
+use feathrise_editor_scene::game_authoring::scene_api::resources::SceneEditorViewportState;
 use feathrise_editor_scene::standalone::embedded_author_preview::{
     EmbeddedExternalAuthorVisuals, ExternalAuthorVisual,
 };
@@ -420,7 +418,7 @@ pub(super) fn install(app: &mut App) {
             Update,
             advance
                 .after(super::poll)
-                .after(game_authoring::DomainInputSettled)
+                .after(DomainInputSettled)
                 .before(SceneEditorSystemSet::Presentation),
         );
 }

@@ -453,7 +453,7 @@ pub(crate) fn handle_placement_transform_numeric_input(
     let animation = &mut runtime.animation;
     // 数值拖动先恢复原字段，再消费旧松手。主文件被占用时与网格模式共用同一退出路径。
     let object_writes_blocked = runtime.mesh_edit.as_ref().is_some_and(|state| state.active())
-        || runtime.files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session));
+        || runtime.files.as_ref().is_some_and(|files| session.placement_file_locked(files));
     if state.animation_scrub.as_ref().is_some_and(|capture|
         inputs.get(capture.entity).is_err() || object_writes_blocked
             || !input_context_valid || !target_is_current(&capture.target, &browser, &session)

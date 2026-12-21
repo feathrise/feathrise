@@ -1,6 +1,7 @@
 //! 模式按钮挂在现有顶栏，在独立作者入口与同窗口工作台中使用相同交互。
 
 use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_animation_model::media::AssetPreviewWorkspace;
 use feathrise_editor_ui::InteractionButton;
 use super::{RequestViewportMode, ViewportMode, ViewportModeState, components::*};
 use bevy::prelude::*;
@@ -9,9 +10,6 @@ use feathrise_editor_core::PresetWorkspaceState;
 use feathrise_editor_scene::{
     game_authoring::scene_api::{
         resources::SceneEditorState,
-        ui::{
-            asset_preview::AssetPreviewWorkspace,
-        },
     },
     standalone::viewport_projection,
     workbench::{WorkbenchHeader, WorkbenchHostPageState},

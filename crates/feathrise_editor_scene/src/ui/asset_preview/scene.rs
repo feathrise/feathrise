@@ -214,8 +214,10 @@ pub(super) fn subasset_properties() -> impl Scene {
 pub(crate) fn asset_preview_panel(
     scenes: &feathrise_editor_documents_model::DocumentScenes,
     animation_scenes: &feathrise_editor_animation_model::assembly::AnimationScenes,
+    audio_scenes: &feathrise_editor_scene_model::audio::AudioScenes,
 ) -> impl Scene + use<> {
     let animation_panel = (animation_scenes.inline_panel)();
+    let audio_panel = (audio_scenes.panel)();
     let canvas_content = bsn! {
         AssetPreviewCanvas crate::viewport::components::MediaSurface
         Children [
@@ -231,7 +233,7 @@ pub(crate) fn asset_preview_panel(
             }
         --
             @super::documents::panel(scenes)-- // 同一画布按内容互斥，文本文档不创建额外三维View。
-            @super::audio::scene::panel()-- // 同一音频播放器原位迁移到中央，图片/模型/正文互斥。
+            @audio_panel-- // 同一音频播放器原位迁移到中央，图片/模型/正文互斥。
             @super::documents::sidebar_launch(scenes)-- // 放大后侧栏仍可打开另一个文档。
 
             AssetPreviewModelViewport

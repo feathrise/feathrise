@@ -359,6 +359,7 @@ fn production_project_browser_gpu_navigates_project_assets_and_opens_source() {
         // 使用固定验收帧时钟，目录双击窗口不受 GPU 回读和着色器冷启动影响。
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_millis(16)))
         .insert_resource(feathrise_editor_animation::scenes())
+        .insert_resource(feathrise_editor_audio::scenes())
         .add_plugins((feathrise_editor_ui::EditorUiPlugin,
             feathrise_editor_documents::DocumentsEditorPlugin,
             feathrise_editor_weights::WeightPanelPlugin, WorkbenchUiPlugin))

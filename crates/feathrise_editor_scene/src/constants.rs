@@ -28,7 +28,7 @@ pub(crate) const MAX_WATER_LEVEL_METERS: f32 = 10_000.0;
 pub(crate) const WATER_LEVEL_INPUT_DECIMALS: u8 = 3;
 
 /// F12 Mesh 植被预览只在正式运行时层 ID 的最高位增加会话所有权隔离标记。
-pub(crate) const EDITOR_VEGETATION_PREVIEW_LAYER_BIT: u64 = 1 << 63;
+pub(crate) use feathrise_editor_monitor_model::EDITOR_VEGETATION_PREVIEW_LAYER_BIT;
 
 /// F12虚拟场景文件夹的编辑器专用资产路径；正式运行时不读取该文件。
 pub(crate) const SCENE_FOLDER_ASSET_PATH: &str = "scenes/editor.scene_folders.json";

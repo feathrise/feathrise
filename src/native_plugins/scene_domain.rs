@@ -10,19 +10,18 @@ use bevy::{
     prelude::*,
     tasks::{IoTaskPool, Task, futures::check_ready},
 };
-use feathrise_editor_core::SceneEditorSystemSet;
-use feathrise_editor_scene::game_authoring::{
-    self,
-    scene_api::{
-        authoring::{
-            self, AuthoringRetirement, EditorAuthoringSession, EditorCommand, SceneDomainAdapter,
-            SceneDomainDocument,
-        },
-        resources::SceneEditorState,
-    },
+use feathrise_editor_core::{SceneEditorSystemSet, retirement::AuthoringRetirement};
+use feathrise_editor_domain_api::{
+    DomainInputSettled, DomainViewportInput,
+    documents::{DomainChange, DomainValue, SceneDomainAdapter, SceneDomainDocument},
     scene_interaction::*,
-    native_domain::{self, NativeDocument, NativeDomainPort},
 };
+use feathrise_editor_scene::game_authoring::scene_api::{
+    authoring::{DomainHistoryPreview, EditorAuthoringSession},
+    resources::SceneEditorState,
+};
+use feathrise_editor_scene_model::EditorTool;
+use feathrise_editor_native_domain::{self as native_domain, NativeDocument, NativeDomainPort};
 use feathrise_plugin_api::{Request, Snapshot, scene_domain::*};
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -30,12 +29,11 @@ use std::{
     sync::Arc,
 };
 
-#[derive(Clone, Copy)]
 enum Kind {
     Initial,
     Sync,
     Author,
-    History(bool),
+    History(DomainHistoryPreview),
     Close,
 }
 struct Candidate {
@@ -49,9 +47,7 @@ struct Completion {
     result: Result<Option<Candidate>, String>,
 }
 /// 历史只持有不可变文件描述，重放由后台重读并重建索引；不保留每一版整图数组和Mesh。
-struct NativeHistory {
-    descriptor: feathrise_plugin_api::scene_domain::SceneDomainDocument,
-}
+type NativeHistory = feathrise_plugin_api::scene_domain::SceneDomainDocument;
 #[derive(Resource)]
 pub(super) struct NativeScenes {
     project: PathBuf,
@@ -67,9 +63,8 @@ pub(super) struct NativeScenes {
     close: VecDeque<SceneDomainIdentity>,
     known: BTreeMap<String, SceneDomainIdentity>,
     last_snapshot_revision: u64,
-    scene: Option<SceneDomainScene>,
+    scene: Option<DomainMenuRequest>,
     failed: Option<(SceneDomainIdentity, u64)>,
-    history_entries: usize,
 }
 impl NativeScenes {
     fn new(project: &crate::project::Project) -> Self {
@@ -89,7 +84,6 @@ impl NativeScenes {
             last_snapshot_revision: 0,
             scene: None,
             failed: None,
-            history_entries: 0,
         }
     }
 }
@@ -181,7 +175,7 @@ fn establish(world: &mut World, scenes: &mut NativeScenes) -> Result<(), String>
 }
 fn identity(world: &World, scenes: &NativeScenes) -> Option<SceneDomainIdentity> {
     let session = world.get_resource::<EditorAuthoringSession>()?;
-    let draft = session.draft.as_ref()?;
+    let draft = session.draft()?;
     let domain = scenes.port.as_ref()?.domain;
     let generation = draft
         .domain
@@ -193,24 +187,23 @@ fn identity(world: &World, scenes: &NativeScenes) -> Option<SceneDomainIdentity>
         .and_then(|surface| surface.snapshot.as_ref())
         .filter(|snapshot| {
             snapshot.scene_id == draft.scene_id
-                && snapshot.authoring_height_revision() == Some(session.terrain_revision)
+                && snapshot.authoring_height_revision() == Some(session.terrain_revision())
         })
         .map(|snapshot| snapshot.content_revision_words());
     Some(SceneDomainIdentity {
         domain: domain.into(),
         scene_id: draft.scene_id.to_string(),
         generation,
-        revision: session.revision,
-        terrain_revision: session.terrain_revision,
-        environment_revision: session.environment_revision,
+        revision: session.revision(),
+        terrain_revision: session.terrain_revision(),
+        environment_revision: session.environment_revision(),
         ground_content,
     })
 }
 fn current_document(world: &World) -> Option<SceneDomainDocument> {
     world
         .get_resource::<EditorAuthoringSession>()?
-        .draft
-        .as_ref()?
+        .draft()?
         .domain
         .clone()
 }
@@ -317,10 +310,13 @@ fn retire<T: Send + Sync + 'static>(world: &mut World, value: T) {
 }
 fn apply_completion(world: &mut World, scenes: &mut NativeScenes, completion: Completion) {
     let index = scenes.index.unwrap();
-    if matches!(completion.kind, Kind::History(_)) {
-        world.resource_mut::<EditorAuthoringSession>().saving = false;
-    }
-    if !matches!(completion.kind, Kind::Close)
+    let history_current = match &completion.kind {
+        Kind::History(preview) => {
+            world.resource_mut::<EditorAuthoringSession>().finish_domain_replay(preview)
+        }
+        _ => true,
+    };
+    if !history_current || !matches!(completion.kind, Kind::Close)
         && identity(world, scenes).as_ref() != Some(&completion.expected)
     {
         retire(world, completion);
@@ -331,82 +327,49 @@ fn apply_completion(world: &mut World, scenes: &mut NativeScenes, completion: Co
             .unwrap()
             .scene_pending = false;
         scenes.inputs.clear();
+        scenes.scene = None;
         scenes.gesture = None;
         scenes.last_snapshot_revision = 0;
         return;
     }
-    match completion.result {
-        Ok(Some(candidate)) => {
+    // 只有完整候选与最初预览的同一条记录同时有效时，才允许移动历史并替换文档。
+    let result = completion.result.and_then(|candidate| {
+        let Some(candidate) = candidate else { return Ok(None) };
+        let replay = match &completion.kind {
+            Kind::History(preview) => Some(preview),
+            _ => None,
+        };
+        match world.resource_mut::<EditorAuthoringSession>().replace_domain(&candidate.document, replay) {
+            Ok(previous) => Ok(Some((candidate, previous))),
+            Err(error) => {
+                retire(world, candidate);
+                Err(error)
+            }
+        }
+    });
+    match result {
+        Ok(Some((candidate, previous))) => {
             let wire = candidate.snapshot.scene_domain.as_ref().unwrap();
             let sequence = wire.edit_sequence;
             let selected = wire.selected.clone();
             let layer = wire.layer.clone();
-            let mut retired = None;
             world.resource_scope(|world, mut session: Mut<EditorAuthoringSession>| {
-                let draft = session.draft.as_mut().expect("完整身份已确认草稿");
-                let changed = draft
-                    .domain
-                    .as_ref()
-                    .is_none_or(|old| old.hash() != candidate.document.hash());
-                let before = draft
-                    .domain
-                    .as_ref()
-                    .and_then(|d| d.get::<NativeDocument>())
-                    .map(|d| {
-                        Arc::new(NativeHistory {
-                            descriptor: d.descriptor.clone(),
-                        }) as authoring::DomainValue
-                    });
-                let after = Arc::new(NativeHistory {
-                    descriptor: candidate
-                        .document
-                        .get::<NativeDocument>()
-                        .expect("后台已验证类型")
-                        .descriptor
-                        .clone(),
-                }) as authoring::DomainValue;
+                let changed = matches!(completion.kind, Kind::Author)
+                    && previous.as_ref().is_none_or(|old| old.hash() != candidate.document.hash());
                 let domain = candidate.document.domain;
-                retired = draft.domain.replace(candidate.document);
-                match completion.kind {
-                    Kind::Author if changed => {
-                        // 固定256笔的描述历史；整段退役O(1)移交后台，同时正确复位原画布归属游标。
-                        if scenes.history_entries >= 256 {
-                            session.clear_history(Some(
-                                &mut world.resource_mut::<AuthoringRetirement>(),
-                            ));
-                            scenes.history_entries = 0;
-                        }
-                        if let Some(before) = before {
-                            session.undo.push(EditorCommand::DomainChanged {
-                                domain,
-                                before,
-                                after,
-                            });
-                            scenes.history_entries += 1;
-                        }
-                        let redo = std::mem::take(&mut session.redo);
-                        retire(world, redo);
-                        session.mark_changed(&mut world.resource_mut::<SceneEditorState>());
-                    }
-                    Kind::History(undoing) => {
-                        let command = if undoing {
-                            session.pop_undo()
-                        } else {
-                            session.redo.pop()
-                        };
-                        if let Some(command) = command {
-                            if undoing {
-                                session.redo.push(command);
-                            } else {
-                                session.undo.push(command);
-                            }
-                        }
-                        session.mark_changed(&mut world.resource_mut::<SceneEditorState>());
-                    }
-                    _ => {}
+                if changed {
+                    // 只在新笔落下时保存文件描述，选择、同步和历史重放无需复制描述。
+                    let version = |d: &NativeDocument| -> DomainValue { Arc::new(d.descriptor.clone()) };
+                    let before = previous.as_ref().and_then(|d| d.get::<NativeDocument>()).map(version);
+                    let after = version(candidate.document.get().expect("后台已验证类型"));
+                    session.record_domain_change(DomainChange { domain, before, after },
+                        &mut world.resource_mut::<AuthoringRetirement>());
+                }
+                if changed || matches!(completion.kind, Kind::History(_)) {
+                    session.mark_changed(&mut world.resource_mut::<SceneEditorState>());
                 }
             });
-            retire(world, retired);
+            retire(world, previous);
             let mut interaction = world.resource_mut::<SceneInteractionState>();
             let old = interaction.snapshot.replace(candidate.interaction);
             interaction.enabled = true;
@@ -437,6 +400,7 @@ fn apply_completion(world: &mut World, scenes: &mut NativeScenes, completion: Co
         }
         Err(error) => {
             scenes.inputs.clear();
+            scenes.scene = None;
             scenes.gesture = None;
             world.resource_mut::<SceneEditorState>().status = format!("场景作者操作未采用：{error}");
             let mut state = world.resource_mut::<NativeTools>();
@@ -479,10 +443,10 @@ fn step(world: &mut World, scenes: &mut NativeScenes) {
             scenes.scene_id = Some(current.scene_id.clone());
             scenes.generation = native_domain::next_generation();
             scenes.inputs.clear();
+            scenes.scene = None;
             scenes.gesture = None;
             scenes.last_snapshot_revision = 0;
             scenes.failed = None;
-            scenes.history_entries = 0;
         }
     }
     let current = identity(world, scenes);
@@ -585,7 +549,10 @@ fn step(world: &mut World, scenes: &mut NativeScenes) {
         );
         return;
     }
-    if let Some(input) = scenes.scene.take() {
+    if let Some(request) = scenes.scene.take()
+        && request.current(world.resource::<EditorAuthoringSession>().draft(), current.revision, current.generation)
+    {
+        let input = viewport::scene_input(request);
         spawn_request(
             world,
             scenes,
@@ -638,7 +605,7 @@ fn publish(world: &mut World, scenes: &NativeScenes) {
         };
         (wire.clone(), tool.busy())
     };
-    let target = GroundTarget::new(scenes.port.as_ref().unwrap().domain, &identity, &wire);
+    let target = ground_target(scenes.port.as_ref().unwrap().domain, &identity, &wire);
     let active = world.resource::<SceneEditorState>().tool == authoring_tool(scenes);
     let mut interaction = world.resource_mut::<SceneInteractionState>();
     interaction.enabled = true;
@@ -682,7 +649,6 @@ fn publish_brush_parameters(
 #[cfg(test)]
 mod brush_tests {
     use super::*;
-    use feathrise_editor_scene::game_authoring::scene_api::types::EditorTool;
 
     #[test]
     fn inactive_plugin_snapshots_preserve_the_vegetation_brush() {
@@ -711,18 +677,18 @@ mod brush_tests {
     }
 }
 
-fn authoring_tool(
-    scenes: &NativeScenes,
-) -> feathrise_editor_scene::game_authoring::scene_api::types::EditorTool {
-    feathrise_editor_scene::game_authoring::scene_api::types::EditorTool::Domain(
-        scenes.port.as_ref().map_or("", |p| p.domain),
-    )
+fn authoring_tool(scenes: &NativeScenes) -> EditorTool {
+    EditorTool::Domain(scenes.port.as_ref().map_or("", |p| p.domain))
 }
-struct GroundTarget;
-impl GroundTarget {
-    fn new(domain:&'static str,identity:&SceneDomainIdentity,wire:&SceneDomainSnapshot)->feathrise_editor_scene::game_authoring::scene_api::viewport::vegetation_ground::GroundCursorTarget{
-        feathrise_editor_scene::game_authoring::scene_api::viewport::vegetation_ground::GroundCursorTarget::Domain(DomainGroundTarget{domain,identity:format!("{identity:?}:{}:{:?}:{:?}:{}:{:?}",wire.tool,wire.selected,wire.layer,wire.selection_ticket,wire.pointer.as_ref().map(|p|&p.target)),continuous:wire.continuous,click_qualified:!wire.continuous,payload:Arc::new(identity.clone())})
-    }
+fn ground_target(domain: &'static str, identity: &SceneDomainIdentity, wire: &SceneDomainSnapshot) -> GroundCursorTarget {
+    GroundCursorTarget::Domain(DomainGroundTarget {
+        domain,
+        identity: format!("{identity:?}:{}:{:?}:{:?}:{}:{:?}", wire.tool, wire.selected,
+            wire.layer, wire.selection_ticket, wire.pointer.as_ref().map(|p| &p.target)),
+        continuous: wire.continuous,
+        click_qualified: !wire.continuous,
+        payload: Arc::new(identity.clone()),
+    })
 }
 fn close_scene(world: &mut World, map: feathrise_scene_content::SceneId) {
     let mut scenes = world.resource_mut::<NativeScenes>();
@@ -732,6 +698,7 @@ fn close_scene(world: &mut World, map: feathrise_scene_content::SceneId) {
     if scenes.scene_id.as_deref() == Some(map.as_str()) {
         scenes.scene_id = None;
         scenes.inputs.clear();
+        scenes.scene = None;
         scenes.gesture = None;
     }
 }
@@ -742,6 +709,7 @@ fn recover(world: &mut World) -> bool {
     }
     scenes.gesture = None;
     scenes.inputs.clear();
+    scenes.scene = None;
     scenes.last_snapshot_revision = 0;
     scenes.failed = None;
     true
@@ -752,33 +720,11 @@ fn start_history(world: &mut World, undoing: bool) -> Result<(), String> {
             return Err("场景角色正在完成整笔操作".into());
         }
         let session = world.resource::<EditorAuthoringSession>();
-        let command = if undoing {
-            session.undo.last()
-        } else {
-            session.redo.last()
-        }
-        .ok_or("场景历史为空")?;
-        let EditorCommand::DomainChanged {
-            domain,
-            before,
-            after,
-        } = command
-        else {
-            return Err("场景历史不属于原生领域".into());
-        };
-        if scenes.port.as_ref().is_none_or(|p| p.domain != *domain) {
-            return Err("场景历史作者插件已不可用".into());
-        }
-        let value = if undoing { before } else { after };
-        let descriptor = if let Some(history) = value.downcast_ref::<NativeHistory>() {
-            history.descriptor.clone()
-        } else if let Some(document) = value.downcast_ref::<NativeDocument>() {
-            document.descriptor.clone()
-        } else {
-            return Err("场景历史宿主类型不匹配".into());
-        };
+        let port = scenes.port.as_ref().ok_or("场景历史作者插件已不可用")?;
+        let (value, preview) = session.preview_domain_history(port.domain, undoing)?;
+        let descriptor = value.downcast_ref::<NativeHistory>().ok_or("场景历史宿主类型不匹配")?.clone();
         let expected = identity(world, &scenes).ok_or("场景已关闭")?;
-        world.resource_mut::<EditorAuthoringSession>().saving = true;
+        world.resource_mut::<EditorAuthoringSession>().begin_domain_replay(&preview)?;
         spawn_request(
             world,
             &mut scenes,
@@ -786,7 +732,7 @@ fn start_history(world: &mut World, undoing: bool) -> Result<(), String> {
             SceneDomainCommand::Adopt {
                 document: descriptor,
             },
-            Kind::History(undoing),
+            Kind::History(preview),
         );
         Ok(())
     })
@@ -795,9 +741,9 @@ pub(super) fn install(app: &mut App, project: &crate::project::Project) {
     visuals::install(app);
     app.insert_resource(NativeScenes::new(project)).init_resource::<SceneInteractionState>()
         .add_systems(Update,poll.after(super::systems::poll).in_set(SceneEditorSystemSet::Tasks).in_set(SceneInteractionAdoption))
-        .add_systems(Update,viewport::input.in_set(game_authoring::DomainViewportInput))
-        .add_systems(Update,settled.in_set(game_authoring::DomainInputSettled))
-        .add_systems(Update,viewport::scene_menu.after(feathrise_editor_scene::game_authoring::scene_api::ui::scene_context_menu::SceneMenuDispatch).in_set(SceneEditorSystemSet::Input));
+        .add_systems(Update,viewport::input.in_set(DomainViewportInput))
+        .add_systems(Update,settled.in_set(DomainInputSettled))
+        .add_systems(Update,viewport::scene_menu.after(SceneMenuDispatch).in_set(SceneEditorSystemSet::Input));
 }
 
 // 观测接口与外部验收扩展一起启用，保留扩展中的测试消费者。

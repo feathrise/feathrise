@@ -117,6 +117,7 @@ fn page() -> (App, Entity) {
                 &feathrise_editor_documents::scenes(),
                 &feathrise_editor_weights::scenes(),
                 &feathrise_editor_animation::scenes(),
+                &feathrise_editor_audio::scenes(),
             );
             bsn! { @crate::ui::sidebars::inspector_scroll() Children [@details] }
         }),

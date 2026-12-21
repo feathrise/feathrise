@@ -181,30 +181,39 @@ fn check_combined_transform(app: &mut App, node: Entity, kind: MeshElementKind, 
     assert_eq!(current(app), &before);
     let preview = preview_mesh(app);
     let landing = selection_center(&preview.vertices, &mask).unwrap();
-    assert_visible_body(app, &preview.vertices, kind);
+    // 首次拖动可见时就核对绘制入口实际采用的线框和三轴，松手及历史接管继续逐帧核对。
+    let mut display = bevy::ecs::system::SystemState::<crate::ui::mesh_display::MeshDisplay>::new(app.world_mut());
+    let mut assert_frame = |app: &mut App| {
+        assert_visible_body(app, &preview.vertices, kind);
+        let state = app.world().resource::<MeshEditState>();
+        let displayed = state.display_mesh().filter(|_| !display.get(app.world()).unwrap().rejects_overlay(state))
+            .expect("拖动到新网格接手之间仍要保留线框");
+        assert_eq!(state.display_selection(), (kind, &MeshSelection::single(index)));
+        let handle = state.display_origin(displayed);
+        assert!(handle.is_some_and(|point| point.abs_diff_eq(landing, 0.001)),
+            "{kind:?} 手柄丢失或偏移，预期 {landing:?}，实际 {handle:?}，已就绪 {}", state.input_ready());
+        assert_eq!(displayed.vertices.len(), preview.vertices.len());
+        for (point, expected) in displayed.vertices.iter().zip(&preview.vertices) {
+            assert!(point.abs_diff_eq(*expected, 0.001), "{kind:?} 线框闪回 {point:?}，应在 {expected:?}");
+        }
+        if state.input_ready() {
+            assert_eq!(state.cached_origin(displayed), handle, "工作网格应当自带可操作的支点");
+        }
+    };
+    assert_frame(app);
     mouse(app, false);
-    // 不能只核对历史前后。松手、历史接管、实例重建的每一帧都应画在同一落点。
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
     let mut awaiting_history = false;
     loop {
         fixture::step(app, node, end);
-        assert_visible_body(app, &preview.vertices, kind);
+        assert_frame(app);
         let state = app.world().resource::<MeshEditState>();
-        let displayed = state.display_mesh().expect("松手到新网格接手之间仍要保留线框");
-        assert_eq!(state.display_selection(), (kind, &MeshSelection::single(index)));
-        let handle = state.display_origin(displayed);
-        assert!(handle.is_some_and(|point| point.abs_diff_eq(landing, 0.001)),
-            "{kind:?} 松手后手柄丢失或偏移，预期 {landing:?}，实际 {handle:?}，已就绪 {}", state.input_ready());
-        for (point, expected) in displayed.vertices.iter().zip(&preview.vertices) {
-            assert!(point.abs_diff_eq(*expected, 0.001), "{kind:?} 线框闪回 {point:?}，应在 {expected:?}");
-        }
         if state.committing() {
             awaiting_history = true;
             assert_eq!(&state.world_mesh.as_ref().unwrap().vertices, vertices, "提交前工作网格必须保持原件");
         }
         if state.input_ready() {
             assert!(awaiting_history && state.confirmed_overlay.is_none());
-            assert_eq!(state.cached_origin(displayed), handle, "工作网格应当自带可操作的支点");
             break;
         }
         assert!(std::time::Instant::now() < deadline, "{kind:?} {}", app.world().resource::<SceneEditorState>().status);
@@ -212,7 +221,7 @@ fn check_combined_transform(app: &mut App, node: Entity, kind: MeshElementKind, 
     }
     if first { assert_committed(app, &before, &preview); }
     fixture::step(app, node, end);
-    assert_visible_body(app, &preview.vertices, kind);
+    assert_frame(app);
     for (i, (old, new)) in vertices.iter().zip(&mesh(app).vertices).enumerate() {
         let expected = *old + if mask.contains(i) { delta } else { Vec3::ZERO };
         assert!(new.abs_diff_eq(expected, 0.001), "{kind:?} {i} {new:?} != {expected:?}");

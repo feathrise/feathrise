@@ -11,7 +11,7 @@ pub(crate) struct PointerOwners<'w> {
     folders: Option<Res<'w, ui::scene_sidebar::SceneDirectoryMenuState>>,
     tabs: Option<Res<'w, ui::asset_preview::AssetTabMenuState>>,
     popup: Option<Res<'w, ui::project_browser::ProjectBrowserPopup>>,
-    audio: Option<Res<'w, ui::asset_preview::AudioPreviewState>>,
+    audio: Option<Res<'w, ui::asset_preview::AudioReadout>>,
     minimap: Option<Res<'w, ui::asset_preview::DocumentMinimapState>>,
     animation: Option<Res<'w, ui::asset_preview::AnimationEditorState>>,
     status: Option<Res<'w, ui::status_bar::EditorStatusBarState>>,

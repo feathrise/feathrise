@@ -127,32 +127,7 @@ pub enum ProjectSaveProgress {
     },
 }
 
-/// 外部作者只发布轻量文档身份，不把领域模型、草稿正文或历史带入场景库。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ProjectAuthorDocument {
-    pub id: u64,
-    pub label: String,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct ProjectAuthorSnapshot {
-    pub pending: Option<String>,
-    pub blocked: Option<String>,
-    pub unsaved: Vec<ProjectAuthorDocument>,
-}
-
-/// 仅装配时登记已有作者事务入口；不负责插件发现、加载或领域文件格式。
-#[derive(Clone, Copy)]
-pub struct ProjectAuthorAdapter {
-    pub domain: &'static str,
-    pub order: u8,
-    pub collect: fn(&World) -> ProjectAuthorSnapshot,
-    pub saved_play_blocker: fn(&World) -> Option<String>,
-    pub request: fn(&mut World, u64) -> Result<(), String>,
-    pub poll: fn(&World, u64) -> Result<bool, String>,
-    pub catalog_hash: fn(&World, u64) -> Option<String>,
-    pub rebase_own_write: fn(&mut World, u64, Option<&str>),
-}
+pub use feathrise_editor_domain_api::project_save::{ProjectAuthorAdapter, ProjectAuthorDocument, ProjectAuthorSnapshot};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum SaveTarget {

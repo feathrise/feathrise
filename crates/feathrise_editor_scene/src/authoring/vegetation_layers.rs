@@ -1,8 +1,6 @@
 //! 植被作者层到所属组和固定正式运行时层的选择映射。
 
-use feathrise_scene_content::{
-    SceneVegetationAsset, SceneVegetationAuthorGroup, SceneVegetationAuthorLayer, SceneVegetationLayer,
-}; // 返回值显式区分作者画布、组规则和正式profile。
+use feathrise_scene_content::SceneVegetationAsset;
 use std::collections::BTreeSet;
 
 use super::resources::EditorSceneDraft; // 当前完整草稿拥有作者描述与像素表。
@@ -21,15 +19,7 @@ pub(crate) fn hide_layers_in_preview(vegetation: &mut SceneVegetationAsset, hidd
     changed
 }
 
-/// 当前选中作者层的三段稳定引用。
-pub(crate) struct SelectedVegetationLayer<'a> {
-    /// F12真正绘制和锁定的作者层。
-    pub(crate) author: &'a SceneVegetationAuthorLayer,
-    /// 作者层所属的组内规则。
-    pub(crate) group: &'a SceneVegetationAuthorGroup,
-    /// 编译结果进入的现有正式运行时层。
-    pub(crate) output: &'a SceneVegetationLayer,
-}
+pub(crate) use feathrise_editor_monitor_model::SelectedVegetationLayer;
 
 /// 按UI索引解析作者层、所属组和正式输出；任一悬空引用都返回None。
 pub(crate) fn selected_vegetation_layer(

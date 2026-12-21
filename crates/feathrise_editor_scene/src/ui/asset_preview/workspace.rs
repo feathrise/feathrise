@@ -22,7 +22,7 @@ pub(crate) struct FileMediaReaders<'w> {
     workspace: Option<ResMut<'w, PresetWorkspaceState>>,
     preview: Option<Res<'w, AssetPreviewState>>,
     navigation: Option<Res<'w, AssetPreviewNavigation>>,
-    audio: Option<Res<'w, super::AudioPreviewState>>,
+    audio: Option<Res<'w, super::AudioReadout>>,
     return_tabs: MediaReturnTabs<'w>,
 }
 

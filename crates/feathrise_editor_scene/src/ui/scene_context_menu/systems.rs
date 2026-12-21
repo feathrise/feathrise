@@ -85,7 +85,7 @@ impl MenuContext<'_, '_> {
             let object = row.0.as_ref()?;
             (node.display != Display::None && self.boundary.as_ref()?.sketch.as_ref()?
                 .matches_pending_row(object, editor, &self.session)).then_some(object)
-        })
+        }).filter(|object| object.domain_current(self.domain.as_deref()))
     }
 
     fn scene_branch(&self, entity: Entity, editor: &SceneEditorState) -> Option<BranchSubject> {
@@ -682,6 +682,39 @@ pub(super) fn dispatch(
         }
         MenuTarget::Batch { .. } | MenuTarget::Asset { .. } | MenuTarget::BranchOnly { .. } => {}
     }
+}
+
+/// 选择门可能撤回刚派发的命令，必须在 select_target 之后读取本帧唯一有效行。
+pub(super) fn publish_domain_menu(
+    menu: Res<SceneContextMenuState>,
+    editor: Res<SceneEditorState>,
+    session: Res<EditorAuthoringSession>,
+    domain: Option<ResMut<feathrise_editor_domain_api::scene_interaction::SceneInteractionState>>,
+) {
+    use feathrise_editor_domain_api::scene_interaction::{DomainMenuAction, DomainMenuRequest};
+    let Some(mut domain) = domain else { return; };
+    if domain.menu_request.is_some() { domain.menu_request = None; }
+    let Some(request) = &menu.ready else { return; };
+    let SceneObjectKey::Domain { kind, id, .. } = &request.target.key else { return; };
+    if !request.target.current(&editor, &session) || !request.target.domain_current(Some(&domain))
+        || !request.target.allows(request.action) {
+        return;
+    }
+    let action = match request.action {
+        SceneMenuAction::Rename => DomainMenuAction::Rename,
+        SceneMenuAction::Copy => DomainMenuAction::Copy,
+        SceneMenuAction::Delete => DomainMenuAction::Delete,
+        SceneMenuAction::Visibility => DomainMenuAction::Visibility,
+        SceneMenuAction::Lock => DomainMenuAction::Lock,
+        _ => return,
+    };
+    let Some(identity) = session.draft.as_ref().and_then(|draft| domain.identity_for(draft)) else {
+        return;
+    };
+    domain.menu_request = Some(DomainMenuRequest {
+        identity, revision: request.target.revision, kind: *kind, id: id.clone(), action,
+        name: request.name.clone(), hidden: request.target.hidden, locked: request.target.locked,
+    });
 }
 
 /// 主 GLB 的网格、灯具和风区共用作者摆放命令，由同一次场景保存写入主文件。

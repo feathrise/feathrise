@@ -1,0 +1,32 @@
+# 真实实例扫描、网格内容比较、候选交接和旧几何回收。
+[package]
+name = "feathrise_editor_mesh_projection"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+test-support = [
+    "feathrise_editor_mesh_projection_model/test-support",
+    "feathrise_editor_animation_model/runtime_test_support",
+    "dep:feathrise_editor_glb",
+]
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_glb_model = { workspace = true }
+feathrise_editor_mesh_model = { workspace = true }
+feathrise_editor_mesh_projection_model = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+feathrise_scene_content = { workspace = true }
+feathrise_scene_core = { workspace = true }
+feathrise_editor_glb = { workspace = true, optional = true }
+
+[dev-dependencies]
+feathrise_editor_animation_model = { workspace = true, features = ["runtime_test_support"] }
+feathrise_editor_glb = { workspace = true }
+feathrise_editor_mesh_projection_model = { workspace = true, features = ["test-support"] }
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }
+serde_json = { workspace = true }

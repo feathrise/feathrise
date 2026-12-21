@@ -107,12 +107,9 @@ pub(super) fn default_plugins(
     } else {
         WindowMode::Windowed
     };
-    let plugins = DefaultPlugins
+    let plugins = feathrise_editor_authoring::authoring_default_plugins()
         // 首版不启用原生代码热补丁；验证原型仍保留自己的hotpatch路径。
-        .build()
         .disable::<bevy::app::hotpatch::HotPatchPlugin>()
-        // 作者宿主的菜单由公共作者控件提供。Bevy 原生菜单把显隐传播排到 UI 排版和资产事件之前。
-        .disable::<bevy::ui_widgets::MenuPlugin>()
         .set(TaskPoolPlugin {
             task_pool_options: task_pool_options(),
         })

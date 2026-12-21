@@ -7,17 +7,15 @@ mod asset_catalog; // 有界后台扫描assets目录，不在帧关键路径同�
 mod authoring; // 新建场景、原子文件写入与Rust白模GLB构建。
 mod components; // UI、离屏视口和作者预览实体marker。
 mod constants; // 新建场景尺寸默认值、输入范围和地形采样预算。
-mod editor_monitor; // F4直接复刻F3分页外壳，首版只接入当前作者场景的树木正式数据。
+mod monitor; // F4 按需借用草稿和预览缓存，作者目标独立于报告显隐。
 mod scene_browser; // 编辑器虚拟文件夹、导航、拖拽与独立归类文件事务。
-mod scene_identity; // 目录选择、切换场景和删除共用真实玩法SceneId解析。
+use feathrise_editor_scene_model::scene_identity; // 目录选择、切换场景和删除共用真实玩法SceneId解析。
 mod scene_residency; // 作者派生实体、相机和GPU预览的完整场景驻留边界。
-mod monitor_resources; // F4两级分页、显隐与半秒刷新状态独立于F3运行时资源面板。
 mod resources; // 编辑会话、资产目录和后台任务槽。
 mod types; // 工具、视图、动作和后台结果普通类型。
 mod ui; // BSN静态布局、固定动态行池与交互系统。
 pub use ui::asset_preview::documents::animation_controller::OpenAnimationController;
 pub use ui::collision_layers::OpenCollisionSettings;
-pub use ui::external_files::system_file_browser;
 pub use ui::sidebars::{SceneEditorSidebarState, SceneTreeOption, SceneTreeSettings};
 mod viewport; // 独立RTT相机与透视/正交CAD式导航。
 mod world_environment_controls; // 从 F1 迁入的时间、月份和运行时天气调试控件。
@@ -110,6 +108,12 @@ pub(crate) use feathrise_editor_core::SceneEditorSystemSet; // 稳定系统阶�
 /// 宿主并列装配文档、权重布局与 GLB 后台插件，提供静态场景工厂和后台操作。
 #[derive(Default)]
 pub struct SceneEditorPlugin;
+
+/// 两个作者宿主和离屏工作台都使用编辑器自己的菜单。Bevy 原生菜单要求先传播显隐再排版，
+/// 与网格在资源事件收口后、显隐传播前采用画面的顺序成环。其他 UI 控件仍由默认插件提供。
+pub fn authoring_default_plugins() -> bevy::app::PluginGroupBuilder {
+    DefaultPlugins.build().disable::<bevy::ui_widgets::MenuPlugin>()
+}
 
 #[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 struct SceneDocumentTransitionSet; // 完整文档/场景交接独立于被冻结的作者派生任务。
@@ -843,7 +847,7 @@ impl Plugin for SceneEditorPlugin {
         viewport::instances::install(app);
         viewport::install_orientation_axis(app);
         ui::file_manager::install(app); // 多文件窗口属于同一作者桌面，关闭浏览窗不终止文件任务。
-        ui::asset_thumbnails::install(app); // 固定行池切换网格，一个相机按可见项串行生成静态快照。
+        ui::asset_thumbnails::install(app);
         ui::external_files::install(app); // 路径检查与外部进程启动不占编辑器帧关键路径。
         ui::asset_context_menu::install(app); // 复制、外部编辑和文件夹入口共用鼠标门。
         ui::scene_context_menu::install(app); // 对象菜单与中文重命名复用原作者事务及静默释放门。
@@ -851,7 +855,7 @@ impl Plugin for SceneEditorPlugin {
         ui::gltf_browser::install_tree_navigation(app);
         ui::scene_layers::install(app); // 四组固定行池展示场景里已有的水域、植被与角色。
         ui::asset_shortcuts::install(app); // 收藏/最近访问复用目录定位，个人记录在后台原子保存。
-        editor_monitor::install_editor_scene_monitor(app); // 独立F4面板读取上方已初始化作者与预览资源，不改变F3职责。
+        monitor::install(app);
         app.add_systems(Last, ui::scene_loading_recovery::advance_recovery);
         app.add_systems(
             Update,
@@ -909,12 +913,21 @@ impl Plugin for SceneEditorPlugin {
 mod tests {
     use super::*;
 
+    fn install_workbench_plugins(app: &mut App) {
+        app.add_plugins((
+            feathrise_editor_mesh::MeshEditorPlugin, feathrise_editor_viewport::ViewportPlugin,
+            feathrise_editor_water::WaterEditorPlugin, feathrise_editor_building::BuildingEditorPlugin,
+            feathrise_editor_mesh_projection::MeshProjectionPlugin, feathrise_editor_audio::AudioPreviewPlugin,
+            feathrise_editor_external_files::ExternalFilesPlugin, feathrise_editor_thumbnails::EditorThumbnailsPlugin,
+            feathrise_editor_monitor::EditorMonitorPlugin, SceneEditorPlugin, feathrise_editor_glb::GlbEditorPlugin,
+        ));
+    }
+
     #[test] // 完整编辑器调度验证官方输入提前应用和最终焦点收口没有循环或Query冲突。
     fn official_editor_input_schedule_initializes_without_conflicts() {
         let mut app = App::new(); // 不启动窗口或渲染，只构造真实插件系统图。
         app.add_plugins((MinimalPlugins, AssetPlugin::default())); // 正式编辑器安装会登记资产类型，夹具需要资产服务和任务池。
-        app.add_plugins((feathrise_editor_mesh::MeshEditorPlugin, feathrise_editor_viewport::ViewportPlugin,
-            feathrise_editor_water::WaterEditorPlugin, feathrise_editor_building::BuildingEditorPlugin, SceneEditorPlugin, feathrise_editor_glb::GlbEditorPlugin));
+        install_workbench_plugins(&mut app);
         let mut schedule = app
             .world_mut()
             .resource_mut::<bevy::ecs::schedule::Schedules>()
@@ -937,8 +950,8 @@ mod tests {
         app.init_asset::<Shader>()
             .init_asset::<Image>()
             .init_asset::<Mesh>(); // 场景内置材质注册需要这些宿主资产。
-        app.add_plugins((feathrise_editor_mesh::MeshEditorPlugin, feathrise_editor_viewport::ViewportPlugin,
-            feathrise_editor_water::WaterEditorPlugin, feathrise_editor_building::BuildingEditorPlugin, feathrise_scene::GameScenePlugin, SceneEditorPlugin, feathrise_editor_glb::GlbEditorPlugin)); // 验证生产系统的顺序关系。
+        app.add_plugins(feathrise_scene::GameScenePlugin);
+        install_workbench_plugins(&mut app);
         for label in [First.intern(), Update.intern(), PostUpdate.intern()] {
             // 同时覆盖光标采用和贴地覆盖显示。
             let mut schedule = app

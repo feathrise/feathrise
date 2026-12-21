@@ -20,10 +20,8 @@ pub(super) fn source_matches(
     session: &EditorAuthoringSession,
     global: &GlobalEnvironmentAuthoringState,
 ) -> bool {
-    request.source_scene_id == editor.selected_scene_id
-        && request.source_scene_id.as_ref() == session.draft.as_ref().map(|draft| &draft.scene_id)
-        && request.source_revision == session.revision
-        && request.global_revision == global.revision
+    request.source_matches(editor.selected_scene_id.as_ref(),
+        session.draft.as_ref().map(|draft| &draft.scene_id), session.revision, global.revision)
 }
 
 fn cancel_switch(editor: &mut SceneEditorState) {

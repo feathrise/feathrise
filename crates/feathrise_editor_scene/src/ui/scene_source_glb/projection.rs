@@ -8,14 +8,13 @@ use bevy::{asset::{AssetId, io::embedded::EmbeddedAssetRegistry}, camera::{primi
     tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready},
     transform::TransformSystems};
 use feathrise_editor_animation_model::data::{AnimationDocument, GlbExternalSnapshot, GlbStructure};
-use feathrise_editor_glb_model::geometry::GeometryOperations;
 use feathrise_scene::{ScenePlacementGateEpoch, ScenePlacementGateTicket};
 
 use crate::{
     authoring::{AuthoringRetirement, mesh_edit::{MeshEditState, SceneNativeEntry}, source_glbs::{self, SourceGlbGeometryProjection}},
-    ui::{mesh_projection::{GeometrySwap, NodeSurfaceGroup, NodeSurfaces, Gesture, group_watch,
+    ui::{mesh_projection::{GeometrySwap, MeshProjection, NodeSurfaceGroup, NodeSurfaces, Gesture, group_watch,
         paired_group_owned, paired_visibility_matches,
-        candidate_asset::{self, MeshCandidateAsset, PreparedMeshAsset},
+        candidate_asset::{MeshCandidateAsset, PreparedMeshAsset},
         candidate_lifecycle::{CandidateLifecycle, CandidateSlot},
         mesh_asset_versions::{self, MeshAssetVersions, MeshGroupVersion, MeshWatchGroup}, mesh_equivalence::{MeshEquivalence, MeshVersions}},
         placement_instances::PlacementInstanceIndex},
@@ -25,7 +24,9 @@ use crate::ui::mesh_projection::group_watch::Check;
 use crate::ui::mesh_projection::instance_scan::{HierarchyWatch, InstanceNodeScan, SceneWatch,
     acquire_primitive_watch, release_primitive_watch, with_owned_primitive_reparent, with_owned_primitive_write};
 #[cfg(test)]
-use crate::ui::mesh_projection::instance_scan::{PrimitiveWatchOwners, install_hierarchy_watch, begin_weight_hierarchy_watch, end_weight_hierarchy_watch};
+use crate::ui::mesh_projection::instance_scan::{PrimitiveWatchOwners, begin_weight_hierarchy_watch, end_weight_hierarchy_watch};
+#[cfg(test)]
+use feathrise_editor_mesh_projection::test_glb::install_hierarchy_watch;
 const NODES_PER_FRAME: usize = 128;
 const BYTES_PER_FRAME: usize = 256 * 1024;
 
@@ -506,8 +507,10 @@ fn can_retry_unpublished(job: &Job) -> bool {
         && !job.candidates.retiring()
 }
 
-fn prepare_sources(geometry: Option<GeometryOperations>, root: std::path::PathBuf, entry: &SceneNativeEntry,
+fn prepare_sources(world: &World, root: std::path::PathBuf, entry: &SceneNativeEntry,
     displayed: Option<DisplayedSource>, cancel: Arc<AtomicBool>) -> Task<Result<PreparedSources, String>> {
+    let geometry = world.get_resource().copied();
+    let assets = world.resource::<MeshProjection>().assets;
     let (edits, path, expected) = (entry.edits.clone(), entry.source.path.clone(), entry.hash.clone());
     let node = entry.node;
     IoTaskPool::get().spawn(async move {
@@ -534,11 +537,11 @@ fn prepare_sources(geometry: Option<GeometryOperations>, root: std::path::PathBu
         AsyncComputeTaskPool::get().spawn(async move {
             if cancel.load(Ordering::Acquire) { return Err("场景网格投影已取消".into()); }
             let structure = displayed.structure()?;
-            let baseline = candidate_asset::prepare(geometry, &structure, node, false, &cancel)?;
+            let baseline = assets.prepare(geometry, &structure, node, false, &cancel)?;
             let mounted = matches!(displayed, DisplayedSource::Surface { .. }).then_some(structure);
             if baseline.bounds.is_empty() { return Err("所选源节点没有可编辑图元".into()); }
             let draft = needs_projection.then(|| {
-                candidate_asset::prepare(geometry, desired.structure()?.as_ref(), node, false, &cancel)
+                assets.prepare(geometry, desired.structure()?.as_ref(), node, false, &cancel)
             }).transpose()?;
             if draft.as_ref().is_some_and(|draft| draft.bounds.len() != baseline.bounds.len()) {
                 return Err("场景草稿图元数量与已认领来源不一致".into());
@@ -558,7 +561,6 @@ fn draft_changes_node(projection: &SourceGlbGeometryProjection, node: usize) -> 
 }
 
 pub(super) fn install(app: &mut App) {
-    crate::ui::mesh_projection::install(app);
     app.init_resource::<SceneProjection>()
         .init_resource::<DisplayedIndex>()
         .add_systems(Update, retire_sources)
@@ -1035,7 +1037,7 @@ fn transfer_step(world: &mut World, job: &mut Job) -> Result<(), String> {
     let wrapped = job.wrapped.front().unwrap();
     let visible = job.candidates.visible().ok_or("已确认画面缺少候选")?;
     if !visible.check_readiness(world, &wrapped.surfaces, true, Check::Poll)? { return Ok(()); }
-    let swap = job.transfer.get_or_insert_with(|| wrapped.surfaces.swap());
+    let swap = job.transfer.get_or_insert_with(|| (world.resource::<MeshProjection>().swap)(&wrapped.surfaces));
     let node = &wrapped.proof.instance.node;
     let mut remaining = NODES_PER_FRAME;
     while swap.recorded() < swap.count() {
@@ -1467,8 +1469,7 @@ fn new_job(world: &mut World, entry: SceneNativeEntry, watch: SceneWatch) -> Opt
     let cancel = Arc::new(AtomicBool::new(false));
     let root = world.get_resource::<crate::ui::asset_preview::DocumentState>()
         .map_or_else(feathrise_editor_core::workspace_asset_root, |documents| documents.asset_root().to_owned());
-    let geometry = world.get_resource().copied();
-    let phase = Phase::Prepare(prepare_sources(geometry, root, &entry, marker.map(|value| value.source), cancel.clone()));
+    let phase = Phase::Prepare(prepare_sources(world, root, &entry, marker.map(|value| value.source), cancel.clone()));
     Some(Job { watch, phase, cancel, entry, root_revision,
         outer_activity_revision, gate_ticket,
         frozen: None, asset: None, draft: None, watched: LinkedList::new(), displayed_watch: BTreeMap::new(), transfer: None,
@@ -1676,7 +1677,7 @@ fn advance_source_check(world: &mut World, job: &mut Job) -> Result<(), String> 
         };
         let proof = {
             let meshes = world.resource::<Assets<Mesh>>();
-            MeshEquivalence::begin(meshes.get(&source).unwrap(), meshes.get(&baseline).unwrap(), expected)
+            (world.resource::<MeshProjection>().compare)(meshes.get(&source).unwrap(), meshes.get(&baseline).unwrap(), expected)
         };
         let proof = match proof {
             Ok(proof) => proof,
@@ -1790,12 +1791,13 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
                     let node = job.entry.node;
                     let cancel = job.cancel.clone();
                     let geometry = world.get_resource().copied();
+                    let assets = world.resource::<MeshProjection>().assets;
                     job.phase = Phase::PrepareSource(AsyncComputeTaskPool::get().spawn(async move {
                         let structure = match mounted {
                             Some(structure) => structure,
                             None => Arc::new(external.open_structure(&bytes)?),
                         };
-                        candidate_asset::prepare(geometry, &structure, node, false, &cancel)
+                        assets.prepare(geometry, &structure, node, false, &cancel)
                     }));
                 }
             }
@@ -1902,7 +1904,7 @@ fn step(world: &mut World, job: &mut Job) -> Result<(), String> {
                     job.asset_barrier = Some(group_version);
                     let meshes = world.resource::<Assets<Mesh>>();
                     let (Some(a), Some(b)) = (meshes.get(original), meshes.get(source)) else { return Ok(false); };
-                    current.proof = Some((MeshEquivalence::begin(a, b, versions)?, versions, mesh));
+                    current.proof = Some(((world.resource::<MeshProjection>().compare)(a, b, versions)?, versions, mesh));
                 } else if current.proof.as_ref().is_some_and(|(_, _, previous)| previous.id() != mesh.id()) {
                     return Err("候选网格在版本核验中发生变化".into());
                 }
@@ -1953,7 +1955,7 @@ mod tests {
         let mut world = World::new();
         install_hierarchy_watch(&mut world);
         acquire_primitive_watch(&mut world); // 场景前台已在使用观察器。
-        let observers = world.resource::<PrimitiveWatchOwners>().observers.unwrap();
+        let observers = world.resource::<PrimitiveWatchOwners>().observers().unwrap();
         let first = begin_weight_hierarchy_watch(&mut world).unwrap();
         assert_eq!(world.resource::<PrimitiveWatchOwners>().users, 2);
         assert!(begin_weight_hierarchy_watch(&mut world).is_none());
@@ -2029,7 +2031,8 @@ mod tests {
             viewport::placement_move::interaction_tests as fixture};
 
         let (mut app, _, _) = fixture::app();
-        app.init_asset::<Mesh>().init_resource::<MeshAssetVersions>().init_resource::<HierarchyWatch>()
+        app.insert_resource(feathrise_editor_mesh_projection::test_glb::operations())
+            .init_asset::<Mesh>().init_resource::<MeshAssetVersions>().init_resource::<HierarchyWatch>()
             .init_resource::<AuthoringRetirement>().init_resource::<ScenePlacementGateEpoch>()
             .add_observer(register_placement_instance_root)
             .add_systems(PreUpdate, scheduled_preupdate_write)
@@ -2133,7 +2136,8 @@ mod tests {
         app.update(); // 最后一份旧监听已释放，新一批必须重新经过资产事件收口。
         let versions = app.world().resource::<MeshAssetVersions>().pair(a.id(), b.id()).unwrap();
         let meshes = app.world().resource::<Assets<Mesh>>();
-        let mut proof = MeshEquivalence::begin(meshes.get(&a).unwrap(), meshes.get(&b).unwrap(), versions).unwrap();
+        let compare = feathrise_editor_mesh_projection::test_glb::operations().compare;
+        let mut proof = compare(meshes.get(&a).unwrap(), meshes.get(&b).unwrap(), versions).unwrap();
         assert!(!proof.advance(meshes.get(&a).unwrap(), meshes.get(&b).unwrap(), versions, 4).unwrap());
 
         // 原图元、比较来源和新显示允许共用句柄；每次交接只释放自己的引用。
@@ -2239,7 +2243,7 @@ mod tests {
         app.update(); // 重新监听不能复用上一批的收口票据。
         let second = app.world().resource::<MeshAssetVersions>().pair(a.id(), b.id()).unwrap();
         let meshes = app.world().resource::<Assets<Mesh>>();
-        proof = MeshEquivalence::begin(meshes.get(&a).unwrap(), meshes.get(&b).unwrap(), second).unwrap();
+        proof = compare(meshes.get(&a).unwrap(), meshes.get(&b).unwrap(), second).unwrap();
         while !proof.advance(meshes.get(&a).unwrap(), meshes.get(&b).unwrap(), second, 64).unwrap() {}
 
         // 每次资产继续变化都必须再次撤销来源屏障，不能发布这份上一帧的证明。
@@ -2314,6 +2318,7 @@ mod tests {
         use bevy::{asset::{AssetApp, AssetPlugin}, gltf::Gltf};
 
         let mut app = App::new();
+        app.insert_resource(feathrise_editor_mesh_projection::test_glb::operations());
         app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<Gltf>()
             .init_resource::<MeshAssetVersions>().init_resource::<DisplayedIndex>();
         let world = app.world_mut();
@@ -2413,6 +2418,7 @@ mod tests {
         use crate::ui::mesh_projection::NodeSurfaceCandidate;
 
         let mut app = App::new();
+        app.insert_resource(feathrise_editor_mesh_projection::test_glb::operations());
         app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<Gltf>();
         let world = app.world_mut();
         let node = world.spawn_empty().id();

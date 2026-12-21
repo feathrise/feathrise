@@ -340,7 +340,7 @@ pub(crate) fn finish_scene_editor_close(
     if let Some(bindings)=close_gate.content_bindings.as_deref()
         && bindings.blocks_close(&mut editor,&session) {return;}
     if let Some(state) = close_gate.state.as_mut().filter(|state| state.enabled)
-        && !state.prepare_close(&session) {
+        && !state.prepare_close(session.draft.as_ref(), session.revision) {
         editor.status = state.status.clone();
         return;
     }

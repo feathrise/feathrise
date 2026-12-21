@@ -158,7 +158,7 @@ fn synchronous_observer_cannot_claim_another_part_during_preview_batch() {
     for (shared_watch, claimed_first) in [(false, true), (false, false), (true, true), (true, false)] {
         let mut app = App::new();
         app.init_resource::<crate::authoring::AuthoringRetirement>();
-        crate::ui::scene_source_glb::install(&mut app);
+        app.add_plugins(feathrise_editor_mesh_projection::MeshProjectionPlugin);
         let world = app.world_mut();
         let root = world.spawn_empty().id();
         let meshes = Assets::<Mesh>::default();
@@ -243,7 +243,7 @@ fn reparenting_a_watched_ancestor_cannot_restore_a_foreign_preview_part() {
     AsyncComputeTaskPool::get_or_init(Default::default);
     let mut app = App::new();
     app.init_resource::<crate::authoring::AuthoringRetirement>();
-    crate::ui::scene_source_glb::install(&mut app);
+    app.add_plugins(feathrise_editor_mesh_projection::MeshProjectionPlugin);
     let world = app.world_mut();
     let root = world.spawn_empty().id();
     let other = world.spawn_empty().id();

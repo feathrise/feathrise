@@ -5,14 +5,9 @@ use crate::{authoring::{AuthoringRetirement, EditorAuthoringSession}, resources:
 use bevy::{asset::{LoadState, UntypedAssetId, UntypedHandle}, prelude::*};
 use feathrise_editor_project_browser_model::file_operations::FileSources;
 use feathrise_scene_content::*;
-use std::{collections::HashSet, path::{Path, PathBuf}};
+use std::{collections::HashSet, path::Path};
 
-#[derive(Clone)]
-pub(super) struct Reader {
-    id: SceneId,
-    folder: PathBuf,
-    assets: Vec<(PathBuf, UntypedHandle)>,
-}
+use feathrise_editor_file_access::Reader;
 
 pub(super) fn blocker(session: &EditorAuthoringSession, dirty: bool, root: &Path, files: &FileSources) -> Option<String> {
     let draft = session.draft.as_ref()?;

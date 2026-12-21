@@ -95,7 +95,7 @@ fn current_failure(
         (!editor.new_scene_dialog_open, "场景弹框已打开"),
         (!editor.scene_transition_in_progress && editor.pending_scene_transition.is_none(), "场景正在切换"),
         (!session.saving, "场景已开始保存"),
-        (!writes_placements || !env.file_writes.as_ref().is_some_and(|files| files.blocks_scene_placements(session)),
+        (!writes_placements || !env.file_writes.as_ref().is_some_and(|files| session.placement_file_locked(files)),
             crate::ui::file_manager::BLENDER_FILE_BLOCKER),
         (editor.selected_scene_id.as_ref() == Some(&identity.scene_id)
             && session.draft.as_ref().is_some_and(|draft| draft.scene_id == identity.scene_id), "作者场景已变化"),
@@ -414,7 +414,7 @@ pub(crate) fn handle_placement_batch(
     let Some(action) = action else {
         return;
     };
-    if action != PlacementBatchAction::Copy && env.file_writes.as_ref().is_some_and(|writes| writes.blocks_scene_placements(&session)) {
+    if action != PlacementBatchAction::Copy && env.file_writes.as_ref().is_some_and(|writes| session.placement_file_locked(writes)) {
         editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
         return;
     }

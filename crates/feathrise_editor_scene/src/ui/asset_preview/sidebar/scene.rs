@@ -281,6 +281,7 @@ pub(crate) fn asset_properties_page(
     scenes: &feathrise_editor_documents_model::DocumentScenes,
     weight_scenes: &feathrise_editor_weights_model::WeightPanelScenes,
     animation_scenes: &feathrise_editor_animation_model::assembly::AnimationScenes,
+    audio_scenes: &feathrise_editor_scene_model::audio::AudioScenes,
 ) -> impl Scene + use<> {
     use feathrise_editor_weights_model::components::Action;
     let weight_entry = (weight_scenes.entry)(Action::Open);
@@ -300,7 +301,7 @@ pub(crate) fn asset_properties_page(
                 flex_direction: FlexDirection::Column, row_gap: px(4) }
             Children [
                 @bind_model--
-                @super::super::asset_preview_panel(scenes, animation_scenes)--
+                @super::super::asset_preview_panel(scenes, animation_scenes, audio_scenes)--
                 @super::super::asset_preview_sidebar_launch(scenes)--
                 @super::super::rigging::scene::launch()--
                 @super::super::rigging::scene::manual_entry()--

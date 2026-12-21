@@ -1,0 +1,19 @@
+# F4 动态场景监控、只读报告和与 F3 共用的植被逐档诊断。
+[package]
+name = "feathrise_editor_monitor"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+test-support = []
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_atmosphere = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_monitor_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_environment = { workspace = true, features = ["full"] }
+feathrise_fps_display = { workspace = true }
+feathrise_scene_content = { workspace = true }

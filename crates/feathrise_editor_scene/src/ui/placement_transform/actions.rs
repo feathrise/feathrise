@@ -263,7 +263,7 @@ pub(crate) fn handle_placement_transform_actions(
                 super::lod_preview::handle(action, &target, &mut transform_state.lod_preview);
             }
         }
-        _ if terrain_context.3.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) => {
+        _ if terrain_context.3.as_ref().is_some_and(|files| session.placement_file_locked(files)) => {
             editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
         }
         PlacementTransformAction::DisplayLodInherit | PlacementTransformAction::DisplayLodOriginal

@@ -203,8 +203,12 @@ pub(crate) fn sync_scene_documents(
     if !(editor.is_changed() || session.is_changed() || global.is_changed()) {
         return;
     }
-    if documents.open_session_is_stale(editor.pending_scene_transition.as_ref(), editor.selected_scene_id.as_ref()) {
-        documents.prune_open_session();
+    if let Some(opening) = documents.sessions.opening()
+        && editor.pending_scene_transition.as_ref() != Some(opening)
+        && editor.selected_scene_id.as_ref() != Some(opening)
+        && documents.preparing_target.as_ref().is_none_or(|target| &target.scene_id != opening)
+    {
+        documents.sessions.cancel_opening();
     }
     let Some(draft) = session.draft.as_ref() else {
         return;
@@ -280,7 +284,7 @@ pub(crate) fn finish_scene_document_close(
         // 只接续原会话当时的点击。采用后再读取最新修订和脏位，失败由对应事务撤销意图。
         if !editor.open || editor.close_requested || editor.scene_transition_in_progress
             || editor.pending_scene_transition.is_some() || editor.selected_scene_id != waiting.source
-            || docs.session_identity(&waiting.target).is_none()
+            || docs.sessions.identity(&waiting.target).is_none()
         {
             docs.cancel_mesh_tab();
             return;

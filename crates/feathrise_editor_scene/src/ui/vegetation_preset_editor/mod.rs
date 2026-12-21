@@ -75,8 +75,7 @@ pub(crate) struct MeshPreview<'a> {
     pub wire: bool,
 }
 
-#[derive(Component)]
-pub(crate) struct PresetLodThumbnail(pub usize);
+pub(crate) use feathrise_editor_thumbnails_model::PresetLodThumbnail;
 
 impl VegetationPresetEditorState {
     pub(crate) fn invalidate_mesh_preview(&mut self, active: PresetWorkspaceTab) {

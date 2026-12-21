@@ -129,7 +129,7 @@ pub(crate) fn apply_selected_placement_relocation(
         .as_ref()
         .expect("上方已确认资产吸附目标存在")
         .clone(); // 使用按钮按下或复制完成时冻结的身份，不依赖浏览树新签名发布时序。
-    if snap_inputs.6.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+    if snap_inputs.6.as_ref().is_some_and(|files| session.placement_file_locked(files)) {
         transform_state.relocation_target = None;
         ground_cursor.cancel_placement_click();
         editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();

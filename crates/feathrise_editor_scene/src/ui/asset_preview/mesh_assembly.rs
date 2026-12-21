@@ -74,16 +74,14 @@ pub(super) fn invalidate_sources(
     }
 }
 
-pub(in crate::ui) fn spawn_root(commands: &mut Commands, source: &MeshPreview, layer: usize) -> Entity {
-    commands
-        .spawn((
-            Name::new("植被档位预览"),
-            SceneEditorOwnedEntity,
-            Visibility::Hidden,
-            Transform::from_xyz(0., -source.embed, 0.).with_scale(Vec3::splat(source.scale)),
-            RenderLayers::layer(layer),
-        ))
-        .id()
+pub(in crate::ui) fn root_bundle(source: &MeshPreview, layer: usize) -> impl Bundle + use<> {
+    (
+        Name::new("植被档位预览"),
+        SceneEditorOwnedEntity,
+        Visibility::Hidden,
+        Transform::from_xyz(0., -source.embed, 0.).with_scale(Vec3::splat(source.scale)),
+        RenderLayers::layer(layer),
+    )
 }
 
 #[derive(Component)]

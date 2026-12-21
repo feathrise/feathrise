@@ -13,7 +13,7 @@ fn stale_domain_receipt_cannot_close_a_new_scene_document_generation_or_revision
         let mut session = EditorAuthoringSession { draft: Some(draft), revision: 7, ..default() };
         let mut port = fixtures::state("adopted-domain", 1);
         port.observed_generation = 3;
-        assert!(!port.prepare_close(&session));
+        assert!(!port.prepare_close(session.draft.as_ref(), session.revision));
         let old_receipt = port.close_request.take().unwrap();
 
         // 场景切换可能保留相同修订数字；回执还必须逐项匹配其余来源身份。

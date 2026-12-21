@@ -47,7 +47,7 @@ pub(in crate::authoring::buildings) fn poll_validation(
         return;
     };
     let current = current_identity(&session, registry);
-    let placements_locked = files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session));
+    let placements_locked = files.as_ref().is_some_and(|files| session.placement_file_locked(files));
     let operation_valid = editor.open
         && !editor.close_requested
         && !editor.new_scene_dialog_open

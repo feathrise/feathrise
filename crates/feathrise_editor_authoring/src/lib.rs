@@ -1,0 +1,80 @@
+//! 有工程的两个作者入口共用这份装配顺序。无工程首页只注册自己的展示插件。
+use bevy::{app::PluginGroupBuilder, prelude::*};
+
+pub use feathrise_editor_scene::authoring_default_plugins;
+
+pub struct EditorAuthoringPlugins;
+
+impl PluginGroup for EditorAuthoringPlugins {
+    fn build(self) -> PluginGroupBuilder {
+        PluginGroupBuilder::start::<Self>()
+            .add(feathrise_editor_mesh::MeshEditorPlugin)
+            .add(feathrise_editor_mesh_projection::MeshProjectionPlugin)
+            .add(feathrise_editor_viewport::ViewportPlugin)
+            .add(feathrise_editor_water::WaterEditorPlugin)
+            .add(feathrise_editor_building::BuildingEditorPlugin)
+            .add(feathrise_editor_external_files::ExternalFilesPlugin)
+            .add(feathrise_editor_audio::AudioPreviewPlugin)
+            .add(feathrise_editor_thumbnails::EditorThumbnailsPlugin)
+            .add(feathrise_editor_monitor::EditorMonitorPlugin)
+            .add(feathrise_editor_scene::SceneEditorPlugin)
+            .add(feathrise_editor_animation::AnimationEditorPlugin)
+            .add(feathrise_editor_scene::standalone::ProjectSavePlugin)
+            .add(feathrise_editor_project_browser::ProjectBrowserPlugin)
+            .add(feathrise_editor_surface::SurfaceEditorPlugin)
+            .add(feathrise_editor_documents::DocumentsEditorPlugin)
+            .add(feathrise_editor_weights::WeightPanelPlugin)
+            .add(feathrise_editor_glb::GlbEditorPlugin)
+    }
+}
+
+impl EditorAuthoringPlugins {
+    /// 游戏作者在目录服务就绪后注册自己的挂载点，后续预设插件仍沿用同一条初始化顺序。
+    pub fn with_domain(self, domain: impl Plugin) -> PluginGroupBuilder {
+        self.build().add_after::<feathrise_editor_project_browser::ProjectBrowserPlugin>(domain)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use feathrise_editor_project_browser::ProjectBrowserPlugin;
+    use feathrise_editor_scene::{SceneEditorPlugin, standalone::ProjectSavePlugin};
+    use feathrise_editor_surface::SurfaceEditorPlugin;
+
+    struct DomainProbe;
+
+    impl Plugin for DomainProbe {
+        fn build(&self, app: &mut App) {
+            assert!(app.is_plugin_added::<SceneEditorPlugin>());
+            assert!(app.is_plugin_added::<ProjectSavePlugin>());
+            assert!(app.is_plugin_added::<ProjectBrowserPlugin>());
+            assert!(!app.is_plugin_added::<SurfaceEditorPlugin>());
+        }
+    }
+
+    #[test]
+    fn both_hosts_use_the_same_schedule_with_an_optional_domain_after_project_services() {
+        assert!(!authoring_default_plugins().enabled::<bevy::ui_widgets::MenuPlugin>());
+        for with_domain in [false, true] {
+            let mut app = App::new();
+            app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+            let plugins = if with_domain {
+                EditorAuthoringPlugins.with_domain(DomainProbe)
+            } else {
+                EditorAuthoringPlugins.build()
+            };
+            app.add_plugins(plugins);
+            assert_eq!(app.is_plugin_added::<DomainProbe>(), with_domain);
+            assert!(app.is_plugin_added::<ProjectSavePlugin>());
+            assert!(app.is_plugin_added::<SurfaceEditorPlugin>());
+            // 只初始化真实系统图，避免无窗口夹具运行磁盘任务。
+            app.world_mut().schedule_scope(Update, |world, schedule| {
+                schedule.initialize(world).expect("插件装配后作者系统应能按依赖排序");
+            });
+            app.world_mut().schedule_scope(PostUpdate, |world, schedule| {
+                schedule.initialize(world).expect("资产收口、画面采用与可见性传播之间不能成环");
+            });
+        }
+    }
+}

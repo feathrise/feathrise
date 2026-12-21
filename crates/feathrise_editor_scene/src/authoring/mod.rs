@@ -10,7 +10,7 @@ pub(crate) mod buildings; // 建筑实例分帧空间索引、后台落点校验
 mod celestial; // 全局天体作者基线与动态场景未保存实时预览。
 mod celestial_input; // 全局基础值、场景逐属性覆盖与继承切换的专业数值输入。
 pub mod domain_documents; // 游戏正文只通过不透明版本与既有事务端口接入。
-pub mod retirement;
+pub use feathrise_editor_core::retirement;
 pub use retirement::AuthoringRetirement;
 pub(crate) use retirement::poll as poll_authoring_retirement;
 mod commands; // 可撤销局部差分与作者图层结构快照普通类型。

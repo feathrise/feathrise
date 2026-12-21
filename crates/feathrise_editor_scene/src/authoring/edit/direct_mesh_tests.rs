@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 fn host() -> App {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
-    crate::ui::mesh_projection::test_glb::install_model_assets(&mut app, false);
+    feathrise_editor_mesh_projection::test_glb::install_model_assets(&mut app, false);
     app.init_resource::<EditorAuthoringSession>().init_resource::<SceneEditorState>();
     install_direct_mesh_previews(&mut app);
     app.finish();

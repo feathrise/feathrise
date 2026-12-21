@@ -31,7 +31,7 @@ pub(super) struct ModelCreationContext<'w, 's> {
 
 impl ModelCreationContext<'_, '_> {
     fn placements_locked(&self, session: &EditorAuthoringSession) -> bool {
-        self.writes.as_ref().is_some_and(|writes| writes.blocks_scene_placements(session))
+        self.writes.as_ref().is_some_and(|writes| session.placement_file_locked(writes))
     }
 }
 /// 取消只撤销采用权限；仍保留唯一任务槽直到后台真正结清，防止连续取消制造并发。

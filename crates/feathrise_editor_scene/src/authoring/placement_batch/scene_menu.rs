@@ -54,7 +54,7 @@ pub(crate) fn input(
         return;
     }
     let draft = session.draft.as_ref().unwrap();
-    if request.action != SceneMenuAction::Copy && env.file_writes.as_ref().is_some_and(|writes| writes.blocks_main_scene(draft)) {
+    if request.action != SceneMenuAction::Copy && env.file_writes.as_ref().is_some_and(|writes| draft.placement_file_locked(writes)) {
         editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
         return;
     }

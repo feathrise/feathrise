@@ -168,8 +168,7 @@ pub fn queue_domain_action_for_validation(
 
 use bevy::prelude::*;
 
-#[derive(SystemSet, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct SceneMenuDispatch;
+pub(crate) use feathrise_editor_domain_api::scene_interaction::SceneMenuDispatch;
 
 fn install_controls(app: &mut App) {
     app.init_resource::<SceneContextMenuState>()
@@ -207,7 +206,7 @@ fn install_controls(app: &mut App) {
         )
         .add_systems(
             Update,
-            (systems::dispatch, focus::select_target, focus::focus_asset)
+            (systems::dispatch, focus::select_target, focus::focus_asset, systems::publish_domain_menu)
                 .chain()
                 .after(
                     super::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,

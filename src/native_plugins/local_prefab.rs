@@ -4,9 +4,8 @@ use bevy::{camera::visibility::RenderLayers, prelude::*, tasks::{IoTaskPool, Tas
 use feathrise_runtime::project::author_visuals::{self as render, AuthorPrefabError, AuthorPrefabReady};
 use feathrise_scene_content::author_visuals::{AuthorPrefabPreview, AUTHOR_PREFAB_PREVIEW_KIND};
 use feathrise_editor_core::{AssetPreviewFocus, PresetWorkspaceState, PresetWorkspaceTab};
-use feathrise_editor_scene::game_authoring::scene_api::ui::{sidebars::*};
-use feathrise_editor_scene::game_authoring::scene_api::ui::asset_preview::AssetPreviewState;
-use feathrise_editor_scene::game_authoring::scene_api::ui::asset_preview::types::AssetPreviewRetiredRoot;
+use feathrise_editor_animation_model::media::{AssetPreviewRetiredRoot, AssetPreviewState};
+use feathrise_editor_domain_api::sidebars::{EditorLeftSidebarTab, SceneEditorSidebarState};
 use feathrise_editor_scene::game_authoring::scene_api::resources::SceneEditorState;
 use std::{path::PathBuf, sync::Arc};
 

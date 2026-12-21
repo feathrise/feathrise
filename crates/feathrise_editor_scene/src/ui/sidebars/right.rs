@@ -71,6 +71,7 @@ pub(crate) fn right_sidebar(
     scenes: &feathrise_editor_documents_model::DocumentScenes,
     weight_scenes: &WeightPanelScenes,
     animation_scenes: &feathrise_editor_animation_model::assembly::AnimationScenes,
+    audio_scenes: &feathrise_editor_scene_model::audio::AudioScenes,
 ) -> impl Scene + use<> {
     bsn! {
         SceneEditorPane(EditorPane::Inspector)
@@ -114,7 +115,7 @@ pub(crate) fn right_sidebar(
             --
             crate::viewport::content_selection::LayerCandidateSlot
                 Node { display: Display::None, width: percent(100), min_width: px(0), flex_shrink: 0.0, flex_direction: FlexDirection::Column }--
-            @scene_page(asset_properties_page(scenes, weight_scenes, animation_scenes), (animation_scenes.material_slots)())--
+            @scene_page(asset_properties_page(scenes, weight_scenes, animation_scenes, audio_scenes), (animation_scenes.material_slots)())--
             @super::left::tools_page()--
             SceneEditorSidebarPage(EditorSidebarTab::Right(EditorRightSidebarTab::Surface))
             SceneEditorRightPanelScroll RelativeCursorPosition::default() ScrollPosition::default()

@@ -1,15 +1,13 @@
 //! 试听与滑杆共用当前预览身份、可见宿主和全局作者输入门。
 
 use super::super::{
-    AssetPreviewWorkspace,
+    AssetPreviewWorkspace, DocumentState,
     types::{AssetPreviewContent, AssetPreviewState},
 };
-use feathrise_editor_core::PresetWorkspaceState;
-use crate::{
-    resources::*,
-    ui::{sidebars::*},
-};
+use crate::{resources::*, ui::sidebars::*};
 use bevy::{ecs::system::SystemParam, prelude::*, window::PrimaryWindow};
+use feathrise_editor_core::PresetWorkspaceState;
+use feathrise_editor_scene_model::audio::AudioHost;
 
 #[derive(SystemParam)]
 pub(super) struct AudioContext<'w, 's> {
@@ -17,7 +15,6 @@ pub(super) struct AudioContext<'w, 's> {
     pub sidebar: Res<'w, SceneEditorSidebarState>,
     pub workspace: Res<'w, PresetWorkspaceState>,
     pub layout: Option<Res<'w, SceneEditorLayoutState>>,
-    pub guard: Res<'w, SceneEditorNumericScrubMouseGuard>,
     pub numeric: Option<Res<'w, feathrise_editor_ui::ActiveNumericInputScrub>>,
     pub settings: Option<Res<'w, SceneEditorSettingsState>>,
     pub browser: Option<Res<'w, SceneBrowserState>>,
@@ -25,11 +22,38 @@ pub(super) struct AudioContext<'w, 's> {
     pub external: Option<Res<'w, crate::authoring::TerrainExternalChangeState>>,
     pub scene_drag: Option<Res<'w, SceneBrowserDragState>>,
     pub text: Option<Res<'w, EditorTextInputGuard>>,
-    pub windows: Query<'w, 's, (Entity, &'static Window), With<PrimaryWindow>>,
+    pub windows: Query<'w, 's, &'static Window, With<PrimaryWindow>>,
+}
+
+/// 输入后可能切换文件或打开模态，任务阶段重新采样。稳定帧不克隆路径或媒体会话。
+pub(super) fn publish(
+    context: AudioContext,
+    documents: Res<DocumentState>,
+    preview: Res<AssetPreviewState>,
+    media: Res<AssetPreviewWorkspace>,
+    mut host: ResMut<AudioHost>,
+) {
+    if host.asset_root != documents.asset_root() {
+        host.asset_root = documents.asset_root().to_path_buf();
+    }
+    host.open = context.editor.open && !context.editor.close_requested;
+    host.owner = context.owner(&preview, &media);
+    host.input_allowed = context
+        .numeric
+        .as_ref()
+        .is_none_or(|active| active.entity.is_none())
+        && context
+            .scene_drag
+            .as_ref()
+            .is_none_or(|drag| !drag.blocks_other_mouse() && drag.press.is_none())
+        && context
+            .text
+            .as_ref()
+            .is_none_or(|guard| !guard.block_shortcuts);
 }
 
 impl AudioContext<'_, '_> {
-    pub(super) fn owner(
+    fn owner(
         &self,
         preview: &AssetPreviewState,
         media: &AssetPreviewWorkspace,
@@ -57,7 +81,7 @@ impl AudioContext<'_, '_> {
                 .windows
                 .single()
                 .ok()
-                .is_some_and(|(_, window)| !window.focused)
+                .is_some_and(|window| !window.focused)
         {
             return None;
         }

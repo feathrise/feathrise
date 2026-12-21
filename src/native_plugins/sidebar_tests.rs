@@ -6,9 +6,9 @@ use bevy::prelude::*;
 use feathrise_editor_core::{
     AssetPreviewFocus, EditorTextInputGuard, PresetWorkspaceState, PresetWorkspaceTab, WorkspaceDomainState,
 };
+use feathrise_editor_domain_api::sidebars::*;
 use feathrise_editor_scene::game_authoring::scene_api::{
     resources::{EditorAssetCatalog, SceneEditorState},
-    ui::{sidebars::*},
 };
 use feathrise_editor_ui::{
     ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick, NumericInputCommitted,

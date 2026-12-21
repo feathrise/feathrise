@@ -17,7 +17,7 @@ use super::surface_layer_edit::PendingSurfaceBrushSample; // 引入地表作者�
 use super::vegetation_compile::{CompiledDensityImage, CompiledDensityStats}; // 最终密度、统计与冲突覆盖同修订原子采用。
 
 mod previews; // 各类有界后台预览、地形文件交接和GPU采用状态。
-mod identity; // 新对象身份独立于可重置的场景修订和显示序号，重开不复用持久ID。
+use feathrise_editor_scene_model::scene_identity as identity; // 新对象身份独立于可重置的场景修订和显示序号，重开不复用持久ID。
 
 pub(crate) use previews::{
     PendingWaterPreviewBatch, SurfacePreviewCandidate, SurfacePreviewImage, SurfacePreviewState,
@@ -53,12 +53,12 @@ pub struct EditorSceneDraft {
     /// 相对assets根的场景私有目录。
     pub folder: String,
     /// 目录实际声明的水域JSON路径；允许旧场景沿用私有目录内的自定义文件名。
-    pub water_asset_path: String,
+    pub(crate) water_asset_path: String,
     pub manifest: SceneManifestAsset,
     /// 多地形的不可变空间索引由后台构建；保存只写作者清单，不序列化派生查询状态。
     pub terrain_ground: Option<Arc<super::terrain_ground::TerrainGroundSnapshot>>,
     pub(crate) terrain_documents: super::terrain_documents::TerrainDocumentStore,
-    pub placements: ScenePlacementsAsset,
+    pub(crate) placements: ScenePlacementsAsset,
     /// 显式新建的外层文件夹；即使没有摆放成员仍随该场景保存。
     pub(crate) object_folders: Arc<super::placement_folders::PlacementFolders>,
     pub(crate) motion: super::scene_motion::SceneMotionDocument,
@@ -67,69 +67,69 @@ pub struct EditorSceneDraft {
     pub(crate) glb_deletions: super::source_glbs::deletion::GlbDeletions,
     /// 存在摘要时，摆放直接写回场景 GLB；摘要来自实际打开的字节。
     pub(crate) placement_glb_hash: Option<String>,
-    pub portals: ScenePortalsAsset,
+    pub(crate) portals: ScenePortalsAsset,
     pub domain: Option<super::domain_documents::SceneDomainDocument>, // 普通场景不定义外部作者正文。
-    pub preserved_asset_paths: Arc<[String]>, // 未安装适配时仍保护原目录登记的文件。
+    pub(crate) preserved_asset_paths: Arc<[String]>, // 未安装适配时仍保护原目录登记的文件。
     /// GLB世界空间顶点与原三角索引；F12只修改位置Y并保持拓扑不变。
     pub terrain_mesh: Option<Arc<TerrainMeshInput>>,
     /// 与当前GLB拓扑修订绑定的X/Z空间桶和真实邻接表。
     pub terrain_editing_index: Option<Arc<TerrainEditingIndex>>,
     /// 打开草稿时terrain.glb的SHA-256；保存开始与正式替换前都重新核对。
-    pub terrain_source_sha256: Option<[u8; 32]>,
+    pub(crate) terrain_source_sha256: Option<[u8; 32]>,
     /// 用户明确选择“使用草稿覆盖”时冻结的当前外部GLB摘要；只授权覆盖这一个版本。
-    pub terrain_overwrite_authorized_sha256: Option<[u8; 32]>,
+    pub(crate) terrain_overwrite_authorized_sha256: Option<[u8; 32]>,
     /// 从GLB派生的16位规则高度；仅供水域、植被和边界查询，不再保存到磁盘。
-    pub heights: Option<Arc<Vec<u16>>>,
+    pub(crate) heights: Option<Arc<Vec<u16>>>,
     /// 动态场景可编辑地表描述；旧场景未声明时为None。
-    pub surface: Option<SceneSurfaceAsset>,
-    pub puddle_mask: Option<Arc<Vec<u8>>>, // 独立潜力R8；背景任务和整笔历史浅共享完整版本。
-    pub puddles_dirty: bool, // raw源与GPU KTX2配对保存，撤销到空层也需更新清单。
+    pub(crate) surface: Option<SceneSurfaceAsset>,
+    pub(crate) puddle_mask: Option<Arc<Vec<u8>>>, // 独立潜力R8；背景任务和整笔历史浅共享完整版本。
+    pub(crate) puddles_dirty: bool, // raw源与GPU KTX2配对保存，撤销到空层也需更新清单。
     /// 四个局部材质槽的 RGBA8 归一化权重作者源。
-    pub surface_weights: Option<Arc<Vec<u8>>>, // 删除历史、预览和保存浅共享；整图写侧只在后台物化。
+    pub(crate) surface_weights: Option<Arc<Vec<u8>>>, // 删除历史、预览和保存浅共享；整图写侧只在后台物化。
     /// 与权重同分辨率的 RGBA32_UINT 局部场景层索引源，每像素四个小端 `u32`。
-    pub surface_indices: Option<Arc<Vec<u8>>>, // 与权重共同冻结和采用，输入帧不得为删层深拷贝整图。
+    pub(crate) surface_indices: Option<Arc<Vec<u8>>>, // 与权重共同冻结和采用，输入帧不得为删层深拷贝整图。
     /// 动态场景可编辑植被层描述；旧场景未声明时为None。
-    pub vegetation: Option<SceneVegetationAsset>,
+    pub(crate) vegetation: Option<SceneVegetationAsset>,
     /// 每个正式运行时层ID到编译完成的R8密度；实际LOD与保存只读取此表。
-    pub vegetation_densities: BTreeMap<String, Arc<Vec<u8>>>,
+    pub(crate) vegetation_densities: BTreeMap<String, Arc<Vec<u8>>>,
     /// 当前完整编译修订中至少含一个非零像素的正式层ID；预览系统据此避免主线程整图扫描。
-    pub vegetation_nonzero_layers: BTreeSet<String>,
+    pub(crate) vegetation_nonzero_layers: BTreeSet<String>,
     /// 每个正式运行时层的常数大小密度统计；只随完整后台编译结果原子替换。
     pub(crate) vegetation_density_stats: BTreeMap<String, CompiledDensityStats>,
     /// 每个作者层ID到独立R8画布；笔刷只修改此表，正式运行时从不直接读取。
-    pub vegetation_author_densities: BTreeMap<String, Arc<Vec<u8>>>,
+    pub(crate) vegetation_author_densities: BTreeMap<String, Arc<Vec<u8>>>,
     /// 每个作者组的重叠诊断R8；只供F12冲突预览，不写入运行时资产。
     pub(crate) vegetation_conflicts: BTreeMap<String, CompiledDensityImage>,
     /// 动态场景可编辑水域描述；旧动态场景打开时会在内存中补零对象水域文件。
-    pub water: Option<SceneWaterAsset>,
+    pub(crate) water: Option<SceneWaterAsset>,
     /// 每层稳定ID到R8水域覆盖；Arc让single-flight预览任务只复制句柄。
-    pub water_masks: BTreeMap<String, Arc<Vec<u8>>>,
+    pub(crate) water_masks: BTreeMap<String, Arc<Vec<u8>>>,
     /// 独立空气墙对象文档；未创建墙的动态场景使用空列表。
-    pub boundaries: Option<SceneBoundariesAsset>,
+    pub(crate) boundaries: Option<SceneBoundariesAsset>,
     /// 已登记的空气墙正文路径；首次创建时使用场景私有目录内的标准文件名。
     pub(crate) boundary_catalog_path: Option<String>,
     /// 顶点高度变化时保存任务重写唯一 terrain.glb。
-    pub terrain_dirty: bool,
+    pub(crate) terrain_dirty: bool,
     /// 地表权重或层参数发生变化。
-    pub surface_dirty: bool,
+    pub(crate) surface_dirty: bool,
     /// 需要重新派生R8 KTX2的植被层ID。
-    pub vegetation_dirty_layers: BTreeSet<String>,
+    pub(crate) vegetation_dirty_layers: BTreeSet<String>,
     /// 需要写入无Mip R8作者源的作者层ID。
-    pub vegetation_author_dirty_layers: BTreeSet<String>,
+    pub(crate) vegetation_author_dirty_layers: BTreeSet<String>,
     /// 需要重新派生R8 KTX2的水域层ID。
-    pub water_dirty_layers: BTreeSet<String>,
+    pub(crate) water_dirty_layers: BTreeSet<String>,
     /// 场景环境草稿已经修改；保存前由同一内存值实时接管离屏与玩法相机。
-    pub environment_dirty: bool,
+    pub(crate) environment_dirty: bool,
     /// 旧动态场景首次补水域时，保存事务最后为全局目录登记water_path。
-    pub water_catalog_registration_required: bool,
+    pub(crate) water_catalog_registration_required: bool,
     /// 旧Clipmap首次登记水域时的原文件摘要；`missing`表示打开时不存在，防止覆盖稍后出现的作者文件。
-    pub water_registration_source_hash: Option<String>,
+    pub(crate) water_registration_source_hash: Option<String>,
     /// 旧Clipmap首次植被登记责任及打开时私有JSON摘要；missing表示当时不存在，防止覆盖后来写入的内容。
-    pub vegetation_registration_source_hash: Option<String>,
+    pub(crate) vegetation_registration_source_hash: Option<String>,
     /// 首次创建空气墙文档时，保存事务最后为全局目录登记boundary_path。
-    pub boundary_catalog_registration_required: bool,
+    pub(crate) boundary_catalog_registration_required: bool,
     /// 区域控制点、闭合状态或墙体规格发生变化。
-    pub boundaries_dirty: bool,
+    pub(crate) boundaries_dirty: bool,
 }
 
 impl EditorSceneDraft {
@@ -154,33 +154,33 @@ impl EditorSceneDraft {
 #[derive(Resource, Default)]
 pub struct EditorAuthoringSession {
     pub(crate) source_glb_busy: bool, // 后台还未完整采用的跨源编辑不能被保存和撤销越过。
-    pub vegetation_cross_busy: bool, // 冻结笔划及完整发布期间，姿态等作者事务不得插入历史顺序。
+    pub(crate) vegetation_cross_busy: bool, // 冻结笔划及完整发布期间，姿态等作者事务不得插入历史顺序。
     /// 玩法选择记忆只绑定场景和稳定路径ID；不保存、不进入撤销、不随控制点松手清空。
-    pub selected_boundary_path: Option<(SceneId, String)>,
-    pub draft: Option<EditorSceneDraft>,
+    pub(crate) selected_boundary_path: Option<(SceneId, String)>,
+    pub(crate) draft: Option<EditorSceneDraft>,
     /// 每次作者修改或完整来源采用时递增；后台保存只采用身份仍匹配的结果。
-    pub revision: u64,
+    pub(crate) revision: u64,
     /// 仅当前修订的保存完整成功才递增，供“保存并切换场景”识别正式回执，禁止解析状态文字或把清脏当成功。
-    pub successful_save_sequence: u64,
+    pub(crate) successful_save_sequence: u64,
     /// 打开旧图时的兼容补齐修订，可随无编辑的自动来源采用延续；作者编辑或开始保存后失效。
-    pub loaded_migration_revision: Option<u64>,
+    pub(crate) loaded_migration_revision: Option<u64>,
     /// 只在摆放增删、来源变化及草稿换代时递增。
     /// GLB浏览器依赖此确定性身份跳过流速、高度、变换等非树结构修改，禁止用内存地址猜测换代。
-    pub placement_structure_revision: u64,
+    pub(crate) placement_structure_revision: u64,
     /// 仅贴地等派生任务实际采用姿态时递增；使旧世界锚点和异步事务失效，不记作者历史或脏位。
-    pub placement_derived_pose_revision: u64,
+    pub(crate) placement_derived_pose_revision: u64,
     /// 名称、分组和保护状态独立换代，不重建建筑BVH或真实模型。
-    pub scene_objects_revision: u64,
+    pub(crate) scene_objects_revision: u64,
     /// 只在传送点增删、目标修改或草稿换代时递增，双列表稳定帧不扫描完整传送图。
-    pub portal_revision: u64,
-    pub undo: super::HistoryStack,
-    pub redo: super::HistoryStack,
-    pub placement_previews: BTreeMap<String, Entity>,
+    pub(crate) portal_revision: u64,
+    pub(crate) undo: super::HistoryStack,
+    pub(crate) redo: super::HistoryStack,
+    pub(crate) placement_previews: BTreeMap<String, Entity>,
     pub(crate) placement_deletions: super::placement_deletion::PlacementDeletionIntents,
-    pub portal_previews: BTreeMap<String, Entity>,
-    pub next_serial: u64,
+    pub(crate) portal_previews: BTreeMap<String, Entity>,
+    pub(crate) next_serial: u64,
     pub(crate) author_ids: identity::AuthorIdSource,
-    pub saving: bool,
+    pub(crate) saving: bool,
     /// 水体预设删除独占引用写侧，持续至文件事务及目录采用收口；不冒充场景保存或冻结视图。
     pub(crate) water_preset_delete_pending: bool,
     /// 地表预设冻结的规范 ID 和草稿游标；文件和目录收口前不能恢复或新建该引用。
@@ -189,25 +189,25 @@ pub struct EditorAuthoringSession {
     pub(crate) building_preset_delete: Option<String>,
     pub(crate) vegetation_preset_delete: Option<String>,
     /// 只在高度变化时递增，避免摆放模型触发无关全地形重建。
-    pub terrain_revision: u64,
+    pub(crate) terrain_revision: u64,
     /// 新图稀疏高度块尚未写回清单；它不能借用旧GLB的terrain_dirty保存分支。
-    pub sparse_terrain_dirty: bool,
+    pub(crate) sparse_terrain_dirty: bool,
     /// 只在地表变化时递增，驱动后台综合色预览。
-    pub surface_revision: u64,
+    pub(crate) surface_revision: u64,
     /// 只在植被层或密度变化时递增，驱动实际模型抽样预览。
-    pub vegetation_revision: u64,
+    pub(crate) vegetation_revision: u64,
     /// 图层结构、画布交换和来源重载独立换代；连续密度刷印允许采用同源的完整中间预览。
-    pub vegetation_structure_revision: u64,
+    pub(crate) vegetation_structure_revision: u64,
     /// 最近一次完整编译并原子采用到正式层的植被作者修订。
-    pub vegetation_compiled_revision: u64,
+    pub(crate) vegetation_compiled_revision: u64,
     /// 当前正式密度属于哪一代图层结构；换画布后不能用旧输出构建新网格预览。
-    pub vegetation_compiled_structure_revision: u64,
+    pub(crate) vegetation_compiled_structure_revision: u64,
     /// 只在水域遮罩或水位变化时递增，驱动正式GPU水面后台预览。
-    pub water_revision: u64,
+    pub(crate) water_revision: u64,
     /// 只在场景环境变化或切换场景时递增，离屏与玩法相机据此拒绝迟到天空资产。
-    pub environment_revision: u64,
+    pub(crate) environment_revision: u64,
     /// 只在边界操作完成时递增，拖动期间不逐帧重建Avian静态碰撞。
-    pub boundary_revision: u64,
+    pub(crate) boundary_revision: u64,
 }
 
 impl EditorAuthoringSession {
@@ -231,7 +231,7 @@ impl EditorAuthoringSession {
     }
 
     /// 保存建立新历史基线时，同帧复位画布归属游标；后续新笔不能继承旧栈下标。
-    pub fn clear_history(
+    pub(crate) fn clear_history(
         &mut self,
         retirement: Option<&mut super::AuthoringRetirement>,
     ) {
@@ -248,14 +248,14 @@ impl EditorAuthoringSession {
     }
 
     /// 水域历史可裁剪完整旧前缀；按删除数量移动归属游标，不重新扫描既有记录。
-    pub fn push_bounded_water_history(&mut self, command: EditorCommand) {
+    pub(crate) fn push_bounded_water_history(&mut self, command: EditorCommand) {
         let previous_len = self.undo.len();
         super::commands::push_bounded_water_history(&mut self.undo, &mut self.redo, command);
         self.adjust_history_scope_after_append(previous_len);
     }
 
     /// 重做保留后续重做链，同时仍按同一水域预算调整线性历史前缀。
-    pub fn push_redone_bounded_water_history(&mut self, command: impl Into<Arc<EditorCommand>>) {
+    pub(crate) fn push_redone_bounded_water_history(&mut self, command: impl Into<Arc<EditorCommand>>) {
         let previous_len = self.undo.len();
         super::commands::push_redone_bounded_water_history(&mut self.undo, command);
         self.adjust_history_scope_after_append(previous_len);
@@ -276,7 +276,7 @@ impl EditorAuthoringSession {
     }
 
     /// 弹出撤销记录立即缩短已核对前缀，保护同帧从撤销状态起笔的新历史分支。
-    pub fn pop_undo(&mut self) -> Option<Arc<EditorCommand>> {
+    pub(crate) fn pop_undo(&mut self) -> Option<Arc<EditorCommand>> {
         let command = self.undo.pop();
         if let Some(draft) = self.draft.as_mut() {
             draft.terrain_documents.scoped_through =
@@ -298,7 +298,7 @@ impl EditorAuthoringSession {
         } // 新命令仍等待既有64条/帧归属门；裁剪不能把它误认为已核对。
     }
     /// 自动补齐仍有显式保存责任，但星号和离开保护只提示作者编辑；按完整场景与修订身份判断。
-    pub fn is_unedited_load_migration_for(&self, scene_id: &SceneId) -> bool {
+    pub(crate) fn is_unedited_load_migration_for(&self, scene_id: &SceneId) -> bool {
         self.loaded_migration_revision == Some(self.revision)
             && !self.saving
             && !self.sparse_terrain_dirty
@@ -320,6 +320,13 @@ impl EditorAuthoringSession {
             .is_some_and(|draft| self.is_unedited_load_migration_for(&draft.scene_id))
     }
 
+    /// 重载外部领域正文使旧任务失效，只有仍然有效的加载补齐可以延续至新修订。
+    pub fn adopt_domain_reload(&mut self) {
+        let migration = self.loaded_migration_revision == Some(self.revision);
+        self.revision = self.revision.wrapping_add(1);
+        if migration { self.loaded_migration_revision = Some(self.revision); }
+    }
+
     pub(crate) fn advance_terrain_canvas_revision(&mut self, preserve_load_migration: bool) {
         // 浏览画布仍让旧输入和派生结果失效；换槽前已确认的纯加载补齐可一起换代。
         self.revision = self.revision.wrapping_add(1);
@@ -339,7 +346,7 @@ impl EditorAuthoringSession {
 
     /// 加载补齐仍可显式保存，但未编辑的兼容草稿可由下次打开重建，不应阻止浏览场景。
     /// 这里只查询状态：关闭等待和切换场景轮询都会调用，不能在谓词内逐帧写日志。
-    pub fn needs_save_before_scene_switch(
+    pub(crate) fn needs_save_before_scene_switch(
         &self,
         editor: &crate::resources::SceneEditorState,
         global: &GlobalEnvironmentAuthoringState,
@@ -365,7 +372,7 @@ impl EditorAuthoringSession {
     }
 
     /// 文档暂停只读取固定脏位；完整历史是否含场景命令在后台交接中判定。
-    pub fn has_scene_data_changes(&self) -> bool {
+    pub(crate) fn has_scene_data_changes(&self) -> bool {
         let draft_dirty = self.draft.as_ref().is_some_and(|draft| {
             draft.motion.dirty || draft.domain_dirty() || draft.stored_terrain_changes()
                 || draft.terrain_dirty
@@ -384,7 +391,7 @@ impl EditorAuthoringSession {
     }
 
     /// 稀疏高度已经独立落盘后，判断是否还需要继续旧的联合场景保存事务。
-    pub fn has_non_sparse_scene_changes(&self) -> bool {
+    pub(crate) fn has_non_sparse_scene_changes(&self) -> bool {
         let draft_dirty = self.draft.as_ref().is_some_and(|draft| {
             draft.motion.dirty || draft.domain_dirty() || draft.stored_terrain_changes()
                 || draft.terrain_dirty
@@ -484,13 +491,13 @@ impl EditorAuthoringSession {
         editor.dirty = true;
     }
 
-    pub fn mark_scene_objects_changed(&mut self, editor: &mut crate::resources::SceneEditorState) {
+    pub(crate) fn mark_scene_objects_changed(&mut self, editor: &mut crate::resources::SceneEditorState) {
         self.scene_objects_revision = self.scene_objects_revision.wrapping_add(1);
         self.mark_changed(editor);
     }
 
     /// 完成一次会改变GLB实例树的作者动作，并进入统一保存门。
-    pub fn mark_placement_structure_changed(
+    pub(crate) fn mark_placement_structure_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
     ) {
@@ -499,7 +506,7 @@ impl EditorAuthoringSession {
     }
 
     /// 完成一次传送图结构或目标修改，并只换代传送双列表相关缓存。
-    pub fn mark_portals_changed(
+    pub(crate) fn mark_portals_changed(
         &mut self,                                     // 当前作者会话持有传送专用修订。
         editor: &mut crate::resources::SceneEditorState, // 全局dirty和保存门仍由编辑器状态统一发布。
     ) {
@@ -507,7 +514,7 @@ impl EditorAuthoringSession {
         self.mark_changed(editor); // 传送JSON仍属于统一场景保存事务。
     }
 
-    pub fn mark_terrain_changed(&mut self, editor: &mut crate::resources::SceneEditorState) {
+    pub(crate) fn mark_terrain_changed(&mut self, editor: &mut crate::resources::SceneEditorState) {
         self.terrain_revision = self.terrain_revision.wrapping_add(1);
         self.mark_changed(editor);
         if let Some(draft) = self.draft.as_mut() {
@@ -516,7 +523,7 @@ impl EditorAuthoringSession {
     }
 
     /// 新图高度沿用地形派生修订，但只标记局部块保存责任，绝不进入旧GLB整图写入。
-    pub fn mark_sparse_terrain_changed(
+    pub(crate) fn mark_sparse_terrain_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
     ) {
@@ -526,7 +533,7 @@ impl EditorAuthoringSession {
     }
 
     /// 建筑与地形联合事务只推进一次全局作者修订，同时精确换代两个受影响领域。
-    pub fn mark_building_sparse_terrain_changed(
+    pub(crate) fn mark_building_sparse_terrain_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
         structure_changed: bool,
@@ -543,7 +550,7 @@ impl EditorAuthoringSession {
     }
 
     /// 建筑与GLB地形联合事务只推进一次全局作者修订。
-    pub fn mark_building_terrain_changed(
+    pub(crate) fn mark_building_terrain_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
         placement_structure_changed: bool,
@@ -561,7 +568,7 @@ impl EditorAuthoringSession {
         }
     }
 
-    pub fn mark_surface_changed(&mut self, editor: &mut crate::resources::SceneEditorState) {
+    pub(crate) fn mark_surface_changed(&mut self, editor: &mut crate::resources::SceneEditorState) {
         self.surface_revision = self.surface_revision.wrapping_add(1);
         self.mark_changed(editor);
         if let Some(draft) = self.draft.as_mut() {
@@ -569,7 +576,7 @@ impl EditorAuthoringSession {
         }
     }
 
-    pub fn mark_vegetation_changed(
+    pub(crate) fn mark_vegetation_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
         layer_id: &str,
@@ -592,7 +599,7 @@ impl EditorAuthoringSession {
     }
 
     /// 图层增删、组关系或编译参数变化使全部当前作者源和正式输出进入同一新修订。
-    pub fn mark_vegetation_authoring_changed(
+    pub(crate) fn mark_vegetation_authoring_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
     ) {
@@ -613,7 +620,7 @@ impl EditorAuthoringSession {
     }
 
     /// 河水复合笔划用一次全局作者换代共同发布R8覆盖与可选GLB顶点下挖。
-    pub fn mark_water_stroke_changed(
+    pub(crate) fn mark_water_stroke_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
         layer_id: &str,
@@ -633,7 +640,7 @@ impl EditorAuthoringSession {
     }
 
     /// 水位等JSON参数变化不要求重写R8/KTX2，但必须重建预览并保存水域文件。
-    pub fn mark_water_definition_changed(
+    pub(crate) fn mark_water_definition_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
     ) {
@@ -645,7 +652,7 @@ impl EditorAuthoringSession {
     }
 
     /// 水层增删或复制会同时改变JSON与遮罩表，当前全部层均需重新派生正式KTX2。
-    pub fn mark_water_layers_changed(
+    pub(crate) fn mark_water_layers_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
     ) {
@@ -664,7 +671,7 @@ impl EditorAuthoringSession {
     }
 
     /// 环境JSON变化不重建地形或密度，只换代统一天空盒请求并标记整份清单待保存。
-    pub fn mark_environment_changed(
+    pub(crate) fn mark_environment_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
     ) {
@@ -676,7 +683,7 @@ impl EditorAuthoringSession {
     }
 
     /// 区域边界变化只换代小型静态碰撞集合，不触发地形、纹理或植被任务。
-    pub fn mark_boundaries_changed(
+    pub(crate) fn mark_boundaries_changed(
         &mut self,
         editor: &mut crate::resources::SceneEditorState,
     ) {

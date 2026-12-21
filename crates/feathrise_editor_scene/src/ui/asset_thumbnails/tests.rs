@@ -1,171 +1,11 @@
-//! 缩略图身份、网格、后台检查与有界退役的行为回归。
+//! 真实固定文件栏、私有图片加载器和离屏 GPU 与独立烘焙插件的集成回归。
 
-use feathrise_editor_ui::UiInteraction;
-use feathrise_editor_ui::InteractionButton;
-use super::{
-    components::*, constants::*, demand::*, jobs::*, presentation::*, resources::*, types::*,
-};
-use crate::ui::sidebars::{EditorNavigatorTab, SceneEditorSidebarState};
-use crate::{
-    components::*,
-    resources::{EditorAssetCatalog, SceneEditorNumericScrubMouseGuard, SceneEditorState},
-    types::EditorAssetEntry,
-};
-use bevy::{camera::visibility::RenderLayers, prelude::*};
+use super::*;
+use feathrise_editor_thumbnails::test_support::*;
+use feathrise_editor_thumbnails_model::{CacheEntry, ThumbnailCache, ThumbnailResult};
+use feathrise_editor_ui::{InteractionButton, UiInteraction};
+use crate::{components::*, types::EditorAssetEntry};
 use feathrise_scene_content::SceneAssetKind;
-use feathrise_editor_core::EditorSettings;
-use feathrise_editor_core::AssetBrowserViewMode;
-use std::sync::Arc;
-
-fn source(stamp: u64) -> SourceInfo {
-    SourceInfo {
-        primary: FileStamp {
-            length: stamp,
-            modified: None,
-        },
-        stamp,
-        dependencies: Arc::from([]),
-    }
-}
-
-fn current_state() -> ThumbnailState {
-    ThumbnailState {
-        identity: Some(WindowKey {
-            folder: "gltf".into(),
-            start: 0,
-            count: 12,
-            revision: 1,
-        }),
-        epoch: 2,
-        paths: vec!["gltf/test.glb".into()],
-        ..default()
-    }
-}
-
-fn job(root: Option<Entity>) -> ThumbnailJob {
-    ThumbnailJob {
-        epoch: 2,
-        path: "gltf/test.glb".into(),
-        stamp: 1,
-        started: 0.0,
-        phase: JobPhase::Scanning,
-        target: Handle::default(),
-        camera: Entity::PLACEHOLDER,
-        await_reload: false,
-        refresh_after_load: false,
-        root,
-        scene: None,
-        image: None,
-        texture_preview: None,
-        owned_mesh: None,
-        owned_material: None,
-        stack: root.map(NodeCursor::new).into_iter().collect(),
-        nodes: 0,
-        minimum: Vec3::splat(f32::INFINITY),
-        maximum: Vec3::splat(f32::NEG_INFINITY),
-        probes: Vec::new(),
-    }
-}
-
-#[test]
-fn late_or_closed_page_does_not_adopt_inspection() {
-    let mut state = current_state();
-    adopt_inspection(
-        &mut state,
-        InspectionResult {
-            epoch: 1,
-            sources: vec![("gltf/test.glb".into(), Ok(source(1)))],
-        },
-    );
-    assert!(state.cache.is_empty());
-    state.identity = None;
-    adopt_inspection(
-        &mut state,
-        InspectionResult {
-            epoch: 2,
-            sources: vec![("gltf/test.glb".into(), Ok(source(1)))],
-        },
-    );
-    assert!(state.cache.is_empty());
-}
-
-#[test]
-fn cache_reuses_same_source_and_invalidates_changed_source_or_failure() {
-    let mut state = current_state();
-    state.cache.insert(
-        "gltf/test.glb".into(),
-        CacheEntry {
-            source: Ok(source(1)),
-            result: ThumbnailResult::Ready(Handle::default()),
-            used: 0,
-        },
-    );
-    adopt_inspection(
-        &mut state,
-        InspectionResult {
-            epoch: 2,
-            sources: vec![("gltf/test.glb".into(), Ok(source(1)))],
-        },
-    );
-    assert!(matches!(
-        state.cache["gltf/test.glb"].result,
-        ThumbnailResult::Ready(_)
-    ));
-    adopt_inspection(
-        &mut state,
-        InspectionResult {
-            epoch: 2,
-            sources: vec![("gltf/test.glb".into(), Ok(source(2)))],
-        },
-    );
-    assert!(matches!(
-        state.cache["gltf/test.glb"].result,
-        ThumbnailResult::Queued
-    ));
-    assert!(!state.job_current(&job(None))); // 旧GPU回执不能确认新源文件。
-    adopt_inspection(
-        &mut state,
-        InspectionResult {
-            epoch: 2,
-            sources: vec![("gltf/test.glb".into(), Err("文件缺失".into()))],
-        },
-    );
-    assert!(matches!(
-        state.cache["gltf/test.glb"].result,
-        ThumbnailResult::Failed(_)
-    ));
-}
-
-#[test]
-fn cache_limit_protects_current_page_and_evicts_oldest_other_snapshot() {
-    let mut state = current_state();
-    for index in 0..CACHE_CAPACITY {
-        let path = if index == 0 {
-            "gltf/test.glb".into()
-        } else {
-            format!("gltf/{index}.glb")
-        };
-        state.cache.insert(
-            path,
-            CacheEntry {
-                source: Ok(source(1)),
-                result: ThumbnailResult::Ready(Handle::default()),
-                used: index as u64,
-            },
-        );
-    }
-    state.paths.push("gltf/new.glb".into());
-    adopt_inspection(
-        &mut state,
-        InspectionResult {
-            epoch: 2,
-            sources: vec![("gltf/new.glb".into(), Ok(source(1)))],
-        },
-    );
-    assert_eq!(state.cache.len(), CACHE_CAPACITY);
-    assert!(state.cache.contains_key("gltf/test.glb"));
-    assert!(!state.cache.contains_key("gltf/1.glb"));
-}
 
 #[test]
 fn grid_adapts_columns_and_last_page_uses_only_real_rows() {
@@ -178,6 +18,8 @@ fn grid_adapts_columns_and_last_page_uses_only_real_rows() {
     assert_eq!(grid_layout(260.0, 0).height, 0.0);
     assert!(wide.height < narrow.height);
     assert!(grid_layout(f32::NAN, 12).width.is_finite());
+    let count = crate::ui::continuous_list::pool_capacity(3000., 3, TILE_HEIGHT + TILE_GAP);
+    assert!(count > SharedThumbnailDemand::CAPACITY, "4K 与低 UI 缩放下行池大小可超过快照缓存容量");
 }
 
 #[test]
@@ -190,7 +32,9 @@ fn thumbnail_demand_follows_left_browser_instead_of_right_properties() {
         .init_resource::<EditorAssetCatalog>()
         .init_resource::<ThumbnailState>()
         .insert_resource(EditorSettings { asset_browser_view_mode: AssetBrowserViewMode::Thumbnails, ..default() })
-        .add_systems(Update, sync_demand);
+        .init_resource::<ThumbnailCache>()
+        .init_resource::<ThumbnailWindow>()
+        .add_systems(Update, (sync_window, sync_demand).chain());
     app.world_mut().resource_mut::<SceneEditorSidebarState>().navigator = EditorNavigatorTab::Assets;
     app.world_mut().resource_mut::<SceneEditorSidebarState>().right = crate::ui::sidebars::EditorRightSidebarTab::Tools;
     app.world_mut().resource_mut::<crate::resources::SceneEditorLayoutState>().inspector_visible = false;
@@ -285,6 +129,8 @@ fn fixed_row_switches_grid_and_back_without_replacing_identity_or_selection() {
         metadata: Default::default(),
     });
     app.insert_resource(catalog)
+        .init_resource::<ThumbnailCache>()
+        .init_resource::<ThumbnailWindow>()
         .init_resource::<EditorSettings>()
         .init_resource::<ThumbnailState>()
         .insert_resource(SceneEditorState {
@@ -403,129 +249,6 @@ fn fixed_row_switches_grid_and_back_without_replacing_identity_or_selection() {
 }
 
 #[test]
-fn scene_is_hidden_until_all_nodes_are_isolated_and_bounds_are_complete() {
-    let mut app = App::new();
-    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
-        .init_resource::<Assets<Image>>()
-        .init_resource::<Assets<Mesh>>()
-        .init_resource::<Assets<StandardMaterial>>()
-        .init_resource::<EditorAssetCatalog>();
-    let root = app
-        .world_mut()
-        .spawn((ThumbnailRoot, Visibility::Hidden))
-        .id();
-    let children: Vec<_> = (0..200)
-        .map(|_| app.world_mut().spawn(Transform::default()).id())
-        .collect();
-    app.world_mut().entity_mut(root).add_children(&children);
-    let mesh = app
-        .world_mut()
-        .spawn((
-            Mesh3d::default(),
-            MeshMaterial3d::<StandardMaterial>::default(),
-            GlobalTransform::from_translation(Vec3::new(10.0, 3.0, -2.0)),
-            bevy::camera::primitives::Aabb::from_min_max(Vec3::splat(-1.0), Vec3::splat(1.0)),
-        ))
-        .id();
-    app.world_mut().entity_mut(root).add_child(mesh);
-    let mut state = current_state();
-    state.cache.insert(
-        "gltf/test.glb".into(),
-        CacheEntry {
-            source: Ok(source(1)),
-            result: ThumbnailResult::Queued,
-            used: 0,
-        },
-    );
-    state.active = Some(job(Some(root)));
-    app.insert_resource(state)
-        .add_systems(Update, (drive_jobs, advance_scene).chain());
-    app.update();
-    assert_eq!(
-        *app.world().get::<Visibility>(root).unwrap(),
-        Visibility::Hidden
-    );
-    assert!(
-        app.world()
-            .resource::<ThumbnailState>()
-            .active
-            .as_ref()
-            .unwrap()
-            .nodes
-            <= NODE_STEPS_PER_FRAME
-    );
-    for _ in 0..16 {
-        app.update();
-        if *app.world().get::<Visibility>(root).unwrap() != Visibility::Hidden {
-            break;
-        }
-    }
-    assert_eq!(
-        *app.world().get::<Visibility>(root).unwrap(),
-        Visibility::Inherited
-    );
-    for entity in children.into_iter().chain([mesh]) {
-        assert_eq!(
-            app.world().get::<RenderLayers>(entity).unwrap(),
-            &RenderLayers::layer(feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_THUMBNAIL_LAYER)
-        );
-    }
-    let current = app
-        .world()
-        .resource::<ThumbnailState>()
-        .active
-        .as_ref()
-        .unwrap();
-    assert_eq!(current.minimum, Vec3::new(9.0, 2.0, -3.0));
-    assert!(matches!(
-        app.world().resource::<ThumbnailState>().cache["gltf/test.glb"].result,
-        ThumbnailResult::Queued
-    )); // CPU范围就绪仍不能发布未绘制快照。
-}
-
-#[test]
-fn wide_tree_retirement_is_bounded_and_does_not_skip_shifted_siblings() {
-    let mut app = App::new();
-    app.init_resource::<Assets<Mesh>>()
-        .init_resource::<Assets<StandardMaterial>>();
-    let root = app.world_mut().spawn_empty().id();
-    let children: Vec<_> = (0..350)
-        .map(|_| app.world_mut().spawn_empty().id())
-        .collect();
-    app.world_mut().entity_mut(root).add_children(&children);
-    let mut state = ThumbnailState::default();
-    state.retiring = Some(Retirement {
-        stack: vec![NodeCursor::new(root)],
-        job: job(Some(root)),
-    });
-    app.insert_resource(state).add_systems(Update, retire_nodes);
-    let before = app.world().entities().len();
-    app.update();
-    assert!(before - app.world().entities().len() <= NODE_STEPS_PER_FRAME as u32);
-    assert!(app.world().get_entity(root).is_ok());
-    for _ in 0..16 {
-        app.update();
-    }
-    assert!(app.world().resource::<ThumbnailState>().retiring.is_none());
-    assert!(app.world().get_entity(root).is_err());
-    assert!(
-        children
-            .into_iter()
-            .all(|entity| app.world().get_entity(entity).is_err())
-    );
-}
-
-#[test]
-fn cube_and_zero_size_images_cannot_enter_flat_thumbnail_material() {
-    let mut image = Image::default();
-    image.texture_descriptor.size.depth_or_array_layers = 6;
-    assert!(flat_image_size(&image).is_err());
-    image.texture_descriptor.size.depth_or_array_layers = 1;
-    image.texture_descriptor.size.width = 0;
-    assert!(flat_image_size(&image).is_err());
-}
-
-#[test]
 fn cold_texture_refresh_drains_old_parent_events_before_waiting_for_new_modified() {
     use bevy::world_serialization::WorldAsset;
     use bevy::image::{CompressedImageFormats, ImageLoader, ImagePlugin};
@@ -598,82 +321,6 @@ fn cold_texture_refresh_drains_old_parent_events_before_waiting_for_new_modified
 }
 
 #[test]
-fn retiring_image_material_detaches_before_bounded_node_retirement() {
-    let mut app = App::new();
-    app.init_resource::<Assets<Mesh>>().init_resource::<Assets<StandardMaterial>>();
-    let material = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial {
-        base_color_texture: Some(Handle::default()), ..default()
-    });
-    let root = app.world_mut().spawn_empty().id();
-    let children: Vec<_> = (0..300).map(|_| app.world_mut().spawn_empty().id()).collect();
-    app.world_mut().entity_mut(root).add_children(&children);
-    let mut retired = job(Some(root));
-    retired.owned_material = Some(material.clone());
-    app.insert_resource(ThumbnailState { retiring: Some(Retirement { stack: vec![NodeCursor::new(root)], job: retired }), ..default() })
-        .add_systems(Update, retire_nodes);
-    app.update();
-    assert!(app.world().resource::<ThumbnailState>().retiring.is_some());
-    assert!(app.world().resource::<Assets<StandardMaterial>>().get(&material).unwrap().base_color_texture.is_none(), "隐藏实体不能代替断开RenderApp材质采样");
-}
-
-#[test]
-fn cancelled_epoch_and_timeout_do_not_publish_ready_receipts() {
-    use bevy::asset::AssetPlugin;
-    use std::sync::atomic::Ordering;
-    for timeout in [false, true] {
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default()))
-            .init_resource::<Assets<Image>>()
-            .init_resource::<Assets<Mesh>>()
-            .init_resource::<Assets<StandardMaterial>>()
-            .init_resource::<EditorAssetCatalog>()
-            .add_systems(Update, (drive_jobs, retire_nodes).chain());
-        let camera = app.world_mut().spawn(Camera::default()).id();
-        let mut state = current_state();
-        state.camera = Some(camera);
-        state.cache.insert(
-            "gltf/test.glb".into(),
-            CacheEntry {
-                source: Ok(source(1)),
-                result: ThumbnailResult::Queued,
-                used: 0,
-            },
-        );
-        let mut candidate = job(None);
-        candidate.phase = JobPhase::Rendering;
-        let receipt = Arc::new(RenderReceipt::default());
-        receipt.ready.store(true, Ordering::Release);
-        candidate.probes.push(receipt);
-        if timeout {
-            candidate.started = -31.0;
-        } else {
-            state.epoch += 1;
-        }
-        state.active = Some(candidate);
-        app.insert_resource(state);
-        app.update();
-        let state = app.world().resource::<ThumbnailState>();
-        assert!(state.active.is_none());
-        assert!(!matches!(
-            state.cache["gltf/test.glb"].result,
-            ThumbnailResult::Ready(_)
-        ));
-        assert_eq!(
-            matches!(
-                state.cache["gltf/test.glb"].result,
-                ThumbnailResult::Failed(_)
-            ),
-            timeout
-        );
-        assert!(!app.world().get::<Camera>(camera).unwrap().is_active);
-        assert!(matches!(
-            app.world().get::<bevy::camera::RenderTarget>(camera),
-            Some(bevy::camera::RenderTarget::None { .. })
-        ));
-    }
-}
-
-#[test]
 fn scroll_window_change_waits_for_visible_rows_to_bind_to_the_current_window() {
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
@@ -698,8 +345,9 @@ fn scroll_window_change_waits_for_visible_rows_to_bind_to_the_current_window() {
     state.identity.as_mut().unwrap().start = 12;
     state.identity.as_mut().unwrap().count = 1;
     state.paths = vec!["test-12.png".into()];
+    let mut cache = ThumbnailCache::default();
     for path in ["test-0.png", "test-12.png"] {
-        state.cache.insert(
+        cache.insert(
             path.into(),
             CacheEntry {
                 source: Ok(source(1)),
@@ -708,7 +356,13 @@ fn scroll_window_change_waits_for_visible_rows_to_bind_to_the_current_window() {
             },
         );
     }
-    app.insert_resource(catalog).insert_resource(state);
+    app.insert_resource(catalog).insert_resource(state).insert_resource(cache)
+        .init_resource::<ThumbnailWindow>()
+        .init_resource::<SceneEditorState>()
+        .init_resource::<SceneEditorSidebarState>()
+        .init_resource::<EditorSettings>()
+        .init_resource::<crate::resources::SceneEditorLayoutState>()
+        .add_systems(Update, sync_window.before(drive_jobs));
     app.world_mut().spawn((
         crate::ui::sidebars::SceneEditorSidebarPage(crate::ui::sidebars::EditorSidebarTab::Navigator(
             EditorNavigatorTab::Assets,
@@ -777,7 +431,8 @@ fn closing_and_reopening_keeps_pending_io_single_flight_and_discards_old_epoch()
     catalog.visible_count = 1;
     let mut state = current_state();
     state.identity.as_mut().unwrap().count = 1;
-    state.cache.insert(
+    let mut cache = ThumbnailCache::default();
+    cache.insert(
         "gltf/test.glb".into(),
         CacheEntry {
             source: Ok(source(1)),
@@ -793,6 +448,7 @@ fn closing_and_reopening_keeps_pending_io_single_flight_and_discards_old_epoch()
         }
     }));
     app.insert_resource(state)
+        .insert_resource(cache)
         .insert_resource(catalog)
         .insert_resource(sidebar)
         .insert_resource(EditorSettings {
@@ -804,7 +460,8 @@ fn closing_and_reopening_keeps_pending_io_single_flight_and_discards_old_epoch()
             open: true,
             ..default()
         })
-        .add_systems(Update, sync_demand);
+        .init_resource::<ThumbnailWindow>()
+        .add_systems(Update, (sync_window, sync_demand).chain());
     app.update();
     app.world_mut().resource_mut::<SceneEditorState>().open = false;
     app.update();
@@ -838,109 +495,16 @@ fn closing_and_reopening_keeps_pending_io_single_flight_and_discards_old_epoch()
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
     let state = app.world().resource::<ThumbnailState>();
+    let cache = app.world().resource::<ThumbnailCache>();
     assert!(state.inspection.is_none());
     assert_eq!(
-        state.cache["gltf/test.glb"].source.as_ref().unwrap().stamp,
+        cache["gltf/test.glb"].source.as_ref().unwrap().stamp,
         1
     );
     assert!(matches!(
-        state.cache["gltf/test.glb"].result,
+        cache["gltf/test.glb"].result,
         ThumbnailResult::Ready(_)
     ));
-}
-
-struct Fixture {
-    root: std::path::PathBuf,
-}
-impl Fixture {
-    fn new() -> Self {
-        let unique = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "rpg-thumbnail-test-{}-{unique}",
-            std::process::id()
-        ));
-        std::fs::create_dir(&root).unwrap();
-        Self { root }
-    }
-    fn scene(&self) {
-        std::fs::write(self.root.join("scene.gltf"), r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"buffer.bin","byteLength":36}],"bufferViews":[{"buffer":0,"byteLength":36}],"accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[-1,-1,0],"max":[1,1,0]}],"materials":[{"pbrMetallicRoughness":{"baseColorFactor":[0.2,0.8,0.3,1],"metallicFactor":0,"roughnessFactor":0.8},"doubleSided":true}],"meshes":[{"primitives":[{"attributes":{"POSITION":0},"material":0}]}],"nodes":[{"mesh":0,"translation":[3,1,2]}],"scenes":[{"nodes":[0]}],"scene":0}"#).unwrap();
-        let vertices: [f32; 9] = [-1.0, -1.0, 0.0, 1.0, -1.0, 0.0, 0.0, 1.0, 0.0];
-        let bytes: Vec<u8> = vertices.into_iter().flat_map(f32::to_le_bytes).collect();
-        std::fs::write(self.root.join("buffer.bin"), bytes).unwrap();
-    }
-}
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        // 只清理本测试明确创建的三个文件和空目录，不做递归删除。
-        for file in ["scene.gltf", "buffer.bin", "texture.png", "cube.ktx2"] {
-            let _ = std::fs::remove_file(self.root.join(file));
-        }
-        let _ = std::fs::remove_file(self.root.join(crate::ui::scene::FONT_PATH));
-        for directory in [
-            "fonts/open_source/noto_sans/cjk",
-            "fonts/open_source/noto_sans",
-            "fonts/open_source",
-            "fonts",
-        ] {
-            let _ = std::fs::remove_dir(self.root.join(directory));
-        }
-        let _ = std::fs::remove_dir(&self.root);
-    }
-}
-
-#[test]
-fn background_stamp_tracks_external_gltf_dependencies_without_reparsing_unchanged_scene() {
-    let fixture = Fixture::new();
-    fixture.scene();
-    let input = InspectionInput {
-        explicit_texture: false,
-        path: "scene.gltf".into(),
-        kind: SceneAssetKind::Scene,
-        previous: None,
-    };
-    let first = super::io::inspect_page(fixture.root.clone(), 1, vec![input]);
-    let info = first.sources[0].1.as_ref().unwrap();
-    assert_eq!(info.dependencies.as_ref(), &["buffer.bin".to_owned()]);
-    std::fs::write(fixture.root.join("buffer.bin"), [0u8; 40]).unwrap();
-    let next = super::io::inspect_page(
-        fixture.root.clone(),
-        1,
-        vec![InspectionInput {
-            explicit_texture: false,
-            path: "scene.gltf".into(),
-            kind: SceneAssetKind::Scene,
-            previous: Some(info.clone()),
-        }],
-    );
-    let next = next.sources[0].1.as_ref().unwrap();
-    assert_eq!(info.primary, next.primary);
-    assert_ne!(info.stamp, next.stamp);
-    assert!(Arc::ptr_eq(&info.dependencies, &next.dependencies));
-}
-
-#[test]
-fn background_header_rejects_cube_before_decoding_pixels() {
-    let fixture = Fixture::new();
-    let mut header = [0u8; 48];
-    header[..12].copy_from_slice(b"\xABKTX 20\xBB\r\n\x1A\n");
-    header[20..24].copy_from_slice(&32u32.to_le_bytes());
-    header[24..28].copy_from_slice(&32u32.to_le_bytes());
-    header[36..40].copy_from_slice(&6u32.to_le_bytes());
-    std::fs::write(fixture.root.join("cube.ktx2"), header).unwrap();
-    let result = super::io::inspect_page(
-        fixture.root.clone(),
-        1,
-        vec![InspectionInput {
-            explicit_texture: false,
-            path: "cube.ktx2".into(),
-            kind: SceneAssetKind::Texture,
-            previous: None,
-        }],
-    );
-    assert!(result.sources[0].1.as_ref().unwrap_err().contains("Cube"));
 }
 
 /// 手动GPU验收：真实透明纹理与Deferred Scene0均生成非空快照，下一任务不能改旧图片。
@@ -985,21 +549,9 @@ fn gpu_thumbnail_snapshots_render_texture_and_deferred_model_and_freeze_previous
             })
             .disable::<WinitPlugin>(),
     )
-    .init_resource::<EditorAssetCatalog>()
-    .init_resource::<ThumbnailState>()
-    .add_systems(
-        Update,
-        (poll_reloaded_assets, drive_jobs, retire_nodes).chain(),
-    )
-    .add_systems(
-        PostUpdate,
-        advance_scene
-            .after(TransformSystems::Propagate)
-            .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate),
-    )
-    .add_observer(world_ready);
+    .init_resource::<EditorAssetCatalog>();
     crate::ui::asset_preview::compatible_texture::install(&mut app);
-    super::render::install(&mut app);
+    install_gpu(&mut app);
     while !app.plugins_state().eq(&bevy::app::PluginsState::Ready) {
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
@@ -1018,6 +570,7 @@ fn gpu_thumbnail_snapshots_render_texture_and_deferred_model_and_freeze_previous
                       server: Res<AssetServer>,
                       mut images: ResMut<Assets<Image>>,
                       mut state: ResMut<ThumbnailState>,
+                      mut cache: ResMut<ThumbnailCache>,
                       time: Res<Time<Real>>| {
                     ensure_view(&mut commands, &mut state);
                     let camera = state.camera.unwrap();
@@ -1066,7 +619,7 @@ fn gpu_thumbnail_snapshots_render_texture_and_deferred_model_and_freeze_previous
                         revision: 1,
                     });
                     state.paths = vec![path.into()];
-                    state.cache.insert(
+                    cache.insert(
                         path.into(),
                         CacheEntry {
                             source: Ok(source(1)),
@@ -1094,7 +647,7 @@ fn gpu_thumbnail_snapshots_render_texture_and_deferred_model_and_freeze_previous
                 assert_eq!(image.texture_descriptor.format, TextureFormat::Rgba8UnormSrgb);
                 saw_integer_material = true;
             }
-            match &state.cache[path].result {
+            match &app.world().resource::<ThumbnailCache>()[path].result {
                 ThumbnailResult::Ready(image) => break image.clone(),
                 ThumbnailResult::Failed(error) => panic!("{path}: {error}"),
                 _ => assert!(

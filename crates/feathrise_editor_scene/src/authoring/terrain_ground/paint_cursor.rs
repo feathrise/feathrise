@@ -98,39 +98,6 @@ pub(super) fn connected_from(
         .then_some(previous)
 }
 
-/// 相机到整段笔迹形成的射线扇与其他对象包围盒相交时保守断线；不只检查两端可见性。
-pub(super) fn triangle_intersects_bounds(
-    triangle: [Vec3; 3],
-    minimum: Vec3,
-    maximum: Vec3,
-) -> bool {
-    let center = (minimum + maximum) * 0.5;
-    let half = (maximum - minimum) * 0.5;
-    let points = triangle.map(|point| point - center);
-    let edges = [
-        points[1] - points[0],
-        points[2] - points[1],
-        points[0] - points[2],
-    ];
-    let separated = |axis: Vec3| {
-        let projections = points.map(|point| axis.dot(point));
-        let radius = half.dot(axis.abs());
-        projections.into_iter().fold(f32::INFINITY, f32::min) > radius + 1.0e-5
-            || projections.into_iter().fold(f32::NEG_INFINITY, f32::max) < -radius - 1.0e-5
-    };
-    if [Vec3::X, Vec3::Y, Vec3::Z, edges[0].cross(edges[1])]
-        .into_iter()
-        .any(separated)
-    {
-        return false;
-    }
-    !edges.into_iter().any(|edge| {
-        [Vec3::X, Vec3::Y, Vec3::Z]
-            .into_iter()
-            .any(|axis| separated(edge.cross(axis)))
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::resources::{CursorGroundSnapshot, CursorPaintHit, CursorRay};

@@ -103,7 +103,7 @@ pub(crate) fn edit(
     let Some((_, target)) = current.0.as_ref() else { return };
     let Some((&action, _)) = buttons.iter().find(|(_, click)| click.is_clicked()) else { return };
     if session.saving || editor.close_requested || text.is_composing() { return; }
-    if matches!(action, Control::Apply | Control::UseSelected) && files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+    if matches!(action, Control::Apply | Control::UseSelected) && files.as_ref().is_some_and(|files| session.placement_file_locked(files)) {
         editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
         return;
     }

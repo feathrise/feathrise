@@ -1,0 +1,22 @@
+# 编辑器静态缩略图的单飞文件检查、串行离屏烘焙、绘制回执和退役。
+[package]
+name = "feathrise_editor_thumbnails"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+validation = ["feathrise_editor_thumbnails_model/validation"]
+test-support = []
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_thumbnails_model = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_scene_core = { workspace = true }
+feathrise_scene_content = { workspace = true }
+image = { workspace = true }
+gltf = { version = "1.4.1", default-features = false, features = ["utils", "names"] }

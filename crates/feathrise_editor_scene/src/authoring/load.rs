@@ -166,7 +166,10 @@ pub(crate) fn start_draft_load(
         boundary_capture.catalog_revision = registry.revision;
         return;
     }
-    if file_writes.as_ref().is_some_and(|files| !files.is_empty() && files.blocks_scene_load(&workspace_asset_root(), handles)) {
+    if file_writes.as_ref().filter(|files| !files.is_empty()).is_some_and(|files| {
+        let root = workspace_asset_root();
+        crate::ui::file_manager::scene_handles_match(handles, &|path| files.blocks(&root.join(path)))
+    }) {
         editor.status = format!("正在整理场景「{}」的作者文件，完成后继续加载", entry.display_name);
         return;
     }

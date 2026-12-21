@@ -94,7 +94,7 @@ impl DirectMeshPreview {
             };
             let scene = &session.draft.as_ref().expect("表面属于当前草稿").scene_id;
             self.expected = Some(DirectSurfaceRevision {
-                session: documents.and_then(|docs| docs.session_identity(scene)).map(Arc::downgrade),
+                session: documents.and_then(|docs| docs.sessions.identity(scene)).map(Arc::downgrade),
                 surface: Arc::downgrade(version.surface.as_ref().expect("已确认表面包含当前对象")),
             });
             let version = version.clone();
@@ -185,7 +185,7 @@ fn direct_preview_is_current(
         && &draft.scene_id == instance.scene_id()
         && session.placement_previews.get(instance.id()) == Some(&preview.owner)
         && preview.expected.as_ref().is_none_or(|expected| {
-            expected.session.as_ref().is_none_or(|id| documents.and_then(|docs| docs.session_identity(&draft.scene_id))
+            expected.session.as_ref().is_none_or(|id| documents.and_then(|docs| docs.sessions.identity(&draft.scene_id))
                 .is_some_and(|current| id.ptr_eq(&Arc::downgrade(current))))
                 && draft.source_glb_edits.matches_preview_surface(&pending.path, &expected.surface)
         })
@@ -666,7 +666,7 @@ pub(crate) fn place_from_viewport(
         return; // 模态覆盖视口时，RelativeCursorPosition仍可报告hover，不能把弹框点击解释为GLB摆放。
     }
     if editor.tool == EditorTool::PlaceAsset
-        && context.files.as_ref().is_some_and(|writes| writes.blocks_scene_placements(&session))
+        && context.files.as_ref().is_some_and(|writes| session.placement_file_locked(writes))
     {
         if let Some(ground) = ground_cursor.as_mut() { ground.cancel_placement_click(); }
         if clicked_in_viewport { editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into(); }

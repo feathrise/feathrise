@@ -18,9 +18,9 @@ impl Ground {
 }
 pub(super) fn capture(world: &World, identity: &SceneDomainIdentity) -> Option<Ground> {
     let session = world.get_resource::<EditorAuthoringSession>()?;
-    let draft = session.draft.as_ref()?;
+    let draft = session.draft()?;
     if draft.scene_id.as_str() != identity.scene_id
-        || session.terrain_revision != identity.terrain_revision
+        || session.terrain_revision() != identity.terrain_revision
     {
         return None;
     }

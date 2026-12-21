@@ -243,6 +243,7 @@ fn water_move_is_registered_by_real_editor_plugin_and_runs_in_its_production_ord
     // 通用对象夹具已经安装 ViewportPlugin，此处补齐正式水位系统依赖的领域插件。
     app.add_plugins((
         feathrise_editor_mesh::MeshEditorPlugin,
+        feathrise_editor_mesh_projection::MeshProjectionPlugin,
         feathrise_editor_water::WaterEditorPlugin,
         feathrise_editor_building::BuildingEditorPlugin,
         crate::SceneEditorPlugin,

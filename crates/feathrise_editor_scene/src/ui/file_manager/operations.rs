@@ -393,35 +393,7 @@ fn stage(state: &mut FileManagerState, operation: FileOperation, references: Opt
     state.preflight = Some(FilePreflight::new(operation, references));
 }
 
-/// 文件操作不能发布到 Blender 已占用但还未落盘的路径，包含所选目录及其后代。
-pub(super) fn writes_destination(operation: &FileOperation, path: &Path) -> bool {
-    let path = path_key(path);
-    match operation {
-        FileOperation::Copy { sources, destination, conflict } | FileOperation::Move { sources, destination, conflict } => {
-            let destination = path_key(destination);
-            let Some(name) = path.strip_prefix(&destination).ok().and_then(|relative| relative.iter().next()) else { return false; };
-            if sources.contains_name(name) {
-                // 同目录复制时源条目必须存在，后台只会另取副本名、跳过或报告冲突。
-                return !matches!(operation, FileOperation::Copy { .. }) || !sources.overlaps(&destination.join(name));
-            }
-            if *conflict != ConflictPolicy::KeepBoth { return false; }
-            let name = Path::new(name);
-            let Some((stem, suffix)) = name.file_stem().and_then(|stem| stem.to_str()).and_then(|stem|
-                stem.strip_suffix(')')?.rsplit_once(" (")) else { return false; };
-            if !suffix.parse::<u32>().is_ok_and(|number| number >= 2 && suffix == number.to_string()) { return false; }
-            let mut original = std::ffi::OsString::from(stem);
-            if let Some(extension) = name.extension() {
-                original.push(".");
-                original.push(extension);
-            }
-            sources.contains_name(&original)
-        }
-        FileOperation::CreateFolder { parent, name } | FileOperation::CreateFile { parent, name, .. } => path.starts_with(path_key(&parent.join(name))),
-        FileOperation::CreateSceneGlb { parent, name } => path.starts_with(path_key(&parent.join("models").join(name))),
-        FileOperation::Rename { source, name, .. } => source.parent().is_some_and(|parent| path.starts_with(path_key(&parent.join(name)))),
-        FileOperation::Delete { .. } | FileOperation::Relink { .. } => false,
-    }
-}
+use feathrise_editor_file_access::writes_destination;
 
 fn advance_preflight(
     state: &mut FileManagerState, service: Option<&FileOperationService>, authors: &mut ProtectedAuthors,

@@ -37,13 +37,15 @@ use crate::authoring::mesh_edit::MeshEditState;
 use super::draft_projection;
 use crate::ui::mesh_projection::{
     BUDGET, GeometrySwap, NodeSurfaceCandidate, NodeSurfaceGroup, NodeSurfaces, PrimitiveCopy,
-    VisibilityPair, candidate_parent_for_source, default_morph_matches, group_watch, mesh_asset_versions,
+    VisibilityPair, default_morph_matches, group_watch, mesh_asset_versions,
     mesh_equivalence, paired_group_owned, paired_visibility_matches, set_paired_visibility,
     candidate_asset::{self, MeshCandidateAsset, RetiredMeshCandidate},
     candidate_lifecycle::{CandidateLifecycle, CandidateProgress, CandidateSlot, Gesture, SurfaceProof},
 };
 #[cfg(test)]
-use crate::ui::mesh_projection::{CandidateSurface, test_glb};
+use crate::ui::mesh_projection::CandidateSurface;
+#[cfg(test)]
+use feathrise_editor_mesh_projection::test_glb;
 /// 文件或场景适配只需提供冻结来源、原节点和票据；表面本身不依赖标签或相机。
 #[derive(Clone)]
 struct Identity {
@@ -149,8 +151,8 @@ impl SurfaceProjection {
 }
 
 pub(crate) fn install(app: &mut App) {
-    crate::ui::mesh_projection::install(app);
     app.init_resource::<SurfaceProjection>()
+        .add_observer(report_gesture_failure)
         .add_systems(Update, verify_visible.before(crate::authoring::mesh_edit::MeshEditInput)
             .in_set(crate::SceneEditorSystemSet::Input))
         .add_systems(Update, prepare
@@ -163,6 +165,12 @@ pub(crate) fn install(app: &mut App) {
             .after(mesh_asset_versions::world_collect)
             .after(mesh_asset_versions::gltf_collect)
             .before(VisibilitySystems::VisibilityPropagate));
+}
+
+/// 场景引用和文件共用一次失败通知，手势回执仍由各自文档的候选槽持有。
+fn report_gesture_failure(event: On<crate::ui::mesh_projection::GestureFailed>,
+    editor: Option<ResMut<crate::resources::SceneEditorState>>) {
+    if let Some(mut editor) = editor { editor.status = format!("网格表面预览失败：{}", event.event().0); }
 }
 
 fn identify(world: &World, document: &Arc<AnimationDocument>, node: usize,
@@ -1043,7 +1051,7 @@ mod tests {
 
         // 确认直接图元也交给同一个隐藏组事务，且退出不会撤回已采用的网格。
         let bounds = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
-        let mut swap = GeometrySwap::new(surface.group, 1);
+        let mut swap = test_glb::swap(surface.group, None, 1);
         swap.record(&world, primitive, next.clone(), bounds).unwrap();
         world.entity_mut(surface.group).insert(Visibility::Hidden);
         assert!(swap.apply(&mut world, 1).unwrap());
@@ -1148,7 +1156,7 @@ mod tests {
                 3 => { world.entity_mut(candidate.group).insert(Transform::from_xyz(1.0, 0.0, 0.0)); }
                 _ => { world.entity_mut(base.group).insert(ChildOf(other)); }
             }
-            assert!(candidate.prepare(&mut world, &base, &MeshCandidateAsset::test_asset(), 0, node, None, 1).is_err());
+            assert!((test_glb::operations().prepare)(&mut candidate, &mut world, &base, &MeshCandidateAsset::test_asset(), 0, node, None, 1).is_err());
             assert!(world.get::<Children>(candidate.group).is_none_or(|children| children.is_empty()));
             assert_eq!(world.get::<ChildOf>(source).unwrap().parent(), base.group);
         }
@@ -1163,7 +1171,7 @@ mod tests {
         assert!(base.wrap_step(&mut world).unwrap());
         let mut candidate = CandidateSurface::new(&mut world, node, vec![Aabb::from_min_max(Vec3::ZERO, Vec3::ONE)]);
         let foreign = world.spawn(ChildOf(candidate.group)).id();
-        assert!(candidate.prepare(&mut world, &base, &MeshCandidateAsset::test_asset(), 0, node, None, 1).is_err());
+        assert!((test_glb::operations().prepare)(&mut candidate, &mut world, &base, &MeshCandidateAsset::test_asset(), 0, node, None, 1).is_err());
         assert_eq!(world.get::<ChildOf>(foreign).unwrap().parent(), candidate.group);
     }
 

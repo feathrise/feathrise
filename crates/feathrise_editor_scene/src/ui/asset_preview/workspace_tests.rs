@@ -133,6 +133,7 @@ fn scene_and_model_keep_one_document_canvas_toolbar_and_controls_across_switches
     let sidebar = app.world_mut().spawn(Node::default()).id();
     let frame = app.world_mut().spawn_scene(super::super::scene::asset_preview_panel(
         &feathrise_editor_documents::scenes(), &feathrise_editor_animation::scenes(),
+        &feathrise_editor_audio::scenes(),
     )).unwrap().id();
     app.world_mut().entity_mut(frame).insert(ChildOf(sidebar));
     // 只记录一次实体身份。切换期间不允许另建一棵同样外观的工作台。

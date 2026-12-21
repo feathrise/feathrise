@@ -67,7 +67,7 @@ pub(crate) fn select_target(
     let Some(mut target) = request
         .as_ref().map(|request| &request.target)
         .or(click.as_ref()).or(adopted.as_ref()).cloned()
-        .filter(|target| target.current(&editor, &session))
+        .filter(|target| target.current(&editor, &session) && target.domain_current(layers.domain.as_deref()))
     else {
         return;
     };

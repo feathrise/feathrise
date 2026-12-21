@@ -53,7 +53,7 @@ pub(in crate::authoring::buildings) fn request_from_viewport(
     {
         return; // 非建筑工具、保存期、移动模式或视口外点击都不属于本域。
     }
-    if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+    if files.as_ref().is_some_and(|files| session.placement_file_locked(files)) {
         // 拒绝新的冻结落点，解锁后需要重新点击。已受理的候选留给共同采用入口。
         if let Some(ground) = ground_cursor.as_deref_mut() {
             ground.cancel_building_click();
@@ -318,7 +318,7 @@ pub(in crate::authoring::buildings) fn request_existing_edit(
     let Some(request) = latest else {
         return; // 稳定帧没有跨域操作。
     };
-    if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+    if files.as_ref().is_some_and(|files| session.placement_file_locked(files)) {
         report(&mut editor, &mut building_ui, BLENDER_FILE_BLOCKER);
         return;
     }

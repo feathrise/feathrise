@@ -459,6 +459,8 @@ pub(crate) fn request_selected_scene_entry(
 pub(crate) fn sync_asset_rows(
     mut catalog: ResMut<EditorAssetCatalog>,
     editor: Res<SceneEditorState>,
+    mut window: Option<ResMut<feathrise_editor_thumbnails_model::ThumbnailWindow>>,
+    browser: Option<Res<super::project_browser::ProjectBrowserState>>,
     fixed: Option<Res<super::file_manager::FixedFileSelection>>,
     settings: Option<Res<feathrise_editor_core::EditorSettings>>,
     asset_server: Option<Res<AssetServer>>,
@@ -471,6 +473,10 @@ pub(crate) fn sync_asset_rows(
     mut texts: Query<(&mut Text, &mut TextColor), With<SceneEditorAssetRowText>>,
     mut glyphs: Query<(&mut ImageNode, &mut Node), (With<SceneEditorAssetRowGlyph>, Without<SceneEditorAssetRow>, Without<SceneEditorAssetList>)>,
 ) {
+    if let Some(window) = window.as_deref_mut() {
+        window.open = editor.open;
+        window.available = browser.as_ref().is_none_or(|browser| browser.assets_visible());
+    }
     if !editor.open { return; }
     let thumbnails = settings.as_ref().is_some_and(|settings| {
         settings.asset_browser_view_mode == feathrise_editor_core::AssetBrowserViewMode::Thumbnails
@@ -491,6 +497,11 @@ pub(crate) fn sync_asset_rows(
         catalog.visible_start = start; catalog.visible_count = count;
         if moved { catalog.viewport_revision = catalog.viewport_revision.wrapping_add(1); }
         // 池容量随布局补齐不代表用户改变导航，不能取消正在采用的合法资源定位。
+    }
+    if let Some(window) = window.as_deref_mut() {
+        // 同帧滚动先重绑真实文件，卡片和标签共用以下选择结果，不能各自再解析一次绑骨引用。
+        super::asset_thumbnails::bind_window(window, &catalog);
+        window.column_width = geometry.width;
     }
     for mut pool in &mut pools {
         let height = crate::ui::continuous_list::content_height(catalog.entries.len(), geometry.columns, geometry.row_height, geometry.gap);
@@ -549,6 +560,9 @@ pub(crate) fn sync_asset_rows(
         let selected = fixed.as_ref().filter(|_| !reference.active())
             .and_then(|fixed| fixed.asset_row_selected(&entry.asset_path))
             .unwrap_or(selected_path == Some(entry.asset_path.as_str()));
+        if let Some(window) = window.as_deref_mut() {
+            window.entries[row.slot].selected = selected;
+        }
         for child in children.iter() {
             if let Ok((mut image, mut icon_node)) = glyphs.get_mut(child) {
                 let display = if thumbnails { Display::None } else { Display::Flex };

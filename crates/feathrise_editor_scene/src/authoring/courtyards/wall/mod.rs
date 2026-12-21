@@ -257,7 +257,7 @@ fn input(
                 tool.clear_route();
                 "已取消围墙预览".into()
             }
-            Confirm if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) => {
+            Confirm if files.as_ref().is_some_and(|files| session.placement_file_locked(files)) => {
                 BLENDER_FILE_BLOCKER.into() // 预览路线可保留，只有确认铺设会改写主 GLB。
             }
             Confirm if tool.owner.is_some() && tool.plan.count > 0 => {

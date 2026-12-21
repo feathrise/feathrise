@@ -1,14 +1,16 @@
 //! 一个节点实例的公共几何换代；来源、历史和显示票据由调用方负责。
 
 use super::{GeometrySwap, NodeSurfaceCandidate, NodeSurfaceGroup, NodeSurfaces, PrimitiveCopy, VisibilityPair,
-    candidate_parent_for_source, paired_group_owned, paired_visibility_matches, set_paired_visibility,
+    paired_group_owned, paired_visibility_matches, set_paired_visibility,
     candidate_asset::MeshCandidateAsset, mesh_asset_versions::{MeshAssetVersions, MeshGroupVersion, MeshWatchGroup},
     mesh_equivalence::{MeshEquivalence, MeshVersions}};
 use bevy::{asset::AssetId, camera::primitives::Aabb, ecs::change_detection::{DetectChanges, Tick},
     mesh::morph::{MAX_MORPH_WEIGHTS, MorphWeights}, prelude::*};
 use std::collections::LinkedList;
 
-use crate::ui::mesh_projection::{CandidateSource, candidate_current, hide_owned_candidate, owns_candidate_group};
+use crate::ui::mesh_projection::{CandidateSource, MeshProjection, candidate_current, hide_owned_candidate, owns_candidate_group};
+#[cfg(test)]
+use super::test_glb;
 pub(super) use crate::ui::mesh_projection::COMPARISON_BYTES_PER_FRAME;
 
 struct SourceComparison {
@@ -71,7 +73,7 @@ impl InstanceTransition {
     pub(super) fn take_static_proof(&mut self) -> super::SurfaceProof { std::mem::take(&mut self.static_proof) }
     pub(crate) fn bounds(&self) -> (Vec3, Vec3) { (self.minimum, self.maximum) }
     pub(crate) fn conflicted(&self) -> bool {
-        self.asset_conflicted || self.swap.as_ref().is_some_and(GeometrySwap::conflicted)
+        self.asset_conflicted || self.swap.as_ref().is_some_and(|swap| swap.conflicted())
     }
 
     /// 所有已登记图元共享一份资产代次；未收口是等待，真正的来源改动才撤销交接。
@@ -180,11 +182,12 @@ impl InstanceTransition {
         if !self.owns_candidate(world, group) { return Err("候选表面组已被接管".into()); }
         if self.swap.is_none() {
             self.original_pair = base.paired_original();
-            self.swap = Some(base.swap());
+            self.swap = Some((world.resource::<MeshProjection>().swap)(base));
         }
         if !self.owns_original(world, base.group) { return Err("原表面组已被接管".into()); }
         let mut remaining = budget;
         let mut comparison_bytes = comparison_budget.max(4);
+        let primitives = world.resource::<MeshProjection>().primitives;
         while remaining > 0 && self.cursor < base.originals.len() {
             let index = base.primitive_index(self.cursor).ok_or("原图元索引不连续")?;
             let source = *base.originals.get(&index).ok_or("原节点图元身份不连续")?;
@@ -208,7 +211,7 @@ impl InstanceTransition {
                         .ok_or("原图元比较版本已失效")?;
                     let proof = {
                         let meshes = world.resource::<Assets<Mesh>>();
-                        MeshEquivalence::begin_content(meshes.get(&old).ok_or("原图元网格已失效")?,
+                        (world.resource::<MeshProjection>().compare_content)(meshes.get(&old).ok_or("原图元网格已失效")?,
                             meshes.get(&baseline).ok_or("原文档网格尚未加载")?, versions)
                     };
                     let proof = match proof {
@@ -247,11 +250,10 @@ impl InstanceTransition {
                 let transform = world.get::<Transform>(source).copied().unwrap_or(Transform::IDENTITY);
                 super::super::model::include_transformed_aabb(&mut self.minimum, &mut self.maximum,
                     &GlobalTransform::from(transform), &bounds);
-                self.primitive = Some(PrimitiveCopy::new(world, source, comparison.display, bounds, !static_view)?);
+                self.primitive = Some(primitives.begin(world, source, comparison.display, bounds, !static_view)?);
             }
-            if !self.primitive.as_mut().unwrap().advance(world, &mut remaining)? { return Ok(()); }
-            let parent = candidate_parent_for_source(world, self.entity, group, &mut self.forced_group, base, source)?;
-            let child = self.primitive.take().unwrap().spawn(world, group, parent)?;
+            let Some(child) = primitives.step(world, &mut self.primitive, base, group,
+                &mut self.forced_group, &mut remaining)? else { return Ok(()); };
             // 创建回调可能改写原组或候选图元，不能把被接管的结果纳入换代。
             if !self.owns_original(world, base.group) || !self.owns_candidate(world, group)
                 || base.primitive_group(world, source).is_none()
@@ -501,7 +503,7 @@ mod tests {
         let source = world.spawn((Mesh3d(meshes.reserve_handle()), Transform::IDENTITY,
             Visibility::Inherited, ChildOf(original))).id();
         let bounds = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
-        let mut swap = GeometrySwap::new(original, 1);
+        let mut swap = test_glb::swap(original, None, 1);
         swap.record(&world, source, meshes.reserve_handle(), bounds).unwrap();
         let mut transition = InstanceTransition::new(0, node);
         transition.group = Some(candidate);
@@ -540,12 +542,14 @@ mod tests {
         while !base.wrap_step(&mut world).unwrap() {}
         let group = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Hidden, ChildOf(node))).id();
         let bounds = Aabb::from_min_max(Vec3::ZERO, Vec3::ONE);
-        let mut swap = GeometrySwap::for_node(base.group, node, sources.len());
+        let mut swap = test_glb::swap(base.group, Some(node), sources.len());
         let mut candidates = Vec::new();
         for (index, &source) in sources.iter().enumerate() {
             let mesh = meshes.reserve_handle();
             swap.record(&world, source, mesh.clone(), bounds).unwrap();
-            candidates.push(PrimitiveCopy::new(&world, source, mesh, bounds, false).unwrap().spawn(&mut world, group, group).unwrap());
+            let primitives = test_glb::operations().primitives;
+            let copy = primitives.begin(&world, source, mesh, bounds, false).unwrap();
+            candidates.push(primitives.step(&mut world, &mut Some(copy), &base, group, &mut None, &mut 0).unwrap().unwrap());
             if index == 0 {
                 // 第一项准备后、第二项尚未处理时，真实 ECS 系统仍可原位修改原实体。
                 world.increment_change_tick();
@@ -601,7 +605,7 @@ mod tests {
             let original = world.spawn((NodeSurfaceGroup { node }, Transform::IDENTITY, Visibility::Inherited, ChildOf(node))).id();
             let candidate = world.spawn((NodeSurfaceCandidate { node }, Transform::IDENTITY, Visibility::Hidden, ChildOf(node))).id();
             let source = world.spawn((Mesh3d(meshes.reserve_handle()), ChildOf(original))).id();
-            let mut swap = GeometrySwap::for_node(original, node, 1);
+            let mut swap = test_glb::swap(original, Some(node), 1);
             swap.record(&world, source, meshes.reserve_handle(), Aabb::from_min_max(Vec3::ZERO, Vec3::ONE)).unwrap();
             let mut transition = InstanceTransition::new(0, node);
             transition.group = Some(candidate);

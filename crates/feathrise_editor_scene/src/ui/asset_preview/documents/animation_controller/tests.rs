@@ -23,8 +23,10 @@ fn wait(app: &mut App, ready: impl Fn(&World) -> bool) {
 
 fn settled(world: &World) -> bool {
     let studio = world.resource::<Studio>();
+    let documents = world.resource::<DocumentState>();
+    // 撤销和重做会同时触发控制器解析与 JSON 校验。两项回执到齐才能请求下一条全局命令。
     studio.definition.is_some() && studio.job.is_none()
-        && studio.key == active(world.resource::<DocumentState>())
+        && studio.key == active(documents) && !documents.json.exit_pending()
 }
 
 fn app(fixture: &Fixture, definition: &ControllerDefinition) -> App {
@@ -326,8 +328,11 @@ fn edge<'a>(app: &'a App, id: &str) -> &'a Transition {
 
 fn global(app: &mut App, action: EditorAction) {
     let request = app.world_mut().run_system_once(move |commands: DocumentCommands| {
-        commands.request(action)
-    }).unwrap().expect("全局文档命令未通过正式资格检查");
+        commands.request(action).unwrap_or_else(|| {
+            let reason = commands.status().and_then(|status| status.reason(action));
+            panic!("全局文档命令 {action:?} 未通过资格检查，原因 {reason:?}");
+        })
+    }).unwrap();
     app.world_mut().resource_mut::<Messages<RequestDocumentCommand>>().write(request);
     app.update();
     wait(app, settled);

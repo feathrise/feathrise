@@ -30,16 +30,6 @@ pub struct SceneContextMenuState {
     pub(crate) asset_batch_ready: Option<((u64, usize), std::sync::Arc<Vec<usize>>, SceneMenuAction)>,
 }
 
-/// 实际外部作者只收到自己那一行的已校验命令，不依赖普通场景各类完整对象格式。
-pub struct DomainSceneRequest<'a> {
-    pub kind: crate::game_authoring::scene_interaction::DomainItemKind,
-    pub id: &'a str,
-    pub action: super::types::SceneMenuAction,
-    pub name: &'a str,
-    pub hidden: bool,
-    pub locked: bool,
-}
-
 impl SceneContextMenuState {
     #[cfg(any(test, feature = "validation"))]
     pub(crate) fn frozen_row(&self) -> Option<(Entity, &SceneObjectTarget)> {
@@ -84,11 +74,6 @@ impl SceneContextMenuState {
         }
     }
 
-    pub fn domain_request(&self, editor: &crate::resources::SceneEditorState, session: &crate::authoring::EditorAuthoringSession) -> Option<DomainSceneRequest<'_>> {
-        let request = self.ready.as_ref().filter(|request| request.target.current(editor, session) && request.target.allows(request.action))?;
-        let super::types::SceneObjectKey::Domain { kind, id, .. } = &request.target.key else { return None; };
-        Some(DomainSceneRequest { kind: *kind, id, action: request.action, name: &request.name, hidden: request.target.hidden, locked: request.target.locked })
-    }
     pub fn owns_mouse(&self) -> bool {
         self.target.is_some() || self.captured_this_frame
     }

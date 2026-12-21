@@ -1,5 +1,5 @@
 //! 多地形地面查询：对象索引和快照后台构建，光标单飞查询，摆放采样共用真实承托层。
-mod index;
+use feathrise_editor_scene_model::terrain_ground as index;
 mod paint_cursor;
 mod resources;
 mod systems;

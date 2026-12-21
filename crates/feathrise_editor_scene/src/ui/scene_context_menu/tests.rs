@@ -180,6 +180,7 @@ fn fixture() -> Fixture {
                 update_scene_editor_numeric_scrub_mouse_guard,
                 systems::dispatch,
                 super::focus::select_target,
+                systems::publish_domain_menu,
                 super::scene::sync,
             )
                 .chain(),
@@ -661,6 +662,57 @@ fn scene_menu_freezes_right_clicked_object_and_waits_for_the_whole_mouse_release
             .ready
             .is_none()
     );
+}
+
+#[test]
+fn domain_menu_waits_for_release_and_expires_after_dispatch_or_source_change() {
+    use crate::game_authoring::scene_interaction::{
+        DomainItemKind, DomainMenuAction, SceneInteractionState, fixtures,
+    };
+    for (switch_scene, reopen) in [(false, false), (true, false), (false, true)] {
+        let mut test = fixture();
+        let world = test.app.world_mut();
+        world.insert_resource(fixtures::state("current", 1));
+        world.resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().domain =
+            Some(fixtures::document("current"));
+        let mut row = world.get_mut::<SceneObjectRow>(test.row).unwrap();
+        row.0.as_mut().unwrap().key = SceneObjectKey::Domain {
+            kind: DomainItemKind::Layer, index: 0, id: "fixture-domain-layer".into(),
+            document_domain: "test.domain", generation: 0,
+            hash: "current".into(), actions: 0b11_1111, copy_locked: true,
+        };
+        open(&mut test);
+        choose(&mut test, SceneMenuAction::Copy);
+        test.app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        step(&mut test.app);
+        assert!(test.app.world().resource::<SceneInteractionState>().menu_request.is_none());
+        if switch_scene {
+            test.app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id = None;
+        } else if reopen {
+            // 行实体及来源内容、场景修订均保持相同。旧点击不能借用重开后的代次。
+            test.app.world_mut().resource_mut::<SceneInteractionState>().observed_generation += 1;
+        }
+        step(&mut test.app);
+        let world = test.app.world();
+        let port = world.resource::<SceneInteractionState>();
+        if switch_scene || reopen {
+            assert!(port.menu_request.is_none());
+            assert!(port.selection_request.is_none());
+            assert!(world.resource::<SceneContextMenuState>().ready.is_none());
+            continue;
+        }
+        let request = port.menu_request.as_ref().unwrap();
+        assert_eq!(request.kind, DomainItemKind::Layer);
+        assert_eq!(request.action, DomainMenuAction::Copy);
+        assert_eq!(request.id, "fixture-domain-layer");
+        let session = world.resource::<EditorAuthoringSession>();
+        assert!(request.current(session.draft.as_ref(), session.revision, port.observed_generation));
+        assert!(!request.current(session.draft.as_ref(), session.revision + 1, port.observed_generation));
+        assert!(!request.current(session.draft.as_ref(), session.revision, port.observed_generation + 1));
+        // 未被领域作者接收的旧命令必须在下一轮输入前失效。
+        step(&mut test.app);
+        assert!(test.app.world().resource::<SceneInteractionState>().menu_request.is_none());
+    }
 }
 
 #[test]

@@ -16,7 +16,7 @@ pub(crate) fn path(roots: &PluginRoots, scope: PluginScope) -> Result<PathBuf, S
 
 pub(crate) fn open(roots: &PluginRoots, scope: PluginScope) -> Result<(), String> {
     let directory = prepare(&path(roots, scope)?)?;
-    feathrise_editor_scene::system_file_browser::open_directory(&directory)
+    feathrise_editor_external_files::system_file_browser::open_directory(&directory)
         .map_err(|error| format!("无法打开插件目录：{error}"))
 }
 

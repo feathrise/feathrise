@@ -358,7 +358,7 @@ pub(crate) fn handle_placement_move(
     }
     state.source_display = None;
     // 场景摆放整体变换写入场景自己的主文件，引用源 GLB 的状态在节点事务中另行检查。
-    let placements_locked = files.as_ref().zip(session.draft.as_ref()).is_some_and(|(files, draft)| files.blocks_main_scene(draft));
+    let placements_locked = files.as_ref().zip(session.draft.as_ref()).is_some_and(|(files, draft)| draft.placement_file_locked(files));
     let available = available && !placements_locked;
     let light_available = light_available && !placements_locked;
     let sample = nodes.single().ok().and_then(|(cursor, node)| {

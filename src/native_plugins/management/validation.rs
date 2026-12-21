@@ -304,12 +304,8 @@ fn native_load_helper() {
     use crate::native_plugins::{resources::NativeTools, systems as native_systems};
     use feathrise_editor_core::{AssetPreviewFocus, WorkspaceDomainState};
     use feathrise_editor_core::PresetWorkspaceState;
-    use feathrise_editor_scene::game_authoring::scene_api::{
-        resources::SceneEditorState,
-        ui::{
-            sidebars::SceneEditorSidebarState,
-        },
-    };
+    use feathrise_editor_scene::game_authoring::scene_api::resources::SceneEditorState;
+use feathrise_editor_domain_api::sidebars::SceneEditorSidebarState;
     let root = PathBuf::from(
         std::env::var_os("FEATHRISE_PLUGIN_MANAGER_HELPER_ROOT").expect("只由显式插件管理夹具启动"),
     );
@@ -412,10 +408,8 @@ pub(crate) fn legacy_coexistence_at(output: PathBuf, source: PathBuf, ids: &[&st
     use crate::native_plugins::{resources::NativeTools, systems as native_systems};
     use feathrise_editor_core::{AssetPreviewFocus, WorkspaceDomainState};
     use feathrise_editor_core::PresetWorkspaceState;
-    use feathrise_editor_scene::game_authoring::scene_api::{
-        resources::SceneEditorState,
-        ui::{sidebars::SceneEditorSidebarState},
-    };
+    use feathrise_editor_scene::game_authoring::scene_api::resources::SceneEditorState;
+use feathrise_editor_domain_api::sidebars::SceneEditorSidebarState;
     assert!(output.is_absolute() && source.is_absolute());
     assert!(!ids.is_empty(), "必须提供实际要验证的插件，不能以空集合报告通过");
     // 独占新目录并保留现场；真实工程和用户全局插件库全程只读或不接触。

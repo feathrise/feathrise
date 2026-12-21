@@ -1372,6 +1372,7 @@ fn gpu_document_sidebar(
                 &feathrise_editor_documents::scenes(),
                 &feathrise_editor_weights::scenes(),
                 &feathrise_editor_animation::scenes(),
+                &feathrise_editor_audio::scenes(),
             )
         }).spawn())
         .unwrap();

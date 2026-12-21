@@ -450,7 +450,8 @@ fn observe(
         "sdk_ui_root": feathrise_editor_core::sdk_asset_root(),
         "source_ui": "feathrise_editor_scene::SceneEditorPlugin original scene and author systems",
         "excluded_scope": "player initialization and RPG author/runtime capabilities",
-        "plugins": ["SceneRuntimePlugin", "FpsDisplayPlugin", "MeshEditorPlugin", "ViewportPlugin", "WaterEditorPlugin", "BuildingEditorPlugin", "SceneEditorPlugin", "SurfaceEditorPlugin", "DocumentsEditorPlugin", "WeightPanelPlugin", "AnimationEditorPlugin", "ProjectBrowserPlugin", "GlbEditorPlugin", "StandaloneEditorPlugin", "NativePlayPlugin"],
+        // 报告与宿主入口同级，组内顺序只在 EditorAuthoringPlugins 中维护。
+        "plugins": ["SceneRuntimePlugin", "FpsDisplayPlugin", "EditorAuthoringPlugins", "StandaloneEditorPlugin", "NativePlayPlugin"],
         "editor_open": blocks.scene_editor_open,
         "original_header_layout_ready": header_ready,
         "font_loaded": font_ready,

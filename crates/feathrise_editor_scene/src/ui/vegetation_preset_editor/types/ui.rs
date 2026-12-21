@@ -89,9 +89,7 @@ pub(crate) struct PresetNumericField(pub(crate) PresetField);
 
 pub(crate) use feathrise_editor_core::PresetNotesScroll;
 
-/// 中央永久标签条中动态内容的挂载点。
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct PresetWorkspaceTabHost;
+pub use feathrise_editor_domain_api::mounts::{PresetWorkspaceEditorHost, PresetWorkspaceTabHost};
 
 /// 场景、文件与预设共用的顶部固定标签行，不随活动正文显隐。
 #[derive(Component, Clone, Copy, Debug, Default)]
@@ -101,13 +99,7 @@ pub(crate) struct PresetWorkspaceTabBar;
 #[derive(Component, Clone, Copy, Debug, Default)]
 pub(crate) struct PresetWorkspaceScenePage;
 
-/// 预设详细编辑页；仅活动标签为预设时参与布局。
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub(crate) struct PresetWorkspaceEditorPage;
-
-/// 活动预设详细正文的动态挂载点。
-#[derive(Component, Clone, Copy, Debug, Default)]
-pub struct PresetWorkspaceEditorHost;
+pub(crate) use feathrise_editor_thumbnails_model::PresetWorkspaceEditorPage;
 
 /// 作者展开的检查组只随当前草稿标签保存。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

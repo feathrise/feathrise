@@ -1,5 +1,6 @@
 //! 身份与连续移动回归无需真实GPU。
 use super::*;
+use feathrise_scene_content::ScenePortalTarget;
 use crate::game_authoring::scene_interaction::fixtures; // 检查生产请求合并和采用方法。
 fn context() -> GroundCursorContext {
     // 合法固定场景视图身份。

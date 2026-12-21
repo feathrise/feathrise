@@ -14,7 +14,7 @@ pub(crate) mod file_manager; // 编辑器桌面的独立文件窗口，共用受
 #[cfg(feature = "validation")]
 pub(crate) mod file_manager_validation;
 pub(crate) mod continuous_list; // 单外层滚动的完整高度、可见首行与固定窗口池几何。
-pub(crate) mod asset_thumbnails; // 列表/缩略图切换、当前页静态截图与有界缓存。
+pub(crate) mod asset_thumbnails; // 交接固定资产行和植被预设，烘焙、回执与退役由宿主缩略图插件负责。
 pub(crate) mod brush_controls; // 视口参数区的公共数值控件与原笔刷业务桥。
 pub(crate) mod building_presets; // 建筑目录、占地/正门/地基表单与专用精确摆放。
 pub(crate) mod building_sidebar; // 单栋/院落顶部工具页和统一反馈，不改变作者事务。
@@ -50,7 +50,7 @@ pub(crate) mod numeric_scrub_mouse_guard; // 数值拖动延迟到三键全松�
 pub(crate) mod collision_layers;
 pub(crate) mod placement_transform; // 完整摆放实例的变换、复制、删除与视口移动作者桥。
 pub(crate) mod scene_motion; // 当前场景对象的变换关键帧、时间线与原保存入口。
-pub(crate) mod mesh_projection; // 实例身份、候选表面及显示交接。
+pub(crate) use feathrise_editor_mesh_projection_model as mesh_projection; // 三种来源共用同一组表面和交接凭据。
 pub(crate) mod mesh_display; // 输入、渲染和验收共用的画布状态与手势回执。
 pub(crate) mod scene_source_glb;
 pub(crate) mod placement_instances; // 视口、场景树、预览和历史共用实例索引。

@@ -1,7 +1,9 @@
 //! 无设备的真实后台音频会话回归：验证完整采用、单槽换代、可见性、控件身份和作者数据隔离。
 
 use feathrise_editor_ui::UiInteraction;
-use super::{components::*, resources::AudioPreviewState, source::*, types::*, *};
+use super::*;
+use feathrise_editor_audio::{AudioPreviewPlugin, test_support::*};
+use feathrise_editor_scene_model::audio::{AudioClock, AudioReadout};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::{
     resources::*,
@@ -84,8 +86,7 @@ fn wav(frames: usize, rate: u32) -> Vec<u8> {
 fn app(fixture: &Fixture, path: &str) -> App {
     let mut app = App::new();
     app.add_plugins(MinimalPlugins)
-        .init_resource::<Assets<PreviewAudio>>()
-        .init_resource::<AudioPreviewState>()
+        .add_plugins(AudioPreviewPlugin)
         .init_resource::<SceneEditorState>()
         .init_resource::<SceneEditorSidebarState>()
         .init_resource::<SceneEditorLayoutState>()
@@ -97,7 +98,12 @@ fn app(fixture: &Fixture, path: &str) -> App {
         .init_resource::<DocumentState>()
         .init_resource::<ButtonInput<MouseButton>>()
         .add_message::<MouseWheel>()
-        .add_systems(Update, (control::input, drive::drive).chain());
+        .configure_sets(Update, (
+            SceneEditorSystemSet::Input,
+            SceneEditorSystemSet::Tasks,
+            SceneEditorSystemSet::Presentation,
+        ).chain());
+    install(&mut app);
     app.world_mut()
         .resource_mut::<DocumentState>()
         .set_asset_root_for_tests(fixture.0.clone());
@@ -118,6 +124,32 @@ fn select(app: &mut App, path: &str) {
     preview.content = AssetPreviewContent::Audio {
         phase: AssetPreviewPhase::Loading,
     };
+}
+
+fn install_media_selection(app: &mut App) {
+    app.add_plugins(bevy::asset::AssetPlugin::default())
+        .init_resource::<super::super::AssetPreviewFocus>()
+        .init_resource::<super::super::AssetPreviewNavigation>()
+        .init_resource::<crate::game_authoring::ExternalAssetPreviewRequest>()
+        .add_systems(Update, super::super::workspace::actions.in_set(SceneEditorSystemSet::Input))
+        .add_systems(Update, super::super::loading::sync_asset_preview_selection.in_set(SceneEditorSystemSet::Tasks));
+}
+
+/// 将真实解码出的旧结果留在唯一槽内，直到切文件或关闭后才允许后台任务返回。
+fn hold_audio_load(app: &mut App) -> (Arc<AtomicBool>, std::sync::mpsc::Sender<()>) {
+    let mut state = app.world_mut().resource_mut::<AudioPreviewState>();
+    let key = state.key.clone();
+    let data = state.data.clone().unwrap();
+    let (release, receiver) = std::sync::mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    state.task = Some(AudioLoadSlot {
+        cancel: cancel.clone(),
+        task: IoTaskPool::get().spawn(async move {
+            let _ = receiver.recv();
+            AudioLoadResult { key, data: Ok(data) }
+        }),
+    });
+    (cancel, release)
 }
 
 fn settle(app: &mut App) {
@@ -169,6 +201,27 @@ fn tab(id: u64, path: &str) -> ExpandedAssetPreview {
 }
 
 #[test]
+fn empty_workbench_mounts_one_hidden_audio_panel_without_starting_media_services() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default(), bevy::scene::ScenePlugin, bevy::text::TextPlugin))
+        .init_asset::<Image>()
+        .insert_resource(feathrise_editor_documents::scenes())
+        .insert_resource(feathrise_editor_weights::scenes())
+        .insert_resource(feathrise_editor_animation::scenes())
+        .insert_resource(feathrise_editor_audio::scenes())
+        .add_plugins(crate::workbench::WorkbenchUiPlugin);
+    // 无工程入口只构造正式工作台，不能为隐藏的面板启动解码、设备或 IDE 检测。
+    let world = app.world_mut();
+    world.run_schedule(Startup);
+    let panel = world.query_filtered::<&Node, With<AudioPanel>>().single(world).unwrap();
+    assert_eq!(panel.display, Display::None);
+    assert!(!world.contains_resource::<AudioPreviewState>());
+    assert!(!world.contains_resource::<Assets<PreviewAudio>>());
+    assert!(!world.contains_resource::<AudioReadout>());
+    assert!(!world.contains_resource::<feathrise_editor_scene_model::external_files::ExternalFilesHost>());
+}
+
+#[test]
 fn audio_session_real_wav_publishes_complete_pcm_without_output_or_writes() {
     let fixture = Fixture::new();
     let bytes = wav(32, 8);
@@ -207,25 +260,7 @@ fn audio_session_rapid_switch_keeps_old_slot_and_rejects_late_pcm() {
     }
     let mut app = app(&fixture, "old.wav");
     settle(&mut app);
-    let old_key = app.world().resource::<AudioPreviewState>().key.clone();
-    let old_data = app
-        .world()
-        .resource::<AudioPreviewState>()
-        .data
-        .clone()
-        .unwrap();
-    let (release, receiver) = std::sync::mpsc::channel();
-    let cancel = Arc::new(AtomicBool::new(false));
-    app.world_mut().resource_mut::<AudioPreviewState>().task = Some(AudioLoadSlot {
-        cancel: cancel.clone(),
-        task: IoTaskPool::get().spawn(async move {
-            let _ = receiver.recv();
-            AudioLoadResult {
-                key: old_key,
-                data: Ok(old_data),
-            }
-        }),
-    });
+    let (cancel, release) = hold_audio_load(&mut app);
     select(&mut app, "middle.wav");
     app.update();
     assert!(cancel.load(Ordering::Relaxed));
@@ -243,6 +278,72 @@ fn audio_session_rapid_switch_keeps_old_slot_and_rejects_late_pcm() {
     assert_eq!(state.key.as_ref().unwrap().path, "latest.wav");
     assert_eq!(state.data.as_ref().unwrap().frames(), 24);
     assert!(ready(&app) && !state.playing && state.output.is_none());
+}
+
+#[test]
+fn audio_session_closed_tab_late_pcm_cannot_replace_reopened_file_at_the_same_path() {
+    check_reopened_audio("previous.wav");
+}
+
+#[test]
+fn audio_session_closing_only_tab_invalidates_late_pcm_while_sidebar_keeps_same_path() {
+    check_reopened_audio("selected.wav");
+}
+
+fn check_reopened_audio(initial: &str) {
+    use super::super::components::AssetPreviewWorkspaceAction::{CloseTab, OpenSelected};
+
+    let fixture = Fixture::new();
+    if initial != "selected.wav" {
+        fixture.write(initial, &wav(16, 8));
+    }
+    fixture.write("selected.wav", &wav(24, 8));
+    let mut app = app(&fixture, initial);
+    install_media_selection(&mut app);
+    let click = |app: &mut App, action| {
+        let button = app.world_mut().spawn((action, feathrise_editor_ui::EditorButtonClick::triggered())).id();
+        app.update();
+        app.world_mut().entity_mut(button).despawn();
+    };
+    if initial != "selected.wav" {
+        click(&mut app, OpenSelected);
+        app.world_mut().resource_mut::<SceneEditorState>().selected_asset = Some("selected.wav".into());
+    }
+    click(&mut app, OpenSelected);
+    settle(&mut app);
+    action(&mut app, AudioAction::Toggle);
+    let old = app.world().resource::<AudioPreviewState>();
+    let id = old.owner.flatten().unwrap();
+    let old_output = old.output.unwrap();
+    let old_generation = old.generation;
+    let (cancel, release) = hold_audio_load(&mut app);
+    // 设置模态只暂停播放，不能抢先取消仍属于同一标签的解码。
+    for open in [true, false] {
+        app.world_mut().resource_mut::<SceneEditorSettingsState>().open = open;
+        app.update();
+        assert!(!cancel.load(Ordering::Relaxed));
+        assert_eq!(app.world().resource::<AudioPreviewState>().generation, old_generation);
+    }
+    click(&mut app, CloseTab(id));
+    assert!(cancel.load(Ordering::Relaxed));
+    assert!(app.world().get_entity(old_output).is_err());
+    assert_eq!(app.world().resource::<AssetPreviewState>().selected_path.as_deref(), Some(initial));
+    if initial == "selected.wav" {
+        assert!(!app.world().resource::<AssetPreviewWorkspace>().has_tabs());
+    }
+
+    // 旧任务仍占着槽。同名重开取新代次，旧 PCM 随完成回执退出后才可读入改写的文件。
+    fixture.write("selected.wav", &wav(40, 8));
+    click(&mut app, OpenSelected);
+    let current = app.world().resource::<AudioPreviewState>();
+    assert_ne!(current.owner.flatten().unwrap(), id);
+    assert!(current.generation > old_generation && current.data.is_none());
+    assert_eq!(current.pending.as_ref().unwrap().path, "selected.wav");
+    release.send(()).unwrap();
+    settle(&mut app);
+    let current = app.world().resource::<AudioPreviewState>();
+    assert_eq!(current.data.as_ref().unwrap().frames(), 40);
+    assert!(ready(&app) && !current.playing && current.output.is_none());
 }
 
 #[test]
@@ -341,7 +442,7 @@ fn audio_session_eof_play_restarts_and_stop_returns_zero_without_copying_pcm() {
     let state = app.world().resource::<AudioPreviewState>();
     assert!(!state.playing);
     assert_eq!(state.position, 0.0);
-    assert_eq!(state.cursor.as_ref().unwrap().position(&data), 0.0);
+    assert_eq!(state.cursor.as_ref().unwrap().position(), 0.0);
 }
 
 #[test]
@@ -447,6 +548,7 @@ fn audio_session_sidebar_hidden_modal_or_focus_loss_pauses_without_auto_resume()
         let mut app = app(&fixture, "sound.wav");
         settle(&mut app);
         action(&mut app, AudioAction::Toggle);
+        let generation = app.world().resource::<AudioPreviewState>().generation;
         assert!(app.world().resource::<AudioPreviewState>().playing);
         hide(&mut app);
         app.update();
@@ -456,6 +558,7 @@ fn audio_session_sidebar_hidden_modal_or_focus_loss_pauses_without_auto_resume()
         app.update();
         let state = app.world().resource::<AudioPreviewState>();
         assert!(!state.playing && state.owner.is_some());
+        assert_eq!(state.generation, generation);
     }
 }
 
@@ -467,25 +570,7 @@ fn audio_session_f12_close_cancels_load_releases_output_and_reopens_paused() {
     settle(&mut app);
     action(&mut app, AudioAction::Toggle);
     let output = app.world().resource::<AudioPreviewState>().output.unwrap();
-    let old_key = app.world().resource::<AudioPreviewState>().key.clone();
-    let old_data = app
-        .world()
-        .resource::<AudioPreviewState>()
-        .data
-        .clone()
-        .unwrap();
-    let cancel = Arc::new(AtomicBool::new(false));
-    let (release, receiver) = std::sync::mpsc::channel();
-    app.world_mut().resource_mut::<AudioPreviewState>().task = Some(AudioLoadSlot {
-        cancel: cancel.clone(),
-        task: IoTaskPool::get().spawn(async move {
-            let _ = receiver.recv();
-            AudioLoadResult {
-                key: old_key,
-                data: Ok(old_data),
-            }
-        }),
-    });
+    let (cancel, release) = hold_audio_load(&mut app);
     app.world_mut()
         .resource_mut::<SceneEditorState>()
         .close_requested = true;
@@ -588,17 +673,16 @@ fn renamed_active_audio_loads_from_the_new_file_and_restores_the_unpublished_cur
     let renamed = "已移动.wav";
     fixture.write(original, &wav(48, 8));
     let mut app = app(&fixture, original);
-    app.add_plugins(bevy::asset::AssetPlugin::default())
-        .init_resource::<super::super::AssetPreviewNavigation>()
-        .init_resource::<crate::game_authoring::ExternalAssetPreviewRequest>()
-        .add_systems(Update, super::super::loading::sync_asset_preview_selection.before(drive::drive));
+    install_media_selection(&mut app);
     app.world_mut().resource_mut::<AssetPreviewWorkspace>().expanded = Some(tab(1, original));
     app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
     settle(&mut app);
     assert!(ready(&app));
+    // 先启动正式输出，再直接移动音频线程的游标，确保改名读取尚未回显到标签的真实秒数。
+    action(&mut app, AudioAction::Toggle);
     {
         let mut audio = app.world_mut().resource_mut::<AudioPreviewState>();
-        audio.cursor = Some(PlaybackCursor::new(audio.data.as_ref().unwrap(), 2.375));
+        audio.cursor.as_ref().unwrap().seek(audio.data.as_ref().unwrap(), 2.375);
         audio.next_feedback = Instant::now() + Duration::from_secs(30);
     }
     assert_eq!(app.world().resource::<AssetPreviewWorkspace>().expanded.as_ref().unwrap().audio_position, 0.0);
@@ -668,7 +752,8 @@ fn audio_session_same_path_under_new_asset_root_cannot_inherit_old_tab_position(
         ))
         .id();
     // 先独立运行输入门，排除drive换代后的playing=false掩盖旧根按钮误接受。
-    app.world_mut().run_system_once(control::input).unwrap();
+    app.world_mut().run_system_once(context::publish).unwrap();
+    app.world_mut().run_system_once(input).unwrap();
     assert!(!app.world().resource::<AudioPreviewState>().playing);
     app.world_mut().entity_mut(button).despawn();
     settle(&mut app);
@@ -747,7 +832,7 @@ fn audio_session_slider_volume_is_session_only_and_input_guard_discards_press() 
         .press(MouseButton::Left);
     app.update();
     assert!((app.world().resource::<AudioPreviewState>().volume - 0.2).abs() < 0.0001);
-    assert!(app.world().resource::<AudioPreviewState>().owns_mouse());
+    assert!(app.world().resource::<AudioReadout>().owns_mouse());
     app.world_mut()
         .resource_mut::<ButtonInput<MouseButton>>()
         .release(MouseButton::Left);
@@ -800,13 +885,13 @@ fn audio_io_rejects_escape_directory_and_cancel_without_changing_source() {
         let root = fixture.0.clone();
         let result =
             block_on(IoTaskPool::get().spawn(async move {
-                io::load(&root, path, Arc::new(AtomicBool::new(false))).await
+                load(&root, path, Arc::new(AtomicBool::new(false))).await
             }));
         assert!(result.is_err(), "应拒绝 {path}");
     }
     let root = fixture.0.clone();
     let result = block_on(IoTaskPool::get().spawn(async move {
-        io::load(&root, "inside.wav", Arc::new(AtomicBool::new(true))).await
+        load(&root, "inside.wav", Arc::new(AtomicBool::new(true))).await
     }));
     assert!(result.is_err());
     assert_eq!(std::fs::read(fixture.0.join("inside.wav")).unwrap(), bytes);

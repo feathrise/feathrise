@@ -27,7 +27,7 @@ fsr3_frame_generation = ["dep:feathrise_fsr3_frame_generation", "feathrise_runti
 physics_debug = ["feathrise_runtime/physics_debug"]
 initial_items = ["feathrise_runtime/initial_items"]
 
-validation = ["feathrise_project/validation", "feathrise_editor_scene/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_runtime/validation"]
+validation = ["feathrise_project/validation", "feathrise_editor_scene/validation", "feathrise_editor_surface/validation", "feathrise_editor_authoring/validation", "feathrise_runtime/validation"]
 
 [dependencies]
 feathrise_cinematic = { workspace = true }
@@ -50,14 +50,16 @@ raw-window-handle = "=0.6.2"
 feathrise_editor_ui = { path = "crates/feathrise_editor_ui" }
 feathrise_editor_core = { path = "crates/feathrise_editor_core" }
 feathrise_editor_assets = { path = "crates/feathrise_editor_assets" }
-feathrise_editor_scene = { path = "crates/feathrise_editor_scene" }
+feathrise_editor_authoring = { workspace = true }
+feathrise_editor_scene = { workspace = true }
+feathrise_editor_external_files = { workspace = true }
+feathrise_editor_audio = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+feathrise_editor_native_domain = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
 feathrise_editor_documents = { path = "crates/feathrise_editor_documents" }
 feathrise_editor_weights = { workspace = true }
-feathrise_editor_mesh = { workspace = true }
-feathrise_editor_viewport = { workspace = true }
-feathrise_editor_water = { workspace = true }
-feathrise_editor_building = { workspace = true }
-feathrise_editor_glb = { workspace = true }
 feathrise_editor_animation = { workspace = true }
 feathrise_editor_project_browser = { workspace = true }
 feathrise_editor_surface = { path = "crates/feathrise_editor_surface" }
@@ -97,6 +99,7 @@ libc = "=0.2.191"
 rfd = "=0.17.2"
 
 [dev-dependencies]
+feathrise_editor_scene = { workspace = true, features = ["runtime_test_support"] }
 feathrise_runtime = { workspace = true }
 feathrise_plugin_api = { version = "=0.2.0", features = ["reader-test-support"] }
 bevy = { version = "=0.20.1", features = ["free_camera"] } # 直接驱动新工程模板的原生相机，不在普通宿主安装控制器。
@@ -116,6 +119,20 @@ default-members = ["."]
 
 # 独立编辑器有自己的 Cargo 工作区，默认只启动作者宿主；玩法在打开工程后后台构建。
 [workspace.dependencies]
+feathrise_editor_scene = { path = "crates/feathrise_editor_scene" }
+feathrise_editor_scene_model = { path = "crates/feathrise_editor_scene_model" }
+feathrise_editor_domain_api = { path = "crates/feathrise_editor_domain_api" }
+feathrise_editor_native_domain = { path = "crates/feathrise_editor_native_domain" }
+feathrise_editor_file_access = { path = "crates/feathrise_editor_file_access" }
+feathrise_editor_authoring = { path = "crates/feathrise_editor_authoring" }
+feathrise_editor_external_files = { path = "crates/feathrise_editor_external_files" }
+feathrise_editor_audio = { path = "crates/feathrise_editor_audio" }
+feathrise_editor_monitor = { path = "crates/feathrise_editor_monitor" }
+feathrise_editor_monitor_model = { path = "crates/feathrise_editor_monitor_model" }
+feathrise_editor_thumbnails = { path = "crates/feathrise_editor_thumbnails" }
+feathrise_editor_thumbnails_model = { path = "crates/feathrise_editor_thumbnails_model" }
+feathrise_editor_mesh_projection = { path = "crates/feathrise_editor_mesh_projection" }
+feathrise_editor_mesh_projection_model = { path = "crates/feathrise_editor_mesh_projection_model" }
 feathrise_cinematic = { package = "feathrise_cinematic_author", path = "vendor/feathrise_cinematic" }
 feathrise_runtime = { version = "0.2.0", default-features = false, features = ["default_font"] } # 回归使用 SDK 内嵌字体，不读取同级仓库资源。
 feathrise_plugin_api = { version = "=0.2.0" }

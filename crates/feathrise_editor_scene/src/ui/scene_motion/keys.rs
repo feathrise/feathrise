@@ -314,7 +314,7 @@ pub(super) fn finish(
         return;
     }
     if matches!(result, Ok(Outcome::Trimmed(_) | Outcome::Edited { .. }))
-        && files.as_ref().zip(session.draft.as_ref()).is_some_and(|(files, draft)| files.blocks_main_scene(draft))
+        && files.as_ref().zip(session.draft.as_ref()).is_some_and(|(files, draft)| draft.placement_file_locked(files))
     {
         // 后台候选发起后若主 GLB 归于 Blender，当前动画仍保留原整笔结果。
         retirement.push((work.before, result));

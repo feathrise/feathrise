@@ -96,8 +96,8 @@ pub(crate) fn drive_pending_scene_transition(
     let Some(scene_id) = editor.pending_scene_transition.clone() else {
         return; // 稳定帧没有请求时不读取目录或遍历资产。
     };
-    if documents.documents.as_deref().is_some_and(|documents| documents.session_identity(&scene_id).is_none()) {
-        let _ = documents.documents.as_mut().unwrap().begin_open_session(&scene_id); // 先建立文档会话，再等待清单和三维根。
+    if documents.documents.as_deref().is_some_and(|documents| documents.sessions.identity(&scene_id).is_none()) {
+        let _ = documents.documents.as_mut().unwrap().sessions.begin(&scene_id); // 先建立文档会话，再等待清单和三维根。
     }
     if mesh.pending(&authoring.session) {
         editor.status = "正在完成已确认的网格或源 GLB 修改，完成后继续检查场景切换".into();
@@ -447,7 +447,7 @@ mod tests {
         let old = {
             let mut documents = app.world_mut().resource_mut::<crate::ui::scene_documents::SceneDocuments>();
             documents.upsert(map.clone(), "旧会话".into(), false);
-            let old = documents.session_identity(&map).unwrap().clone();
+            let old = documents.sessions.identity(&map).unwrap().clone();
             documents.tabs.clear();
             let _ = documents.end_session(&map);
             old
@@ -460,7 +460,7 @@ mod tests {
         app.update(); // 正式切换系统先生成会话，后台历史和运行时根仍未就绪。
         let documents = app.world().resource::<crate::ui::scene_documents::SceneDocuments>();
         assert!(!documents.contains(&map));
-        assert!(!Arc::ptr_eq(&old, documents.session_identity(&map).expect("待打开文档应已有身份")));
+        assert!(!Arc::ptr_eq(&old, documents.sessions.identity(&map).expect("待打开文档应已有身份")));
         assert!(app.world().get_resource::<feathrise_scene::ResidentScenes>().is_none());
     }
 

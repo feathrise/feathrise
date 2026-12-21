@@ -14,7 +14,7 @@ use bevy::{
 };
 use feathrise_editor_core::{EditorTextInput, PresetNotesScroll, WorkspaceDomainState};
 use feathrise_editor_core::PresetWorkspaceState;
-use feathrise_editor_scene::game_authoring::scene_api::ui::vegetation_preset_editor::{PresetWorkspaceEditorHost, PresetWorkspaceTabHost};
+use feathrise_editor_domain_api::mounts::{PresetWorkspaceEditorHost, PresetWorkspaceTabHost};
 use feathrise_editor_ui::{
     EditorTextScrollArea, InteractionButton, colors as c,
     localization::{EditorLocale, editor_label},

@@ -3,15 +3,9 @@ use feathrise_editor_scene::game_authoring::scene_api::resources::SceneCursorHit
 use super::*;
 use bevy::ui::RelativeCursorPosition;
 use feathrise_editor_core::PresetWorkspaceState;
-use feathrise_editor_scene::game_authoring::scene_api::{
-    components::SceneEditorViewport,
-    ui::{
-        scene_context_menu::{SceneContextMenuState, SceneMenuAction},
-    },
-    viewport::{
-        modes::ViewportModeState,
-        vegetation_ground::{GroundCursorTarget, VegetationGroundCursor},
-    },
+use feathrise_editor_domain_api::{mounts::SceneEditorViewport, scene_interaction::GroundCursorTarget};
+use feathrise_editor_scene::game_authoring::scene_api::viewport::{
+    modes::ViewportModeState, vegetation_ground::VegetationGroundCursor,
 };
 
 pub(super) struct Gesture {
@@ -80,8 +74,7 @@ pub(super) fn input(world: &mut World) {
         if let Some(selection) = selection {
             let valid = world
                 .resource::<EditorAuthoringSession>()
-                .draft
-                .as_ref()
+                .draft()
                 .is_some_and(|draft| selection.identity.current(draft, current.generation));
             if valid {
                 let mut input = base(&wire, DomainPointerPhase::Click, false);
@@ -135,7 +128,7 @@ pub(super) fn input(world: &mut World) {
             && !control
             && !escape
             && in_view
-            && !world.resource::<EditorAuthoringSession>().saving
+            && !world.resource::<EditorAuthoringSession>().saving()
             && !world.resource::<NativeTools>().input_pending
             && world.resource::<PresetWorkspaceState>().active_tab
                 == feathrise_editor_core::PresetWorkspaceTab::Scene
@@ -183,8 +176,7 @@ pub(super) fn input(world: &mut World) {
         }
         let is_clipmap = world
             .resource::<EditorAuthoringSession>()
-            .draft
-            .as_ref()
+            .draft()
             .is_some_and(|draft| {
                 draft.manifest.terrain.kind
                     == feathrise_scene_content::SceneTerrainKind::SparseClipmap
@@ -304,35 +296,29 @@ pub(super) fn input(world: &mut World) {
         }
     });
 }
-pub(super) fn scene_menu(world: &mut World) {
-    world.resource_scope(|world, mut scenes: Mut<NativeScenes>| {
-        if scenes.port.is_none() || scenes.task.is_some() {
-            return;
-        }
-        let request = world.resource::<SceneContextMenuState>().domain_request(
-            world.resource::<SceneEditorState>(),
-            world.resource::<EditorAuthoringSession>(),
-        );
-        let Some(request) = request else {
-            return;
-        };
-        let action = match request.action {
-            SceneMenuAction::Rename => DomainSceneAction::Rename,
-            SceneMenuAction::Copy => DomainSceneAction::Copy,
-            SceneMenuAction::Delete => DomainSceneAction::Delete,
-            SceneMenuAction::Visibility => DomainSceneAction::Visibility,
-            SceneMenuAction::Lock => DomainSceneAction::Lock,
-            _ => return, // 聚焦和内置网格的 Blender 命令均由编辑器处理。
-        };
-        scenes.scene = Some(SceneDomainScene {
-            kind: if request.kind == DomainItemKind::Layer {
-                DomainSceneKind::Layer
-            } else {
-                DomainSceneKind::Object
-            },
-            id: request.id.into(),
-            action,
-            name: request.name.into(),
-        });
-    });
+
+pub(super) fn scene_menu(mut scenes: ResMut<NativeScenes>, mut interaction: ResMut<SceneInteractionState>) {
+    let Some(port) = scenes.port.as_ref().filter(|_| scenes.task.is_none()) else { return; };
+    if let Some(request) = interaction.menu_request.take_if(|r| r.identity.document_domain == port.domain) {
+        // 原生工具可能仍有任务在途。保留来源身份，真正派发时再核对文档和代次。
+        scenes.scene = Some(request);
+    }
+}
+
+pub(super) fn scene_input(request: DomainMenuRequest) -> SceneDomainScene {
+    SceneDomainScene {
+        kind: match request.kind {
+            DomainItemKind::Layer => DomainSceneKind::Layer,
+            DomainItemKind::Object => DomainSceneKind::Object,
+        },
+        action: match request.action {
+            DomainMenuAction::Rename => DomainSceneAction::Rename,
+            DomainMenuAction::Copy => DomainSceneAction::Copy,
+            DomainMenuAction::Delete => DomainSceneAction::Delete,
+            DomainMenuAction::Visibility => DomainSceneAction::Visibility,
+            DomainMenuAction::Lock => DomainSceneAction::Lock,
+        },
+        id: request.id,
+        name: request.name,
+    }
 }

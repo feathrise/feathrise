@@ -170,7 +170,6 @@ fn app_with_real_root(fixture: &Fixture, layout: SceneLayout, mut late_source_re
     -> (App, Arc<AnimationDocument>, MeshCandidateAsset) {
     let (mut app, unrelated, _) = super::super::test_glb::loaded_world_at(&fixture.folder);
     feathrise_editor_animation::test_support::install_document_drive(&mut app);
-    crate::ui::mesh_projection::instance_scan::install_hierarchy_watch(app.world_mut());
     app.init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<AssetPreviewNavigation>()
         .init_resource::<RevalidationTrace>()

@@ -91,7 +91,7 @@ pub(super) fn control_menu(
     {
         return;
     }
-    if context.files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+    if context.files.as_ref().is_some_and(|files| session.placement_file_locked(files)) {
         editor.status = crate::ui::file_manager::BLENDER_FILE_BLOCKER.into();
         return;
     }

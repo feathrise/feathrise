@@ -1,6 +1,8 @@
 //! 普通编辑器的外部域夹具，只测实际端口与身份；不导入角色或游戏文档格式。
 
 use super::*;
+use bevy::prelude::{Vec3, default};
+use std::sync::Arc;
 use crate::authoring::domain_documents::{DomainSaveGuard, SceneDomainDocument, SceneDomainDocumentOps};
 
 #[derive(Clone)]
@@ -53,8 +55,8 @@ pub(crate) fn state(hash: &str, count: usize) -> SceneInteractionState {
     SceneInteractionState { enabled: true, snapshot: Some(snapshot(hash, count)), ..default() }
 }
 
-pub(crate) fn ground_target(id: &str, continuous: bool, owner: &'static str) -> crate::viewport::vegetation_ground::GroundCursorTarget {
-    crate::viewport::vegetation_ground::GroundCursorTarget::Domain(DomainGroundTarget {
+pub(crate) fn ground_target(id: &str, continuous: bool, owner: &'static str) -> GroundCursorTarget {
+    GroundCursorTarget::Domain(DomainGroundTarget {
         domain: owner, identity: id.into(), continuous, click_qualified: !continuous, payload: Arc::new(()),
     })
 }

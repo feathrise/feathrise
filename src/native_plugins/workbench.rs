@@ -10,7 +10,7 @@ use feathrise_editor_core::{
     SceneEditorPresetWorkspaceScroll, PresetWorkspaceDynamicRoot, PresetWorkspaceState, PresetWorkspaceTab,
     WorkspaceDomainState,
 };
-use feathrise_editor_scene::game_authoring::scene_api::ui::vegetation_preset_editor::{PresetWorkspaceEditorHost, PresetWorkspaceTabHost};
+use feathrise_editor_domain_api::mounts::{PresetWorkspaceEditorHost, PresetWorkspaceTabHost};
 use feathrise_editor_ui::{colors as c, context_help, workspace_tabs};
 use feathrise_plugin_api::{CatalogView, FieldGroup, FieldKind, Request, Snapshot};
 

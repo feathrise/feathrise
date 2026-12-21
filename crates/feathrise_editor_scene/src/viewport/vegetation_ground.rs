@@ -3,76 +3,14 @@ use crate::resources::SceneCursorHit;
 use crate::types::{EditorTool, EditorView};
 use bevy::prelude::*; // 场景视口射线、资源与不可变数学值。
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready}; // 一个在途CPU任务，帧内只非阻塞轮询。
-use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget, ScenePortalTarget}; // 跨场景拒收完成值，普通摆放还冻结Scene0或primitive身份。
+use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget}; // 跨场景拒收完成值，普通摆放还冻结Scene0或primitive身份。
 use feathrise_scene::{ClipmapGroundHit, ClipmapGroundSnapshot}; // 场景唯一已采用曲面查询协议。 // 投影切换必须使旧射线结果失效。
 
 mod click_ownership; // 每个作者域只取消自己的冻结点击，共用查询槽不代表共享操作所有权。
 #[cfg(any(test, feature = "runtime_test_support"))]
 pub mod test_support; // 私有游戏回归只借用固定阶段夹具，不公开生产查询状态。
 
-/// 明确区分同一查询槽服务的作者对象，禁止植被与静水互相采用迟到命中。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum GroundCursorTarget {
-    WallLine(u64), // 编辑意图换代后，迟到的地面点击不可用作下一条路线的控制点。
-    TerrainSculpt(EditorTool), // 四种雕刻工具独立冻结身份，连续输入不得跨工具采用旧落点。
-    VolumeSculpt(EditorTool),  // 真实三维表面命中，不受高度雕刻的单层投影限制。
-    Surface {
-        layer_id: String,
-        preset_id: Option<String>,
-    }, // 同预设独立层和预设选择都不能借用上一目标的迟到命中。
-    Puddles,                   // 独立积水潜力画布，与静水层和地表权重隔离。
-    Vegetation(String),        // 当前作者植被层稳定ID。
-    StillWater(Option<String>), // Some为当前静水层；None只允许为首层取得真实地表初始水位。
-    WaterLevel(String),        // “从光标取水位”消费后的独立用途身份。
-    River(String),             // 当前河流稳定ID；异步点击不能跨特征追加控制点。
-    Waterfall(String),         // 当前瀑布稳定ID；与河流共享查询槽但不共享完成值。
-    PlaceAsset {
-        asset_path: String,                    // 文件选择变化使旧点击立即失效。
-        asset_target: ScenePlacementAssetTarget, // 子资产切换不能把旧落点交给另一primitive。
-    },
-    RelocatePlacement(String), // 当前普通摆放稳定ID；建筑继续使用独立五点地基流程。
-    Domain(crate::game_authoring::scene_interaction::DomainGroundTarget),
-    Portal(ScenePortalTarget),   // 目标场景、默认出生点或具体端点完整冻结，不在完成帧换目标。
-    BoundaryPoint { path_id: String }, // 精确落点只属于放置中的墙。
-    Building {
-        preset_id: String,
-        controls: [u32; 4],
-        catalog_revision: u64,
-    }, // 只解析点击种子；最终根高度由独立五点地基校验。
-    RelocateBuilding {
-        placement_id: String,
-        duplicate: bool,
-        controls: [u32; 4],
-        catalog_revision: u64,
-    }, // 已有建筑移动与复制仍各自冻结意图。
-    Courtyard {
-        mode: u8,
-        preset_id: Option<String>,
-        selected_id: Option<String>,
-        quarter_turns: i32,
-        catalogs: [u64; 2],
-    }, // 模板、朝向、目标副本和两类目录热更不能跨点击混用。
-}
-
-impl GroundCursorTarget {
-    /// 点击请求可在松键后完成一次；圆刷继续受按压代次约束。
-    pub(super) fn is_author_click(&self) -> bool {
-        matches!(self, Self::Domain(target) if target.click_qualified) || matches!(
-            self,
-            Self::River(_)
-                | Self::WallLine(_)
-                | Self::VolumeSculpt(_)
-                | Self::Waterfall(_)
-                | Self::PlaceAsset { .. }
-                | Self::RelocatePlacement(_)
-                | Self::Portal(_)
-                | Self::BoundaryPoint { .. }
-                | Self::Building { .. }
-                | Self::RelocateBuilding { .. }
-                | Self::Courtyard { .. }
-        )
-    }
-}
+pub(crate) use feathrise_editor_domain_api::scene_interaction::GroundCursorTarget;
 
 /// 同一按压允许顺序使用已经冻结的历史射线；场景、曲面、相机、层或按压改变则整代失效。
 #[derive(Clone, Debug, PartialEq, Eq)] // 位模式比较不让NaN或近似位置混淆身份。

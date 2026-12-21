@@ -9,7 +9,7 @@ pub(super) fn collect(
     items: &mut Vec<SaveItem>,
 ) {
     if let Some(adapters) = world.get_resource::<ProjectAuthorAdapters>() {
-        for adapter in &adapters.entries {
+        for adapter in adapters.entries() {
             let state = (adapter.collect)(world);
             if let Some(reason) = state.pending {
                 snapshot.pending(reason);
@@ -33,7 +33,7 @@ pub(super) fn find(world: &World, domain: &str) -> Result<ProjectAuthorAdapter, 
         .get_resource::<ProjectAuthorAdapters>()
         .and_then(|adapters| {
             adapters
-                .entries
+                .entries()
                 .iter()
                 .find(|adapter| adapter.domain == domain)
         })
@@ -44,7 +44,7 @@ pub(super) fn find(world: &World, domain: &str) -> Result<ProjectAuthorAdapter, 
 pub(in super::super) fn saved_play_blocker(world: &World) -> Option<String> {
     world
         .get_resource::<ProjectAuthorAdapters>()?
-        .entries
+        .entries()
         .iter()
         .find_map(|adapter| (adapter.saved_play_blocker)(world))
 }

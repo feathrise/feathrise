@@ -67,13 +67,13 @@ impl SceneOrigin {
     fn capture(world: &World, id: &SceneId) -> Option<Self> {
         let (draft, _) = scene_draft(world, id)?;
         let document = world.get_resource::<SceneDocuments>()
-            .and_then(|scenes| scenes.session_identity(id)).cloned();
+            .and_then(|scenes| scenes.sessions.identity(id)).cloned();
         Some(Self { id: id.clone(), folder: draft.folder.clone(), document })
     }
 
     fn verify_document(&self, world: &World) -> Result<(), String> {
         let identity = world.get_resource::<SceneDocuments>()
-            .and_then(|scenes| scenes.session_identity(&self.id));
+            .and_then(|scenes| scenes.sessions.identity(&self.id));
         if self.document.as_ref().is_some_and(|frozen| !identity.is_some_and(|now| Arc::ptr_eq(now, frozen))) {
             return Err("原场景标签已关闭或重新打开".into());
         }

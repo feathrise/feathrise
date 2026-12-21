@@ -21,7 +21,7 @@ pub(crate) use mounting::AssetPreviewMounts;
 pub(crate) mod rigging_validation;
 #[cfg(feature = "validation")]
 pub(crate) mod project_browser_validation;
-mod audio; // 音频后台受检解码，单输出复用同一侧栏/中央预览宿主。
+mod audio; // 侧栏与中央标签为同一个试听插件提供输入和播放权限。
 pub(crate) mod animation; // 动画GLB关键帧时间轴、骨架预览和独立草稿保存。
 pub(crate) mod rigging; // 静态人形 GLB 的本地绑骨、关节点和独立动作选择。
 pub(crate) mod weights; // 已蒙皮 GLB 的独立权重草稿与预览。
@@ -65,15 +65,13 @@ mod workspace_gpu_tests; // 真实PNG与GLTF加载、中央RTT和原位返回的
 pub(crate) use resources::AssetPreviewFocus; // 资产点击与作者预览动作共享唯一来源选择。
 pub(crate) use resources::AssetPreviewNavigation; // 仅向统一鼠标门与外层滚动公开只读所有权判定。
 pub(crate) use resources::AssetPreviewWorkspace;
-pub(crate) use audio::AudioPreviewState;
+pub(crate) use feathrise_editor_scene_model::audio::AudioReadout;
 pub(crate) use animation::{AnimationEditorState, sync_blender_writes};
 pub(crate) use types::{AssetPreviewFileKind, preview_file_kind};
 pub(crate) use tab_menu::{AssetTabMenuState, AssetTabMenuInputSet};
 pub(crate) use messages::{OpenAssetPreview, PickProjectAnimationClip};
 #[cfg(feature = "validation")]
 pub(crate) use gltf_tree::validation_rows as gltf_tree_validation;
-pub(crate) use model::include_transformed_aabb; // 缩略图复用同一世界包围盒计算。
-pub(crate) use view_math::frame_thumbnail_camera; // 静态截图复用完整取景，不暴露交互会话。
 pub(crate) use scene::asset_preview_panel; // 右侧资产页只依赖一个稳定Scene入口。
 pub(crate) use sidebar::{asset_properties_page, assets_page};
 pub(in crate::ui) use sidebar::source_collision_lod;

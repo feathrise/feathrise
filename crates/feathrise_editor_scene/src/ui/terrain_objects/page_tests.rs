@@ -2047,6 +2047,7 @@ fn editor_workbench_gpu_snapshot() {
         &crate::ui::sidebars::test_document_scenes(),
         &feathrise_editor_weights::scenes(),
         &feathrise_editor_animation::scenes(),
+        &feathrise_editor_audio::scenes(),
         false,
     )).unwrap().id();
     app.world_mut().entity_mut(root).insert((feathrise_editor_ui::EditorThemeRoot, bevy::ui::UiTargetCamera(camera)));

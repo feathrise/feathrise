@@ -24,7 +24,7 @@ use feathrise_editor_core::{SceneEditorSystemSet, PresetWorkspaceRebuildSet};
 pub(crate) fn install(app: &mut App, project: &crate::project::Project, target: &std::path::Path) {
     management::install(app, project.root.clone());
     notifications::install(app);
-    app.init_resource::<feathrise_editor_scene::game_authoring::DomainToolLabels>()
+    app.init_resource::<feathrise_editor_domain_api::DomainToolLabels>()
         .insert_resource(resources::NativeTools::start(project))
         .init_resource::<timeline::Gestures>()
         .add_systems(Update, systems::input.in_set(SceneEditorSystemSet::Input))
@@ -47,7 +47,7 @@ pub(crate) fn install(app: &mut App, project: &crate::project::Project, target: 
         )
         .add_systems(
             Update,
-            systems::preview.before(feathrise_editor_scene::game_authoring::AssetPreviewPrepare),
+            systems::preview.before(feathrise_editor_domain_api::AssetPreviewPrepare),
         );
     adapter::install(app);
     scene_domain::install(app, project);

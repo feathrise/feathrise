@@ -371,7 +371,7 @@ pub(super) fn history(
     let Some(draft) = session.draft.as_ref().filter(|d| d.scene_id == change.scene_id) else {
         return;
     };
-    if files.as_ref().is_some_and(|files| files.blocks_main_scene(draft)) {
+    if files.as_ref().is_some_and(|files| draft.placement_file_locked(files)) {
         editor.undo_requested = false;
         editor.redo_requested = false;
         editor.status = BLENDER_FILE_BLOCKER.into();

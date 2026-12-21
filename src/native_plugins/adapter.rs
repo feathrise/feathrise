@@ -1,7 +1,7 @@
 //! 将异步插件保存回执接入既有保存全部、退出与F12事务；不以“已发送”冒充落盘。
 use super::resources::NativeTools;
 use bevy::prelude::*;
-use feathrise_editor_scene::standalone::{
+use feathrise_editor_domain_api::project_save::{
     ProjectAuthorAdapter, ProjectAuthorAdapters, ProjectAuthorDocument, ProjectAuthorSnapshot,
 };
 use feathrise_plugin_api::Request;

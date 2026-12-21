@@ -1,6 +1,6 @@
 //! 仅测试特性开放的中性场景夹具与受限观测口；不把旧游戏测试或整个作者模块编入依赖。
 
-use super::{EditorAuthoringSession, EditorSceneDraft};
+use super::{EditorAuthoringSession, EditorCommand, EditorSceneDraft, HistoryStack};
 use feathrise_scene_content::{
     SceneId, SceneManifestAsset, ScenePlacementsAsset, ScenePortalsAsset,
     SceneTerrainKind,
@@ -526,5 +526,22 @@ pub fn viewport_state(
         pitch: -0.6,
         framed_scene_id: None,
         render_size: UVec2::new(600, 400),
+    }
+}
+
+// 仅验收夹具可构造跨域历史，正式领域命令必须走场景的预览、提交与回执校验。
+impl EditorAuthoringSession {
+    pub fn test_draft_slot(&mut self) -> &mut Option<EditorSceneDraft> { &mut self.draft }
+    pub fn test_advance_terrain(&mut self) { self.terrain_revision += 1; }
+    pub fn test_revision(&mut self, revision: u64) { self.revision = revision; }
+    pub fn test_saving(&mut self, saving: bool) { self.saving = saving; }
+    pub fn test_undo(&self) -> &HistoryStack { &self.undo }
+    pub fn test_redo(&self) -> &HistoryStack { &self.redo }
+    pub fn test_push_undo(&mut self, command: EditorCommand) { self.undo.push(command); }
+    pub fn test_push_redo(&mut self, command: EditorCommand) { self.redo.push(command); }
+    pub fn test_migration(&self) -> Option<u64> { self.loaded_migration_revision }
+    pub fn test_require_water_registration(&mut self) {
+        self.draft.as_mut().expect("迁移夹具需要活动场景").water_catalog_registration_required = true;
+        self.loaded_migration_revision = Some(self.revision);
     }
 }

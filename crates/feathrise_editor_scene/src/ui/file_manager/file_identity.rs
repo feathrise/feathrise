@@ -10,157 +10,34 @@ use crate::{
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
-use feathrise_editor_project_browser_model::file_operations::{FileOperation, FileOperationKind, FileOperationReceipt, FileSources, path_key};
+use feathrise_editor_project_browser_model::file_operations::{FileOperationKind, FileOperationReceipt, FileSources, path_key};
 use feathrise_scene_content::{
     SCENE_CATALOG_ASSET_PATH, SCENE_MANIFEST_FILE_NAME,
     SCENE_PORTALS_FILE_NAME, SCENE_SURFACE_FILE_NAME, SCENE_VEGETATION_FILE_NAME,
     SceneContentHandles, SceneContentRegistry, SceneId, SceneTerrainKind, sparse_height_manifest_asset_path,
 };
-use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}, sync::{Arc, Mutex, Weak}};
+use std::{path::{Path, PathBuf}, sync::Arc};
 use feathrise_editor_animation_model::resources::AnimationDraftScan;
 
-#[derive(Clone)]
-struct Reservation {
-    context: u64,
-    id: u64,
-    sources: Vec<FileSources>,
-    operation: Option<FileOperation>,
-    readers: Vec<super::reference_sessions::Reader>,
-    receipt: Option<Arc<FileOperationReceipt>>,
-    animation_after: Option<PathBuf>,
-    animation_generation: u64,
-}
+pub(crate) use feathrise_editor_file_access::{
+    BLENDER_FILE_BLOCKER, SCENE_SAVE_BLOCKER, FileWriteReservations, SceneSaveReservation, receipt_relative_path,
+};
 
-#[derive(Clone, Default, Resource)]
-pub(crate) struct FileWriteReservations {
-    jobs: Vec<Reservation>,
-    scene_deletions: Option<FileSources>,
-    blender: BTreeMap<PathBuf, Weak<()>>,
-    scene_save: Weak<Mutex<SceneSaveFiles>>,
-}
+impl EditorSceneDraft {
+    /// 主场景保存会写回摆放 GLB，外部引用文件仅占用各自的路径。
+    pub(crate) fn placement_file_locked(&self, files: &FileWriteReservations) -> bool {
+        self.placement_glb_hash.is_some() && files.blender_paths().next().is_some()
+            && files.blocks_blender(&feathrise_editor_core::workspace_asset_root().join(self.placements_path()))
+    }
 
-pub(crate) const BLENDER_FILE_BLOCKER: &str = "Blender 正在编辑此 GLB，请先关闭对应 Blender 窗口";
-const FILE_JOB_WRITE_BLOCKER: &str = "文件正在整理，请在文件任务完成后重试";
-const SCENE_SAVE_BLOCKER: &str = "场景正在写入此 GLB，请等待保存完成";
-
-#[derive(Default)]
-struct SceneSaveFiles {
-    blender: BTreeMap<PathBuf, Weak<()>>,
-    outputs: BTreeSet<PathBuf>,
-}
-
-/// 后台预检才能确定哪些 GLB 真的需要落盘。保存先取得实际输出，或由先到的 Blender 继续持有来源。
-pub(crate) struct SceneSaveReservation(Arc<Mutex<SceneSaveFiles>>);
-
-impl SceneSaveReservation {
-    pub(crate) fn reserve_outputs<'a>(&self, paths: impl Iterator<Item = &'a Path>) -> Result<(), String> {
-        let outputs: BTreeSet<_> = paths.filter(|path| path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("glb")))
-            .map(path_key).collect();
-        // 路径收集和所有磁盘操作均在短临界区以外；前台登记 Blender 时只尝试取得锁。
-        let mut files = self.0.lock().map_err(|_| SCENE_SAVE_BLOCKER)?;
-        if files.blender.iter().any(|(path, lease)| lease.strong_count() != 0 && outputs.contains(path)) {
-            return Err(BLENDER_FILE_BLOCKER.into());
-        }
-        files.outputs = outputs;
-        Ok(())
+    pub(crate) fn save_files_busy(&self, root: &Path, files: &FileWriteReservations) -> bool {
+        files.job_sources().any(|source| scene_write_matches(root, self, true, source))
     }
 }
 
-impl FileWriteReservations {
-    pub(crate) fn is_empty(&self) -> bool { self.jobs.is_empty() && self.scene_deletions.is_none() }
-
-    pub(crate) fn blocks(&self, path: &Path) -> bool {
-        self.jobs.iter().flat_map(|job| &job.sources).chain(&self.scene_deletions)
-            .any(|source| source.overlaps(path))
-    }
-
-    pub(crate) fn blocks_write(&self, path: &Path) -> bool {
-        self.blocks(path) || self.blocks_blender(path) || self.blocks_destination(path)
-    }
-
-    pub(crate) fn write_blocker(&self, path: &Path) -> Option<&'static str> {
-        if self.blocks_blender(path) { return Some(BLENDER_FILE_BLOCKER); }
-        (self.blocks(path) || self.blocks_destination(path)).then_some(FILE_JOB_WRITE_BLOCKER)
-    }
-
-    /// 预览和场景加载沿用原文件任务门；Blender 仅占用 GLB 写入权。
-    pub(crate) fn blocks_blender(&self, path: &Path) -> bool {
-        !self.blender.is_empty() && self.blender.get(&path_key(path)).is_some_and(|lease| lease.strong_count() != 0)
-    }
-
-    pub(crate) fn owned_by_blender(&self, path: &Path, lease: &Arc<()>) -> bool {
-        self.blender.get(&path_key(path)).is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(lease)))
-            && !self.blocks(path) && !self.blocks_destination(path)
-    }
-
-    pub(crate) fn blender_paths(&self) -> impl Iterator<Item = &Path> {
-        self.blender.iter().filter(|(_, lease)| lease.strong_count() != 0).map(|(path, _)| path.as_path())
-    }
-
-    /// 摆放保存属于主场景；摆放引用的外部 GLB 仍可独立占用。
-    pub(crate) fn blocks_main_scene(&self, draft: &EditorSceneDraft) -> bool {
-        draft.placement_glb_hash.is_some() && self.blender_paths().next().is_some()
-            && self.blocks_blender(&feathrise_editor_core::workspace_asset_root().join(draft.placements_path()))
-    }
-
-    pub(crate) fn begin_scene_save(&mut self) -> SceneSaveReservation {
-        let files = Arc::new(Mutex::new(SceneSaveFiles { blender: self.blender.clone(), ..default() }));
-        self.scene_save = Arc::downgrade(&files);
-        SceneSaveReservation(files)
-    }
-
-    pub(crate) fn blocks_scene_placements(&self, session: &EditorAuthoringSession) -> bool {
-        session.draft.as_ref().is_some_and(|draft| self.blocks_main_scene(draft))
-    }
-
-    pub(crate) fn extend_blender(&mut self, path: &Path, lease: &Arc<()>) -> Result<(), String> {
-        if self.blocks(path) || self.blocks_destination(path) {
-            return Err(FILE_JOB_WRITE_BLOCKER.into());
-        }
-        let key = path_key(path);
-        if let Some(owner) = self.blender.get(&key).and_then(Weak::upgrade) {
-            return if Arc::ptr_eq(&owner, lease) { Ok(()) } else { Err(BLENDER_FILE_BLOCKER.into()) };
-        }
-        if let Some(save) = self.scene_save.upgrade() {
-            let mut files = save.try_lock().map_err(|_| SCENE_SAVE_BLOCKER)?;
-            if files.outputs.contains(&key) { return Err(SCENE_SAVE_BLOCKER.into()); }
-            files.blender.insert(key.clone(), Arc::downgrade(lease));
-        }
-        // 两个状态共享同一弱租约；进程和最后一次回填收口后立即归还，未依赖窗口轮询或项目切换。
-        self.blender.retain(|_, lease| lease.strong_count() != 0);
-        self.blender.insert(key, Arc::downgrade(lease));
-        Ok(())
-    }
-
-    fn blocks_destination(&self, path: &Path) -> bool {
-        self.jobs.iter().any(|job| job.operation.as_ref().is_some_and(|operation|
-            super::operations::writes_destination(operation, path)))
-    }
-
-    pub(crate) fn blocks_scene_load(&self, root: &Path, handles: &SceneContentHandles) -> bool {
-        !self.is_empty() && scene_handles_match(handles, &|path| self.blocks(&root.join(path)))
-    }
-
-    pub(crate) fn blocks_scene_save(&self, root: &Path, draft: &EditorSceneDraft) -> bool {
-        self.jobs.iter().flat_map(|job| &job.sources).any(|source| scene_write_matches(root, draft, true, source))
-    }
-
-    pub(crate) fn reserve_scene_deletions(&mut self, sources: Option<FileSources>) -> Option<FileSources> {
-        std::mem::replace(&mut self.scene_deletions, sources)
-    }
-
-    #[cfg(test)]
-    pub(crate) fn add(&mut self, context: u64, id: u64, sources: impl IntoIterator<Item = FileSources>, animation_generation: u64) {
-        self.add_operation(context, id, sources, None, animation_generation);
-    }
-
-    pub(super) fn add_operation(&mut self, context: u64, id: u64, sources: impl IntoIterator<Item = FileSources>,
-        operation: Option<FileOperation>, animation_generation: u64,
-    ) {
-        let sources: Vec<_> = sources.into_iter().collect();
-        if !sources.is_empty() || operation.is_some() {
-            self.jobs.push(Reservation { context, id, sources, operation, readers: Vec::new(), receipt: None, animation_after: None, animation_generation });
-        }
+impl EditorAuthoringSession {
+    pub(crate) fn placement_file_locked(&self, files: &FileWriteReservations) -> bool {
+        self.draft.as_ref().is_some_and(|draft| draft.placement_file_locked(files))
     }
 }
 
@@ -256,6 +133,10 @@ pub(super) const ANIMATION_FILE_BLOCKER: &str =
     "选中文件包含未保存动画或动画任务的源文件，请先保存或等待任务完成";
 
 impl ExternalFileAuthors<'_> {
+    pub(crate) fn observe_scene_save(&mut self, save: &SceneSaveReservation) {
+        if let Some(documents) = self.documents.as_mut() { documents.file_writes.observe_scene_save(save); }
+    }
+
     pub(crate) fn reserve_glb_deletions(&mut self, sources: Option<FileSources>) {
         if let Some(documents) = self.documents.as_mut() { documents.file_writes.reserve_scene_deletions(sources); }
     }
@@ -339,14 +220,14 @@ impl ProtectedAuthors<'_> {
     }
 
     pub(super) fn hold_reference_sessions(&mut self, files: &FileSources, reservations: &mut FileWriteReservations) {
-        let Some(job) = reservations.jobs.last_mut() else { return; };
+        let Some(readers) = reservations.pending_readers() else { return; };
         let root = self.external.documents.as_ref().map(|state| state.asset_root().to_owned())
             .unwrap_or_else(feathrise_editor_core::workspace_asset_root);
         let registry = self.registry.as_deref();
         if let Some(session) = self.session.as_deref_mut()
-            && let Some(reader) = super::reference_sessions::hold(session, &root, files, registry) { job.readers.push(reader); }
+            && let Some(reader) = super::reference_sessions::hold(session, &root, files, registry) { readers.push(reader); }
         if let Some(scenes) = self.scenes.as_deref_mut() {
-            job.readers.extend(scenes.parked.values_mut().filter_map(|parked|
+            readers.extend(scenes.parked.values_mut().filter_map(|parked|
                 super::reference_sessions::hold(&mut parked.session, &root, files, registry)));
         }
     }
@@ -381,7 +262,7 @@ impl ProtectedAuthors<'_> {
     }
 }
 
-fn scene_handles_match(handles: &SceneContentHandles, matches: &impl Fn(&Path) -> bool) -> bool {
+pub(crate) fn scene_handles_match(handles: &SceneContentHandles, matches: &impl Fn(&Path) -> bool) -> bool {
     [handles.manifest.path(), handles.portals.path(), handles.placements.path(),
         handles.surface.as_ref().and_then(Handle::path), handles.vegetation.as_ref().and_then(Handle::path),
         handles.water.as_ref().and_then(Handle::path), handles.boundaries.as_ref().and_then(Handle::path)]
@@ -444,37 +325,28 @@ pub(super) fn settle(
     mut refresh: Option<ResMut<super::reference_sessions::Pending>>,
     server: Option<Res<AssetServer>>,
 ) {
-    if reservations.jobs.is_empty() { return; }
+    if reservations.is_empty() { return; }
     let Some(snapshot) = state.snapshot.as_ref() else { return; };
-    // 文件服务的历史可能淘汰旧回执，匹配上的回执先随原占用票据保持。
-    for receipt in &snapshot.completed {
-        for job in reservations.jobs.iter_mut().filter(|job| (job.context, job.id) == (receipt.context, receipt.id)) {
-            if job.receipt.is_none() { job.receipt = Some(receipt.clone()); }
-        }
-    }
+    reservations.acknowledge(&snapshot.completed);
     let mut released = false;
     let mut animation_batch_used = false;
-    // 保留 A→B→C 的回执顺序。每次最多核对一批 GLB 路径，期间不归还这个文件的写入权。
-    while let Some(index) = reservations.jobs.iter().position(|job| job.receipt.is_some()) {
-        let job = &mut reservations.jobs[index];
-        let receipt = job.receipt.as_ref().expect("已找见完成回执").clone();
+    // 保留 A→B→C 的回执顺序。每次最多核对一批 GLB 路径。
+    while let Some((receipt, readers)) = reservations.release_ready(|receipt, generation, after| {
         if receipt.context == state.context
             && matches!(receipt.kind, FileOperationKind::Delete | FileOperationKind::Move | FileOperationKind::Rename)
             && !receipt.completed.is_empty()
             && let Some(animation) = animation.as_deref_mut()
         {
-            if animation_batch_used
-                || !retire_animation_sources(animation, &receipt, job.animation_generation, &mut job.animation_after, retirement.as_deref_mut())
-            {
-                break;
-            }
+            if animation_batch_used { return false; }
             animation_batch_used = true;
+            return retire_animation_sources(animation, receipt, generation, after, retirement.as_deref_mut());
         }
-        let job = reservations.jobs.remove(index);
-        if receipt.context == state.context && !job.readers.is_empty()
+        true
+    }) {
+        if receipt.context == state.context && !readers.is_empty()
             && let Some(refresh) = refresh.as_deref_mut()
         {
-            refresh.published(job.readers, &receipt.repaired_paths, server.as_deref());
+            refresh.published(readers, &receipt.repaired_paths, server.as_deref());
         }
         if receipt.context == state.context {
             let selection = editor.as_deref().and_then(|editor| editor.selected_asset.clone());
@@ -497,13 +369,6 @@ pub(super) fn settle(
     if released && let Some(documents) = documents.as_mut() {
         documents.file_writes = reservations.clone();
     }
-}
-
-/// 回执和文档比较词法根，输出实际目标路径的原始字母大小写和文件名。
-pub(crate) fn receipt_relative_path(root: &Path, path: &Path) -> Option<String> {
-    let count = path_key(path).strip_prefix(path_key(root)).ok()?.components().count();
-    let suffix: PathBuf = path.components().skip(path.components().count() - count).collect();
-    suffix.to_str().map(|value| value.replace('\\', "/"))
 }
 
 // 外层 None 表示当前身份未变；内层 None 表示真实源已消失，且目标不在资产根下。
@@ -637,8 +502,8 @@ mod tests {
         let parent = Path::new(ROOT).join("models");
         let source = parent.join("Oak.glb");
         let copy = FileOperation::Copy { sources: vec![source.clone()].into(), destination: parent.clone(), conflict: ConflictPolicy::KeepBoth };
-        assert!(!super::super::operations::writes_destination(&copy, &source));
-        assert!(super::super::operations::writes_destination(&copy, &parent.join("Oak (2).glb")));
+        assert!(!feathrise_editor_file_access::writes_destination(&copy, &source));
+        assert!(feathrise_editor_file_access::writes_destination(&copy, &parent.join("Oak (2).glb")));
     }
 
     #[test]

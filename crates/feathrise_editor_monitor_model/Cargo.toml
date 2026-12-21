@@ -1,0 +1,13 @@
+# F4 读取作者场景的临时视图和逐档目标，不持有编辑会话。
+[package]
+name = "feathrise_editor_monitor_model"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_atmosphere = { workspace = true }
+feathrise_editor_surface_model = { workspace = true }
+feathrise_fps_display = { workspace = true }
+feathrise_scene_content = { workspace = true }

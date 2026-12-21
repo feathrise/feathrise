@@ -225,7 +225,9 @@ pub(super) fn sync_asset_preview_selection(
         state.display_image = None;
         state.status.clear();
         if let Some(source) = &combination {
-            let root = super::mesh_assembly::spawn_root(&mut commands, source, feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER);
+            let root = commands.spawn(super::mesh_assembly::root_bundle(
+                source, feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER,
+            )).id();
             commands.entity(root).insert(AssetPreviewModelRoot);
             let generation = state.allocate_model_generation();
             state.content = AssetPreviewContent::Model { handle: Handle::default(), root, phase: AssetPreviewPhase::Loading };

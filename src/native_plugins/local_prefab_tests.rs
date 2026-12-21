@@ -1,5 +1,6 @@
 //! 本地预览真实驱动回归：缓存返回、播放控制、绑定工程与迟到后台结果，不安装构建或游戏进程。
 use super::*;
+use feathrise_editor_domain_api::sidebars::EditorRightSidebarTab;
 use feathrise_scene_content::author_visuals::{AuthorPrefab, AuthorPose};
 use feathrise_plugin_api::{Preview, RuntimePreview};
 use std::time::{Duration, Instant};

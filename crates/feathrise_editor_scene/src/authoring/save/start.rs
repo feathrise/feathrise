@@ -120,7 +120,7 @@ pub(crate) fn start_draft_save(
         return; // 保存仍从原摆放格式读取，等整批元数据有界写回。
     }
     if readiness.file_writes.as_ref().is_some_and(|files| {
-        !files.is_empty() && session.draft.as_ref().is_some_and(|draft| files.blocks_scene_save(&feathrise_editor_core::workspace_asset_root(), draft))
+        !files.is_empty() && session.draft.as_ref().is_some_and(|draft| draft.save_files_busy(&feathrise_editor_core::workspace_asset_root(), files))
     }) {
         // 保存与同一场景作者文件的移动/重命名不能并发发布，未受影响的场景仍照常保存。
         editor.status = "正在整理此场景的作者文件，完成后继续保存".into();
@@ -470,6 +470,7 @@ pub(crate) fn start_draft_save(
     session.loaded_migration_revision = None; // 文件事务开始后必须保留成功/失败及正式交接责任，不能按未编辑加载草稿离开。
     let volume_files = readiness.volume.as_ref().map_or_else(Vec::new, |state| state.save_files());
     let file_access = readiness.file_writes.as_deref_mut().map(|files| files.begin_scene_save());
+    if let Some(access) = &file_access { readiness.external_file_authors.observe_scene_save(access); }
     save.task = Some(IoTaskPool::get().spawn(async move {
         (
             ticket,

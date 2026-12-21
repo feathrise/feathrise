@@ -3,9 +3,9 @@ use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use super::{components::*, resources::NativeTools};
 use bevy::prelude::*;
-use feathrise_editor_scene::game_authoring::{
+use feathrise_editor_domain_api::{
     DomainModuleHost, DomainToolLabels, DomainToolPreviewHost, DomainToolsHost,
-    scene_api::ui::sidebars::*,
+    sidebars::*,
 };
 use feathrise_editor_ui::{colors as c, *};
 use feathrise_plugin_api::{Field, FieldKind, Request};
@@ -66,7 +66,7 @@ pub(super) fn mount(
                 Node { display:Display::None, width:percent(100), min_width:px(0), min_height:px(0), flex_grow:1.,
                     flex_basis:px(0), flex_direction:FlexDirection::Column, overflow:Overflow::scroll_y(), row_gap:px(5), ..default() },
                 ScrollPosition::default(), bevy::ui::RelativeCursorPosition::default(),
-                feathrise_editor_scene::game_authoring::scene_api::components::SceneEditorRightPanelScroll,
+                feathrise_editor_core::SceneEditorRightPanelScroll,
             )).with_children(|panel| {
                 panel.spawn((ToolBody(index), Node { width:percent(100), min_width:px(0), flex_shrink:0., flex_direction:FlexDirection::Column, row_gap:px(5), ..default() }));
                 // 唯一预览画布独立于可重建表单，回复刷新不能回收画布。

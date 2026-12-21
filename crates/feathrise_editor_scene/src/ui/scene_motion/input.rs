@@ -338,7 +338,7 @@ pub(super) fn input(
     };
     let draft = session.draft.as_ref().expect("已核对当前场景");
     use crate::ui::file_manager::BLENDER_FILE_BLOCKER;
-    let write_blocked = files.as_ref().is_some_and(|files| files.blocks_main_scene(draft));
+    let write_blocked = files.as_ref().is_some_and(|files| draft.placement_file_locked(files));
     let motion = &draft.motion;
     let can_click = !numeric_mouse.blocked();
     let click = can_click.then(|| clicks.iter().find_map(|(button, click)| click.is_clicked().then_some(*button))).flatten();

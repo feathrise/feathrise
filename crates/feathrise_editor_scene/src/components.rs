@@ -3,7 +3,6 @@
 use bevy::prelude::*; // Component、Entity和UI交互类型。
 use feathrise_scene_content::ScenePortalTarget; // 目标列表行冻结场景与可选传送点稳定引用。
 
-use crate::monitor_resources::{EditorSceneMonitorGroup, EditorSceneMonitorPage}; // F4两级页签和正文共享唯一分页身份。
 use crate::types::{
     EditorAction, EditorLayoutAction, EditorPane, SceneBrowserItem, WaterAuthoringFeatureKind,
 }; // 静态动作与编辑器布局使用各自稳定身份。
@@ -60,35 +59,7 @@ pub(crate) struct SceneEditorShortcutNoticeText;
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct SceneEditorStatusText;
 
-/// F4编辑器场景数据监控面板根节点。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorMonitorPanel;
-
-/// F4 顶层功能组按钮。
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SceneEditorMonitorGroupButton {
-    pub(crate) group: EditorSceneMonitorGroup,
-}
-
-/// F4 二级叶子分页按钮。
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SceneEditorMonitorTabButton {
-    pub(crate) page: EditorSceneMonitorPage,
-}
-
-/// F4 二级页签行。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorMonitorSubTabRow;
-
-/// F4 单个分页的正文文字；首版只有树木页会被低频刷新。
-#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct SceneEditorMonitorPageText {
-    pub(crate) page: EditorSceneMonitorPage,
-}
-
-/// 中央离屏三维视口图像节点。
-#[derive(Component, Clone, Copy, Default)]
-pub struct SceneEditorViewport;
+pub use feathrise_editor_domain_api::mounts::SceneEditorViewport;
 
 /// 右侧场景页的地形平滑/平直着色按钮；不修改网格或作者数据。
 #[derive(Component, Clone, Copy, Default)]
@@ -170,9 +141,7 @@ pub(crate) struct SceneEditorSceneTreeScroll;
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct SceneEditorLeftPanelScroll;
 
-/// 右侧资产列表动态内容容器。
-#[derive(Component, Clone, Copy, Default)]
-pub(crate) struct SceneEditorAssetList;
+pub(crate) use feathrise_editor_thumbnails_model::{SceneEditorAssetList, SceneEditorAssetRow, SceneEditorAssetRowText};
 
 pub use feathrise_editor_core::SceneEditorRightPanelScroll;
 
@@ -468,15 +437,6 @@ pub(crate) enum SceneEditorSceneRowGlyph {
     Root,
 }
 
-/// 资产目录动态行。
-#[derive(Component)]
-pub(crate) struct SceneEditorAssetRow {
-    /// 固定行池槽位。
-    pub(crate) slot: usize,
-    /// 全目录绝对索引；连续滚动时只换绑可见窗口。
-    pub(crate) entry_index: Option<usize>,
-}
-
 /// 虚拟资产行的旁路身份；滚动换绑后不能接受旧文件的按下/释放。
 #[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct AssetRowBinding {
@@ -484,10 +444,6 @@ pub(crate) struct AssetRowBinding {
     pub(crate) viewport_revision: u64,
     pub(crate) index: Option<usize>,
 }
-
-/// 资产行的子文本实体。
-#[derive(Component)]
-pub(crate) struct SceneEditorAssetRowText;
 
 /// 编辑器直接摆放、尚未发布为正式LOD配置的场景实例根。
 #[derive(Component, Clone, Copy, Default)]

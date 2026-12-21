@@ -77,7 +77,7 @@ struct FileVersion {
 impl FileVersion {
     fn capture(world: &World, session: &EditorAuthoringSession, path: &str, main_file: bool) -> Self {
         let draft = session.draft.as_ref().unwrap();
-        let document = world.get_resource::<SceneDocuments>().and_then(|docs| docs.session_identity(&draft.scene_id));
+        let document = world.get_resource::<SceneDocuments>().and_then(|docs| docs.sessions.identity(&draft.scene_id));
         Self {
             scene: draft.scene_id.clone(), document: document.cloned(),
             data: draft.source_glb_edits.version(path).map(|v| v.data.clone()),
@@ -155,7 +155,7 @@ pub(super) fn poll_main_file(
 fn active_revision(world: &World) -> Option<(SceneId, u64, u64, u64, Option<Arc<()>>)> {
     let session = world.get_resource::<EditorAuthoringSession>()?;
     let scene = session.draft.as_ref()?.scene_id.clone();
-    let document = world.get_resource::<SceneDocuments>().and_then(|docs| docs.session_identity(&scene)).cloned();
+    let document = world.get_resource::<SceneDocuments>().and_then(|docs| docs.sessions.identity(&scene)).cloned();
     Some((scene, session.revision, session.placement_structure_revision, session.placement_derived_pose_revision, document))
 }
 
@@ -448,7 +448,7 @@ impl Pending {
     fn unlock(&mut self, world: &mut World) {
         let Some(scene) = self.locked_main.take() else { return; };
         let version = self.inspection.versions.iter().find(|version| version.main.is_some() && version.scene == scene).unwrap();
-        let document = world.get_resource::<SceneDocuments>().and_then(|docs| docs.session_identity(&scene));
+        let document = world.get_resource::<SceneDocuments>().and_then(|docs| docs.sessions.identity(&scene));
         if !same_identity(version.document.as_ref(), document) { return; }
         let slot = Slot::find(world, &scene);
         if let Some(slot) = slot {

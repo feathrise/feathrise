@@ -713,7 +713,8 @@ mod tests {
     #[test]
     fn bone_pick_rejects_reparented_ancestor_even_after_a_new_watch_is_ready() {
         use crate::ui::mesh_projection::instance_scan::{begin_weight_hierarchy_watch, end_weight_hierarchy_watch,
-            install_hierarchy_watch, HierarchyWatch};
+            HierarchyWatch};
+        use feathrise_editor_mesh_projection::test_glb::install_hierarchy_watch;
 
         let (mut world, session, motion, binding, _, mesh) = super::super::posed::tests::large_capture();
         let root = session.owner.root;

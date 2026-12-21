@@ -44,6 +44,7 @@ pub(crate) use feathrise_editor_animation_model::media::CompatiblePreviewTexture
 struct CompatiblePreviewTextureLoader;
 
 pub(crate) fn install(app: &mut App) {
+    app.insert_resource(feathrise_editor_thumbnails_model::RetryPreview(retry_capacity));
     if !app.world().contains_resource::<Assets<CompatiblePreviewTexture>>() {
         app.init_asset::<CompatiblePreviewTexture>()
             .register_asset_loader(CompatiblePreviewTextureLoader);

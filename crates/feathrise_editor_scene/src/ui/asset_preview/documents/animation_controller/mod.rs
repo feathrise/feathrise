@@ -24,11 +24,7 @@ use types::{Dialog, GroupDraft, GroupMemberDraft, PreviewInputs, RuleDraft, Rule
 pub(crate) use preview::ControllerPreviewRequest;
 pub(crate) use view::ControllerPreviewHost;
 
-#[derive(Message)]
-pub struct OpenAnimationController {
-    /// 当前工程资产根内的相对路径。
-    pub path: String,
-}
+pub use feathrise_editor_domain_api::OpenAnimationController;
 
 #[derive(Message)]
 pub(crate) struct PickControllerClip {

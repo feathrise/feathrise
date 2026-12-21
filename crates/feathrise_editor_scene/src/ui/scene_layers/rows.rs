@@ -129,10 +129,12 @@ pub(in crate::ui) fn object(
         }
         LayerList::Boundary => unreachable!(), // 独立墙对象共用正式及待放置行绑定。
         LayerList::DomainLayers | LayerList::DomainObjects => {
-            let snapshot = domain?.snapshot_for(draft)?;
+            let domain = domain?;
+            let snapshot = domain.snapshot_for(draft)?;
             let kind = if list == LayerList::DomainLayers { DomainItemKind::Layer } else { DomainItemKind::Object };
             let row = (snapshot.row)(kind, index)?;
-            (SceneObjectKey::Domain { kind, index, id: row.id, hash: snapshot.hash.clone(), actions: row.actions, copy_locked: row.copy_locked },
+            (SceneObjectKey::Domain { kind, index, id: row.id, document_domain: snapshot.document_domain,
+                generation: domain.observed_generation, hash: snapshot.hash.clone(), actions: row.actions, copy_locked: row.copy_locked },
                 row.name, row.label, row.hidden, row.locked)
         }
     };

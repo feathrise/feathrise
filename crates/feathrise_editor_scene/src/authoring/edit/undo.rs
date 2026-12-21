@@ -111,7 +111,7 @@ fn history_writes_locked_glb(files: &FileWriteReservations, draft: &crate::autho
         // 红色删除同时修改摆放并计划删除外部源。重做要重新取得源权限，撤销只撤回删除意图。
         EditorCommand::CourtyardBatch(change) if !undoing && change.glb_delete.as_ref().is_some_and(|deletion|
             files.blocks_blender(&feathrise_editor_core::workspace_asset_root().join(deletion.relative()))) => true,
-        _ => command.edits_main_glb() && files.blocks_main_scene(draft),
+        _ => command.edits_main_glb() && draft.placement_file_locked(files),
     }
 }
 

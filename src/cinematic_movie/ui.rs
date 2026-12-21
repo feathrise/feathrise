@@ -465,7 +465,7 @@ pub(super) fn actions(
                 let path = path.clone();
                 task.reveal_error = None;
                 task.revealing = Some(IoTaskPool::get().spawn(async move {
-                    feathrise_editor_scene::system_file_browser::reveal_file(&path)
+                    feathrise_editor_external_files::system_file_browser::reveal_file(&path)
                 }));
             }
         }

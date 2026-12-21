@@ -1,0 +1,28 @@
+# 独立编辑器与 RPG 作者模式共用的插件组。
+[package]
+name = "feathrise_editor_authoring"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_mesh = { workspace = true }
+feathrise_editor_mesh_projection = { workspace = true }
+feathrise_editor_viewport = { workspace = true }
+feathrise_editor_water = { workspace = true }
+feathrise_editor_building = { workspace = true }
+feathrise_editor_external_files = { workspace = true }
+feathrise_editor_audio = { workspace = true }
+feathrise_editor_thumbnails = { workspace = true }
+feathrise_editor_monitor = { workspace = true }
+feathrise_editor_scene = { workspace = true }
+feathrise_editor_animation = { workspace = true }
+feathrise_editor_project_browser = { workspace = true }
+feathrise_editor_surface = { workspace = true }
+feathrise_editor_documents = { workspace = true }
+feathrise_editor_weights = { workspace = true }
+feathrise_editor_glb = { workspace = true }
+
+[features]
+validation = ["feathrise_editor_viewport/validation", "feathrise_editor_thumbnails/validation"]

@@ -66,6 +66,9 @@ pub(crate) enum SceneObjectKey {
         kind: crate::game_authoring::scene_interaction::DomainItemKind,
         index: usize,
         id: String,
+        // 可见行同时冻结作者和代次。等待松键期间同一场景、修订和内容都可能再次出现。
+        document_domain: &'static str,
+        generation: u64,
         hash: String,
         actions: u8,
         copy_locked: bool,
@@ -331,6 +334,14 @@ impl SceneObjectTarget {
         Ok(())
     }
 
+    /// 右键、双击与选择共用这条行绑定。失效时不能改动新文档的选择或重发旧动作。
+    pub(super) fn domain_current(&self, domain: Option<&crate::game_authoring::scene_interaction::SceneInteractionState>) -> bool {
+        let SceneObjectKey::Domain { document_domain, generation, hash, .. } = &self.key else { return true; };
+        domain.is_some_and(|port| port.enabled && port.observed_generation == *generation
+            && port.snapshot.as_ref().is_some_and(|snapshot| snapshot.scene_id == self.scene_id
+                && snapshot.document_domain == *document_domain && snapshot.hash == *hash))
+    }
+
     pub(crate) fn current(
         &self,
         editor: &SceneEditorState,
@@ -423,7 +434,8 @@ impl SceneObjectTarget {
                     .is_some_and(|layer| &layer.id == id)
             }
             SceneObjectKey::Boundary { index, id } => draft.boundaries.as_ref().and_then(|b| b.paths.get(*index)).is_some_and(|p| &p.id == id),
-            SceneObjectKey::Domain { hash, .. } => draft.adopted_domain_hash() == hash,
+            SceneObjectKey::Domain { document_domain, hash, .. } => draft.domain.as_ref()
+                .is_some_and(|document| document.domain == *document_domain && document.hash() == hash),
 
         }
     }

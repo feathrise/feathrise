@@ -209,7 +209,7 @@ fn change(
         return;
     };
     // 所有触发区写入都落到主 GLB，和时间轴共用同一来源的 Blender 租约。
-    if files.is_some_and(|files| files.blocks_main_scene(draft)) {
+    if files.is_some_and(|files| draft.placement_file_locked(files)) {
         editor.status = BLENDER_FILE_BLOCKER.into();
         return;
     }

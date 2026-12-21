@@ -7,17 +7,22 @@ license = "MIT OR Apache-2.0"
 
 [features]
 # 有限验收工作流不进入普通发行构建；真实作者校验仍属于常规功能。
-validation = ["feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_scene_core/validation"]
+validation = ["feathrise_editor_thumbnails_model/validation", "feathrise_editor_scene_model/validation", "feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_scene_core/validation"]
 # 作者工具测试使用中性场景夹具。
-runtime_test_support = []
+runtime_test_support = ["feathrise_editor_scene_model/runtime_test_support"]
 
 [dependencies]
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+feathrise_editor_file_access = { workspace = true }
+feathrise_editor_mesh_projection_model = { workspace = true }
+feathrise_editor_thumbnails_model = { workspace = true }
+feathrise_editor_monitor_model = { workspace = true }
 feathrise_ui_bsn = { workspace = true }
 feathrise_cinematic = { workspace = true }
 feathrise_editor_project_browser_model = { workspace = true }
 feathrise_editor_animation = { workspace = true, optional = true } # 仅显式验收读取动画工作流证据。
 feathrise_editor_animation_model = { workspace = true } # 宿主和动画共享唯一预览资源及操作契约。
-feathrise_plugin_api = { workspace = true, features = ["blob-io"] }
 feathrise_author_tools = { workspace = true }
 feathrise_editor_documents_model = { workspace = true }
 feathrise_editor_weights_model = { workspace = true } # 权重页动作和静态挂载只依赖共享契约。
@@ -51,15 +56,15 @@ sha2 = { workspace = true } # 保存前后比较terrain.glb精确摘要，阻止
 regex = "=1.13.1" # 复用已锁定引擎，仅后台处理转义后的字面查询、Unicode大小写及全词边界。
 proc-macro2 = { version = "=1.0.107", features = ["span-locations"] } # 后台识别Rust路径字面量与原文位置，避免把注释当引用。
 syn = { version = "=2.0.119", default-features = false, features = ["parsing"] } # 只解码字符串字面量，不构建完整源码AST。
-symphonia = { version = "=0.5.5", default-features = false, features = ["ogg", "vorbis", "wav", "pcm", "flac", "mp3"] } # 音频试听先在后台受检解码，不扩展正式Bevy音频feature或在主线程seek。
-
-[target.'cfg(windows)'.dependencies]
-# 后台识别外部 IDE，并通过 Windows Shell 按文件身份精确定位。
-windows-sys = { version = "0.61.2", features = [
-    "Win32_Storage_FileSystem", "Win32_System_Registry", "Win32_System_Com", "Win32_UI_Shell_Common",
-] }
 
 [dev-dependencies]
+feathrise_editor_external_files = { workspace = true }
+feathrise_editor_file_access = { workspace = true, features = ["test-support"] }
+feathrise_editor_mesh_projection = { workspace = true, features = ["test-support"] }
+feathrise_editor_thumbnails = { workspace = true, features = ["test-support"] }
+feathrise_editor_monitor = { workspace = true, features = ["test-support"] }
+feathrise_editor_audio = { workspace = true, features = ["test-support"] }
+feathrise_editor_scene_model = { workspace = true, features = ["runtime_test_support"] }
 feathrise_editor_mesh_model = { workspace = true, features = ["test-support"] }
 feathrise_editor_mesh = { workspace = true, features = ["test-support"] }
 feathrise_editor_viewport = { workspace = true }

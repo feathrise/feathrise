@@ -29,20 +29,8 @@ use std::path::PathBuf;
 
 /// 独立编辑器与生产调度测试安装同一批作者插件，防止手写的测试清单漏掉新增的资源。
 pub(crate) fn install_authoring(app: &mut App) {
-    app.add_plugins((
-        feathrise_editor_mesh::MeshEditorPlugin,
-        feathrise_editor_viewport::ViewportPlugin,
-        feathrise_editor_water::WaterEditorPlugin,
-        feathrise_editor_building::BuildingEditorPlugin,
-        feathrise_editor_scene::SceneEditorPlugin,
-        feathrise_editor_animation::AnimationEditorPlugin,
-        feathrise_editor_project_browser::ProjectBrowserPlugin,
-        feathrise_editor_surface::SurfaceEditorPlugin,
-        feathrise_editor_documents::DocumentsEditorPlugin,
-        feathrise_editor_weights::WeightPanelPlugin,
-        feathrise_editor_glb::GlbEditorPlugin,
-    ))
-    .add_plugins(feathrise_editor_scene::standalone::StandaloneEditorPlugin);
+    app.add_plugins(feathrise_editor_authoring::EditorAuthoringPlugins)
+        .add_plugins(feathrise_editor_scene::standalone::StandaloneEditorPlugin);
 }
 
 /// 启动工程独占的完整原编辑器；正常入口由持续存在的主窗口呈现，项目数据不写入SDK。

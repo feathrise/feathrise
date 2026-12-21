@@ -1,0 +1,13 @@
+# 原生场景作者使用的文档转换、来源校验与落盘适配。
+[package]
+name = "feathrise_editor_native_domain"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_plugin_api = { workspace = true, features = ["blob-io"] }
+serde_json = { workspace = true }

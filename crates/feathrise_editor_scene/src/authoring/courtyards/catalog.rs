@@ -45,7 +45,7 @@ pub(super) fn request_save_selection(
             if !editor.open || session.saving {
                 return Err("场景正在保存或编辑器未打开".to_owned()); // 与场景保存快照串行。
             }
-            if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+            if files.as_ref().is_some_and(|files| session.placement_file_locked(files)) {
                 return Err(BLENDER_FILE_BLOCKER.into());
             }
             if state.catalog_task.is_some()
@@ -206,7 +206,7 @@ pub(super) fn poll_catalog_save(
         return;
     };
     let id = preset.id.clone();
-    let placements_locked = files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session));
+    let placements_locked = files.as_ref().is_some_and(|files| session.placement_file_locked(files));
     let result = if session.draft.as_ref().is_none_or(|draft| draft.scene_id != adoption.scene_id)
         || session.revision != adoption.author_revision
         || session.placement_structure_revision != adoption.structure_revision

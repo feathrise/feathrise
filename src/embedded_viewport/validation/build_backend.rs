@@ -11,8 +11,8 @@ use bevy::{camera::RenderTarget,
     window::{PrimaryWindow, WindowRef}};
 use crate::{native_play::{ProjectBuildBackend as Backend, ProjectBuildFeatures},
     viewport_mode::{ViewportMode, ViewportModeState}};
-use feathrise_editor_scene::{game_authoring::scene_api::components::SceneEditorViewport,
-    standalone::{self, embedded_validation as author}};
+use feathrise_editor_domain_api::mounts::SceneEditorViewport;
+use feathrise_editor_scene::standalone::{self, embedded_validation as author};
 use feathrise_editor_core::{EditorSettings, ProjectBuildProfile, ProjectLaunchSettings};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

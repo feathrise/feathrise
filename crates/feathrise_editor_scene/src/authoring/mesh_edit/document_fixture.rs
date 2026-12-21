@@ -63,7 +63,7 @@ fn scene_app(project: SaveTransactionTestDirectory, initial: Option<ScenePlaceme
         draft.motion = SceneMotionDocument::from_glb(&path, bytes, &draft.placements).unwrap();
         (draft.scene_id.clone(), draft.placements.placements[0].clone())
     };
-    crate::ui::mesh_projection::test_glb::install_model_assets(&mut app, true);
+    feathrise_editor_mesh_projection::test_glb::install_model_assets(&mut app, true);
     app.add_observer(crate::ui::placement_instances::register_placement_instance_root)
         .add_observer(crate::ui::placement_instances::unregister_placement_instance_root)
         .insert_non_send(project)

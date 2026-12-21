@@ -149,12 +149,12 @@ pub(super) fn retire_source_draft(world: &mut World, slot: &Slot, path: &str, hi
 
 fn clear_preview_source(world: &mut World, slot: &Slot, path: &str) -> Result<(), String> {
     let identity = world.get_resource::<SceneDocuments>()
-        .and_then(|documents| documents.session_identity(&slot.scene)).cloned();
+        .and_then(|documents| documents.sessions.identity(&slot.scene)).cloned();
     source_ownership::clear_path(world, &slot.scene, identity.as_ref(), path)
 }
 
 pub(super) fn verify_preview_source(world: &World, slot: &Slot, path: &str) -> Result<(), String> {
-    let session = world.get_resource::<SceneDocuments>().and_then(|documents| documents.session_identity(&slot.scene));
+    let session = world.get_resource::<SceneDocuments>().and_then(|documents| documents.sessions.identity(&slot.scene));
     source_ownership::verify_path(world, &slot.scene, session, path).map(|_| ())
 }
 
@@ -195,12 +195,12 @@ impl DiscardPreview {
         if file.publish_placements.is_none() { return Err("主场景 GLB 尚未准备正式摆放快照".into()); }
         let Some(baseline) = begin_active_preview(world, slot, &mut Vec::new())? else { return Ok(None); };
         let previous = publish_placements_asset(world, slot, path, file.publish_placements.take().unwrap());
-        let document = world.get_resource::<SceneDocuments>().and_then(|docs| docs.session_identity(&slot.scene)).cloned();
+        let document = world.get_resource::<SceneDocuments>().and_then(|docs| docs.sessions.identity(&slot.scene)).cloned();
         Ok(Some(Self { scene: slot.scene.clone(), document, baseline, previous }))
     }
 
     pub(super) fn restore(self, world: &mut World) {
-        let current = world.get_resource::<SceneDocuments>().and_then(|docs| docs.session_identity(&self.scene));
+        let current = world.get_resource::<SceneDocuments>().and_then(|docs| docs.sessions.identity(&self.scene));
         if !super::same_identity(self.document.as_ref(), current) {
             retire(world, self.previous);
             return; // 新打开的同名场景可能复用了文件句柄，不能把旧预览还给它。

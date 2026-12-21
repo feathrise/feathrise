@@ -52,26 +52,7 @@ pub(super) fn reclaim_external_preview_roots(world: &mut World, mut retired: Loc
     }
 }
 
-/// 将一个局部Aabb八角经过完整世界仿射后加入联合范围。
-pub(crate) fn include_transformed_aabb(
-    minimum: &mut Vec3,
-    maximum: &mut Vec3,
-    transform: &GlobalTransform,
-    aabb: &Aabb,
-) {
-    let center = Vec3::from(aabb.center);
-    let half = Vec3::from(aabb.half_extents);
-    let affine = transform.affine(); // 非均匀缩放和父级旋转都必须参与实际取景。
-    for x in [-1.0, 1.0] {
-        for y in [-1.0, 1.0] {
-            for z in [-1.0, 1.0] {
-                let corner = affine.transform_point3(center + half * Vec3::new(x, y, z));
-                *minimum = minimum.min(corner);
-                *maximum = maximum.max(corner);
-            }
-        }
-    }
-}
+pub(crate) use feathrise_editor_animation_model::view_math::include_transformed_aabb;
 
 /// 返回文件标签后可能依次收到目录补载与 WorldAsset 重建通知。整模目标没有改变时
 /// 只结束旧手势，新的包围盒仍交给公共相机更新，不能重复触发首次自动取景。

@@ -438,6 +438,7 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
                         super::super::scene::asset_preview_panel(
                             &feathrise_editor_documents::scenes(),
                             &feathrise_editor_animation::scenes(),
+                            &feathrise_editor_audio::scenes(),
                         )
                     })
                     .spawn(),

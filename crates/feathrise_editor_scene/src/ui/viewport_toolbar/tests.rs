@@ -145,6 +145,7 @@ fn page_with_input(width: f32, scale: f32, dpi: f32, tool: EditorTool, domain_br
             &crate::ui::sidebars::test_document_scenes(),
             &feathrise_editor_weights::scenes(),
             &feathrise_editor_animation::scenes(),
+            &feathrise_editor_audio::scenes(),
             false,
         )).unwrap().id();
         world.entity_mut(root).insert(bevy::ui::UiTargetCamera(camera));

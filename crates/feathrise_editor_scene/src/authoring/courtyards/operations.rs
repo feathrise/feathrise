@@ -78,7 +78,7 @@ pub(super) fn request_viewport(
     {
         return; // 非本域模式、保存期或视口外点击不生成候选。
     }
-    if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+    if files.as_ref().is_some_and(|files| session.placement_file_locked(files)) {
         // 旧落点属于主 GLB 的摆放操作，归还写入权后需要重新点击。
         if let Some(ground) = ground_cursor.as_deref_mut() {
             ground.cancel_courtyard_click();
@@ -239,7 +239,7 @@ pub(super) fn request_rotation(
             if !editor.open || session.saving {
                 return Err("场景正在保存或编辑器未打开".to_owned());
             }
-            if files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session)) {
+            if files.as_ref().is_some_and(|files| session.placement_file_locked(files)) {
                 return Err(BLENDER_FILE_BLOCKER.into());
             }
             if *quarter_turns == 0 || quarter_turns.unsigned_abs() > 4 {
@@ -544,7 +544,7 @@ pub(super) fn poll_operation(
     let Some(mut result) = state.operation_waiting.take() else {
         return;
     };
-    let placements_locked = files.as_ref().is_some_and(|files| files.blocks_scene_placements(&session));
+    let placements_locked = files.as_ref().is_some_and(|files| session.placement_file_locked(files));
     let valid = session
         .draft
         .as_ref()

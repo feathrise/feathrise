@@ -145,7 +145,7 @@ pub(super) fn advance(
     let choice = picked.read().filter(|choice|
         picker.as_ref().is_some_and(|current| current.window == choice.window)).last();
     let Some(draft) = draft else { return; };
-    let placements_locked = writes.as_ref().is_some_and(|writes| writes.blocks_main_scene(draft));
+    let placements_locked = writes.as_ref().is_some_and(|writes| draft.placement_file_locked(writes));
     // 菜单请求只发布一帧。同场景继续使用共享队列，不等待前一份回执。
     if let Some(request) = menu.ready.as_ref().filter(|request| {
         matches!(request.action, SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb)

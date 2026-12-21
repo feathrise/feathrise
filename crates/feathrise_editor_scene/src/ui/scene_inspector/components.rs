@@ -18,21 +18,7 @@ pub struct SceneInspectorMetadata;
 #[derive(Component, Clone, Copy, Default)]
 pub struct SceneInspectorText(pub(super) SceneInspectorField);
 
-/// 固定的属性域只负责显隐，正式选择和作者事务仍归原功能所有。
-#[derive(Component, Clone, Copy, Default, PartialEq, Eq)]
-pub enum InspectorSection {
-    #[default]
-    Terrain,
-    Water,
-    Vegetation,
-    Domain,
-    Subscene,
-    ObjectManagement,
-    ObjectName,
-    PlacementControls,
-    Overview,
-    SceneOnly,
-}
+pub use feathrise_editor_domain_api::mounts::InspectorSection;
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct InspectorTree;

@@ -17,7 +17,7 @@ pub(super) struct SceneSaveWait {
 impl SceneSaveWait {
     pub(super) fn capture(session: &EditorAuthoringSession, tabs: Option<&SceneDocuments>) -> Self {
         let scene = session.draft.as_ref().map(|draft| draft.scene_id.clone());
-        let owner = scene.as_ref().and_then(|id| tabs?.session_identity(id)).cloned();
+        let owner = scene.as_ref().and_then(|id| tabs?.sessions.identity(id)).cloned();
         Self { scene, owner, before: session.successful_save_sequence }
     }
 
@@ -25,7 +25,7 @@ impl SceneSaveWait {
         tabs: Option<&SceneDocuments>) -> bool {
         if self.scene.as_ref() != session.draft.as_ref().map(|draft| &draft.scene_id) { return false; }
         let Some(scene) = self.scene.as_ref() else { return true; }; // 允许空工作台保存全局配置。
-        editor.selected_scene_id.as_ref() == Some(scene) && match (&self.owner, tabs.and_then(|tabs| tabs.session_identity(scene))) {
+        editor.selected_scene_id.as_ref() == Some(scene) && match (&self.owner, tabs.and_then(|tabs| tabs.sessions.identity(scene))) {
             (Some(expected), Some(actual)) => Arc::ptr_eq(expected, actual),
             (None, None) => true,
             _ => false,
