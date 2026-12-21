@@ -11,7 +11,7 @@ use super::{attach_patch_preview, patch_preview_parent, placement_record_bounds,
 use crate::authoring::resources::SurfaceBrushStroke; // 共享写侧等待的地表笔划必须先完整收口才能转移历史栈。
 use crate::authoring::placement_pose::placement_record_frame; // 删除方向也先证明补丁来源，不能绕过无显式对象表的旧主地形校验。
 use crate::authoring::resources::{
-    ByteChange, EditorAuthoringSession, EditorCommand, EditorPreviewAssets,
+    EditorAuthoringSession, EditorCommand, EditorPreviewAssets,
     GlobalEnvironmentAuthoringState, HeightChange, WaterBrushStroke, WaterMaskMaterializeTask,
 }; // 全部命令继续进入同一会话双栈。
 use crate::authoring::surface_layer_edit::{
@@ -39,45 +39,10 @@ mod wall; // 沿线围墙的全量校验、数组和视觉队列在同一历史�
 mod surface; // 地表局部差分、懒层和整层删除的原子历史单独维护。
 pub(super) mod water_snapshot; // 静水整笔前后版本在完整预检后原子采用。
 
-/// 在确认全部下标与GLB顶点存在后一次恢复河水复合笔划，避免撤销过程只成功一半。
-fn apply_water_stroke_diffs(
-    mask: &mut [u8],                        // 当前稳定层R8作者源。
-    mut positions: Option<&mut [[f32; 3]]>, // 纯Shift命令允许没有地形顶点差分。
-    mask_changes: &[ByteChange],            // R8局部前后值。
-    height_changes: &[HeightChange],        // GLB顶点Y局部前后值。
-    undoing: bool,                          // true取before，false取after。
-) -> bool {
-    let mask_indices_valid = mask_changes.iter().all(|change| change.index < mask.len()); // 先验证全部R8下标再写任何值。
-    let height_indices_valid = if height_changes.is_empty() {
-        true // Shift擦除命令没有GLB地形依赖。
-    } else {
-        positions.as_deref().is_some_and(|values| {
-            height_changes
-                .iter()
-                .all(|change| change.index < values.len()) // GLB顶点必须存在且全部下标有效。
-        })
-    };
-    if !mask_indices_valid || !height_indices_valid {
-        return false; // 任一侧无效时两份作者源都保持命令应用前状态。
-    }
-    for change in mask_changes {
-        mask[change.index] = if undoing {
-            change.before // 撤销恢复本笔开始前R8。
-        } else {
-            change.after // 重做恢复本笔完成后R8。
-        };
-    }
-    if let Some(values) = positions.as_deref_mut() {
-        for change in height_changes {
-            values[change.index][1] = if undoing {
-                change.before // 撤销恢复本笔开始前世界Y。
-            } else {
-                change.after // 重做恢复本笔完成后世界Y。
-            };
-        }
-    }
-    true // 两份差分已经作为一个内存操作完整采用。
-}
+#[cfg(test)]
+use feathrise_editor_scene_history::apply_water_stroke_diffs;
+#[cfg(test)]
+use crate::authoring::ByteChange;
 
 /// 把一条全局天体光照历史快照按撤销或重做方向应用到作者草稿。
 fn apply_global_celestial_history(
@@ -161,36 +126,25 @@ pub(crate) fn apply_undo_redo(
     let (volume, puddles, mut terrain_objects, mut terrain_preview, mut document_task, mut vegetation_cross,
         (terrain_stroke, vegetation_stroke, sparse), terrain_queries, mut deletion_preparation) = domains;
     deletion_preparation.maintain(&session, &mut editor); // 取消后仍排空原CPU槽；不因其他领域暂忙而丢任务句柄。
-    if vegetation_cross.as_ref().is_some_and(|state|state.busy()) {return;} // 排空整笔后才能消费最新一条多网格历史。
-    if terrain_objects.as_ref().is_some_and(|state| state.busy()) { return; }
-    if volume.as_ref().is_some_and(|state| state.busy()) { return; } // 三维后台及整笔先收口，通用历史不能越过它。
-    if external_authoring.as_ref().is_some_and(|state| state.busy()) {
-        return;
-    } // 不弹栈，不丢撤销请求。
-    if puddles.as_ref().is_some_and(|state| state.busy()) {
-        return;
-    } // 保留撤销请求，先完整收口积水笔划。
-    if session.saving {
-        editor.undo_requested = false;
-        editor.redo_requested = false;
-        return;
-    }
-    if surface_stroke.active || surface_task.is_deleting() {
-        // 依据完整作者条件选择有限处理分支。
-        // 原子删层或待补笔划在途时保留撤销请求。
-        if editor.undo_requested || editor.redo_requested {
-            // 依据完整作者条件选择有限处理分支。
-            // 只有用户明确请求历史操作时发布等待状态。
-            editor.status = "当前地表作者操作正在后台完成；收口后会自动继续撤销/重做".to_owned(); // 不让请求无声丢失或撤销到旧栈顶。
-        } // 等待状态发布结束。
-        return; // 当前命令栈和草稿都保持完整原样。
-    } // 地表事务历史串行门结束。
-    if stroke.active {
-        if editor.undo_requested || editor.redo_requested {
-            editor.status =
-                "当前水笔刷段正在等待作者源并收口；完成后会自动继续撤销/重做".to_owned();
+    use feathrise_editor_scene_model::history::ReplayAction;
+    let history = session.history_engine();
+    let pending = vegetation_cross.as_ref().is_some_and(|state| state.busy())
+        || terrain_objects.as_ref().is_some_and(|state| state.busy())
+        || volume.as_ref().is_some_and(|state| state.busy())
+        || external_authoring.as_ref().is_some_and(|state| state.busy())
+        || puddles.as_ref().is_some_and(|state| state.busy());
+    match (history.admit)(pending, session.saving, surface_stroke.active || surface_task.is_deleting(), stroke.active) {
+        ReplayAction::Wait => return,
+        ReplayAction::WaitWithStatus(status) => {
+            if editor.undo_requested || editor.redo_requested { editor.status = status.into(); }
+            return;
         }
-        return; // 保留请求，Presentation补画完成后下一帧撤销最新形成的水命令。
+        ReplayAction::Cancel => {
+            editor.undo_requested = false;
+            editor.redo_requested = false;
+            return;
+        }
+        ReplayAction::Ready => {}
     }
     poll_mask_materialization(&mut session, &mut materialize); // 完整副本只在主线程一次换指针，不逐字节复制。
     poll_terrain_materialization(&mut session, &mut materialize); // 高度差分写侧与普通地形编辑共享唯一后台槽。
@@ -374,15 +328,9 @@ pub(crate) fn apply_undo_redo(
     } else {
         editor.redo_requested = false;
     }
-    let command = if undoing {
-        session.pop_undo()
-    } else {
-        session.redo.pop()
-    };
-    let Some(command) = command else {
-        return; // 顶部命令已在同一独占系统中确认存在；仅作防御性保护。
-    };
-    let entry = command;
+    // 先持有同一条不可变命令。失败时栈身份、文件关联和画布游标都不应改变。
+    let stack = if undoing { &session.undo } else { &session.redo };
+    let Some(entry) = stack.entries().last().cloned() else { return };
     let command = entry.unscoped();
     let mut refresh_surface = false;
     let mut placement_world_update = None; // 变换撤销及已有记录删除/恢复在借用结束后定向同步可见根。
@@ -396,6 +344,8 @@ pub(crate) fn apply_undo_redo(
             if prepared_deletions.as_ref().is_some_and(|prepared| !prepared.matches(&session.placement_deletions)) {
                 return Err("整组删除票据来源已变化".into());
             }
+            // 记录与预览属于不同字段，回放仍借用同一条命令。
+            let session = &mut *session;
             let draft = session
                 .draft
                 .as_mut()
@@ -758,96 +708,29 @@ pub(crate) fn apply_undo_redo(
                         else { pending.insert(deletion.placement_id.clone(), deletion.clone()); }
                     } // 撤销必须取消文件删除，后续普通移除同一摆放也不会再次携带物理意图。
                 }
-                EditorCommand::PortalAdded(record) => {
-                    if undoing {
-                        draft
-                            .portals
-                            .portals
-                            .last()
-                            .filter(|value| value.id == record.id)
-                            .ok_or_else(|| {
-                                "新增传送点已不在数组末尾，拒绝撤销到错误记录".to_owned()
-                            })?;
-                        draft.portals.portals.pop(); // 传送点新增同样是追加命令，LIFO撤销无需全表retain。
-                        if let Some(entity) = session.portal_previews.remove(&record.id) {
-                            commands.entity(entity).try_despawn();
+                EditorCommand::Portal(change) => {
+                    use feathrise_editor_scene_model::history::PortalUpdate;
+                    match (history.portal)(&mut draft.portals.portals, change, undoing)? {
+                        PortalUpdate::Removed { id, preview } => {
+                            if preview && let Some(entity) = session.portal_previews.remove(id) {
+                                commands.entity(entity).try_despawn();
+                            }
+                            if editor.selected_current_portal_id.as_deref() == Some(id) {
+                                editor.selected_current_portal_id = None;
+                            }
                         }
-                        if editor.selected_current_portal_id.as_deref() == Some(record.id.as_str())
-                        {
-                            editor.selected_current_portal_id = None; // 撤销新增后同帧清除已不存在的当前行高亮。
+                        PortalUpdate::Restored { record, preview } => {
+                            if preview {
+                                let entity = spawn_portal_preview(&mut commands, &preview_assets, record);
+                                session.portal_previews.insert(record.id.clone(), entity);
+                            }
+                            editor.selected_current_portal_id = Some(record.id.clone());
                         }
-                    } else {
-                        draft.portals.portals.push(record.clone());
-                        let entity = spawn_portal_preview(&mut commands, &preview_assets, record);
-                        session.portal_previews.insert(record.id.clone(), entity);
-                        editor.selected_current_portal_id = Some(record.id.clone()); // 重做新增后恢复源点高亮和自动定位页。
-                    }
-                }
-                EditorCommand::PortalRemoved {
-                    index,
-                    record,
-                    had_author_preview,
-                } => {
-                    if undoing {
-                        if *index > draft.portals.portals.len()
-                            || draft
-                                .portals
-                                .portals
-                                .iter()
-                                .any(|candidate| candidate.id == record.id)
-                        {
-                            return Err("被删传送点原下标或稳定ID已失效，拒绝错误恢复".to_owned());
-                        }
-                        draft.portals.portals.insert(*index, record.clone()); // 恢复原顺序，分页和其他传送点稳定不漂移。
-                        if *had_author_preview {
-                            let entity =
-                                spawn_portal_preview(&mut commands, &preview_assets, record);
-                            session.portal_previews.insert(record.id.clone(), entity); // 仅恢复原本属于未保存新增点的预览。
-                        }
-                        editor.selected_current_portal_id = Some(record.id.clone()); // 撤销后立即回显恢复项。
-                    } else {
-                        draft
-                            .portals
-                            .portals
-                            .get(*index)
-                            .filter(|candidate| candidate.id == record.id)
-                            .ok_or_else(|| {
-                                "待重做删除的传送点下标或稳定ID已失效，拒绝串删".to_owned()
-                            })?;
-                        draft.portals.portals.remove(*index); // 预检完成后只移除冻结的精确数组项。
-                        if *had_author_preview
-                            && let Some(entity) = session.portal_previews.remove(&record.id)
-                        {
-                            commands.entity(entity).try_despawn(); // 重做未保存点删除时同步回收恢复出的预览。
-                        }
-                        if editor.selected_current_portal_id.as_deref() == Some(record.id.as_str())
-                        {
-                            editor.selected_current_portal_id = None; // 重做后不留下悬空高亮。
+                        PortalUpdate::Renamed(record) => {
+                            portal_preview_update = Some(record.clone());
+                            editor.selected_current_portal_id = Some(record.id.clone());
                         }
                     }
-                }
-                EditorCommand::PortalLabelChanged {
-                    portal_id,
-                    before_label,
-                    before_customized,
-                    after_label,
-                    after_customized,
-                } => {
-                    let record = draft
-                        .portals
-                        .portals
-                        .iter_mut()
-                        .find(|record| record.id == *portal_id)
-                        .ok_or_else(|| "改名传送点稳定ID已失效，拒绝串写".to_owned())?;
-                    if undoing {
-                        record.label = before_label.clone(); // 撤销恢复原作者文字或默认快照。
-                        record.label_customized = *before_customized; // 同步恢复自动命名状态。
-                    } else {
-                        record.label = after_label.clone(); // 重做再次应用受检作者名称。
-                        record.label_customized = *after_customized; // 显式名称状态与文字原子恢复。
-                    }
-                    portal_preview_update = Some(record.clone()); // 借用结束后按完整记录重建可能存在的未保存预览。
-                    editor.selected_current_portal_id = Some(portal_id.clone()); // 撤销/重做后继续高亮被改名的同一点。
                 }
                 EditorCommand::TerrainChanged(changes) => {
                     let mesh = draft
@@ -963,7 +846,7 @@ pub(crate) fn apply_undo_redo(
                                 .as_mut_slice(),
                         ) // 预检保证GLB唯一，再与R8原子应用边界内恢复。
                     };
-                    if !apply_water_stroke_diffs(
+                    if !(history.water_stroke)(
                         mask.as_mut_slice(), // 当前层R8唯一可变切片。
                         positions,           // 可选GLB顶点唯一可变切片。
                         mask_changes,        // 本笔R8局部差分。
@@ -1058,11 +941,6 @@ pub(crate) fn apply_undo_redo(
     if let Err(error) = apply_result {
         if prepared_deletions.is_some() {
             deletion_preparation.retire((prepared_deletions.take(), prepared_wall.take()));
-        }
-        if undoing {
-            session.undo.push(entry); // 目标身份或资源失效时原样恢复栈顶，历史不能因失败静默消失。
-        } else {
-            session.redo.push(entry); // 重做失败同样保留命令，修复外部状态后仍可再次尝试。
         }
         editor.status = format!(
             "{}未执行：{error}；历史记录已保留",
@@ -1167,12 +1045,7 @@ pub(crate) fn apply_undo_redo(
     );
     let environment_changed = matches!(&command, EditorCommand::EnvironmentChanged { .. });
     let boundaries_changed = matches!(&command, EditorCommand::BoundaryPathChanged { .. }); // 单墙操作同样推动专用修订。
-    let portals_changed = matches!(
-        &command,
-        EditorCommand::PortalAdded(_)
-            | EditorCommand::PortalRemoved { .. }
-            | EditorCommand::PortalLabelChanged { .. }
-    ); // 增删或改名都会刷新当前列表、目标列表和保存修订。
+    let portals_changed = matches!(command, EditorCommand::Portal(_));
     let placement_structure_changed = match &command {
         EditorCommand::SourceGlbsChanged { .. } => refresh_surface,
         EditorCommand::PlacementFolderAdded(_) => true, // 空文件夹的撤销和重做也会改变已发布的树行。
@@ -1187,9 +1060,11 @@ pub(crate) fn apply_undo_redo(
         _ => false,
     };
     if undoing {
+        session.pop_undo();
         session.redo.push(entry.clone());
         editor.status = "已撤销上一项作者操作".to_owned();
     } else {
+        session.redo.pop();
         if command_uses_bounded_water_history(&entry) {
             session.push_redone_bounded_water_history(entry.clone());
         } else {

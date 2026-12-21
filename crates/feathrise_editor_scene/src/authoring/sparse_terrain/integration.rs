@@ -1179,6 +1179,7 @@ mod tests {
             global.draft.schema_version = 0; // 若旧入口抢走保存请求，也不会写入真实工程的全局环境。
             assert!(global.draft.validate().is_err());
             world.insert_resource(global);
+            world.insert_resource(feathrise_editor_scene_io::SCENE_IO);
             world.init_resource::<DraftSaveTask>();
             world.init_resource::<GlobalEnvironmentSaveTask>();
             world.init_resource::<SceneDeletionTask>();

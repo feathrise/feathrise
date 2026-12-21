@@ -1,6 +1,6 @@
 //! 使用正式共享半透明立方体实体生成真实离屏GPU快照，不启动游戏窗口或写作者文件。
 
-use super::{components::*, *};
+use feathrise_editor_placement::test_support::{CuboidGhost, setup_preview};
 use bevy::{
     camera::visibility::RenderLayers,
     prelude::*,
@@ -33,7 +33,7 @@ fn cuboid_translucent_preview_gpu_snapshot() {
     )
     .add_plugins(feathrise_editor_ui::EditorThemePlugin)
     .insert_resource(ClearColor(Color::srgb(0.11, 0.13, 0.16)))
-    .add_systems(Startup, placement::setup_preview);
+    .add_systems(Startup, setup_preview);
     crate::ui::theme::install(&mut app);
     app.finish();
     app.cleanup();

@@ -246,6 +246,13 @@ fn water_move_is_registered_by_real_editor_plugin_and_runs_in_its_production_ord
         feathrise_editor_mesh_projection::MeshProjectionPlugin,
         feathrise_editor_water::WaterEditorPlugin,
         feathrise_editor_building::BuildingEditorPlugin,
+        feathrise_editor_scene_io::SceneIoPlugin,
+        feathrise_editor_scene_history::SceneHistoryPlugin,
+        feathrise_editor_placement::PlacementPlugin,
+        feathrise_editor_subscenes::SubscenesPlugin,
+        feathrise_editor_boundary::BoundaryPlugin,
+        feathrise_editor_portals::PortalsPlugin,
+        feathrise_editor_environment::EnvironmentPlugin,
         crate::SceneEditorPlugin,
         feathrise_editor_glb::GlbEditorPlugin,
     ));

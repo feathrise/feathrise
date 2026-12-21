@@ -9,9 +9,7 @@ use bevy::prelude::*; // AssetServer、Assets和消息写入。
 use feathrise_scene_content::{SceneContentRegistry, SceneId, ScenePlacementsAsset}; // 唯一正式句柄与保存快照。
 use feathrise_scene::ScenePlacementRebuildRequest; // 原样重建入口不靠伪Asset Modified。
 
-use super::publish::{
-    SavedPlacementsPublishAction, plan_saved_placements_publish, publish_saved_placements_asset,
-}; // 只读计划与真实差异原位替换保持分离。
+use feathrise_editor_scene_model::io::publish::{AssetPublisher, SavedPlacementsPublishAction}; // 只读计划与真实差异原位替换保持分离。
 use crate::authoring::resources::PlacementSaveHandoffSnapshot; // IO启动时冻结的严格修订基线。
 use crate::authoring::water_handoff::{WaterFileHandoff, schedule_placement_preview_cleanup}; // 正式门与无门成功都共用唯一精确预览回收队列。
 
@@ -29,6 +27,7 @@ pub(super) fn prepare_placement_publish(
     placements: &Assets<ScenePlacementsAsset>,
     placements_changed: bool,
     handoff_snapshot: Option<&PlacementSaveHandoffSnapshot>,
+    publisher: &AssetPublisher,
 ) -> PlacementPublishPreparation {
     let retry_failed_runtime =
         handoff_snapshot.is_some_and(|snapshot| snapshot.retry_failed_runtime); // 上次失败允许原样重建而不伪造Asset Modified。
@@ -36,7 +35,7 @@ pub(super) fn prepare_placement_publish(
     let rebuild_unchanged = retry_failed_runtime || deletion_confirmation_required;
     let mut action = if placements_changed || rebuild_unchanged {
         snapshot.map_or(SavedPlacementsPublishAction::Reload, |snapshot| {
-            plan_saved_placements_publish(
+            (publisher.plan_placements)(
                 registry,             // 只读检查当前场景唯一正式句柄。
                 scene_id,               // 禁止比较到另一场景缓存。
                 snapshot,             // 本次已落盘完成值。
@@ -121,6 +120,7 @@ pub(super) fn execute_placement_publish(
     placements: &mut Assets<ScenePlacementsAsset>,
     asset_server: &AssetServer,
     rebuild_requests: &mut MessageWriter<ScenePlacementRebuildRequest>,
+    publisher: &AssetPublisher,
 ) -> Option<ScenePlacementsAsset> {
     let publish_allowed =
         !preparation.handoff_required || active_scene_id != Some(scene_id) || handoff_started; // 当前场景必须先建门，非当前场景只更新正式缓存供下次进入。
@@ -130,7 +130,7 @@ pub(super) fn execute_placement_publish(
     match preparation.action {
         SavedPlacementsPublishAction::None => {} // 内容未变或监听已开始本次尝试，禁止制造第二个Modified。
         SavedPlacementsPublishAction::Replace => {
-            if let Some(previous) = publish_saved_placements_asset(registry, scene_id, snapshot, placements) {
+            if let Some(previous) = (publisher.placements)(registry, scene_id, snapshot, placements) {
                 return Some(previous); // 正式资产的完整旧版本交后台释放。
             }
             if let Some(path) = asset_path {
@@ -210,6 +210,7 @@ mod tests {
             &assets,
             true,
             None,
+            &feathrise_editor_scene_io::SCENE_IO.publish,
         );
         assert_eq!(changed.action, SavedPlacementsPublishAction::Rebuild); // 已同值只能说明监听发生过，不能证明建门后的新Ready。
         assert!(changed.handoff_required); // 保存成功仍必须等待显式重建产生严格更新修订。
@@ -221,6 +222,7 @@ mod tests {
             &assets,
             false,
             None,
+            &feathrise_editor_scene_io::SCENE_IO.publish,
         );
         assert_eq!(unchanged.action, SavedPlacementsPublishAction::None); // 普通语义无变化保持正式资产完全静默。
         assert!(!unchanged.handoff_required);
@@ -243,7 +245,7 @@ mod tests {
             scene_id: map.clone(), baseline_revision: 7, baseline_attempt_revision: 11,
             retry_failed_runtime: false, editor_previews: Vec::new(), deleted: saved_deletions.clone(),
         };
-        let preparation = prepare_placement_publish(Some(&registry), &map, Some(&placements), &assets, false, Some(&saved));
+        let preparation = prepare_placement_publish(Some(&registry), &map, Some(&placements), &assets, false, Some(&saved), &feathrise_editor_scene_io::SCENE_IO.publish);
         assert_eq!(preparation.action, SavedPlacementsPublishAction::Rebuild, "新增后删除使磁盘同值，也要取得新Ready释放删除容量");
         assert!(preparation.handoff_required);
         let mut handoff = WaterFileHandoff::default();

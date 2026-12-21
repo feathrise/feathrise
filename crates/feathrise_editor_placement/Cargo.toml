@@ -1,0 +1,20 @@
+# 摆放预览、实例索引、批量编辑、变换与贴地。
+[package]
+name = "feathrise_editor_placement"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_scene_core = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+serde_json = { workspace = true }
+
+[features]
+test-support = []

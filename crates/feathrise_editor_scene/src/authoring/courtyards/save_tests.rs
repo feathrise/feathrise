@@ -93,6 +93,7 @@ fn app() -> (App, CourtyardPresetDescriptor) {
             last_error: None,
         })
         .init_resource::<CourtyardUiState>()
+        .insert_resource(feathrise_editor_scene_io::SCENE_IO)
         .init_resource::<DraftSaveTask>()
         .init_resource::<GlobalEnvironmentAuthoringState>()
         .init_resource::<GlobalEnvironmentSaveTask>()

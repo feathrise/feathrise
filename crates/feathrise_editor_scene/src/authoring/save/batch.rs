@@ -20,11 +20,10 @@ use super::super::image_io::{encode_density_png, is_png_path}; // PNG作者源�
 use super::super::ktx2::{encode_r8, encode_surface_maps}; // GPU纹理派生逐项生成并立即释放。
 use super::super::resources::EditorSceneDraft; // 后台任务冻结的完整作者草稿。
 use super::output_paths::collect_reserved_asset_paths; // 全批目标先做跨域碰撞预检。
-use super::preflight::prepare_water_files; // 水网、预算、路径与R8输入先取得纯预检完成值。
-use super::publish::placement_documents_equal; // 无变化摆放不重写文件，避免文件监听制造伪Modified。
-use super::transaction::{
-    PreparedWrite, TransactionFailure, commit_prepared_writes, commit_prepared_writes_checked,
-}; // 唯一允许正式落盘的跨文件事务入口。
+use super::transaction::PreparedWrite;
+#[cfg(test)]
+use super::transaction::{commit_prepared_writes, commit_prepared_writes_checked};
+use feathrise_editor_scene_model::io::{SceneIo, save::SaveBatch, publish::placement_documents_equal};
 use super::write_helpers::{
     prepare_optional_catalog_bytes, resolve_water_json_output_path,
 }; // R16编码、自定义water JSON与目录新快照。
@@ -74,90 +73,7 @@ pub(in crate::authoring) fn validate_placements_by_source(document: &ScenePlacem
     Ok(())
 }
 
-#[derive(Debug)]
-pub(crate) struct DraftSaveError {
-    message: String,                           // 面向作者的完整失败与回滚诊断。
-    reload_asset_paths: Vec<String>, // 主线程必须显式重载，纠正文件监听可能缓存的中间新版本。
-    rollback_complete: bool, // false表示磁盘仍可能混合新旧目标，只能进入不可关闭的待重试状态。
-    terrain_conflict_sha256: Option<[u8; 32]>, // Blender并发版本供“采用/覆盖”弹框绑定一次性授权。
-}
-
-impl DraftSaveError {
-    pub(super) fn from_transaction(root: &std::path::Path, failure: TransactionFailure) -> Self {
-        let canonical_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-        let reload_asset_paths = failure
-            .rollback_targets()
-            .iter()
-            .filter_map(|path| {
-                path.strip_prefix(root)
-                    .or_else(|_| path.strip_prefix(&canonical_root))
-                    .ok()
-            }) // 兼容旧编辑器词法根和外部文档服务的规范根。
-            .map(|path| path.to_string_lossy().replace('\\', "/"))
-            .collect(); // 所有保存目标已受assets根约束，转换后可直接交给AssetServer。
-        Self {
-            message: failure.message().to_owned(), // 保留事务原始失败和回滚完整性。
-            reload_asset_paths,                    // 空集合表示正式目标从未开始发布。
-            rollback_complete: failure.rollback_complete(),
-            terrain_conflict_sha256: None,
-        }
-    }
-
-    pub(crate) fn reload_asset_paths(&self) -> &[String] {
-        &self.reload_asset_paths
-    }
-
-    pub(crate) fn rollback_complete(&self) -> bool {
-        self.rollback_complete
-    }
-
-    pub(crate) fn terrain_conflict_sha256(&self) -> Option<[u8; 32]> {
-        self.terrain_conflict_sha256
-    }
-
-}
-
-impl From<String> for DraftSaveError {
-    fn from(message: String) -> Self {
-        Self {
-            message,                        // 纯预检或批次构建失败的原始诊断。
-            reload_asset_paths: Vec::new(), // 正式目标尚未提交，无需纠正AssetServer缓存。
-            rollback_complete: true,
-            terrain_conflict_sha256: None,
-        }
-    }
-}
-
-impl std::fmt::Display for DraftSaveError {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
-    }
-}
-
-/// 保存成功后交给主线程的结构化发布决定。
-pub(crate) struct DraftSaveSuccess {
-    pub(crate) source_glb_reload_paths: Vec<String>,
-    pub(crate) glb_deletions: super::super::source_glbs::deletion::GlbDeletionReceipt,
-    pub(crate) terrain_manifest: Option<feathrise_scene_content::SceneManifestAsset>,
-    pub(crate) terrain_saved: Vec<feathrise_scene_content::TerrainId>,
-    pub(crate) terrain_reload_paths: Vec<String>,
-    pub(crate) terrain_digests: Vec<(feathrise_scene_content::TerrainId, [u8; 32])>,
-    pub(crate) terrain_water_changed: std::collections::BTreeSet<feathrise_scene_content::TerrainId>, // 只为真实水定义/遮罩或依赖高度变化的画布建立正式水交接。
-    pub(crate) root_water_changed: bool, // 根水与私有画布分别建立正式门，其他作者域保存不重发根水。
-    pub(crate) domain_hash: Option<String>, // 本批真正写入的外部文档原字节基线。
-    pub(crate) motion: Option<crate::authoring::scene_motion::SceneMotionDocument>,
-    pub(crate) motion_written: bool,
-    pub(crate) scene_id: SceneId,                   // 本次原子事务所属场景。
-    pub(crate) placements_changed: bool, // 只有语义内容相对磁盘真实变化时才允许发布正式摆放资产。
-    pub(crate) placements_snapshot: ScenePlacementsAsset, // 与本批落盘同源，主线程接收所有权。
-    pub(crate) adopted_placements: Option<ScenePlacementsAsset>, // 主场景原生网格换索引时同步作者草稿。
-    pub(crate) placement_glb_hash: Option<(String, super::super::source_glbs::MainPlacementBasis)>,
-    pub(crate) surface_definition_changed: bool, // 地表JSON进入本批时才允许发布正式定义资产。
-    pub(crate) surface_weights_changed: bool, // RGBA作者源与KTX2实际进入本批时才允许重载权重纹理。
-    pub(crate) active_terrain_surface_changes: Option<(bool, bool)>, // 当前独立画布的定义/像素真实写入回执，不能用空容器的false代替。
-    pub(crate) surface_source_identity: Option<Arc<SurfaceSourceSaveIdentity>>, // 本次实际保存画布的内容证据，迟到资产通知不能冒充。
-    pub(crate) global_environment_saved: bool, // true 表示全局配置与场景文件已在同一事务完整发布。
-}
+pub(crate) use feathrise_editor_scene_model::io::save::{DraftSaveError, DraftSaveSuccess};
 
 /// 完整待写集合与各类内容变化证据必须来自同一次后台预检。
 struct PreparedDraftWrites<'a> {
@@ -174,6 +90,7 @@ struct PreparedDraftWrites<'a> {
 }
 
 pub(super) async fn save_draft_with_volumes(
+    io: SceneIo,
     draft: EditorSceneDraft,
     global_environment: Option<&WorldEnvironmentAsset>,
     volumes: &[crate::authoring::volume_sculpt::VolumeSaveFile],
@@ -192,29 +109,16 @@ pub(super) async fn save_draft_with_volumes(
     let root = workspace_asset_root();
     let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?; // 与AI及预设删除同源串行保护引用。
     draft.source_glb_edits.verify_scene(&draft.placements_path(), draft.placement_glb_hash.as_deref())?;
-    if draft.placements.placements.iter().any(|p| !p.collision_layer.is_world()) {
-        let catalog = feathrise_scene_content::CollisionCatalog::read(&root)?;
-        for record in &draft.placements.placements {
-            if catalog.layer(record.collision_layer).is_none() {
-                return Err(format!("对象 {} 的碰撞层已删除，请重新选择碰撞层", record.id).into());
-            }
-        }
-    }
-    if !draft.manifest.subscenes.is_empty() {
-        let catalog_path = root.join(feathrise_scene_content::SCENE_CATALOG_ASSET_PATH);
-        let bytes = std::fs::read(&catalog_path).map_err(|e| format!("读取子场景引用目录失败：{e}"))?;
-        let catalog = super::super::files::decode_scene_catalog(&catalog_path, &bytes)?;
-        feathrise_scene_content::validate_saved_scene_instances(&root, &catalog, &draft.manifest)?;
-    } // 同一作者锁内验证完整来源链，任何失败发生在首个stage创建之前。
+    (io.check_references)(&root, &draft.manifest, &draft.placements)?;
     let source_guard = super::domain_files::DraftSourceSaveGuard::prepare(&root, &draft)?;
     let glb_deletions = super::super::source_glbs::deletion::preflight(&root, &draft, glb_backend)?;
-    let mut prepared = prepare_draft_writes(&root, &draft, global_environment)?;
+    let mut prepared = prepare_draft_writes(io, &root, &draft, global_environment)?;
     let mut terrain_reload_paths = Vec::new();
     let mut terrain_water_changed = std::collections::BTreeSet::new();
     let mut active_terrain_surface_changes = None;
     let mut surface_source_identity = surface_save_identity(&draft, prepared.surface_definition_changed, prepared.surface_weights_changed)?;
     for object in &object_drafts {
-        let object_writes = prepare_draft_writes(&root, object, None)?;
+        let object_writes = prepare_draft_writes(io, &root, object, None)?;
         if object_writes.water_changed && let Some(active) = &object.terrain_documents.active {
             terrain_water_changed.insert(active.definition.id.clone());
         } // 删除但为撤销保留的脏画布仍交接正式文件；冻结的runtime_required阻止等待不存在的实例。
@@ -237,29 +141,10 @@ pub(super) async fn save_draft_with_volumes(
     // 多源拖动、安全重命名和节点变换同场景一起暂存，任何一份过期都拒绝这批保存。
     let mut source_glbs = super::super::source_glbs::SourceGlbSave::prepare(&root, &draft.source_glb_edits)?;
     prepared.writes.append(&mut source_glbs.writes);
-    let mut writes = std::mem::take(&mut prepared.writes);
-    let catalog_path = root.join(feathrise_scene_content::SCENE_CATALOG_ASSET_PATH);
-    if let Some(index) = writes.iter().position(|write| write.path == catalog_path) {
-        let catalog = writes.remove(index);
-        writes.push(catalog); // 根水首次登记要在所有根/私有源、派生和容器清单完整发布之后。
-    }
+    let writes = std::mem::take(&mut prepared.writes);
     super::output_paths::validate_preserved_document_outputs(&root, &draft, &writes, prepared.domain_hash.is_some())?;
     // 私有画布和体积生成写项在此已全部合并，不能绕过根文档保留路径的零写入拒绝门。
-    let root = workspace_asset_root();
     let placement_path = safe_asset_path(&root, &draft.placements_path())?;
-    let mut deletion_paths = Vec::with_capacity(glb_deletions.len());
-    for deletion in &glb_deletions {
-        let path = safe_asset_path(&root, deletion.relative())?;
-        let key = super::super::files::asset_path_collision_key(&path);
-        if writes.iter().any(|write| super::super::files::asset_path_collision_key(&write.path) == key) {
-            return Err(format!("源 GLB「{}」仍是本次保存的输出文件", deletion.relative()).into());
-        }
-        deletion_paths.push(path);
-    }
-    if let Some(access) = &file_access {
-        // 未变的主 GLB 不在实际输出里。整笔写入与删除先取得同一个权限，再开始暂存。
-        access.reserve_outputs(writes.iter().map(|write| write.path.as_path()).chain(deletion_paths.iter().map(|path| path.as_path())))?;
-    }
     let check_source = |path: &Path| {
         source_guard.check(path)?;
         source_glbs.check_source(path)?;
@@ -272,8 +157,7 @@ pub(super) async fn save_draft_with_volumes(
     let placement_basis = prepared.placement_glb_hash.as_ref().map(|_| super::super::source_glbs::MainPlacementBasis::capture(
         prepared.adopted_placements.as_ref().unwrap_or(&draft.placements), &draft.object_folders,
     )).transpose()?;
-    commit_prepared_writes_checked(writes, |_, path| check_source(path))
-        .map_err(|failure| DraftSaveError::from_transaction(&root, failure))?;
+    (io.commit)(SaveBatch { root: &root, writes, deletions: &glb_deletions, access: file_access.as_ref(), check_source: &check_source })?;
     let glb_deletions = glb_backend.map_or_else(Default::default, |backend| (backend.finish)(&root, glb_deletions));
     let source_glb_reload_paths = std::mem::take(&mut source_glbs.paths);
     drop(source_glbs); // 解除本批源文件的借用后再移交场景摆放数组。
@@ -325,6 +209,7 @@ fn surface_save_identity(draft: &EditorSceneDraft, definition_changed: bool, pix
 }
 
 fn prepare_draft_writes<'a>(
+    io: SceneIo,
     root: &Path,
     draft: &'a EditorSceneDraft,
     global_environment: Option<&'a WorldEnvironmentAsset>,
@@ -362,7 +247,7 @@ fn prepare_draft_writes<'a>(
         return Err("三维地形洞口只允许保存到 Clipmap 场景".into());
     }
     let reserved_asset_paths = collect_reserved_asset_paths(&root, draft)?;
-    let water_files = prepare_water_files(
+    let water_files = (io.prepare_water)(
         &root,
         &draft.scene_id,
         &draft.folder,
@@ -534,18 +419,6 @@ fn prepare_draft_writes<'a>(
         surface_weights_changed,    // 主线程据此决定是否显式重载权重KTX2。
         water_changed,
     })
-}
-
-/// 只修改全局配置时使用单文件原子事务，不构建或预检任何场景派生内容。
-pub(super) fn save_global_environment(asset: &WorldEnvironmentAsset) -> Result<(), DraftSaveError> {
-    asset.validate()?; // 数值或版本错误必须发生在首个 stage 前。
-    let root = workspace_asset_root(); // 与联合事务使用同一真实 assets 根。
-    let writes = vec![PreparedWrite::json(
-        root.join(WORLD_ENVIRONMENT_ASSET_PATH), // 固定常量目标不接受用户路径输入。
-        asset,
-    )];
-    commit_prepared_writes(writes)
-        .map_err(|failure| DraftSaveError::from_transaction(&root, failure)) // 即使单文件替换失败也保留统一回滚诊断。
 }
 
 /// 读取旧正式摆放文档并做语义比较；缺失或损坏文件继续按旧行为由事务完整覆盖。

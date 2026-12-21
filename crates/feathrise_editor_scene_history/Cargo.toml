@@ -1,0 +1,13 @@
+[package]
+name = "feathrise_editor_scene_history"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_scene_content = { workspace = true }
+
+[features]
+test-support = []

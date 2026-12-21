@@ -1212,6 +1212,16 @@ fn key(world: &mut World, key_code: KeyCode, logical_key: Key, text: Option<Stri
     Ok(())
 }
 
+/// 属性与手柄在顶栏换绑之后提交。等原按钮同时可用且绑定新修订，再发一次释放。
+fn press_scene_history(world: &mut World, action: crate::types::EditorAction, pulse: &mut Option<Entity>) -> bool {
+    let Some(button) = crate::standalone::scene_format_validation::action_button(world, action)
+        .filter(|&entity| crate::ui::asset_preview::documents::validation::bound_to_scene(world, entity))
+    else { return false; };
+    world.entity_mut(button).insert(EditorButtonClick::triggered());
+    *pulse = Some(button);
+    true
+}
+
 fn click_control(world: &mut World, entity: Entity, frame: u8) -> Result<Option<u8>, String> {
     let (window, mut position) = pointer_context(world, entity)?;
     if world.get::<crate::ui::gltf_browser::PlacementTreeExpander>(entity).is_some()

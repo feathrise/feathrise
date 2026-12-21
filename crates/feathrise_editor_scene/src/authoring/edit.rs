@@ -1,5 +1,6 @@
 //! 显式资产与传送点放置、目标选择，以及撤销系统入口。
 
+use feathrise_editor_scene_model::history::PortalChange;
 use std::sync::{Arc, Weak};
 
 use bevy::{asset::io::embedded::EmbeddedAssetRegistry, ecs::{entity_disabling::Disabled, query::Allow},
@@ -1015,7 +1016,7 @@ pub(crate) fn place_from_viewport(
             };
             draft.portals.portals.push(record.clone());
             session.portal_previews.insert(id.clone(), entity); // 保留稳定ID供当前场景列表立即高亮新源点。
-            session.undo.push(EditorCommand::PortalAdded(record));
+            session.undo.push(EditorCommand::Portal(PortalChange::Added(record)));
             session.redo.clear();
             editor.selected_current_portal_id = Some(id); // 新建后当前场景列表立即高亮刚放置的源点。
             session.mark_portals_changed(&mut editor); // 只换代传送列表与统一保存修订。
@@ -1087,6 +1088,7 @@ mod tests {
         };
         app.world_mut().entity_mut(root).insert((ScenePlacementInstance::new(&scene, &record),
             DirectMeshPreviewPending { path: record.asset_path, target: record.asset_target, group: root }));
+        app.insert_resource(feathrise_editor_placement::LOOKUP);
         app.world_mut().run_system_once(resolve_selected_placement_mesh).unwrap();
         assert!(app.world().resource::<SelectedPlacementViewportState>().direct_mesh_witness(&scene, &record.id).is_none());
         let child = app.world_mut().spawn((Mesh3d::default(), ChildOf(root))).id();

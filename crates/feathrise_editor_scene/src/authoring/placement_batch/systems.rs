@@ -25,6 +25,7 @@ use std::sync::Arc;
 
 #[derive(SystemParam)]
 pub(crate) struct BatchEnvironment<'w, 's> {
+    pub(super) operations: Res<'w, BatchOperations>,
     pub(super) commands: Commands<'w, 's>,
     pub(super) assets: Res<'w, AssetServer>,
     pub(super) viewport: Option<Res<'w, SceneEditorViewportState>>,
@@ -327,6 +328,7 @@ pub(crate) fn handle_placement_batch(
                 let deletion_source = capture.action.removes_placement()
                     .then(|| session.placement_deletions.source());
                 let selected = (capture.selection_revision, capture.selected_id.clone());
+                let operations = *env.operations;
                 start_job(&mut state, capture.identity.clone(), async move {
                     // 字节摘要在 I/O 池冻结，撤销票据及历史仍在原 CPU 单飞槽构建。
                     let file_deletion = if capture.action == PlacementBatchAction::DeleteGlbFile {
@@ -341,7 +343,7 @@ pub(crate) fn handle_placement_batch(
                             Err(error) => return BatchOutput::Deleted(Err(error)),
                         }
                     } else { None };
-                    let mut output = worker::capture_with_deletions(capture, deletion_source);
+                    let mut output = worker::capture_with_deletions(operations, capture, deletion_source);
                     if let (Some(deletion), BatchOutput::Deleted(Ok((history, ..)))) = (file_deletion, &mut output) {
                         history.with_glb_delete(deletion);
                     }

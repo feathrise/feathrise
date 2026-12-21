@@ -4,7 +4,7 @@ use super::{math::MoveCamera, types::{MoveHandle, PatchSourceSnapshot}};
 use crate::authoring::CourtyardBatchChange;
 use crate::viewport::multi_select::SelectedMember;
 use bevy::prelude::*;
-use feathrise_scene_content::{SceneId, ScenePlacementRecord, TerrainObjectTransform};
+use feathrise_scene_content::{SceneId, ScenePlacementRecord};
 use std::sync::Arc;
 
 #[derive(PartialEq, Eq)]
@@ -31,12 +31,7 @@ pub(super) struct GroupPivot {
     pub cleanup: Entity, // 辅助层级最高节点，先预算解绑全部原根再级联销毁。
 }
 
-pub(super) struct GroupSource {
-    pub index: usize,
-    pub before: ScenePlacementRecord,
-    pub frame: TerrainObjectTransform,
-    pub bounds: Rect, // patch使用所属源局部范围，不能拿场景容器裁掉合法洞口。
-}
+pub(super) use feathrise_editor_scene_model::placement::transform::GroupSource;
 
 pub(super) struct GroupDrag {
     /// 原事务已正式采用的结束原因；清零临时pivot不能被外部投影误认成Esc取消。

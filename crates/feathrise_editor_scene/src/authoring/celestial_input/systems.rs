@@ -147,7 +147,7 @@ fn commit_global_change(
             after,
         });
     session.redo.clear();
-    global.mark_changed(session, editor);
+    global.mark_changed(&mut session.revision, &mut editor.dirty);
     global.dirty = global.draft != global.saved;
     editor.dirty = global.dirty || session.has_scene_changes();
     editor.status = status;

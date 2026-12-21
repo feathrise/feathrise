@@ -2,8 +2,7 @@
 
 pub(crate) mod boundary; // 区域空气墙重画、控制点编辑、可视预览和未保存物理覆盖。
 pub(crate) mod basic_shapes; // 内置基础几何体添加、点放预览与显式空场景工作平面。
-pub(crate) mod local_lights;
-pub(crate) mod wind_zones;
+pub(crate) use feathrise_editor_scene_model::placement::{local_lights, wind_zones};
 pub(crate) mod mesh_edit; // 独立网格编辑模式：共享顶点、边面选择、局部移动和完整记录历史。
 pub(crate) mod blender_mesh; // 外部建模会话回到同一个作者网格和保存入口。
 pub(crate) mod buildings; // 建筑实例分帧空间索引、后台落点校验和专用Gizmo预览。
@@ -22,8 +21,9 @@ pub(crate) use commands::SceneObjectFolderRename;
 pub(crate) use commands::ByteChange; // 有限窗口夹具的来源回归复用正式差分类型，不扩大生产接口。
 pub(crate) mod courtyards; // 院落模板保存、分帧成员索引和整组受检作者事务。
 mod create; // 完整新场景事务：先构建私有目录，最后发布全局目录入口。
-pub(crate) mod scene_copy; // 独立副本重接场景归属，保留工程资产引用。
-pub(crate) mod creation_input; // 名称、米制范围与有界高度场规格校验供弹框预览复用。
+#[cfg(test)]
+mod scene_copy;
+pub(crate) use feathrise_editor_scene_model::io::creation_input;
 pub(crate) mod layer_categories;
 mod delete; // 受保护场景校验、传送引用检查与可恢复后台删除事务。
 mod density_overlay; // 当前植被层以局部即时、全层后台方式覆盖到地形网格。
@@ -79,7 +79,7 @@ mod terrain; // 有限网格算法的历史回归夹具，不安装旧Heightfiel
 mod terrain_external; // 保留既有宿主/模态资源合同；普通模型热更新由场景加载链负责。
 mod terrain_live; // 只读宿主采用合同与有限Mesh/Trimesh测试夹具。
 mod vegetation_compile; // 多张作者R8按组规则后台编译为原有固定正式运行时层。
-mod vegetation_defaults; // 新场景和旧草稿迁移共用六个正式密度层定义。
+pub(crate) use feathrise_editor_scene_model::io::vegetation_defaults;
 pub(crate) use vegetation_defaults::migrated_author_layer_id;
 mod vegetation_layers; // 作者层选择到正式profile、所属组和R8画布的唯一映射入口。
 mod vegetation_editor_visibility;
@@ -88,7 +88,7 @@ mod vegetation_paint; // 独立作者R8笔刷、写时复制和撤销差分收�
 pub(crate) mod vegetation_paint_scope; // 场景级绘制组与跨网格整笔事务。
 pub(crate) use surface_layer_edit::surface_layer_weights;
 pub(crate) mod water_canvas; // 静水独立源范围、姿态与写保护，不要求地形网格或高度页。
-mod water_defaults; // 新场景和旧动态草稿迁移共用单层河水R8画布。
+pub(crate) use feathrise_editor_scene_model::io::water_defaults;
 mod water_handoff; // 保存后等待R8事件与正式动态水新代次原子Ready的关闭门。
 mod water_level; // 静止水位精确提交、实时左拖和单次撤销事务。
 mod water_load; // 未登记Clipmap水域只在后台读取标准私有文件并冻结并发基线。
@@ -173,7 +173,7 @@ pub(crate) use resources::{
 };
 pub(crate) use save::transaction::commit_owned_files; // 全局目录和数组必须作为一批stage并可逆发布。
 pub(crate) use save::{
-    EnvironmentSaveInputs, PortalPreviewHandoff, cleanup_saved_portal_previews,
+    EnvironmentSaveInputs, PortalPreviewHandoff,
     poll_draft_save, poll_global_environment_save,
     start_draft_save, start_global_environment_save,
 }; // 统一注册场景与全局环境保存。

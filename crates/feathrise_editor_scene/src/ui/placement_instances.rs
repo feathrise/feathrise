@@ -1,210 +1,13 @@
-//! 场景摆放实例的生命周期索引，按对象、来源和活动批次复核同一显示根。
-
-use std::collections::HashMap; // 稳定placement ID直接命中同时存在的活动、候选与退役小集合。
-
-use bevy::{prelude::*, world_serialization::{WorldAssetRoot, WorldInstanceReady}}; // 场景实例来源与加载代次共同撤销旧票据。
-use feathrise_scene_content::SceneId; // 同名placement不能跨场景提供作者写入目标。
-use feathrise_scene::{ScenePlacementInstance, SubsceneActive, SubsceneInstance}; // 外层活动批次和实例身份与根共同决定可编辑性。
-use feathrise_scene_core::residency::SceneInstanceOwner; // placement根的来源域变化只撤销所属来源。
-
-#[derive(Debug)]
-struct RootIdentity {
-    scene: SceneId,
-    placement: String,
-    slot: usize,
-    source: String,
-    source_slot: usize,
-}
-
-/// 全局实例根按稳定placement ID登记；每个ID只会并存少量批次代次。
-///
-/// 【功能设计】正式场景可有8192条placement，数值左拖每一档都必须O(1)定位目标。
-/// 根的Add/Remove生命周期只更新一个HashMap槽，候选与退役根仍留在同ID小数组中，
-/// 最终通过`scene_id + is_active + id`三重条件失败关闭。
-#[derive(Resource, Debug, Default)]
-pub(crate) struct PlacementInstanceIndex {
-    roots_by_scene: HashMap<SceneId, HashMap<String, Vec<Entity>>>, // 同图同ID通常不超过活动、候选和少量退役根；跨场景身份独立回收。
-    roots_by_source: HashMap<String, Vec<Entity>>, // 同一 GLB 的实时引用直接命中，源编辑不遍历整个场景。
-    source_revisions: HashMap<String, u64>,
-    next_source_revision: u64,
-    identity_by_root: HashMap<Entity, RootIdentity>, // 反向槽位让同ID根退出时无需遍历集合。
-    outer_revisions: HashMap<Entity, u64>, // 仅登记尚存的子场景实例与活动批次。
-    membership_revision: u64, // 成员、作者快照或World来源变化时撤销已有实例清单。
-    next_root_revision: u64,
-    root_revisions: HashMap<Entity, u64>, // 未保存草稿只认领选中实例，其他同源根变化不影响它。
-}
-
-impl PlacementInstanceIndex {
-    pub(crate) fn root_revision(&self, root: Entity) -> Option<u64> {
-        self.root_revisions.get(&root).copied()
-    }
-
-    /// 每次网格投影只认领一个根。无关子场景的装卸不能中断它正在显示的拖动。
-    /// 实例与活动批次共用单调序号，任一方更换都会改变较新的序号，缺失即撤销资格。
-    pub(crate) fn outer_activity_revision(&self, world: &World, root: Entity) -> Option<u64> {
-        let Some(owner) = world.get::<SceneInstanceOwner>(root) else { return Some(0); };
-        let instance = world.get::<SubsceneInstance>(owner.0)?;
-        world.get::<SubsceneActive>(instance.batch)?;
-        Some(*self.outer_revisions.get(&owner.0)?.max(self.outer_revisions.get(&instance.batch)?))
-    }
-
-    fn next_revision(&mut self) -> u64 {
-        self.next_root_revision = self.next_root_revision.checked_add(1).expect("场景实例凭据已耗尽");
-        self.next_root_revision
-    }
-
-    fn record_root_change(&mut self, root: Entity) {
-        let Some(source) = self.identity_by_root.get(&root).map(|identity| identity.source.clone()) else { return; };
-        let revision = self.next_revision();
-        self.root_revisions.insert(root, revision);
-        self.record_source_change(&source);
-    }
-
-    fn record_source_change(&mut self, source: &str) {
-        self.next_source_revision = self.next_source_revision.checked_add(1).expect("场景来源成员凭据已耗尽");
-        self.source_revisions.insert(source.to_owned(), self.next_source_revision);
-    }
-
-    pub(crate) fn roots_for_source(&self, source: &str) -> &[Entity] {
-        self.roots_by_source.get(source).map_or(&[], Vec::as_slice)
-    }
-
-    pub(crate) fn source_revision(&self, source: &str) -> Option<u64> {
-        self.source_revisions.get(source).copied()
-    }
-
-    pub(crate) fn roots_for(&self, scene_id: &SceneId, placement_id: &str) -> &[Entity] {
-        self.roots_by_scene.get(scene_id).and_then(|placements| placements.get(placement_id))
-            .map_or(&[], Vec::as_slice)
-    } // 作者遮蔽同时处理同ID活动/候选代次，不能用仅Active的写入入口遗漏Pending。
-
-    pub(crate) fn membership_revision(&self) -> u64 {
-        self.membership_revision // Presentation只比较标量，稳定帧不会枚举根。
-    }
-
-    fn register_identity_root(&mut self, root: Entity, scene: &SceneId, placement: &str, source: &str) {
-        let roots = self.roots_by_scene.entry(scene.clone()).or_default()
-            .entry(placement.to_owned()).or_default();
-        let slot = roots.len();
-        roots.push(root);
-        let source_roots = self.roots_by_source.entry(source.to_owned()).or_default();
-        let source_slot = source_roots.len();
-        source_roots.push(root);
-        self.identity_by_root.insert(root, RootIdentity { scene: scene.clone(), placement: placement.to_owned(), slot,
-            source: source.to_owned(), source_slot });
-    }
-
-    fn remove_source_root(&mut self, root: Entity, source: &str, slot: usize) {
-        let mut moved = None;
-        let empty = self.roots_by_source.get_mut(source).is_some_and(|roots| {
-            debug_assert_eq!(roots.get(slot), Some(&root));
-            roots.swap_remove(slot);
-            moved = roots.get(slot).copied();
-            roots.is_empty()
-        });
-        if let Some(moved) = moved && let Some(identity) = self.identity_by_root.get_mut(&moved) {
-            identity.source_slot = slot;
-        }
-        if empty {
-            self.roots_by_source.remove(source);
-            self.source_revisions.remove(source);
-        } else {
-            self.record_source_change(source);
-        }
-    }
-
-    fn change_root_source(&mut self, root: Entity, source: &str) {
-        let Some(identity) = self.identity_by_root.get(&root) else { return; };
-        if identity.source == source { return; }
-        let (old, slot) = (identity.source.clone(), identity.source_slot);
-        self.remove_source_root(root, &old, slot);
-        let roots = self.roots_by_source.entry(source.to_owned()).or_default();
-        let slot = roots.len();
-        roots.push(root);
-        let identity = self.identity_by_root.get_mut(&root).expect("换源根身份仍在");
-        identity.source = source.to_owned();
-        identity.source_slot = slot;
-    }
-
-    /// 同一实体被替换为另一条摆放身份时，也要撤销旧索引；不能只观察 Remove。
-    fn remove_identity_root(&mut self, root: Entity, identity: RootIdentity) {
-        self.remove_source_root(root, &identity.source, identity.source_slot);
-        let mut moved = None;
-        let empty_scene = self.roots_by_scene.get_mut(&identity.scene).is_some_and(|placements| {
-            let last = placements.get_mut(&identity.placement).is_some_and(|roots| {
-                debug_assert_eq!(roots.get(identity.slot), Some(&root));
-                roots.swap_remove(identity.slot);
-                moved = roots.get(identity.slot).copied();
-                roots.is_empty()
-            });
-            if last { placements.remove(&identity.placement); }
-            placements.is_empty()
-        });
-        if let Some(moved) = moved && let Some(location) = self.identity_by_root.get_mut(&moved) {
-            location.slot = identity.slot; // 交换后维护反向槽位，不扫描同ID根。
-        }
-        if empty_scene { self.roots_by_scene.remove(&identity.scene); }
-    }
-
-    /// 对当前场景和稳定ID的全部活动根执行小集合回调，不枚举其他placement。
-    pub(crate) fn for_each_active_root(
-        &self,
-        scene_id: &SceneId,
-        placement_id: &str,
-        roots: &Query<(Entity, &ScenePlacementInstance)>,
-        mut visit: impl FnMut(Entity),
-    ) {
-        let Some(candidates) = self
-            .roots_by_scene
-            .get(scene_id)
-            .and_then(|placements| placements.get(placement_id))
-        else {
-            return; // 当前场景实例尚未生成。
-        };
-        for &entity in candidates {
-            if roots.get(entity).is_ok_and(|(_, instance)| {
-                instance.scene_id() == scene_id && instance.id() == placement_id && instance.is_active()
-            }) {
-                visit(entity); // 正常路径唯一命中；异常重复活动根沿用旧逻辑全部重施。
-            }
-        }
-    }
-
-}
-
-/// 安装外层活动及实例归属观察器；每次事件只更新常数个索引槽。
-pub(crate) fn install_placement_instance_lifecycle(app: &mut App) {
-    app.add_observer(observe_subscene_inserted::<SubsceneActive>)
-        .add_observer(observe_subscene_removed::<SubsceneActive>)
-        .add_observer(observe_subscene_inserted::<SubsceneInstance>)
-        .add_observer(observe_subscene_removed::<SubsceneInstance>)
-        .add_observer(observe_placement_owner_inserted)
-        .add_observer(observe_placement_owner_removed);
-}
-
-fn observe_subscene_inserted<T: Component>(event: On<Insert<T>>, mut index: ResMut<PlacementInstanceIndex>) {
-    let revision = index.next_revision();
-    index.outer_revisions.insert(event.entity, revision);
-}
-
-fn observe_subscene_removed<T: Component>(event: On<Remove<T>>, mut index: ResMut<PlacementInstanceIndex>) {
-    index.outer_revisions.remove(&event.entity);
-}
-
-fn observe_placement_owner_inserted(insert: On<Insert<SceneInstanceOwner>>, mut index: ResMut<PlacementInstanceIndex>) {
-    record_placement_owner_change(&mut index, insert.entity);
-}
-
-fn observe_placement_owner_removed(remove: On<Remove<SceneInstanceOwner>>, mut index: ResMut<PlacementInstanceIndex>) {
-    record_placement_owner_change(&mut index, remove.entity);
-}
-
-fn record_placement_owner_change(index: &mut PlacementInstanceIndex, root: Entity) {
-    if index.identity_by_root.contains_key(&root) {
-        index.membership_revision = index.membership_revision.wrapping_add(1);
-        index.record_root_change(root); // 仅根自身归属变化撤销自己的凭据，普通子节点不触发全图扫描。
-    }
-}
+//! 新根首次登记时由场景核对作者预览。换源和退役由摆放插件独立维护。
+use bevy::prelude::*;
+use feathrise_scene::ScenePlacementInstance;
+pub(crate) use feathrise_editor_scene_model::placement::instances::PlacementInstanceIndex;
+#[cfg(test)]
+pub(crate) use feathrise_editor_placement::test_support::{
+    install_placement_instance_lifecycle, observe_placement_asset_inserted,
+    observe_placement_world_inserted, observe_placement_world_ready,
+    observe_placement_world_removed, unregister_placement_instance_root,
+};
 
 /// 新正式候选、活动批次或作者预览根落地时O(1)登记其稳定ID。
 pub(crate) fn register_placement_instance_root(
@@ -216,89 +19,18 @@ pub(crate) fn register_placement_instance_root(
     let Ok(instance) = roots.get(add.entity) else {
         return; // 防御同帧异常移除；没有完整组件就不建立无身份索引。
     };
-    if index.identity_by_root.contains_key(&add.entity) {
-        return; // 防御重复Add，不推进虚假的成员修订。
-    }
-    let scene_id = instance.scene_id();
-    let placement_id = instance.id();
-    index.register_identity_root(add.entity, scene_id, placement_id, instance.asset_path());
-    index.record_root_change(add.entity);
-    index.membership_revision = index.membership_revision.wrapping_add(1); // 新活动候选可能改变当前选择汇总。
-    crate::authoring::placement_preview_ownership::reconcile_added_root(&mut commands, add.entity);
-}
-
-/// 根组件移除或实体销毁时从所属ID小集合交换删除。
-pub(crate) fn unregister_placement_instance_root(
-    remove: On<Remove<ScenePlacementInstance>>,
-    mut index: ResMut<PlacementInstanceIndex>,
-) {
-    index.root_revisions.remove(&remove.entity);
-    let Some(identity) = index.identity_by_root.remove(&remove.entity) else {
-        return; // 未完成Add登记的异常实体没有可撤销信用。
-    };
-    index.remove_identity_root(remove.entity, identity);
-    index.membership_revision = index.membership_revision.wrapping_add(1);
-}
-
-/// 同一实体上的组件替换也可能换源或作者版本；旧清单不能继续认领该实例。
-pub(crate) fn observe_placement_asset_inserted(
-    insert: On<Insert<ScenePlacementInstance>>,
-    roots: Query<&ScenePlacementInstance>,
-    mut index: ResMut<PlacementInstanceIndex>,
-) {
-    let Ok(instance) = roots.get(insert.entity) else { return; };
-    let scene_id = instance.scene_id();
-    let placement_id = instance.id();
-    if !index.identity_by_root.get(&insert.entity)
-        .is_some_and(|old| &old.scene == scene_id && old.placement == placement_id)
-    {
-        if let Some(old) = index.identity_by_root.remove(&insert.entity) {
-            index.remove_identity_root(insert.entity, old);
-        }
-        index.register_identity_root(insert.entity, scene_id, placement_id, instance.asset_path());
-    } else {
-        index.change_root_source(insert.entity, instance.asset_path());
-    }
-    // 即使路径相同，正式根可能原位换了作者快照；只比较路径会让旧身份继续有效。
-    index.membership_revision = index.membership_revision.wrapping_add(1);
-    index.record_root_change(insert.entity);
-}
-
-/// WorldAssetRoot 被替换时，旧场景层级和图元不得借用原先的来源证明。
-pub(crate) fn observe_placement_world_inserted(
-    insert: On<Insert<WorldAssetRoot>>,
-    mut index: ResMut<PlacementInstanceIndex>,
-) {
-    if index.identity_by_root.contains_key(&insert.entity) {
-        index.membership_revision = index.membership_revision.wrapping_add(1);
-        index.record_root_change(insert.entity);
-    }
-}
-
-pub(crate) fn observe_placement_world_removed(
-    remove: On<Remove<WorldAssetRoot>>,
-    mut index: ResMut<PlacementInstanceIndex>,
-) {
-    if index.identity_by_root.contains_key(&remove.entity) {
-        index.membership_revision = index.membership_revision.wrapping_add(1);
-        index.record_root_change(remove.entity);
-    }
-}
-
-/// 热重载可能复用同一个根和实例 ID，完成事件也必须使旧的几何认领失效。
-pub(crate) fn observe_placement_world_ready(
-    ready: On<WorldInstanceReady>,
-    mut index: ResMut<PlacementInstanceIndex>,
-) {
-    if index.identity_by_root.contains_key(&ready.entity) {
-        index.membership_revision = index.membership_revision.wrapping_add(1);
-        index.record_root_change(ready.entity);
+    if index.add_root(add.entity, instance) {
+        crate::authoring::placement_preview_ownership::reconcile_added_root(&mut commands, add.entity);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bevy::world_serialization::{WorldAssetRoot, WorldInstanceReady};
+    use feathrise_scene::{SubsceneActive, SubsceneInstance};
+    use feathrise_scene_content::SceneId;
+    use feathrise_scene_core::residency::SceneInstanceOwner;
     use bevy::world_serialization::{WorldAsset, WorldInstanceSpawner};
     use feathrise_scene_content::ScenePlacementRecord;
 
@@ -379,7 +111,7 @@ mod tests {
         world.despawn(owner);
         assert_eq!(revision(world, root), None);
         world.despawn(batch);
-        assert!(world.resource::<PlacementInstanceIndex>().outer_revisions.is_empty());
+        assert!(world.resource::<PlacementInstanceIndex>().outer_count() == 0);
     }
 
     #[test]

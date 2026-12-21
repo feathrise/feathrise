@@ -818,6 +818,7 @@ fn following_group_app(count: usize, group: &str) -> (App, Vec<Entity>) {
         .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
         .init_resource::<crate::authoring::TerrainBrushStroke>()
         .init_resource::<crate::authoring::WaterBrushStroke>()
+        .insert_resource(feathrise_editor_placement::GROUNDING)
         .init_resource::<crate::authoring::PlacementTerrainFollowState>()
         .add_observer(crate::ui::placement_instances::register_placement_instance_root)
         .add_observer(crate::ui::placement_instances::unregister_placement_instance_root);

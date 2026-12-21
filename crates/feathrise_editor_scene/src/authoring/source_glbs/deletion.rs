@@ -6,7 +6,7 @@ use feathrise_scene_content::SceneId;
 use feathrise_editor_project_browser_model::file_operations::FileSources;
 use std::{collections::BTreeSet, path::Path, sync::Arc};
 pub(crate) use feathrise_editor_scene_model::source_glbs::deletion::{
-    GlbDeletion, GlbDeletions, GlbDeletionReceipt, GlbDeletionBackend,
+    GlbDeletion, GlbDeletions, GlbDeletionBackend,
 };
 use feathrise_editor_scene_model::source_glbs::deletion::{DeletionDraft, GlbDeletionSources};
 

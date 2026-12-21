@@ -1,8 +1,6 @@
 //! 场景草稿的有界后台加载与原子采用。
 
 use std::collections::{BTreeMap, BTreeSet}; // 植被、水域密度和迁移脏层按稳定ID装入草稿。
-use std::path::Path; // 作者源读取诊断使用绝对路径。
-use std::sync::Arc; // 水域预览任务共享R8画布，不在每次启动时复制整图。
 
 use bevy::asset::AssetPath;
 use bevy::prelude::*; // ECS资源与日志。
@@ -13,10 +11,11 @@ use feathrise_scene_content::{
     SceneCatalogAsset, SceneContentRegistry, SceneId, SceneManifestAsset, ScenePlacementsAsset,
     ScenePortalsAsset, SceneSurfaceAsset, SceneTerrainKind, SceneVegetationAsset, SceneWaterAsset,
 }; // 已加载JSON在主线程完整克隆后交给IO任务。
-use super::files::{
-    safe_asset_path, safe_scene_private_asset_path, workspace_asset_root,
+use super::files::workspace_asset_root;
+use feathrise_editor_scene_model::io::{SceneIo, load::SceneLoadRequest};
+pub(super) use feathrise_editor_scene_model::io::{
+    load::read_exact_bytes, main_glb::{MainSceneGlb, read_main_scene_glb},
 };
-use super::image_io::read_height_vertices_png; // 旧GLTF场景高度单元PNG仍可进入兼容量化高度草稿。
 use super::resources::{
     DraftLoadTask, EditorAuthoringSession, EditorCommand, EditorSceneDraft, SurfacePreviewState,
     VegetationPreviewState, WaterBrushStroke, WaterPreviewState,
@@ -24,9 +23,6 @@ use super::resources::{
 use super::vegetation_defaults::ensure_vegetation_authoring; // 旧正式密度只迁移自己已有的输出，不补目录全集。
 use crate::components::{EditorPlacedAsset, EditorPortalPreview, EditorVegetationPreview};
 use crate::resources::SceneEditorState;
-
-mod main_glb;
-pub(super) use main_glb::{MainSceneGlb, read_main_scene_glb};
 
 /// 作者草稿的空气墙分帧输入；文件事件与加载票据共同拒绝混合代次。
 #[derive(Default)]
@@ -54,24 +50,6 @@ fn validate_surface_authoring_identity(
     Ok(()) // 身份与地表专用版本同时匹配后才允许进入后台作者源读取。
 }
 
-pub(super) fn read_exact_bytes(
-    path: &Path,
-    expected: usize,
-    label: &str,
-) -> Result<Vec<u8>, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("读取{label}{}失败：{error}", path.display()))?;
-    if bytes.len() != expected {
-        return Err(format!(
-            "{label}{}为{}字节，期望{}字节",
-            path.display(),
-            bytes.len(),
-            expected
-        ));
-    }
-    Ok(bytes)
-}
-
 /// 选择改变后等待Bevy清单资产完整就绪，再把GLB读取与高度派生交给有界后台任务。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn start_draft_load(
@@ -88,11 +66,11 @@ pub(crate) fn start_draft_load(
     session: Res<EditorAuthoringSession>,
     mut load: ResMut<DraftLoadTask>,
     mut boundary_events: feathrise_scene_core::residency::ResidentAssetEventReader<SceneBoundariesAsset>, // 捕获期间热更新使旧输入失效。
-    auxiliary: (Option<Res<crate::resources::SceneFolderPersistence>>, Option<Res<super::domain_documents::SceneDomainAdapter>>, Option<Res<crate::ui::file_manager::FileWriteReservations>>), // 重命名发布后才允许冻结清单名称。
+    auxiliary: (Option<Res<crate::resources::SceneFolderPersistence>>, Option<Res<super::domain_documents::SceneDomainAdapter>>, Option<Res<crate::ui::file_manager::FileWriteReservations>>, Res<SceneIo>), // 重命名发布后才允许冻结清单名称。
     mut boundary_capture: Local<BoundaryDraftCapture>, // 单在途输入，不深拷贝整图。
     documents: Option<Res<crate::ui::scene_documents::SceneDocuments>>,
 ) {
-    let (folder_persistence, domain_adapter, file_writes) = auxiliary;
+    let (folder_persistence, domain_adapter, file_writes, io) = auxiliary;
     if session.preset_delete_pending() { return; } // 作者整笔结束后再改变文档来源。
     for event in boundary_events.read() {
         if boundary_capture.source.is_some_and(|id| matches!(event,
@@ -341,99 +319,32 @@ pub(crate) fn start_draft_load(
         boundary_catalog_registration_required,
         boundaries_dirty: false,
     };
-    let height_cells_path = match draft.manifest.terrain.kind {
-        SceneTerrainKind::Gltf => draft
-            .manifest
-            .terrain
-            .height_texture_path
-            .clone()
-            .filter(|path| path.to_ascii_lowercase().ends_with(".png")),
-        SceneTerrainKind::SparseClipmap | SceneTerrainKind::Empty | SceneTerrainKind::Voxel => None, // 新格式不把稀疏清单误读成旧整图PNG或GLB。
-    };
     let root = workspace_asset_root();
-    let placement_glb_path = entry.placements_glb.then(|| entry.placements_path());
+    let placement_glb = entry.placements_glb;
+    let placement_path = entry.placements_path();
     let ticket = load.ticket;
     let domain_load = domain_adapter.map(|adapter| adapter.load);
+    let read_scene = io.load;
     load.task = Some(IoTaskPool::get().spawn(async move {
         let result: Result<EditorSceneDraft, String> = async {
-            if let Some(relative) = placement_glb_path {
-                let path = safe_asset_path(&root, &relative)?;
-                let MainSceneGlb { placements, digest, motion, folders, external, placement_basis, .. } =
-                    read_main_scene_glb(path, relative).await?;
-                if placements.scene_id != draft.scene_id {
-                    return Err("摆放 GLB 属于另一场景".into());
-                }
-                draft.placements = placements;
-                draft.object_folders = folders;
-                draft.motion = motion;
-                draft.placement_glb_hash = Some(digest.clone()); // 快照与保存冲突基线必须来自同一份文件。
-                draft.source_glb_edits = super::source_glbs::SourceGlbEdits::for_scene(draft.placements_path(), digest, external)
-                    .with_placement_basis(placement_basis);
-            } else {
-                let path = safe_asset_path(&root, &draft.placements_path())?;
-                match std::fs::read(&path) {
-                    Ok(bytes) => {
-                        // 旧摆放文件与当前主 GLB 一样，以这一轮磁盘快照建立草稿，避免文件整理后复用旧句柄缓存。
-                        let placements = feathrise_scene_content::read_scene_placements(&bytes, &draft.placements_path())?;
-                        if placements.scene_id != draft.scene_id { return Err("摆放文件属于另一场景".into()); }
-                        draft.object_folders = Arc::new(super::placement_folders::read_json(&bytes)?);
-                        draft.placements = placements;
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                    Err(error) => return Err(format!("读取摆放文件夹 {} 失败：{error}", path.display())),
-                }
-            }
-            if let Some(boundaries) = draft.boundaries.take() {
-                let expected = draft.scene_id.clone(); // 校验纯数据身份。
-                let bounds = draft
-                    .manifest
-                    .world_bounds()
-                    .ok_or("场景世界范围无效，无法加载空气墙")?;
-                draft.boundaries = Some(
-                    AsyncComputeTaskPool::get()
-                        .spawn(async move {
-                            boundaries.validate(&expected, bounds)?; // 全点集校验在CPU池，不阻塞帧线程。
-                            Ok::<_, String>(boundaries)
-                        })
-                        .await?,
-                ); // 仅后台IO任务等待CPU结果。
-            }
-            super::puddles::read_source(&root, &mut draft)?; // 独立R8与其他作者源在同一个后台加载任务中完成。
-            if let Some(read) = domain_load { draft.domain = Some(read(&root, &draft.scene_id)?); } // 具体文档仅由原游戏适配读取。
-            if draft.water.is_some() {
-                safe_scene_private_asset_path(&root, &draft.folder, &draft.water_asset_path)?; // 自定义catalog入口可以改文件名，但不能在F12会话中指向另一场景。
-            }
-            if let Some(relative) = height_cells_path {
-                let path = safe_asset_path(&root, &relative)?;
-                draft.heights = Some(Arc::new(read_height_vertices_png(
-                    // 旧PNG高度只进入静态/专用场景的兼容量化高度草稿。
-                    &path,                             // 读取旧场景高度顶点PNG。
-                    draft.manifest.terrain.resolution, // 使用清单分辨率完成严格转换。
-                )?));
-            }
-            if let Some((resolution, weight_source_path, index_source_path)) =
-                draft.surface.as_ref().map(|surface| {
-                    (
-                        surface.resolution,
-                        surface.weight_source_path.clone(),
-                        surface.index_source_path.clone(),
-                    )
-                })
-            {
-                let texels = resolution[0] as usize * resolution[1] as usize;
-                let weight_path = safe_asset_path(&root, &weight_source_path)?;
-                let index_path = safe_asset_path(&root, &index_source_path)?;
-                draft.surface_weights = Some(Arc::new(
-                    // 读取或传递同版本RGBA8权重作者源。
-                    // 地表权重加载后即可浅共享给删除历史、预览与保存。
-                    read_exact_bytes(&weight_path, texels * 4, "地表权重源")?, // IO任务完整读取受检RGBA8作者源。
-                )); // 两张源图均在草稿加载完成后统一采用。
-                draft.surface_indices = Some(Arc::new(
-                    // 读取或传递同版本小端RGBA32局部索引源。
-                    // 地表局部索引和权重使用同一共享生命周期。
-                    read_exact_bytes(&index_path, texels * 16, "地表索引源")?, // IO任务完整读取小端RGBA32索引源。
-                )); // 失败时整个草稿任务保持原有不采用语义。
-            }
+            // 借用当前票据冻结的清单，文件任务和领域适配全部成功后才整体采用。
+            let files = read_scene(SceneLoadRequest {
+                root: &root, folder: &draft.folder, manifest: &draft.manifest,
+                placement_path, placement_glb, boundaries: draft.boundaries.take(),
+                water_path: draft.water.as_ref().map(|_| draft.water_asset_path.as_str()),
+                surface: draft.surface.as_ref(),
+            }).await?;
+            if let Some(placements) = files.placements { draft.placements = placements; }
+            draft.object_folders = files.folders;
+            draft.motion = files.motion;
+            draft.placement_glb_hash = files.placement_glb_hash;
+            draft.source_glb_edits = files.source_glb_edits;
+            draft.boundaries = files.boundaries;
+            draft.puddle_mask = files.puddle_mask;
+            draft.heights = files.heights;
+            draft.surface_weights = files.surface_weights;
+            draft.surface_indices = files.surface_indices;
+            if let Some(read) = domain_load { draft.domain = Some(read(&root, &draft.scene_id)?); }
             if draft.vegetation.is_none()
                 && draft.manifest.is_data_driven()
             {

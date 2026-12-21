@@ -407,17 +407,11 @@ fn run_delivery(
     scenes: &ScenePair,
     receipt: &Value,
 ) -> Result<Value, String> {
-    let package = work.join("delivery");
-    let executable = PathBuf::from(
-        receipt["executable"]
-            .as_str()
-            .ok_or("实际导出回执缺少程序")?,
-    )
-    .canonicalize()
-    .map_err(|error| error.to_string())?;
-    if receipt["directory"] != json!(package) || executable.parent() != Some(package.as_path()) {
-        return Err("实际导出回执没有指向本轮交付包".into());
-    }
+    let delivery = crate::project_export::validation::verify_delivery(
+        project, &work.join("delivery"), receipt,
+    )?;
+    let package = delivery.directory;
+    let executable = delivery.executable;
     let assets = project.context.asset_roots.first().ok_or("验收工程缺少资产根")?;
     let assets_relative = assets.strip_prefix(&project.root).map_err(|error| error.to_string())?;
     let catalog: SceneCatalogAsset = read_asset(&assets.join(SCENE_CATALOG_ASSET_PATH))?;

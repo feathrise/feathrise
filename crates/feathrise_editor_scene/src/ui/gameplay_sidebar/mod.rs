@@ -34,10 +34,7 @@ pub(crate) fn install(app: &mut App) {
                 systems::sync_feedback,
             )
                 .chain()
-                .before(crate::ui::portal_list::spawn_portal_list_rows)
-                .before(crate::ui::portal_list::sync_portal_selection_panel)
-                .before(crate::ui::portal_list::sync_current_portal_rows)
-                .before(crate::ui::portal_list::sync_target_portal_rows)
+                .before(feathrise_editor_scene_model::portals::PortalListsPrepared)
                 .in_set(SceneEditorSystemSet::Presentation),
         );
 }

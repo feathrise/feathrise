@@ -5,6 +5,7 @@ use feathrise_editor_ui::{NumericInputChanged, NumericInputCommitted, NumericInp
     NumericInputCommitSource};
 use feathrise_scene_content::SceneInstancePlacement;
 use std::sync::Arc;
+use feathrise_editor_scene_model::subscenes::SubsceneOperations;
 use crate::{authoring::{EditorAuthoringSession, EditorCommand}, resources::SceneEditorState};
 use super::{components::Field, resources::{SubsceneEditorState, Scrub}, systems};
 
@@ -12,20 +13,13 @@ use super::{components::Field, resources::{SubsceneEditorState, Scrub}, systems}
 #[path = "numeric_preview_tests.rs"]
 mod preview_tests;
 
-fn references(session: &EditorAuthoringSession, state: &SubsceneEditorState, field: usize, value: f32)
-    -> Option<Arc<[SceneInstancePlacement]>> {
-    if !value.is_finite() { return None; }
-    let draft = session.draft.as_ref()?; let id = state.selected.as_ref()?;
-    let mut records = draft.manifest.subscenes.to_vec();
-    let record = records.iter_mut().find(|record| &record.id == id)?;
-    if field < 3 { record.transform.translation[field] = value; }
-    else { record.transform.yaw_degrees = value.rem_euclid(360.0); }
-    record.transform.validate().ok()?;
-    Some(records.into())
+fn references(session: &EditorAuthoringSession, state: &SubsceneEditorState,
+    operations: &SubsceneOperations, field: usize, value: f32) -> Option<Arc<[SceneInstancePlacement]>> {
+    (operations.numeric)(&session.draft.as_ref()?.manifest.subscenes, state.selected.as_ref()?, field, value)
 }
 
 pub(super) fn input(mut editor: ResMut<SceneEditorState>, mut session: ResMut<EditorAuthoringSession>,
-    mut state: ResMut<SubsceneEditorState>, fields: Query<&Field>,
+    mut state: ResMut<SubsceneEditorState>, operations: Res<SubsceneOperations>, fields: Query<&Field>,
     context: crate::viewport::placement_move::MoveInputContext,
     mut changed: MessageReader<NumericInputChanged>, mut committed: MessageReader<NumericInputCommitted>) {
     let usable = systems::enabled(&editor, &session, &state) && context.document_available(&editor)
@@ -49,7 +43,7 @@ pub(super) fn input(mut editor: ResMut<SceneEditorState>, mut session: ResMut<Ed
                 before: draft.manifest.subscenes.clone(), expected_revision: session.revision, dirty_before: editor.dirty });
         }
         if state.scrub.as_ref().is_none_or(|transaction| transaction.entity != event.entity || transaction.expected_revision != session.revision) { continue; }
-        if let Some(after) = references(&session, &state, field.0, value) {
+        if let Some(after) = references(&session, &state, &operations, field.0, value) {
             if session.draft.as_ref().unwrap().manifest.subscenes != after {
                 session.draft.as_mut().unwrap().manifest.subscenes = after;
                 session.mark_changed(&mut editor);
@@ -72,7 +66,7 @@ pub(super) fn input(mut editor: ResMut<SceneEditorState>, mut session: ResMut<Ed
                 session.redo.clear();
             }
         } else if usable && event.outcome == NumericInputCommitOutcome::Accepted && event.edited {
-            if let Some(value) = event.value.as_f32() && let Some(after) = references(&session, &state, field.0, value) {
+            if let Some(value) = event.value.as_f32() && let Some(after) = references(&session, &state, &operations, field.0, value) {
                 systems::apply(&mut session, &mut editor, after);
             }
         }

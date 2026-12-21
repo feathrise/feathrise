@@ -1,30 +1,24 @@
 //! 正式离屏UI渲染统一创建面板；真实来源/用途按钮驱动截图，不打开用户窗口。
 
 use super::*;
-use bevy::{ecs::system::RunSystemOnce,
-    render::{gpu_readback::{Readback, ReadbackComplete}, render_resource::{TextureFormat, TextureUsages}}};
+use crate::ui::test_support::gpu_pointer_frame;
+use bevy::render::{gpu_readback::{Readback, ReadbackComplete}, render_resource::{TextureFormat, TextureUsages}};
 use std::time::{Duration, Instant};
 
-/// 正式命中系统只接受窗口目标；仅在命中瞬间映射窗口，渲染始终使用独立图像。
+/// 正式拾取命中原按钮后，由工具页的输入系统在释放帧切换创建参数。
 fn activate(app: &mut App, window: Entity, camera: Entity, target: Action) {
     let button = action(app, target);
     let position = app.world().get::<UiGlobalTransform>(button).unwrap().translation;
-    app.world_mut().get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(position.as_dvec2()));
-    let original = app.world().get::<bevy::camera::RenderTarget>(camera).unwrap().clone();
-    *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() =
-        bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    for pressed in [true, false] {
-        let mut mouse = app.world_mut().resource_mut::<ButtonInput<MouseButton>>();
-        mouse.clear();
-        if pressed { mouse.press(MouseButton::Left); } else { mouse.release(MouseButton::Left); }
-        app.world_mut().run_system_cached(bevy::ui::ui_focus_system).unwrap();
-        app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-        assert_eq!(app.world().get::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().is_clicked(), !pressed,
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        gpu_pointer_frame(app, window, camera, position, Some((MouseButton::Left, state)));
+        if state == ButtonState::Pressed {
+            assert_eq!(app.world().get::<UiInteraction>(button), Some(&UiInteraction::Pressed),
+                "创建面板必须命中目标按钮：{target:?}");
+        }
+        assert_eq!(app.world().get::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().is_clicked(), state == ButtonState::Released,
             "来源与用途必须等原按钮释放后确认：{target:?}");
-        app.world_mut().run_system_once(systems::input).unwrap();
+        app.world_mut().run_schedule(Update);
     }
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    *app.world_mut().get_mut::<bevy::camera::RenderTarget>(camera).unwrap() = original;
     for _ in 0..8 { app.update(); std::thread::sleep(Duration::from_millis(16)); }
 }
 
@@ -66,6 +60,9 @@ fn unified_mesh_creation_gpu_snapshots() {
         activate(&mut app, window, camera, source);
         activate(&mut app, window, camera, placement);
         let world = app.world_mut();
+        let state = world.resource::<TerrainObjectsEditorState>();
+        assert_eq!(state.creation_source, if source == Action::Clipmap { CreationSource::Clipmap } else { CreationSource::Cuboid });
+        assert_eq!(state.placement_mode, if placement == Action::PlacementCoordinates { CreationPlacementMode::Coordinates } else { CreationPlacementMode::Viewport });
         let slots: Vec<_> = world.query::<(&Slot, &Node)>().iter(world).map(|(slot, node)| (slot.0, node.display)).collect();
         assert_eq!(slots.iter().find(|(field, _)| *field == Field::Creation(0)).unwrap().1 == Display::Flex,
             placement == Action::PlacementCoordinates);

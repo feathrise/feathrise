@@ -93,7 +93,7 @@ type SceneCreationTaskResult = (u64, Result<SceneCreationResult, String>);
 
 pub(crate) enum SceneCreationResult {
     Created(CreatedScene),
-    Copied(crate::authoring::scene_copy::CopiedScene),
+    Copied(feathrise_editor_scene_model::io::CopiedScene),
 }
 
 /// 场景删除事务的带票据结果。
@@ -597,6 +597,8 @@ impl EditorViewportSelectionState {
 /// 新建场景后台任务槽。
 #[derive(Resource, Default)]
 pub(crate) struct SceneCreationTask {
+    /// 无工程首页只查询任务状态，打开工程后由统一插件组提供文件操作。
+    pub(crate) io: Option<feathrise_editor_scene_model::io::SceneIo>,
     /// 每次确认递增，迟到结果必须匹配票据。
     pub(crate) ticket: u64,
     /// 同一时间最多创建一个场景。
@@ -610,6 +612,10 @@ pub(crate) struct SceneCreationTask {
 }
 
 impl SceneCreationTask {
+    pub(crate) fn io(&self) -> feathrise_editor_scene_model::io::SceneIo {
+        self.io.expect("打开工程后须安装 SceneIoPlugin")
+    }
+
     pub(crate) fn busy(&self) -> bool {
         self.task.is_some() || self.pending_after_save.is_some() || self.copy_after_save.is_some()
     }

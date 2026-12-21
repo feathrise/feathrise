@@ -17,7 +17,8 @@ use super::{
 use crate::authoring::{GlobalEnvironmentAuthoringState, test_heightfield_draft};
 
 fn init_draft_loader(app: &mut App) -> &mut App {
-    app.init_resource::<DraftLoadTask>()
+    app.insert_resource(feathrise_editor_scene_io::SCENE_IO)
+        .init_resource::<DraftLoadTask>()
         .init_resource::<EditorAuthoringSession>()
         .init_resource::<GlobalEnvironmentAuthoringState>()
         .init_resource::<SurfacePreviewState>()

@@ -12,6 +12,7 @@ use crate::resources::{
 use crate::types::{EditorTool, SceneBrowserItem};
 use crate::ui::courtyard::CourtyardUiState;
 use crate::ui::portal_list::*;
+use feathrise_editor_scene_model::portals::{PortalListsPrepared, PortalRowsBound};
 use crate::ui::sidebars::{EditorLeftSidebarTab, EditorRightSidebarTab, SceneEditorSidebarState};
 use crate::ui::text_input::EditorTextInputGuard;
 use crate::viewport::SelectedPortalViewportState;
@@ -36,6 +37,7 @@ struct TestFont(Handle<Font>);
 
 fn page(shell: bool) -> (App, Entity) {
     let mut app = App::new();
+    feathrise_editor_portals::install_lists_for_test(&mut app);
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
@@ -57,7 +59,6 @@ fn page(shell: bool) -> (App, Entity) {
         .init_resource::<BoundaryEditState>()
         .init_resource::<LayerCandidateState>()
         .init_resource::<SelectedPortalViewportState>()
-        .init_resource::<PortalRowEntityRevision>()
         .init_resource::<ViewportModeState>()
         .init_resource::<CourtyardUiState>()
         .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
@@ -153,10 +154,8 @@ fn page(shell: bool) -> (App, Entity) {
         Update,
         (
             crate::authoring::setup_boundary_thickness_input,
-            spawn_portal_list_rows,
-            sync_portal_selection_panel,
-            sync_current_portal_rows,
-            sync_target_portal_rows,
+            prepare_portal_lists.in_set(PortalListsPrepared),
+            bind_portal_rows.in_set(PortalRowsBound),
             sync_portal_name_editor,
             crate::ui::static_text_input::sync_focus,
             crate::authoring::sync_boundary_text,

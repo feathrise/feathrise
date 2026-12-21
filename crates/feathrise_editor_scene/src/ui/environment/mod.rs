@@ -1,20 +1,20 @@
 //! 环境页的场景配置和全局方案库入口。
 
-mod components;
-mod helpers;
 mod inspector;
-pub(crate) mod preview;
-mod cards;
 mod library;
 mod scene;
 mod systems;
-mod types;
 
-pub(crate) use inspector::sync_inspector;
-pub(crate) use cards::sync_profile_cards;
+pub(crate) use feathrise_editor_scene_model::environment::panel::SharedEnvironment;
+#[cfg(feature = "validation")]
+pub(crate) use feathrise_editor_environment::preview;
+#[cfg(test)]
+pub(crate) use feathrise_editor_environment::{sync_inspector, sync_profile_cards, sync_editor_environment_text};
+pub(crate) use inspector::active_draft;
+pub(crate) use library::owns_skybox;
 pub(in crate::ui) use scene::environment_page;
 pub(crate) use library::{EnvironmentPage, EnvironmentPageState, handle_environment_library_buttons, sync_environment_library};
-pub(crate) use systems::{SharedEnvironment, refresh_shared_environment, sync_editor_environment_text};
+pub(crate) use systems::refresh_shared_environment;
 
 #[cfg(test)]
 pub(crate) fn install_snapshot_presentation(app: &mut bevy::prelude::App) {

@@ -1,0 +1,19 @@
+# 场景与工程方案共用的环境展示、天气控件和天空预览。
+[package]
+name = "feathrise_editor_environment"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+test-support = []
+validation = []
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_scene_core = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_ui = { workspace = true }
+feathrise_atmosphere = { workspace = true }

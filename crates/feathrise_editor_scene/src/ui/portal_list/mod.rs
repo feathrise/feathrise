@@ -13,8 +13,4 @@ pub(crate) use input::{
     handle_portal_delete_button, handle_portal_list_row_clicks, reconcile_portal_selection,
 }; // Input阶段只处理明确边沿和目标身份收口。
 pub(crate) use name_edit::{handle_portal_name_editor, sync_portal_name_editor}; // 名称输入与Presentation保持独立职责。
-pub(crate) use presentation::{
-    PortalRowEntityRevision, spawn_portal_list_rows, sync_current_portal_row_interactions,
-    sync_current_portal_rows, sync_portal_selection_panel, sync_target_portal_row_interactions,
-    sync_target_portal_rows,
-}; // Presentation阶段按作者数据完整更新两套列表与摘要。
+pub(crate) use presentation::{bind_portal_rows, prepare_portal_lists};

@@ -39,13 +39,6 @@ fn record(world: &World) -> Option<&ScenePlacementRecord> {
         .find(|record| wind_zones::parameters(&record.asset_target).is_some())
 }
 
-fn press(world: &mut World, action: EditorAction, pulse: &mut Option<Entity>) -> Result<(), String> {
-    let entity = action_button(world, action).ok_or("风区验收找不到场景历史按钮")?;
-    world.entity_mut(entity).insert(EditorButtonClick::triggered());
-    *pulse = Some(entity);
-    Ok(())
-}
-
 pub(super) fn advance(world: &mut World, step: &mut Step, cube: &str, revision: &mut u64, pulse: &mut Option<Entity>) -> Result<bool, String> {
     *step = match *step {
         Step::Input(index) => {
@@ -97,8 +90,8 @@ pub(super) fn advance(world: &mut World, step: &mut Step, cube: &str, revision: 
             let current = world.resource::<EditorAuthoringSession>().revision;
             if current == *revision { return Ok(false); }
             if current != revision.wrapping_add(1) { return Err("风区属性操作未形成单笔历史".into()); }
-            *revision = current;
             if let Step::Applied(index) = *step && index <= POSE.len() {
+                *revision = current;
                 *step = Step::Input(index + 1);
                 return Ok(false);
             }
@@ -110,11 +103,14 @@ pub(super) fn advance(world: &mut World, step: &mut Step, cube: &str, revision: 
             {
                 return Err("风区的变换、风级或过渡宽度未随编辑与撤销更新".into());
             }
-            match *step {
-                Step::Applied(_) => { press(world, EditorAction::Undo, pulse)?; Step::Undo }
-                Step::Undo => { press(world, EditorAction::Redo, pulse)?; Step::Redo }
-                _ => Step::Focus(0, world.resource::<SceneEditorViewportState>().extent.to_bits()),
-            }
+            let next = match *step {
+                Step::Applied(_) if press_scene_history(world, EditorAction::Undo, pulse) => Step::Undo,
+                Step::Undo if press_scene_history(world, EditorAction::Redo, pulse) => Step::Redo,
+                Step::Redo => Step::Focus(0, world.resource::<SceneEditorViewportState>().extent.to_bits()),
+                _ => return Ok(false),
+            };
+            *revision = current;
+            next
         }
         Step::Focus(frame, previous_extent) => {
             let Some(button) = action_button(world, EditorAction::FocusSelected).filter(|&entity| {

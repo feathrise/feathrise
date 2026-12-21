@@ -167,6 +167,7 @@ pub(crate) fn park_document(
     let source = session.draft.as_ref().map(|draft| draft.scene_id.clone());
     let dirty_before = editor.dirty;
     let data_dirty = session.has_scene_data_changes();
+    let history = session.history_engine();
     let undo = std::mem::take(&mut session.undo);
     let redo = std::mem::take(&mut session.redo);
     let resident = state.residency.is_some()
@@ -213,7 +214,7 @@ pub(crate) fn park_document(
             retire.push(selection);
         }
         let snapshot = SceneDocumentSnapshot {
-            session: std::mem::take(session),
+            session: session.take_session(),
             sparse: std::mem::take(&mut **state.sparse.as_mut().expect("地形编辑数据已初始化")),
             heights: std::mem::take(&mut **state.heights.as_mut().expect("高度覆盖已初始化")),
             selection: stable_selection,
@@ -285,8 +286,8 @@ pub(crate) fn park_document(
             .as_mut()
             .map(|cached| std::mem::take(&mut cached.history_order))
             .unwrap_or_default();
-        target_undo = merge_history(target_undo, global_undo, &order.undo);
-        target_redo = merge_history(target_redo, global_redo, &order.redo);
+        target_undo = merge_history(history, target_undo, global_undo, &order.undo);
+        target_redo = merge_history(history, target_redo, global_redo, &order.redo);
         SceneHistoryTransfer {
             source,
             target,

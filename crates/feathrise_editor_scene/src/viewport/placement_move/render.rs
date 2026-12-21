@@ -22,7 +22,7 @@ use crate::ui::{
     sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
-use crate::viewport::tool_preview::{AuthorToolFrame, ToolRenderer, foreground::{Canvas, Foreground}};
+use crate::viewport::tool_preview::{AuthorToolFrame, ToolRenderer, foreground::Foreground};
 use crate::standalone::embedded_snapshot::EmbeddedSnapshotState;
 use feathrise_editor_animation_model::{gizmo::presentation::PlacementGizmo, types::PoseGizmo};
 pub(crate) use feathrise_editor_animation_model::gizmo::presentation::{
@@ -33,6 +33,7 @@ pub(super) use feathrise_editor_animation_model::gizmo::presentation::screen_sca
 
 #[derive(SystemParam)]
 pub(crate) struct NodeGizmoHost<'w, 's> {
+    guides: Res<'w, feathrise_editor_scene_model::placement::guides::PlacementGuides>,
     browser: Res<'w, EditorGltfBrowserState>,
     tree: TreeView<'w>,
     preview: Option<Res<'w, AssetPreviewState>>,
@@ -150,12 +151,12 @@ pub(crate) fn draw_placement_move(
         (origin, placement_scale_basis(frame, displayed), displayed.scale)
     };
     let building = record.building_preset_id.is_some();
-    if local && animated.is_none() && let Some(guide) = super::light::LightGuide::new(origin, basis, displayed) {
+    if local && animated.is_none() && let Some(guide) = feathrise_editor_scene_model::placement::guides::LightGuide::new(origin, basis, displayed) {
         let active = preview.map(|drag| drag.handle).or(state.hover);
-        guide.draw(camera, &mut canvas, active);
+        (host.guides.draw_light)(guide, camera, &mut canvas, active);
     }
     if local && let Some((wind_grade, edge_fade)) = crate::authoring::wind_zones::parameters(&displayed.asset_target) {
-        draw_wind_zone(camera, &mut canvas, origin, basis, Vec3::from_array(scale), wind_grade, edge_fade);
+        (host.guides.draw_wind_zone)(camera, &mut canvas, origin, basis, Vec3::from_array(scale), wind_grade, edge_fade);
     }
     (renderer.handles)(&PlacementGizmo {
         camera, origin, basis, building, local, animated: animated.is_some(),
@@ -204,45 +205,4 @@ pub(crate) fn draw_element_transform(
         animated: false, yaw_only: false, active, guide,
         yaw: 0.0, before_yaw: None, anchor: None,
     }, handles, cursor.map(|point| point * size), tools, &mut canvas);
-}
-
-fn draw_wind_zone(camera: MoveCamera, canvas: &mut Canvas, origin: Vec3, basis: Mat3, size: Vec3, wind_grade: f32, edge_fade: f32) {
-    let half = size * 0.5;
-    let tint = Color::srgb_u8(107, 218, 224);
-    draw_wind_box(camera, canvas, origin, basis, half, tint);
-    let inner = half - Vec3::splat(edge_fade);
-    if edge_fade > 0.0 && inner.cmpgt(Vec3::ZERO).all() {
-        // 浅色内框标出达到完整风级的位置。过渡宽于任一半边长时，整个盒子都处于过渡带。
-        draw_wind_box(camera, canvas, origin, basis, inner, tint.with_alpha(0.48));
-    }
-
-    // 0 级静风仍显示体积和过渡，只有存在有效气流时才画方向箭头。
-    let horizontal = (-basis.z_axis).with_y(0.0);
-    if wind_grade == 0.0 || horizontal.length_squared() <= 1e-12 { return; }
-    let forward = horizontal.normalize();
-    let length = (half / (basis.transpose() * forward).abs()).min_element();
-    let tip = origin + forward * (length * 0.85);
-    let tail = origin - forward * (length * 0.7);
-    let wing = half.min_element() * 0.22;
-    let base = tip - forward * (wing * 1.8);
-    let side = forward.cross(Vec3::Y);
-    canvas.world_line(camera, tail, tip, 2.5, tint);
-    for side in [side, -side, Vec3::Y, Vec3::NEG_Y] {
-        canvas.world_line(camera, base + side * wing, tip, 2.5, tint);
-    }
-}
-
-fn draw_wind_box(camera: MoveCamera, canvas: &mut Canvas, origin: Vec3, basis: Mat3, half: Vec3, tint: Color) {
-    // 单位盒与运行时采样体积一致，用正在预览的公共变换绘制十二条边。
-    let corners: [Vec3; 8] = std::array::from_fn(|index| {
-        let sign = |bit| if index & bit == 0 { -1.0 } else { 1.0 };
-        origin + basis * (half * Vec3::new(sign(1), sign(2), sign(4)))
-    });
-    for (index, corner) in corners.into_iter().enumerate() {
-        for bit in [1, 2, 4] {
-            if index & bit == 0 {
-                canvas.world_line(camera, corner, corners[index | bit], 1.5, tint);
-            }
-        }
-    }
 }

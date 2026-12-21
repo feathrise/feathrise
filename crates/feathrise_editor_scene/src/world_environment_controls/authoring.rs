@@ -1,7 +1,5 @@
 //! 时间、天气和背景风复用场景与方案库的保存、预览和撤销事务。
 
-use feathrise_atmosphere::{WeatherDebugOverride, WorldClock};
-use feathrise_editor_core::EditorSettings;
 use feathrise_scene_content::{EnvironmentSimulation, SceneEnvironmentSource};
 
 use super::types::{SimulationDrag, SimulationTarget};
@@ -11,20 +9,6 @@ use crate::authoring::{
 };
 use crate::resources::SceneEditorState;
 use crate::ui::{environment::{EnvironmentPage, EnvironmentPageState}, sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}};
-
-pub(crate) fn simulation_from_runtime(
-    clock: &WorldClock,
-    weather: &WeatherDebugOverride,
-    settings: &EditorSettings,
-) -> EnvironmentSimulation {
-    EnvironmentSimulation {
-        hour: clock.hour_for_display(), month: clock.month(), day: clock.day(),
-        paused: settings.environment.world_time_paused,
-        weather_mode_index: weather.mode_index() as u8,
-        weather_transition: weather.preview(),
-        wind_grade: None,
-    }
-}
 
 pub(super) fn editing_target(
     editor: &SceneEditorState,

@@ -12,16 +12,11 @@ use feathrise_editor_ui::{
 };
 use feathrise_editor_ui::localization::EditorLocale;
 
-use super::components::*;
-use super::authoring::{editing_target, simulation_from_runtime};
+use super::controls::*;
+use super::authoring::editing_target;
 use super::types::{SimulationInputState, SimulationTarget, WindGradeCapture};
 use crate::authoring::{EditorAuthoringSession, GlobalEnvironmentAuthoringState, GlobalEnvironmentSaveTask};
 use crate::ui::{environment::EnvironmentPageState, sidebars::SceneEditorSidebarState};
-use super::helpers::{
-    authored_weather_wind_grade, centered_cursor_x_to_ratio, format_hour, hour_from_ratio, hour_thumb_left,
-    month_from_ratio, month_thumb_left, weather_mode_from_ratio, weather_mode_thumb_left,
-    weather_preview_thumb_left, DEFAULT_WEATHER_WIND_GRADE, WORLD_SLIDER_TRACK_WIDTH,
-};
 use crate::resources::SceneEditorState;
 
 #[derive(SystemParam)]
@@ -257,7 +252,9 @@ pub(crate) fn sync_world_environment_controls(
         colors.set_if_neq(dialog_button_style(mode == wind_mode).colors);
     }
     let editable = editing_target(&editor, &context.0, &page, &session, &global, &context.1).is_some();
-    let weather_grade = page.page.live_wind_grade(&editor, &session, &global, context.2.as_deref(), runtime.3.as_deref());
+    let draft = crate::ui::environment::active_draft(&editor, &session)
+        .map(|draft| (&draft.scene_id, &draft.manifest.environment.source));
+    let weather_grade = page.page.live_wind_grade(draft, &global, context.2.as_deref(), runtime.3.as_deref());
 
     for (entity, mut node, time, month, mode, preview, wind_weather, input, disabled) in &mut nodes {
         if let Some(input) = input {

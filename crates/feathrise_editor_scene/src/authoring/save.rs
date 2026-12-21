@@ -49,9 +49,6 @@ mod handoff_helpers; // 水域文件事件代次基线保持独立小型纯辅�
 mod output_paths; // 水输出与场景全部其他权威/引用资产在首写入前统一检查碰撞。
 mod placement_handoff; // 摆放内容变化检测后的正式发布、严格新修订门和原样失败重建。
 mod portal_handoff; // 传送图立即发布并在正式新Ready修订前保留作者预览。
-mod preflight; // 首次文件写入前完成水网、路径、R8与运行时网格预算的纯预检。
-mod publish; // 保存完成后的小型JSON快照通过唯一Asset句柄立即交还正式热更新链路。
-mod rollback; // 失败事务只为确实受影响的正式水输入建立旧版本缓存恢复门。
 use feathrise_editor_scene_model::source_glbs::scene_native_merge; // 主场景原生网格候选与摆放草稿共用一次保存。
 mod start; // 保存请求门与单一IO任务启动独立于完成采用路径。
 mod surface_publish; // 地表定义与权重只按后台真实变化证据定向发布。
@@ -60,21 +57,16 @@ mod write_helpers; // 编码与首次可选目录快照等纯辅助逻辑独立�
 mod volume; // 私有体积源与网格同文件，加入现有事务而不另建落盘路径。
 
 pub(crate) use batch::{DraftSaveError, DraftSaveSuccess}; // 保存成功携带真实摆放变化，失败携带必须纠正缓存的回滚路径。
-use batch::save_global_environment; // 场景联合或全局单文件都只能通过整批回滚事务返回成功。
 pub(crate) use global::{poll_global_environment_save, start_global_environment_save}; // 顶部保存按钮先尝试无场景预检的全局专用路径。
 use handoff_helpers::water_handoff_generation_baseline;
 use placement_handoff::{
     begin_placement_handoff, execute_placement_publish, prepare_placement_publish,
     schedule_unclaimed_placement_previews,
 }; // 主完成系统只编排既有保存事务与摆放发布门。
-pub(crate) use portal_handoff::{PortalPreviewHandoff, cleanup_saved_portal_previews}; // 插件初始化单批交接资源并注册有界清理系统。
+pub(crate) use portal_handoff::PortalPreviewHandoff; // 插件初始化单批交接资源并注册有界清理系统。
 use portal_handoff::{PortalSavePublish, publish_saved_portals_asset}; // 一个SystemParam收拢传送正式发布与预览交接资源。
 #[cfg(test)]
-use preflight::prepare_water_files; // 保存预检回归直接验证零文件写入契约。
-use publish::{
-    publish_saved_manifest_asset, publish_saved_vegetation_asset, publish_saved_water_asset,
-}; // 场景清单、植被与混合水网共享唯一正式句柄发布策略。
-use rollback::select_rollback_water_inputs; // 以IO启动快照筛选manifest/water/R8及兼容高度源恢复身份。
+use feathrise_editor_scene_io::test_support::prepare_water_files; // 保存预检回归直接验证零文件写入契约。
 pub(super) use start::PlacementSaveCapture;
 pub(crate) use start::start_draft_save;
 use surface_publish::SavedSurfacePublish; // 地表发布输入在清脏前冻结，与Clipmap作者源共用本批保存证据。
@@ -86,6 +78,7 @@ use write_helpers::{encode_heights, resolve_water_json_output_path}; // 保持�
 /// 联合保存新增的全局状态与既有 AssetServer 合并成一个系统参数，避免轮询系统越过 Bevy 元组参数上限。
 #[derive(SystemParam)]
 pub(crate) struct SaveEnvironmentPublish<'w> {
+    io: Res<'w, feathrise_editor_scene_model::io::SceneIo>,
     authoring: ResMut<'w, GlobalEnvironmentAuthoringState>,
     registry: Option<ResMut<'w, WorldEnvironmentRegistry>>,
     manifests: ResMut<'w, Assets<SceneManifestAsset>>, // 场景环境清脏前准备同帧正式清单接管。
@@ -129,6 +122,7 @@ pub(crate) fn poll_draft_save(
     mut object_documents: Option<ResMut<super::terrain_documents::TerrainDocumentTask>>,
     mut glb: GlbSavePublish,
 ) {
+    let io = *environment_publish.io;
     let asset_server = &environment_publish.asset_server;
     if water_handoff.placement_preview_cleanup_pending() {
         return; // 上一精确实体批次按64项/帧释放完毕前，不消费可能已就绪的新IO结果。
@@ -397,6 +391,7 @@ pub(crate) fn poll_draft_save(
                         &placements,                         // 只读计划不会产生伪Modified。
                         placements_changed,                  // 后台事务返回的真实磁盘语义变化。
                         placement_handoff_snapshot.as_ref(), // IO启动时冻结失败重试责任。
+                        &io.publish,
                     ),
                     status.revision, // 建门时再次冻结，排除IO期间完成的旧候选。
                     status.attempt_revision, // 新Failed也必须来自建门之后的新尝试。
@@ -532,7 +527,7 @@ pub(crate) fn poll_draft_save(
                 asset_server.reload(path); // 保存后的边界文件显式进入正式热重载与原子替换路径。
             }
             if let Some(snapshot) = manifest_snapshot.as_ref()
-                && !publish_saved_manifest_asset(
+                && !(io.publish.manifest)(
                     registry.as_deref(),                // 使用目录已经持有的唯一正式清单句柄。
                     &scene_id,                            // 防止保存结果串入另一张动态场景。
                     snapshot,                           // 与磁盘原子写入完全相同的完整场景清单。
@@ -551,7 +546,7 @@ pub(crate) fn poll_draft_save(
                     success.surface_source_identity,
                 ); // 先武装再主动reload，早到文件监听不能吞掉本次门。
             }
-            surface_publish.publish(registry.as_deref(), &scene_id, &mut surfaces, &asset_server); // 高度分页源由独立文档回执重载；地表只发布本批真实写入的定义和权重。
+            surface_publish.publish(registry.as_deref(), &scene_id, &mut surfaces, &asset_server, &io.publish); // 高度分页源由独立文档回执重载；地表只发布本批真实写入的定义和权重。
             let previous_placements = {
                 let mut placement_rebuild_requests = runtime_water.p4();
                 execute_placement_publish(
@@ -565,6 +560,7 @@ pub(crate) fn poll_draft_save(
                     &mut placements,                  // 只有真实内容差异才取得AssetMut。
                     &asset_server,                    // reload同样只能发生在交接门已建立之后。
                     &mut placement_rebuild_requests,  // 原样失败重试不伪造Modified。
+                    &io.publish,
                 )
             };
             if motion_written && let Some(path) = placements_asset_path {
@@ -580,7 +576,7 @@ pub(crate) fn poll_draft_save(
                 retirement.push(obsolete);
             }
             if let Some(snapshot) = vegetation_snapshot.as_ref()
-                && !publish_saved_vegetation_asset(
+                && !(io.publish.vegetation)(
                     registry.as_deref(), // 使用目录已经持有的唯一正式句柄。
                     &scene_id,             // 防止保存结果串到其他动态场景。
                     snapshot,            // 与磁盘原子写入完全相同的作者图层结构。
@@ -591,7 +587,7 @@ pub(crate) fn poll_draft_save(
                 asset_server.reload(path); // 句柄尚未就绪时明确请求异步重载，不能继续依赖文件监听偶然命中。
             }
             if let Some(snapshot) = water_snapshot.as_ref()
-                && !publish_saved_water_asset(
+                && !(io.publish.water)(
                     registry.as_deref(), // 使用目录已经持有的唯一正式水域句柄。
                     &scene_id,             // 防止保存结果串入另一张动态场景。
                     snapshot,            // 与磁盘JSON完全相同的混合水网完成值。
@@ -696,7 +692,7 @@ pub(crate) fn poll_draft_save(
                 && runtime_water.p0().scene_id.as_ref() == Some(&snapshot.scene_id)
                 && !rollback_paths.is_empty()
             {
-                if let Some(inputs) = select_rollback_water_inputs(snapshot, &rollback_paths) {
+                if let Some(inputs) = (io.rollback_water)(snapshot, &rollback_paths) {
                     let baseline_generation = water_handoff_generation_baseline(
                         snapshot.baseline_generation, runtime_water.p1().desired_generation);
                     let result = water_handoff.begin_rollback(&asset_server, snapshot.scene_id.clone(),

@@ -2,7 +2,6 @@
 
 use crate::ui::scene_context_menu::SceneObjectAccess;
 use super::{
-    components::Row,
     resources::{RenamePending, SubsceneEditorState},
     systems,
 };
@@ -10,7 +9,7 @@ use crate::{
     authoring::EditorAuthoringSession,
     resources::SceneEditorState,
     ui::scene_context_menu::{
-        SceneContextMenuState, SceneMenuAction, SceneObjectKey, SceneObjectRow, SceneObjectTarget,
+        SceneContextMenuState, SceneMenuAction, SceneObjectKey,
     },
 };
 use bevy::{
@@ -18,36 +17,8 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, futures::check_ready},
 };
 
-pub(super) fn bind_rows(
-    mut commands: Commands,
-    session: Res<EditorAuthoringSession>,
-    state: Res<SubsceneEditorState>,
-    rows: Query<(Entity, &Row, Option<&SceneObjectRow>)>,
-) {
-    for (entity, row, previous) in &rows {
-        let target = session.draft.as_ref().and_then(|draft| {
-            let index = state.list_start + row.0;
-            let record = draft.manifest.subscenes.get(index)?;
-            Some(SceneObjectTarget {
-                scene_id: draft.scene_id.clone(),
-                revision: session.revision,
-                key: SceneObjectKey::Subscene {
-                    index,
-                    id: record.id.clone(),
-                },
-                name: record.label.clone(),
-                hidden: false,
-                locked: false,
-                copyable: true,
-            })
-        });
-        if previous.is_none_or(|previous| previous.0 != target) {
-            commands.entity(entity).insert(SceneObjectRow(target));
-        }
-    }
-}
-
 pub(super) fn rename(
+    operations: Res<feathrise_editor_scene_model::subscenes::SubsceneOperations>,
     menu: Option<Res<SceneContextMenuState>>,
     mut editor: ResMut<SceneEditorState>,
     session: Res<EditorAuthoringSession>,
@@ -83,12 +54,7 @@ pub(super) fn rename(
     state.rename = Some(RenamePending {
         scene_id: request.target.scene_id.clone(),
         revision: session.revision,
-        task: AsyncComputeTaskPool::get().spawn(async move {
-            let mut references = references.to_vec();
-            references[index].label = name;
-            feathrise_scene_content::validate_scene_instances(&map, &references)?;
-            Ok(references.into())
-        }),
+        task: (operations.rename)(map, references, index, name),
     });
     editor.status = "正在准备子场景名称修改…".into();
 }
@@ -152,7 +118,7 @@ pub(super) fn poll(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::scene_context_menu::SceneObjectRequest;
+    use crate::ui::scene_context_menu::{SceneObjectRequest, SceneObjectTarget};
     use bevy::ecs::system::RunSystemOnce;
     use feathrise_scene_content::{SceneId, SceneInstanceId, SceneInstancePlacement};
 
@@ -197,6 +163,7 @@ mod tests {
                 ..default()
             })
             .insert_resource(menu)
+            .insert_resource(feathrise_editor_subscenes::operations_for_test())
             .init_resource::<SubsceneEditorState>()
             .add_systems(Update, poll);
         app.world_mut().run_system_once(rename).unwrap();

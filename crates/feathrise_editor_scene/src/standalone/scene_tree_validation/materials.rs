@@ -106,15 +106,14 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, revision: &mut u64, 
             if !matches!(history, Some(EditorCommand::SourceGlbsChanged { before, after, .. })
                 if after.differs_at(before, ASSET_PATH) == source && after.differs_at(before, MAIN_ASSET_PATH) != source)
             { return Err("右键清理未准确限定到所点击文件的单笔历史".into()); }
-            *revision = session.revision;
-            if !source { return Ok(Some(json!({"startup":{"materials":[ASSET_PATH, MAIN_ASSET_PATH]}}))); }
-            if pass == 2 { Stage::Menu(Target::MainGroup, 0) } else {
+            let applied = session.revision;
+            if source && pass < 2 {
                 let action = if pass == 0 { EditorAction::Undo } else { EditorAction::Redo };
-                let button = crate::standalone::scene_format_validation::action_button(world, action).ok_or("历史按钮不可用")?;
-                world.entity_mut(button).insert(EditorButtonClick::triggered());
-                *pulse = Some(button);
-                Stage::Verify(target, pass + 1)
+                if !press_scene_history(world, action, pulse) { return Ok(None); }
             }
+            *revision = applied;
+            if !source { return Ok(Some(json!({"startup":{"materials":[ASSET_PATH, MAIN_ASSET_PATH]}}))); }
+            if pass == 2 { Stage::Menu(Target::MainGroup, 0) } else { Stage::Verify(target, pass + 1) }
         }
     };
     Ok(None)

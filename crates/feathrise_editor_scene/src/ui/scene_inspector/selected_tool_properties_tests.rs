@@ -22,8 +22,9 @@ fn install_sample_objects(draft: &mut crate::authoring::EditorSceneDraft) -> [La
 /// 仅调用一次：完整复用原三类表单的固定控件与真实数值回显，不安装业务输入、文档IO或任务轮询。
 pub(crate) fn install_selected_tool_properties_snapshot_presentation(app: &mut App) {
     use crate::ui::portal_list;
+    use feathrise_editor_scene_model::portals::{PortalListsPrepared, PortalRowsBound};
+    feathrise_editor_portals::install_lists_for_test(app);
     app.init_resource::<crate::resources::SceneBrowserState>()
-        .init_resource::<portal_list::PortalRowEntityRevision>()
         .init_resource::<crate::authoring::BoundaryThicknessInputState>()
         .init_resource::<feathrise_editor_core::EditorSettings>()
         .init_resource::<ActiveNumericInput>()
@@ -40,10 +41,8 @@ pub(crate) fn install_selected_tool_properties_snapshot_presentation(app: &mut A
     app.add_systems(Update, (
         crate::authoring::setup_boundary_thickness_input,
         crate::authoring::sync_boundary_thickness_input,
-        portal_list::spawn_portal_list_rows,
-        portal_list::sync_portal_selection_panel,
-        portal_list::sync_current_portal_rows,
-        portal_list::sync_target_portal_rows,
+        portal_list::prepare_portal_lists.in_set(PortalListsPrepared),
+        portal_list::bind_portal_rows.in_set(PortalRowsBound),
         portal_list::sync_portal_name_editor,
         crate::authoring::sync_boundary_text,
         crate::ui::layer_status::sync_editor_layer_status,

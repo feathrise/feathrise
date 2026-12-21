@@ -7,16 +7,15 @@ use bevy::ui::RelativeCursorPosition;
 use feathrise_scene_content::SceneSkyMode;
 
 use super::inspector::{self, Caption, Group};
-use super::components::{EnvironmentMapControls, EnvironmentSidebarText};
+use feathrise_editor_scene_model::environment::panel::{EnvironmentMapControls, EnvironmentSidebarText, EnvironmentTextField};
 use super::library::{self, EnvironmentPage, LibraryButton, LibraryPanel};
-use super::types::EnvironmentTextField;
 use crate::authoring::{
     CelestialColorSwatch, CelestialNumericInputSlot, CelestialNumericKey, CelestialNumericScope,
     CelestialOverrideToggle, CelestialOverrideToggleLabel,
     CelestialValueField,
     EnvironmentNumericInputSlot, EnvironmentNumericKind, GlobalEnvironmentNumericInputSlot,
 };
-use crate::components::{SceneEditorEnvironmentText, SceneEditorRightPanelScroll};
+use crate::components::SceneEditorRightPanelScroll;
 use crate::types::EditorAction;
 use crate::ui::placement_transform::property_button;
 use crate::ui::scene::flex_editor_button;
@@ -181,7 +180,7 @@ fn sky() -> impl Scene {
 
 fn scene_context() -> impl Scene {
     bsn! { ~{LibraryPanel::Page(EnvironmentPage::Scene)} ~{library::column(Display::Flex)} Children [
-        SceneEditorEnvironmentText EnvironmentSidebarText(EnvironmentTextField::SceneContext)
+        EnvironmentSidebarText(EnvironmentTextField::SceneContext)
         Text("") @inspector::font(ui_metrics::FONT_CONTROL) TextColor(colors::TEXT_VALUE)
         TextLayout { linebreak: bevy::text::LineBreak::AnyCharacter }--
         @library::scene_options()-- @inspector::hero()--

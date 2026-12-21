@@ -1,5 +1,6 @@
 //! 当前场景所选传送点名称的中文输入、作者提交和紧凑回显。
 
+use feathrise_editor_scene_model::history::PortalChange;
 use bevy::input::keyboard::{Key, KeyboardInput}; // 读取Unicode字符、Enter、Escape和退格按键。
 use bevy::prelude::*; // UI交互、资产资源、Commands与文本Presentation。
 use bevy::window::{PrimaryWindow, Window}; // 中文预编辑、提交与主窗口IME开关。
@@ -93,13 +94,13 @@ fn apply_portal_name(
         close_portal_name_edit(editor, windows); // 完成无变化输入会话。
         return;
     }
-    let command = EditorCommand::PortalLabelChanged {
+    let command = EditorCommand::Portal(PortalChange::LabelChanged {
         portal_id: portal_id.clone(),               // 撤销始终按稳定ID定位。
         before_label: record.label.clone(),         // 保留修改前作者值或默认快照。
         before_customized: record.label_customized, // 自动默认状态必须随文字共同撤销。
         after_label: next_label.clone(),            // 重做使用同一受检名称。
         after_customized: true,                     // 显式应用后固定采用作者区域名称。
-    };
+    });
     record.label = next_label.clone(); // 草稿列表和保存快照立即读取新名称。
     record.label_customized = true; // 后续目标场景改名不覆盖“前往王府”等作者语义。
     let updated_record = record.clone(); // 结束草稿借用后重建可能存在的未保存预览。

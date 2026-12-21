@@ -36,6 +36,7 @@ fn save_app(draft: EditorSceneDraft) -> App {
             vegetation_compiled_revision: 8, // 真实载入后会要求后台生成本次完整输出。
             ..default()
         })
+        .insert_resource(feathrise_editor_scene_io::SCENE_IO)
         .init_resource::<DraftSaveTask>()
         .init_resource::<GlobalEnvironmentAuthoringState>()
         .init_resource::<GlobalEnvironmentSaveTask>()
@@ -48,6 +49,7 @@ fn save_app(draft: EditorSceneDraft) -> App {
         .init_resource::<WaterPreviewState>()
         .init_resource::<TerrainPreviewState>()
         .init_resource::<TerrainLiveApplyState>()
+        .insert_resource(feathrise_editor_placement::GROUNDING)
         .init_resource::<PlacementTerrainFollowState>()
         .init_resource::<crate::PlacementInstanceIndex>()
         .init_resource::<crate::authoring::TerrainBrushStroke>()

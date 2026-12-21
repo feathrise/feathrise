@@ -41,8 +41,9 @@ pub(crate) fn validation_press_mode(world: &mut World, mode: ViewportMode) -> Re
 }
 #[cfg(test)]
 pub fn install_snapshot_controls(app: &mut App) {
-    app.add_plugins(feathrise_editor_mesh::MeshEditorPlugin);
-    app.init_resource::<mesh_edit_ui::MeshAdvancedMenuState>()
+    // 工作台会在渲染插件完成初始化后挂载控件，共用网格插件的操作表即可。
+    app.insert_resource(feathrise_editor_mesh::OPERATIONS)
+        .init_resource::<mesh_edit_ui::MeshAdvancedMenuState>()
         .add_systems(Update, (ui::setup, ui::style, mesh_edit_ui::style).chain());
 }
 

@@ -76,6 +76,7 @@ fn fixture_with_canvas(with_canvas: bool) -> (App, Vec<Entity>, EditorGltfMeshSe
         .init_resource::<PlacementInstanceIndex>()
         .init_resource::<TerrainBrushStroke>()
         .init_resource::<WaterBrushStroke>()
+        .insert_resource(feathrise_editor_placement::GROUNDING)
         .init_resource::<PlacementTerrainFollowState>()
         .add_observer(register_placement_instance_root)
         .add_observer(unregister_placement_instance_root)

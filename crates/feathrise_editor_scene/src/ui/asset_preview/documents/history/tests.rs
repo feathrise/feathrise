@@ -655,7 +655,7 @@ pub(in super::super) fn gpu_click_history(
     redo: bool,
 ) {
     use super::components::HistoryAction;
-    use super::super::super::tab_menu::gpu_pointer_frame;
+    use crate::ui::test_support::gpu_pointer_frame;
     use bevy::{ecs::system::RunSystemOnce, input::ButtonState};
     let action = if redo {
         HistoryAction::Redo

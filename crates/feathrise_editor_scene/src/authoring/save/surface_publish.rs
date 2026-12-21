@@ -7,7 +7,7 @@ use bevy::prelude::{AssetServer, Assets}; // 主线程只执行小型资产替�
 use feathrise_scene_content::{SCENE_SURFACE_FILE_NAME, SceneContentRegistry, SceneId, SceneSurfaceAsset}; // 正式文件名、唯一目录句柄与冻结地表定义。
 
 use super::super::resources::EditorSceneDraft; // 保存完成清脏前读取本批同源草稿快照。
-use super::publish::publish_saved_surface_asset; // 定义真实变化时原位替换唯一正式资产。
+use feathrise_editor_scene_model::io::publish::AssetPublisher; // 定义真实变化时原位替换唯一正式资产。
 
 /// 本次成功保存允许执行的全部地表发布动作；全部字段为空表示严格无操作。
 #[derive(Default)]
@@ -121,9 +121,10 @@ impl SavedSurfacePublish {
         scene_id: &SceneId,
         surfaces: &mut Assets<SceneSurfaceAsset>,
         asset_server: &AssetServer,
+        publisher: &AssetPublisher,
     ) {
         if let Some(snapshot) = self.definition.as_ref()
-            && !publish_saved_surface_asset(registry, scene_id, snapshot, surfaces)
+            && !(publisher.surface)(registry, scene_id, snapshot, surfaces)
             && let Some(path) = self.definition_path.as_ref()
         {
             asset_server.reload(path.clone()); // 唯一句柄尚未就绪时明确重新请求刚写完的定义。

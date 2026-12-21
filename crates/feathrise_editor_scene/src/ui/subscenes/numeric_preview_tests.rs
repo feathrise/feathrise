@@ -17,7 +17,8 @@ fn app()->(App,Entity) {
         draft.scene_id.clone()};
     let mut state=SubsceneEditorState::default();
     state.scene_id=Some(map.clone()); state.selected=Some(id.clone());
-    app.insert_resource(state).init_resource::<SceneInstanceAuthorPreview>()
+    app.insert_resource(state).insert_resource(feathrise_editor_subscenes::operations_for_test())
+        .init_resource::<SceneInstanceAuthorPreview>()
         .add_message::<NumericInputChanged>().add_message::<NumericInputCommitted>();
     app.edit_schedule(Update,|schedule|{
         *schedule=Schedule::new(Update);

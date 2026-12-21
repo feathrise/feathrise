@@ -45,7 +45,7 @@ pub(super) fn action(label: &str, action: EditorAction) -> impl Scene {
     let button = bsn! {
         InteractionButton SceneEditorActionButton(action) SceneEditorCustomActionStyle
         ~{SceneSidebarActionBinding { menu_owned: true, ..default() }}
-        // 唯一五项操作迁入右键浮层，目录正文不再为常驻按钮预留一整行。
+        // 目录操作只挂载在右键浮层，正文不再为常驻按钮预留一整行。
         Node { width: percent(100), height: px(26), min_width: px(0), flex_shrink: 0.0,
             border_radius: BorderRadius::all(px(2)), padding: UiRect::horizontal(px(8)),
             align_items: AlignItems::Center, justify_content: JustifyContent::FlexStart }

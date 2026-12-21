@@ -192,6 +192,10 @@ fn app_with_record(record: ScenePlacementRecord) -> (App, Entity, Entity) {
             terrain_revision: 2,
             ..default()
         })
+        .insert_resource(feathrise_editor_placement::TRANSFORMS)
+        .insert_resource(feathrise_editor_placement::BATCH)
+        .insert_resource(feathrise_editor_placement::GROUNDING)
+        .insert_resource(feathrise_editor_placement::GUIDES)
         .init_resource::<PlacementMoveState>()
         .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<ButtonInput<KeyCode>>()

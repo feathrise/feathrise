@@ -55,6 +55,10 @@ pub(crate) fn ui_layout_command_status(docs: &DocumentState, layouts: Option<&Ui
 }
 
 impl SharedDocumentTarget {
+    pub(super) fn matches_scene(&self, id: &feathrise_scene_content::SceneId, revision: u64) -> bool {
+        self.scene.as_ref().is_some_and(|(bound, rev)| bound == id && *rev == revision)
+    }
+
     pub(super) fn matches_text(&self, documents: &DocumentState) -> bool {
         self.text.as_ref().is_some_and(|target| target.matches(documents))
     }
@@ -269,7 +273,7 @@ impl DocumentCommands<'_> {
         } else if tab == Some(PresetWorkspaceTab::Scene) && let Some(session) = session
             && let Some(draft) = &session.draft
         {
-            if previous.scene.as_ref().is_some_and(|(id, rev)| *id == draft.scene_id && *rev == session.revision) {
+            if previous.matches_scene(&draft.scene_id, session.revision) {
                 return None;
             }
             target.scene = Some((draft.scene_id.clone(), session.revision));

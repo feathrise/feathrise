@@ -8,6 +8,7 @@ use super::{components::*, resources::AssetTabMenuState, systems};
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
 use crate::ui::{
     numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,
+    test_support::gpu_pointer_frame,
 };
 use crate::{components::SceneEditorRoot, resources::*};
 use bevy::{prelude::*, ui::RelativeCursorPosition, window::PrimaryWindow};
@@ -397,33 +398,6 @@ pub(in super::super) fn gpu_assert_external_visibility(app: &mut App, editors: &
         let expected = action.0.editor().is_none_or(|editor| editors.contains(&editor));
         assert_eq!(node.display != Display::None, expected); // 私有组件在所属域内验证，隐藏IDE真实退出布局。
     }
-}
-
-/// 离屏GPU夹具只切换命中相机的目标；执行原First/PreUpdate输入链，不伪造三态或点击成功。
-pub(in super::super) fn gpu_pointer_frame(
-    app: &mut App, window: Entity, camera: Entity, position: Vec2,
-    button: Option<(MouseButton, bevy::input::ButtonState)>,
-) {
-    use bevy::{camera::RenderTarget, input::mouse::MouseButtonInput, window::{CursorMoved, WindowEvent, WindowRef}};
-    let world = app.world_mut();
-    let position = {
-        let mut window = world.get_mut::<Window>(window).unwrap();
-        window.set_physical_cursor_position(Some(position.as_dvec2()));
-        position / window.scale_factor()
-    };
-    let moved = CursorMoved { window, position, delta: None };
-    world.write_message(moved.clone());
-    world.write_message(WindowEvent::CursorMoved(moved));
-    if let Some((button, state)) = button {
-        let message = MouseButtonInput { window, button, state };
-        world.write_message(message);
-        world.write_message(WindowEvent::MouseButtonInput(message));
-    }
-    let target = world.get::<RenderTarget>(camera).unwrap().clone();
-    *world.get_mut::<RenderTarget>(camera).unwrap() = RenderTarget::Window(WindowRef::Entity(window));
-    world.run_schedule(First);
-    world.run_schedule(PreUpdate);
-    *world.get_mut::<RenderTarget>(camera).unwrap() = target;
 }
 
 fn gpu_click(app: &mut App, window: Entity, camera: Entity, position: Vec2, button: MouseButton) {

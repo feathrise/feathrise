@@ -62,10 +62,8 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, revision: &mut u64, 
                 Stage::Hide(0)
             } else {
                 let action = if pass == 0 { EditorAction::Undo } else { EditorAction::Redo };
-                let Some(button) = crate::standalone::scene_format_validation::action_button(world, action) else { return Ok(false); };
+                if !press_scene_history(world, action, pulse) { return Ok(false); }
                 *revision = world.resource::<EditorAuthoringSession>().revision;
-                world.entity_mut(button).insert(EditorButtonClick::triggered());
-                *pulse = Some(button);
                 Stage::Verify(pass + 1)
             }
         }

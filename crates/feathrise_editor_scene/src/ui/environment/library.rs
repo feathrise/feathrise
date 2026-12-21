@@ -2,7 +2,7 @@
 
 use bevy::{input_focus::InputFocus, prelude::*, text::EditableText};
 use feathrise_editor_ui::{EditorButtonClick, UiInteraction, metrics, localization::EditorLocale};
-use feathrise_scene_content::{ActiveDynamicScene, SceneEnvironmentSource, SceneId, SceneSkyMode};
+use feathrise_scene_content::{SceneEnvironmentSource, SceneSkyMode};
 
 use crate::authoring::{
     EditorAuthoringSession, GlobalEnvironmentAuthoringState,
@@ -10,7 +10,9 @@ use crate::authoring::{
 };
 use crate::resources::SceneEditorState;
 use crate::ui::file_manager::{FileManagerState, SkyboxTarget, TextureTarget};
-use super::inspector::{self, Caption, Group, active_draft, linked_id, page_index};
+use super::inspector::{self, active_draft};
+pub(crate) use feathrise_editor_scene_model::environment::panel::{EnvironmentPage, EnvironmentPageState, LibraryButton, SourceChoice};
+use feathrise_editor_scene_model::environment::panel::{Caption, Group, NameAction, ProfileList, linked_id};
 use crate::ui::{
     placement_transform::{property_button, property_button_visual},
     sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
@@ -18,83 +20,16 @@ use crate::ui::{
     theme as colors,
 };
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum EnvironmentPage {
-    #[default]
-    Scene,
-    Library,
-}
-
-impl EnvironmentPage {
-    pub(crate) fn owns_skybox(self, target: &SkyboxTarget, editor: &SceneEditorState,
-        session: &EditorAuthoringSession, global: &GlobalEnvironmentAuthoringState) -> bool {
-        match (self, target) {
-            (Self::Scene, SkyboxTarget::Scene(id)) => active_draft(editor, session).is_some_and(|draft|
-                &draft.scene_id == id && crate::authoring::environment_library::scene_environment_editable(&draft.manifest.environment)),
-            (Self::Library, SkyboxTarget::Profile(id)) => global.selected_environment_id.as_ref() == Some(id)
-                && global.selected_environment().is_some(),
-            _ => false,
-        }
-    }
-
-    /// 天气输出只有一份，只能作为当前运行场景或其实际引用方案的实时风级。
-    pub(crate) fn live_wind_grade(self, editor: &SceneEditorState, session: &EditorAuthoringSession,
-        global: &GlobalEnvironmentAuthoringState, active: Option<&ActiveDynamicScene>,
-        weather: Option<&feathrise_atmosphere::WeatherOutput>) -> Option<f32> {
-        let draft = active_draft(editor, session)?;
-        if active?.scene_id.as_ref() != Some(&draft.scene_id) { return None; }
-        if self == Self::Library {
-            let linked = linked_id(Some(&draft.manifest.environment.source), global)?;
-            if global.selected_environment_id.as_deref() != Some(linked) { return None; }
-        }
-        Some(weather?.wind_grade).filter(|grade| grade.is_finite())
+pub(crate) fn owns_skybox(page: EnvironmentPage, target: &SkyboxTarget, editor: &SceneEditorState,
+    session: &EditorAuthoringSession, global: &GlobalEnvironmentAuthoringState) -> bool {
+    match (page, target) {
+        (EnvironmentPage::Scene, SkyboxTarget::Scene(id)) => active_draft(editor, session).is_some_and(|draft|
+            &draft.scene_id == id && crate::authoring::environment_library::scene_environment_editable(&draft.manifest.environment)),
+        (EnvironmentPage::Library, SkyboxTarget::Profile(id)) => global.selected_environment_id.as_ref() == Some(id)
+            && global.selected_environment().is_some(),
+        _ => false,
     }
 }
-
-#[derive(Resource)]
-pub(crate) struct EnvironmentPageState {
-    pub(crate) page: EnvironmentPage,
-    /// 引用列表属于打开它的场景，切换草稿后旧卡片的点击必须失效。
-    pub(super) choosing_shared: Option<SceneId>,
-    naming: Option<NameAction>,
-    folds: [[bool; 5]; 2],
-}
-
-impl Default for EnvironmentPageState {
-    fn default() -> Self {
-        Self { page: EnvironmentPage::Scene, choosing_shared: None, naming: None,
-            folds: [[true, false, false, false, false]; 2] }
-    }
-}
-
-impl EnvironmentPageState {
-    pub(super) fn expanded(&self, group: Group) -> bool { self.folds[page_index(self.page)][group as usize] }
-    pub(super) fn toggle(&mut self, group: Group) {
-        let open = &mut self.folds[page_index(self.page)][group as usize];
-        *open = !*open;
-    }
-}
-
-/// 三个来源按钮表示实际采用的环境。旧场景的逐项配置和缺失方案时的回退都来自场景自身。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SourceChoice { ProjectDefault, Shared, Scene }
-
-impl SourceChoice {
-    pub(super) fn current(source: Option<&SceneEnvironmentSource>, shared: &super::SharedEnvironment) -> Option<Self> {
-        Some(match source? {
-            SceneEnvironmentSource::Legacy | SceneEnvironmentSource::Local => Self::Scene,
-            _ if shared.value().is_some_and(|env| env.missing_profile.is_some()) => Self::Scene,
-            SceneEnvironmentSource::InheritDefault => Self::ProjectDefault,
-            SceneEnvironmentSource::Shared(_) => Self::Shared,
-        })
-    }
-
-    pub(super) fn label(self) -> &'static str {
-        match self { Self::ProjectDefault => "工程默认", Self::Shared => "引用方案", Self::Scene => "场景自身" }
-    }
-}
-
-enum NameAction { New, Copy(String), Rename(String) }
 
 #[derive(Component, Clone, Copy)]
 pub(crate) enum LibraryPanel {
@@ -107,24 +42,10 @@ pub(crate) enum LibraryPanel {
     Simulation,
 }
 
-#[derive(Component, Clone)]
-pub(crate) enum LibraryButton {
-    Page(EnvironmentPage),
-    Source(SourceChoice), OpenLinked, Fold(Group), ConfirmName, CancelName,
-    MakeLocal,
-    UseShared(String),
-    Select(String),
-    Create,
-    Duplicate,
-    Rename,
-    SetDefault,
-    GlobalSkyMode(SceneSkyMode),
-    ChooseSkybox,
-    ClearSkybox,
+fn list(page: EnvironmentPage) -> impl Scene {
+    bsn! { ~{ProfileList(page)} Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
+        flex_wrap: FlexWrap::Wrap, align_items: AlignItems::Stretch, column_gap: px(4), row_gap: px(4) } }
 }
-
-#[derive(Component, Clone, Copy)]
-pub(crate) struct ProfileList(pub(super) EnvironmentPage);
 
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct ProfileName;
@@ -155,7 +76,7 @@ pub(super) fn scene_options() -> impl Scene {
         @inspector::caption(Caption::ActiveSource, metrics::FONT_BODY, colors::TEXT_PRIMARY)--
         Node { width: percent(100), min_width: px(0), column_gap: px(2), flex_shrink: 0.0 } Children [{choices}]--
         ~{LibraryPanel::SharedPicker} ~{column(Display::None)} Children [
-            @inspector::label("选择要引用的方案")-- @super::cards::list(EnvironmentPage::Scene)
+            @inspector::label("选择要引用的方案")-- @list(EnvironmentPage::Scene)
         ]
     ] }
 }
@@ -165,7 +86,7 @@ pub(super) fn library_list() -> impl Scene {
         Node { width: percent(100), min_width: px(0), align_items: AlignItems::Center, column_gap: px(5) }
         Children [@inspector::label("工程方案")-- @inspector::caption(Caption::Count, metrics::FONT_HINT, colors::TEXT_HINT)--
             Node { flex_grow: 2.0 } Pickable::IGNORE-- @property_button("新建方案", LibraryButton::Create, 78.0)]--
-        @super::cards::list(EnvironmentPage::Library)--
+        @list(EnvironmentPage::Library)--
         ~{LibraryPanel::SelectedProfile} Node { width: percent(100), min_width: px(0), column_gap: px(3) }
         Children [@property_button("复制方案", LibraryButton::Duplicate, 0.0)--
             @property_button("改名", LibraryButton::Rename, 0.0)--

@@ -28,7 +28,7 @@ fn plane_point_creation_keeps_surface_height_and_the_plane_ghost() {
         color_srgb: [80, 120, 180], roughness_milli: 250, collision: true,
     };
     app.world_mut().resource_mut::<BasicShapeState>().placement_target = Some(target.clone());
-    app.world_mut().run_system_once(super::placement::setup_preview).unwrap();
+    app.world_mut().run_system_once(feathrise_editor_placement::test_support::setup_preview).unwrap();
     app.update();
     let session = app.world().resource::<EditorAuthoringSession>();
     let record = &session.draft.as_ref().unwrap().placements.placements[0];
@@ -38,13 +38,13 @@ fn plane_point_creation_keeps_surface_height_and_the_plane_ghost() {
     assert!(record.editor.name.starts_with("平面"));
     assert_eq!(session.undo.len(), 1);
     let world = app.world_mut();
-    let (transform, visible, handle) = world.query_filtered::<(&Transform, &Visibility, &MeshMaterial3d<StandardMaterial>), With<super::components::PlaneGhost>>().single(world).unwrap();
+    let (transform, visible, handle) = world.query_filtered::<(&Transform, &Visibility, &MeshMaterial3d<StandardMaterial>), With<feathrise_editor_placement::test_support::PlaneGhost>>().single(world).unwrap();
     assert!(transform.scale.abs_diff_eq(Vec3::new(2.0, 1.0, 4.0), 1e-6));
     assert_eq!(transform.translation.y, 0.0);
     assert_eq!(*visible, Visibility::Inherited);
     let material = world.resource::<Assets<StandardMaterial>>().get(&handle.0).unwrap();
     assert!(material.double_sided && material.cull_mode.is_none());
-    let cube = world.query_filtered::<&Visibility, With<super::components::CuboidGhost>>().single(world).unwrap();
+    let cube = world.query_filtered::<&Visibility, With<feathrise_editor_placement::test_support::CuboidGhost>>().single(world).unwrap();
     assert_eq!(*cube, Visibility::Hidden);
 }
 
@@ -147,6 +147,7 @@ fn fixture(empty: bool, with_preview: bool) -> App {
     mode.mode = ViewportMode::Edit;
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_resource::<feathrise_editor_scene_model::placement::BasicShapePreview>()
         .init_asset::<SceneManifestAsset>()
         .init_asset::<Mesh>()
         .init_asset::<StandardMaterial>()
@@ -207,6 +208,7 @@ fn fixture(empty: bool, with_preview: bool) -> App {
             Update,
             (
                 super::placement::update_preview,
+                feathrise_editor_placement::test_support::update_preview,
                 crate::authoring::place_from_viewport,
             )
                 .chain(),
@@ -350,6 +352,7 @@ fn relocation_app() -> (App, Entity) {
         Update,
         (
             super::placement::update_preview,
+            feathrise_editor_placement::test_support::update_preview,
             crate::ui::placement_transform::apply_selected_placement_relocation,
         )
             .chain()
@@ -452,7 +455,7 @@ fn custom_cuboid_point_placement_uses_frozen_dimensions_material_and_bottom_offs
         size_mm: [4000, 6000, 8000], color_srgb: [80, 120, 180], roughness_milli: 250, collision: false,
     };
     app.world_mut().resource_mut::<BasicShapeState>().placement_target = Some(target.clone());
-    app.world_mut().run_system_once(super::placement::setup_preview).unwrap();
+    app.world_mut().run_system_once(feathrise_editor_placement::test_support::setup_preview).unwrap();
     app.update();
     let session = app.world().resource::<EditorAuthoringSession>();
     let record = &session.draft.as_ref().unwrap().placements.placements[0];
@@ -461,7 +464,7 @@ fn custom_cuboid_point_placement_uses_frozen_dimensions_material_and_bottom_offs
     assert_eq!(record.terrain_offset, 0.0);
     assert_eq!(session.undo.len(), 1);
     let world = app.world_mut();
-    let (transform, visible, handle) = world.query_filtered::<(&Transform, &Visibility, &MeshMaterial3d<StandardMaterial>), With<super::components::CuboidGhost>>().single(world).unwrap();
+    let (transform, visible, handle) = world.query_filtered::<(&Transform, &Visibility, &MeshMaterial3d<StandardMaterial>), With<feathrise_editor_placement::test_support::CuboidGhost>>().single(world).unwrap();
     assert!(transform.scale.abs_diff_eq(Vec3::new(2.0, 3.0, 4.0), 1e-6));
     assert!((transform.translation.y - 3.0).abs() < 1e-6);
     assert_eq!(transform.translation.y, transform.scale.y); // 共享2米盒体的实际半高必须恰好等于中心偏移。

@@ -69,7 +69,7 @@ fn request_after_controls(mut request: ResMut<SaveAfterControls>, mut editor: Re
 
 fn time_cursor(hour: f32) -> Vec2 {
     // 原滑块的归一化坐标以轨道中心为零，保留两端半个手柄的内边距。
-    Vec2::new((hour_thumb_left(hour) + super::super::helpers::WORLD_SLIDER_THUMB_WIDTH * 0.5)
+    Vec2::new((hour_thumb_left(hour) + WORLD_SLIDER_THUMB_WIDTH * 0.5)
         / WORLD_SLIDER_TRACK_WIDTH - 0.5, 0.0)
 }
 
@@ -117,6 +117,7 @@ fn editor(root: &Path, local: bool) -> (App, Entity, PathBuf) {
         .init_resource::<SimulationInputState>()
         .init_resource::<SaveAfterControls>()
         .init_resource::<GlobalEnvironmentSaveTask>()
+        .insert_resource(feathrise_editor_scene_io::SCENE_IO)
         .init_resource::<DraftSaveTask>()
         .init_resource::<SceneDeletionTask>()
         .init_resource::<VegetationCompileState>()
@@ -128,6 +129,7 @@ fn editor(root: &Path, local: bool) -> (App, Entity, PathBuf) {
         .init_resource::<TerrainBrushStroke>()
         .init_resource::<WaterBrushStroke>()
         .init_resource::<PlacementInstanceIndex>()
+        .insert_resource(feathrise_editor_placement::GROUNDING)
         .init_resource::<PlacementTerrainFollowState>()
         .init_resource::<SparseTerrainAuthoringState>()
         .init_resource::<WaterFileHandoff>()

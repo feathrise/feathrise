@@ -2,23 +2,7 @@
 use super::super::files::safe_scene_private_asset_path; // 验证项目根与当前场景私有目录。
 use super::super::resources::EditorSceneDraft; // 冻结完整草稿。
 use super::super::save::transaction::PreparedWrite; // 与其他作者文件共同stage、替换及回滚。
-use std::{path::Path, sync::Arc}; // 安全路径与共享作者源。 // 不允许积水路径指向其他场景。
-pub(crate) fn read_source(root: &Path, draft: &mut EditorSceneDraft) -> Result<(), String> {
-    // 只在草稿IO任务调用。
-    let Some(layer) = draft.terrain_manifest().puddles.as_ref() else {
-        return Ok(());
-    }; // 旧图无额外IO且保持无积水。
-    layer.validate()?; // 首先拒绝尺寸及文件类别错误。
-    let source = safe_scene_private_asset_path(root, &draft.terrain_folder(), &layer.source_path)?; // 限制作者源私有范围。
-    safe_scene_private_asset_path(root, &draft.terrain_folder(), &layer.texture_path)?; // 派生图也必须属于当前场景。
-    let size = layer.resolution[0] as usize * layer.resolution[1] as usize; // 已通过每轴4096上限。
-    draft.puddle_mask = Some(Arc::new(super::super::load::read_exact_bytes(
-        &source,      // 当前场景经安全校验的绝对源路径。
-        size,         // 严格要求一个字节对应一个潜力纹素。
-        "积水潜力R8", // 读取错误的作者可见领域名称。
-    )?)); // 失败不采用整个草稿。
-    Ok(()) // 完整作者版本由加载主流程原子发布。
-} // 结束后台读取。
+use std::path::Path; // 不允许积水路径指向其他场景。
 pub(crate) fn prepare_writes<'a>(
     root: &Path,                         // 当前项目assets根。
     draft: &EditorSceneDraft,              // 保存启动时冻结的完整作者草稿。

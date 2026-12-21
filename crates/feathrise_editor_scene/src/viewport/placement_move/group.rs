@@ -13,8 +13,7 @@ use crate::authoring::{
     update_follow_offset_from_world_y,
 };
 use crate::authoring::{placement_record_bounds,
-    placement_pose::{is_automatic_volume, placement_record_frame, placement_rotation,
-        placement_supports_full_rotation, set_placement_rotation, source_to_world, world_to_source}};
+    placement_pose::{is_automatic_volume, placement_record_frame, placement_supports_full_rotation}};
 use crate::resources::{SceneEditorState, SceneEditorViewportState};
 use crate::viewport::{modes::ViewportMode, multi_select::PlacementSelectionSet};
 use bevy::{
@@ -313,8 +312,23 @@ pub(super) fn handle_group(
                 let map = drag.scene_id.clone();
                 let transform = drag.delta_transform();
                 let factor = drag.factor;
+                let prepare = world.transforms.group;
                 state.group_task = Some(AsyncComputeTaskPool::get().spawn(async move {
-                    prepare_group_transform(sources, transform, factor, sampler, map)
+                    let group = prepare(sources, transform, factor, &map, &|record| {
+                        if record.height_mode.follows_terrain() {
+                            let sampler = sampler.as_ref().ok_or("当前作者地形高度尚未就绪，整组已取消")?;
+                            update_follow_offset_from_world_y(record, sampler)?;
+                        }
+                        if let Some(sampler) = &sampler { sampler.refresh_record_binding(record)?; }
+                        Ok(())
+                    })?;
+                    let history = if group.changed.is_empty() {
+                        None
+                    } else {
+                        Some(CourtyardBatchChange::new(Vec::new(), group.changed)?)
+                    };
+                    let retired = Vec::with_capacity(group.apply.len());
+                    Ok(PreparedGroupMove { apply: group.apply, history, retired })
                 }));
                 drag.phase = GroupPhase::Waiting;
                 editor.status = "正在完成整组变换校验…".into();
@@ -399,70 +413,6 @@ pub(super) fn handle_group(
     });
     state.owns_mouse = true;
     true
-}
-
-fn prepare_group_transform(
-    sources: Vec<GroupSource>,
-    transform: Transform,
-    factor: Vec3,
-    sampler: Option<PlacementTerrainSampler>,
-    map: feathrise_scene_content::SceneId,
-) -> Result<PreparedGroupMove, String> {
-    let mut changed = Vec::new();
-    let mut apply = Vec::new();
-    let rotated = transform.rotation != Quat::IDENTITY;
-    let uniform = factor.x == factor.y && factor.y == factor.z;
-    let change = transform.to_matrix();
-    for GroupSource { index, before, frame, bounds } in sources {
-        let mut after = before.clone();
-        if before.terrain_patch.is_some() {
-            let world = source_to_world(feathrise_scene_content::TerrainObjectTransform {
-                translation: before.translation, yaw_degrees: before.yaw_degrees, scale: before.scale, ..default()
-            }, frame)?;
-            let pose = world_to_source(change * world, frame)?;
-            after.translation = pose.translation;
-            // 源局部朝向通过真实世界父框架校验，保留未编辑的原始标量。
-            if rotated { after.yaw_degrees = pose.yaw_degrees; }
-            after.scale = if !rotated && uniform { (Vec3::from_array(before.scale) * factor).to_array() } else { pose.scale };
-        } else {
-            after.translation = change.transform_point3(Vec3::from_array(before.translation)).to_array();
-            if rotated { set_placement_rotation(&mut after, transform.rotation * placement_rotation(&before))?; }
-            if uniform {
-                after.scale = (Vec3::from_array(before.scale) * factor).to_array();
-            } else {
-                let expected = change * before.validated_transform(&map, bounds)?.to_matrix();
-                let (scale, _, translation) = expected.to_scale_rotation_translation();
-                let candidate = Mat4::from_scale_rotation_translation(scale, placement_rotation(&after), translation);
-                if !super::source_identity::same_source_matrix(candidate, expected) {
-                    return Err("沿世界轴缩放会剪切部分已旋转的成员，请使用等比缩放或单独编辑这些成员".into());
-                }
-                after.scale = scale.to_array();
-            }
-        }
-        if after.terrain_patch.is_none() && after.height_mode.follows_terrain() {
-            let sampler = sampler
-                .as_ref()
-                .ok_or("当前作者地形高度尚未就绪，整组已取消")?;
-            update_follow_offset_from_world_y(&mut after, sampler)?; // 保持整组真实世界位移，用偏移保存新高度而不逐项改变间距。
-        }
-        if after.terrain_patch.is_none() && let Some(sampler)=sampler.as_ref() {sampler.refresh_record_binding(&mut after)?;}
-        after.validated_transform(&map, bounds)?;
-        if after != before {
-            apply.push((index, after.clone()));
-            changed.push((index, before, after));
-        }
-    }
-    let history = if changed.is_empty() {
-        None
-    } else {
-        Some(CourtyardBatchChange::new(Vec::new(), changed)?)
-    };
-    let retired = Vec::with_capacity(apply.len());
-    Ok(PreparedGroupMove {
-        apply,
-        history,
-        retired,
-    })
 }
 
 /// 取消捕获、失效结果和采用后旧记录都在原单槽回收，避免帧内集中析构。

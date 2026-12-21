@@ -19,6 +19,7 @@ use crate::types::{
 /// 注册表由正式Startup创建，随后仅显式运行受测适配器，不让磁盘热更覆盖测试快照。
 pub(crate) fn asset_app() -> App {
     let mut app = App::new();
+    app.insert_resource(feathrise_editor_scene_io::SCENE_IO);
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Image>()
         .add_plugins(feathrise_scene_content::SceneContentPlugin)
@@ -322,6 +323,7 @@ fn scene_failure_receipts_keep_objects_and_stale_tickets_do_not_publish() {
     assert_eq!(receipt.target.id.as_ref(), "MAP-delete-a");
     assert!(receipt.detail.contains("引用仍存在"));
     let target = receipt.target.clone();
+    app.world_mut().resource_mut::<EditorAssetCatalog>().current_folder = "scenes/MAP-delete-a/terrain".into();
     app.insert_resource(SceneDeletionTask {
         ticket: 2,
         feedback_target: Some(target),
@@ -333,7 +335,7 @@ fn scene_failure_receipts_keep_objects_and_stale_tickets_do_not_publish() {
                 trash_folder: Some("scenes/.trash/MAP-delete-a".into()),
                 permanently_deleted: false,
                 cleanup_warning: None,
-                source_folder: "scenes/MAP-delete-a".into(),
+                source_folders: vec!["scenes/原删除对象".into(), "scenes/MAP-delete-a".into()],
                 folder_snapshot: None,
             }),
         ))),
@@ -348,11 +350,13 @@ fn scene_failure_receipts_keep_objects_and_stale_tickets_do_not_publish() {
         .unwrap();
     assert_eq!(receipt.kind, EditorStatusKind::Success);
     assert!(receipt.detail.contains("可人工恢复"));
+    assert_eq!(app.world().resource::<EditorAssetCatalog>().current_folder, "scenes");
 
     // 文件事务已提交但永久清理失败时，目录仍须刷新，回执必须保留警告而非成功。
     let target = receipt.target.clone();
     app.world_mut().resource_mut::<SceneEditorState>().scene_list_selection_id =
         Some(feathrise_scene_content::SceneId::parse("MAP-delete-a").unwrap());
+    app.world_mut().resource_mut::<EditorAssetCatalog>().current_folder = "scenes/MAP-delete-ab".into();
     let previous_revision = app.world().resource::<EditorAssetCatalog>().requested_revision;
     app.insert_resource(SceneDeletionTask {
         ticket: 3,
@@ -363,7 +367,7 @@ fn scene_failure_receipts_keep_objects_and_stale_tickets_do_not_publish() {
             trash_folder: None,
             permanently_deleted: false,
             cleanup_warning: Some("永久清理未完成；残余文件位置：测试隔离目录".into()),
-            source_folder: "scenes/MAP-delete-a".into(),
+            source_folders: vec!["scenes/MAP-delete-a".into()],
             folder_snapshot: None,
         })))),
         ..default()
@@ -375,4 +379,5 @@ fn scene_failure_receipts_keep_objects_and_stale_tickets_do_not_publish() {
     assert!(receipt.detail.contains("残余文件位置"));
     assert!(editor.scene_list_selection_id.is_none());
     assert_ne!(app.world().resource::<EditorAssetCatalog>().requested_revision, previous_revision);
+    assert_eq!(app.world().resource::<EditorAssetCatalog>().current_folder, "scenes/MAP-delete-ab");
 }

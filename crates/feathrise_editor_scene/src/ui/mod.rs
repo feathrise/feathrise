@@ -70,6 +70,8 @@ pub(crate) mod systems; // F12、名称输入和壳体显隐同步。
 pub(crate) mod terrain_conflict_dialog; // Blender/F12地形并发修改的模态选择。
 pub(crate) mod terrain_shading; // 场景页基础地形的本次运行着色模式与切换场景恢复。
 pub(crate) mod terrain_sidebar; // 雕刻/地表/积水顶部工具页及只读作者反馈。
+#[cfg(test)]
+mod test_support; // 离屏验收共用正式鼠标拾取和按键输入链。
 pub(crate) mod text_input; // 官方文本组件的公共身份与候选确认帧保护。
 pub(crate) mod theme; // F12 独立工具主题；不改变游戏 HUD、背包和设置界面。
 pub(crate) mod tooltips; // 顶栏与视口按钮的只读悬停提示，固定浮层不参与正文测量或输入所有权。

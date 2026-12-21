@@ -42,7 +42,7 @@ pub(crate) struct AuthoringCloseGate<'w, 's> {
     active_scene: Option<Res<'w, feathrise_scene_content::ActiveDynamicScene>>, // 正式目标身份，不从诊断猜测。
     scene: Option<Res<'w, State<feathrise_scene_core::state::ScenePhase>>>, // 菜单里没有可等待的场景物理。
     boundary_source: Option<Res<'w, feathrise_scene::DynamicSceneBoundaryOverride>>, // 同修订不可变快照。
-    boundary_validation: Local<'s, boundary::BoundaryCloseValidation>, // 非当前场景只需后台校验。
+    boundary_validation: Option<ResMut<'w, feathrise_editor_scene_model::boundary::BoundaryValidation>>, // 非当前场景只需后台校验。
     boundary_numeric: Option<Res<'w, crate::authoring::BoundaryThicknessInputState>>, // 数值事务不允许半途捕获。
     boundary_status: Option<Res<'w, feathrise_scene::DynamicSceneBoundaryStatus>>, // 空气墙后台校验及最新物理发布证据。
     state: Option<ResMut<'w, crate::game_authoring::scene_interaction::SceneInteractionState>>, // 独立旧关闭测试可省略新域。
@@ -295,7 +295,8 @@ pub(crate) fn finish_scene_editor_close(
                 boundary_source,
                 ..
             } = &mut close_gate;
-            boundary_validation.blocks_close(
+            boundary::blocks_close(
+                boundary_validation.as_deref_mut(),
                 &mut editor,
                 draft,
                 session.boundary_revision,

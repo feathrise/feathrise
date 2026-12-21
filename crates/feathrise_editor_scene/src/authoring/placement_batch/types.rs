@@ -4,11 +4,11 @@ use crate::authoring::{CourtyardBatchChange, EditorAuthoringSession, PlacementTe
 use crate::authoring::placement_deletion::{PlacementDeletionIdentity, PreparedPlacementDeletions};
 use crate::viewport::{multi_select::SelectedMember, placement_move::MoveCamera};
 use bevy::prelude::*;
-use feathrise_scene_content::{BuildingPresetDescriptor, SceneId, ScenePlacementRecord, SceneTerrainObject, TerrainObjectTransform};
+use feathrise_scene_content::{BuildingPresetDescriptor, SceneId, ScenePlacementRecord, SceneTerrainObject};
 use std::sync::Arc;
 
 pub(super) const RECORD_BUDGET: usize = 16;
-pub(super) const MAX_CLIPBOARD_BYTES: usize = 16 * 1024 * 1024;
+pub(super) use feathrise_editor_scene_model::placement::batch::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum PlacementBatchAction {
@@ -52,13 +52,6 @@ impl BatchIdentity {
     }
 }
 
-pub(super) struct ClipboardData {
-    pub records: Vec<ScenePlacementRecord>,
-    // 三维地形记录仍保存源局部姿态；独立冻结父变换，切换场景或关闭源文档后也能恢复完整世界矩阵。
-    pub patch_frames: Arc<Vec<Option<TerrainObjectTransform>>>,
-    pub origin: Vec3,
-    pub source_scene: SceneId,
-}
 pub(super) struct Capture {
     pub identity: BatchIdentity,
     pub action: PlacementBatchAction,
@@ -116,25 +109,6 @@ pub(super) struct PasteWork {
     pub bounds: Rect,
     pub scene_id: SceneId,
     pub building_revision: u64,
-}
-
-#[derive(Clone)]
-pub(super) struct PatchTarget {
-    pub object: Arc<SceneTerrainObject>,
-    // None是未命中/不支持；旧主Clipmap必须有显式身份，不能用空TerrainId猜测成功。
-    pub legacy: bool,
-}
-
-#[derive(Clone, Copy, Default)]
-pub(super) struct PatchBudget {
-    pub roots: usize,
-    pub holes: usize,
-}
-
-pub(super) struct PatchPasteContext {
-    pub frames: Arc<Vec<Option<TerrainObjectTransform>>>,
-    pub target: PatchTarget,
-    pub existing: PatchBudget,
 }
 
 pub(super) struct CancelledBatch {

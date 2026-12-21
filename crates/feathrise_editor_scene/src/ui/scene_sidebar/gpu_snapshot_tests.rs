@@ -23,7 +23,7 @@ fn scene_directory_gpu_snapshot() {
             {"id": "FIXTURE-B", "display_name": "测试湖区", "folder": "scenes/FIXTURE-B", "published": false}
         ]
     })).unwrap();
-    let document = crate::scene_browser::decode_folder_document(
+    let document = feathrise_editor_scene_model::browser::folders::decode_folder_document(
         &serde_json::to_vec(&serde_json::json!({
             "schema_version": 1,
             "folders": [{"id": "FOLDER-1", "display_name": "测试区域", "parent_id": null}],
@@ -256,14 +256,31 @@ fn scene_directory_gpu_snapshot() {
                 .count(),
             crate::constants::SCENE_BROWSER_ROW_POOL_COUNT
         );
-        assert_eq!(
-            world
-                .query_filtered::<Entity, With<crate::ui::scene_sidebar::SceneSidebarActionBinding>>()
-                .iter(world)
-                .count(),
-            5,
-            "正式工作台只能保留浮层中的五个原操作，不能复制另一排按钮"
-        );
+        // 每项操作只能挂载一次。夹具文件夹内有两个场景，不能复制或删除该文件夹。
+        let menu_target = context.as_ref().map(|(_, item)| item);
+        let scene = matches!(menu_target, Some(SceneBrowserItem::Scene(_)));
+        let mut expected = vec![
+            (EditorAction::EnterSelectedScene, scene),
+            (EditorAction::SceneFolderRename, menu_target.is_some()),
+            (EditorAction::CopySelectedScene, scene),
+            (EditorAction::DeleteScene, scene),
+            (EditorAction::NewScene, menu_target.is_some()),
+            (EditorAction::SceneFolderCreate, menu_target.is_some()),
+        ];
+        for (entity, binding) in world
+            .query::<(Entity, &crate::ui::scene_sidebar::SceneSidebarActionBinding)>()
+            .iter(world)
+        {
+            let action = world.get::<SceneEditorActionButton>(entity).unwrap().0;
+            assert!(binding.menu_owned, "目录正文不能重复挂载 {action:?}");
+            assert_eq!(binding.selected.as_ref(), menu_target);
+            let index = expected.iter().position(|(key, _)| *key == action)
+                .unwrap_or_else(|| panic!("目录操作重复或未登记：{action:?}"));
+            let (_, visible) = expected.swap_remove(index);
+            let node = world.get::<ComputedNode>(entity).unwrap();
+            assert_eq!(!node.is_empty(), visible, "{action:?} 的实际布局与菜单上下文不符");
+        }
+        assert!(expected.is_empty(), "缺少目录操作：{expected:?}");
         assert!(
             world
                 .query_filtered::<&Text, With<SceneEditorSceneRowText>>()

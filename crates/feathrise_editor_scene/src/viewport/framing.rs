@@ -121,7 +121,7 @@ pub(crate) fn apply_viewport_framing(
         // 显式树命令已发布摆放身份，不能沿用当前水域等工具记住的旧索引。
         let requested = matches!(candidates.selected.as_ref(), Some(LayerTarget::Placement(id))
             if browser.selected_placement_id.as_ref() == Some(id))
-            && placement.request_selected_focus(&editor, &browser, &session, &candidates);
+            && super::placement_selection::request_selected_focus(&mut placement, &editor, &browser, &session, &candidates);
         editor.status = if requested { "正在聚焦所选摆放，等待当前完整范围" } else { "所选摆放已变化，无法聚焦" }.into();
         return;
     }
@@ -163,7 +163,7 @@ pub(crate) fn apply_viewport_framing(
     let requested = if has_viewport_selection {
         match candidates.selected.as_ref() {
             Some(LayerTarget::Placement(_)) => {
-                placement.request_selected_focus(&editor, &browser, &session, &candidates)
+                super::placement_selection::request_selected_focus(&mut placement, &editor, &browser, &session, &candidates)
             }
             Some(LayerTarget::Water(kind, id)) => {
                 water.request_focus(&draft.scene_id, *kind, id);
@@ -178,7 +178,7 @@ pub(crate) fn apply_viewport_framing(
     } else {
         match editor.tool {
             EditorTool::Inspect | EditorTool::PlaceAsset => {
-                placement.request_selected_focus(&editor, &browser, &session, &candidates)
+                super::placement_selection::request_selected_focus(&mut placement, &editor, &browser, &session, &candidates)
             }
             EditorTool::Portal => editor
                 .selected_current_portal_id

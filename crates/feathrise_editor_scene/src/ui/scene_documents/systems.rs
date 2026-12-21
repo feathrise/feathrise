@@ -388,7 +388,7 @@ pub(crate) fn finish_scene_document_close(
     let undo = std::mem::take(&mut session.undo);
     let redo = std::mem::take(&mut session.redo);
     if let Some(retire) = state.retire.as_mut() {
-        retire.push(std::mem::take(&mut *session));
+        retire.push(session.take_session());
         retire.push(std::mem::take(&mut **state.sparse.as_mut().unwrap()));
         retire.push(std::mem::take(&mut **state.heights.as_mut().unwrap()));
         retire.push(std::mem::take(&mut **state.selection.as_mut().unwrap()));

@@ -620,36 +620,33 @@ fn combined_failure_rolls_back_both_global_and_scene_targets() {
     let scene_path = temporary
         .path
         .join("scenes/MAP-combined/scene.scene_manifest.json");
-    let final_path = temporary
-        .path
-        .join("scenes/MAP-combined/final.scene_portals.json");
+    let final_path = temporary.path.join(feathrise_scene_content::SCENE_CATALOG_ASSET_PATH);
     std::fs::create_dir_all(global_path.parent().expect("全局配置父目录")).expect("创建配置目录");
     std::fs::create_dir_all(scene_path.parent().expect("场景清单父目录")).expect("创建场景目录");
     std::fs::write(&global_path, b"old-global").expect("写入旧全局配置");
     std::fs::write(&scene_path, b"old-map").expect("写入旧场景清单");
     std::fs::write(&final_path, b"old-final").expect("写入旧末项文件");
 
-    let failure = commit_with_replace_hook(
-        vec![
-            PreparedWrite::new(global_path.clone(), b"new-global".to_vec()),
-            PreparedWrite::new(scene_path.clone(), b"new-map".to_vec()),
-            PreparedWrite::new(final_path.clone(), b"new-final".to_vec()),
-        ],
-        |index, _| {
-            if index == 3 {
-                Err("测试注入：联合事务末项替换失败".to_owned())
-            } else {
-                Ok(())
-            }
+    // 故意先放目录。正式执行器要把它排到最后，检测到来源冲突时回滚前两项。
+    let failure = (feathrise_editor_scene_io::SCENE_IO.commit)(
+        feathrise_editor_scene_model::io::save::SaveBatch {
+            root: &temporary.path,
+            writes: vec![
+                PreparedWrite::new(final_path.clone(), b"new-final".to_vec()),
+                PreparedWrite::new(global_path.clone(), b"new-global".to_vec()),
+                PreparedWrite::new(scene_path.clone(), b"new-map".to_vec()),
+            ],
+            access: None,
+            deletions: &[],
+            check_source: &|path| {
+                if path == final_path { Err("测试目录在发布前发生变化".to_owned()) } else { Ok(()) }
+            },
         },
-    )
-    .expect_err("末项失败必须回滚全局与场景目标");
-
+    ).expect_err("末项失败必须回滚全局与场景目标");
     assert!(failure.rollback_complete());
-    assert_eq!(
-        failure.rollback_targets(),
-        [global_path.clone(), scene_path.clone()]
-    );
+    assert_eq!(failure.reload_asset_paths(), [
+        "config/world_environment.world_environment.json", "scenes/MAP-combined/scene.scene_manifest.json",
+    ]);
     assert_eq!(
         std::fs::read(&global_path).expect("全局配置已回滚"),
         b"old-global"
@@ -1082,6 +1079,61 @@ fn runtime_large_spline_is_accepted_by_zero_write_preflight() {
     assert!(result.is_ok()); // 水体扩容提交已移除固定截面数量门；合法长河不能在保存前被旧阈值拒绝。
 }
 
+/// 构造只含本测试所需字段的完整动态场景清单。
+fn test_manifest(scene_id: &SceneId, display_name: &str) -> SceneManifestAsset {
+    let mut manifest = crate::authoring::test_support::test_gltf_scene_manifest(
+        scene_id, display_name, "scenes/test/terrain.glb",
+    );
+    manifest.terrain.height_scale = 100.0;
+    manifest
+}
+
+#[test]
+fn saved_manifest_replaces_the_registered_asset_in_place() {
+    let scene_id = SceneId::parse("MAP-manifest-publish").expect("测试场景ID合法"); // 当前保存身份。
+    let mut assets = Assets::<SceneManifestAsset>::default(); // 模拟主世界唯一清单资产表。
+    let handle = assets.add(test_manifest(&scene_id, "旧清单")); // 正式句柄先持有保存前内容。
+    let registry = SceneContentRegistry {
+        catalog: Handle::<SceneCatalogAsset>::default(), // 本纯测试不读取目录文件。
+        revision: 1,
+        scenes: BTreeMap::from([(
+            scene_id.clone(),
+            SceneContentHandles {
+                manifest: handle.clone(), // 被测函数必须沿用这一唯一正式身份。
+                portals: Handle::<ScenePortalsAsset>::default(),
+                placements: Handle::<ScenePlacementsAsset>::default(),
+                surface: None,
+                vegetation: None,
+                water: None,
+                characters_path: None, // 旧测试场景没有角色作者源。
+                boundaries: None,
+            },
+        )]),
+        last_error: None,
+    };
+    let mut snapshot = test_manifest(&scene_id, "新清单"); // 模拟已经完整落盘的作者快照。
+    snapshot
+        .environment
+        .celestial_overrides
+        .day_base_illuminance_lux = Some(12_345.0); // 保存后的天体覆盖必须同帧进入正式缓存。
+
+    assert!((feathrise_editor_scene_io::SCENE_IO.publish.manifest)(
+        Some(&registry),
+        &scene_id,
+        &snapshot,
+        &mut assets,
+    )); // 已加载正式句柄无需等待 AssetServer reload。
+    let published = assets.get(&handle).expect("唯一清单句柄仍存在");
+    assert_eq!(published.display_name, "新清单"); // 普通清单字段已经整体替换。
+    assert_eq!(
+        published
+            .environment
+            .celestial_overrides
+            .day_base_illuminance_lux,
+        Some(12_345.0),
+    ); // 关闭 F12 后正式运行时立即读取刚保存的天体参数。
+}
+
 #[test]
 fn saved_authoring_replaces_the_stale_loaded_asset_before_a_scene_switch() {
     let scene_id = SceneId::parse("MAP-test").expect("测试场景ID合法"); // 模拟刚保存的新建动态场景。
@@ -1122,7 +1174,7 @@ fn saved_authoring_replaces_the_stale_loaded_asset_before_a_scene_switch() {
         authoring: Some(SceneVegetationAuthoring::default()), // Some代表刚保存的新作者结构。
     };
 
-    let published = publish_saved_vegetation_asset(
+    let published = (feathrise_editor_scene_io::SCENE_IO.publish.vegetation)(
         Some(&registry), // 使用真实目录唯一句柄。
         &scene_id,         // 只替换当前保存场景。
         &saved,          // 模拟IO任务已经完整落盘的快照。
@@ -1175,7 +1227,7 @@ fn saved_water_network_replaces_the_stale_loaded_asset_before_hot_reload() {
         crate::authoring::water_asset_with_layer_for_tests(&scene_id, "scenes/MAP-water-test");
     saved.layers[0].label = "保存后湖泊与水网".to_owned();
 
-    let published = publish_saved_water_asset(
+    let published = (feathrise_editor_scene_io::SCENE_IO.publish.water)(
         Some(&registry),
         &scene_id,
         &saved,
@@ -1211,6 +1263,7 @@ fn completed_placement_save_app(
         .init_asset::<SceneSurfaceAsset>()
         .init_asset::<SceneVegetationAsset>()
         .init_asset::<SceneWaterAsset>()
+        .insert_resource(feathrise_editor_scene_io::SCENE_IO)
         .init_resource::<GlobalEnvironmentAuthoringState>()
         .init_resource::<TerrainExternalChangeState>()
         .init_resource::<DynamicWaterStatus>()

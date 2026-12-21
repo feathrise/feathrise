@@ -129,6 +129,13 @@ feathrise_editor_viewport_session = { path = "crates/feathrise_editor_viewport_s
 feathrise_editor_selection = { path = "crates/feathrise_editor_selection" }
 feathrise_editor_scene_tree = { path = "crates/feathrise_editor_scene_tree" }
 feathrise_editor_asset_preview = { path = "crates/feathrise_editor_asset_preview" }
+feathrise_editor_scene_io = { path = "crates/feathrise_editor_scene_io" }
+feathrise_editor_scene_history = { path = "crates/feathrise_editor_scene_history" }
+feathrise_editor_placement = { path = "crates/feathrise_editor_placement" }
+feathrise_editor_subscenes = { path = "crates/feathrise_editor_subscenes" }
+feathrise_editor_boundary = { path = "crates/feathrise_editor_boundary" }
+feathrise_editor_portals = { path = "crates/feathrise_editor_portals" }
+feathrise_editor_environment = { path = "crates/feathrise_editor_environment" }
 feathrise_editor_source_glb = { path = "crates/feathrise_editor_source_glb" }
 feathrise_editor_mesh_session = { path = "crates/feathrise_editor_mesh_session" }
 feathrise_editor_rigging = { path = "crates/feathrise_editor_rigging" }

@@ -44,7 +44,7 @@ fn ordinary_non_water_outputs_reject_preserved_document_alias_without_writing_or
             preserved = preserved.to_ascii_uppercase();
         } // 大小写别名同样不得覆盖原正文。
         draft.preserved_asset_paths = Arc::from([preserved]);
-        let error = prepare_draft_writes(&temporary.path, &draft, None)
+        let error = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None)
             .err()
             .expect("普通非水目标必须拒绝冒用保留文档路径");
         assert!(error.contains("保留的外部作者文档路径冲突"), "{error}");
@@ -64,9 +64,9 @@ fn cross_mesh_grass_group_and_every_local_canvas_save_and_reopen_together() {
     let (manifest,projections,saved)=bevy::tasks::block_on(super::super::terrain_documents::prepare(&draft)).unwrap();
     assert_eq!(saved.len(),2);assert_eq!(projections.len(),2);
     let manifest=manifest.unwrap();let manifest_path=temporary.path.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME);
-    let mut prepared=prepare_draft_writes(&temporary.path,&draft, None).unwrap();
+    let mut prepared=prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path,&draft, None).unwrap();
     prepared.writes.retain(|write|write.path!=manifest_path);
-    for projection in &projections {prepared.writes.extend(prepare_draft_writes(&temporary.path,projection, None).unwrap().writes);}
+    for projection in &projections {prepared.writes.extend(prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path,projection, None).unwrap().writes);}
     prepared.writes.push(PreparedWrite::json(manifest_path.clone(),&manifest));
     commit_prepared_writes(prepared.writes).unwrap_or_else(|e|panic!("跨网格联合保存失败：{}",e.message()));
     let owner:feathrise_scene_content::SceneManifestAsset=serde_json::from_slice(&std::fs::read(manifest_path).unwrap()).unwrap();
@@ -107,7 +107,7 @@ fn blank_scene_save_and_reopen_never_writes_a_terrain_or_implicit_canvas() {
     let vegetation_bytes = serde_json::to_vec(draft.vegetation.as_ref().unwrap()).unwrap();
     std::fs::create_dir_all(vegetation_path.parent().unwrap()).unwrap();
     std::fs::write(&vegetation_path, &vegetation_bytes).unwrap();
-    let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+    let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
     commit_prepared_writes(prepared.writes).unwrap_or_else(|e| panic!("空白场景保存失败：{}", e.message()));
     let folder = temporary.path.join(&draft.folder);
     let saved: feathrise_scene_content::SceneManifestAsset = serde_json::from_slice(&std::fs::read(folder.join(SCENE_MANIFEST_FILE_NAME)).unwrap()).unwrap();
@@ -155,7 +155,7 @@ fn first_boundary_save_preserves_externally_changed_catalog_and_reopens_register
         catalog.scenes[0].boundary_path = reference;
         let original = serde_json::to_vec(&catalog).unwrap();
         std::fs::write(&catalog_path, &original).unwrap();
-        let failure = prepare_draft_writes(&temporary.path, &draft, None).err().unwrap();
+        let failure = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).err().unwrap();
         assert!(failure.contains("空气墙目录入口已被外部修改"), "{failure}");
         assert_eq!(std::fs::read(&catalog_path).unwrap(), original);
         assert!(!default_boundary.exists());
@@ -164,7 +164,7 @@ fn first_boundary_save_preserves_externally_changed_catalog_and_reopens_register
 
     catalog.scenes[0].boundary_path = None;
     std::fs::write(&catalog_path, serde_json::to_vec(&catalog).unwrap()).unwrap();
-    let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+    let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
     assert_eq!(prepared.writes.last().unwrap().path, catalog_path);
     commit_prepared_writes(prepared.writes).unwrap_or_else(|error| panic!("{}", error.message()));
     let saved_catalog: SceneCatalogAsset = serde_json::from_slice(&std::fs::read(&catalog_path).unwrap()).unwrap();
@@ -174,7 +174,7 @@ fn first_boundary_save_preserves_externally_changed_catalog_and_reopens_register
     assert_eq!(walls.scene_id, draft.scene_id);
     assert_eq!(walls.paths.len(), 1);
     // 目录已登记同一路径时，保持同图重试的幂等行为。
-    assert!(prepare_draft_writes(&temporary.path, &draft, None).is_ok());
+    assert!(prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).is_ok());
 }
 
 #[test]
@@ -192,7 +192,7 @@ fn registered_custom_boundary_save_writes_the_catalog_document() {
     previous.paths.clear();
     std::fs::write(&published, serde_json::to_vec(&previous).unwrap()).unwrap();
 
-    let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+    let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
     commit_prepared_writes(prepared.writes).unwrap_or_else(|error| panic!("{}", error.message()));
     let walls: SceneBoundariesAsset = serde_json::from_slice(&std::fs::read(published).unwrap()).unwrap();
     assert_eq!(walls.scene_id, draft.scene_id);
@@ -239,7 +239,7 @@ fn object_clipmap_save_reopens_independent_explicit_lods() {
     assert!(projections.is_empty());
     assert!(saved.is_empty());
     draft.manifest = manifest.unwrap();
-    let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+    let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
     commit_prepared_writes(prepared.writes)
         .unwrap_or_else(|error| panic!("网格LOD保存失败：{}", error.message()));
     let path = temporary.path.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME);
@@ -312,7 +312,7 @@ fn added_clean_glb_canvas_saves_object_specs_without_rewriting_the_source_or_roo
     assert!(projections.is_empty(), "载入干净网格不产生改写作者源的投影");
     assert!(saved.is_empty());
     draft.manifest = manifest.unwrap();
-    let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+    let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
     assert!(prepared.writes.iter().all(|write| write.path != source_path));
     commit_prepared_writes(prepared.writes)
         .unwrap_or_else(|failure| panic!("新增GLB对象保存失败：{}", failure.message()));
@@ -385,7 +385,7 @@ fn object_water_receipt_skips_unchanged_json_but_tracks_masks_parameters_and_las
     std::fs::create_dir_all(json.parent().unwrap()).unwrap();
     std::fs::write(&json, serde_json::to_vec(&water).unwrap()).unwrap();
     {
-        let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+        let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
         assert!(!prepared.water_changed);
         assert!(prepared.writes.iter().all(|write| write.path != json),
             "仅地表/积水脏不能重发语义相同的独立水JSON或建立水交接");
@@ -393,7 +393,7 @@ fn object_water_receipt_skips_unchanged_json_but_tracks_masks_parameters_and_las
     draft.water_masks.insert("lake".into(), Arc::new(vec![127; 16]));
     draft.water_dirty_layers.insert("lake".into());
     {
-        let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+        let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
         assert!(prepared.water_changed);
         assert!(prepared.writes.iter().any(|write| write.path == raw));
         assert!(prepared.writes.iter().any(|write| write.path == gpu));
@@ -404,14 +404,14 @@ fn object_water_receipt_skips_unchanged_json_but_tracks_masks_parameters_and_las
     draft.water_dirty_layers.clear();
     draft.water.as_mut().unwrap().layers[0].water_level = 3.0;
     {
-        let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+        let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
         assert!(prepared.water_changed, "只有水参数变化也必须交接正式JSON");
         assert!(prepared.writes.iter().any(|write| write.path == json));
         assert!(prepared.writes.iter().all(|write| write.path != raw && write.path != gpu));
     }
     draft.water.as_mut().unwrap().layers.clear();
     {
-        let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+        let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
         assert!(prepared.water_changed, "删除最后一层不能被无脏R8误判为水无变化");
         commit_prepared_writes(prepared.writes).unwrap_or_else(|failure| panic!("清空独立水事务失败：{}", failure.message()));
     }
@@ -436,10 +436,10 @@ fn two_dirty_object_canvases_save_and_reopen_with_separate_files() {
     let (manifest, projections, saved) = bevy::tasks::block_on(super::super::terrain_documents::prepare(&draft)).unwrap();
     assert_eq!(saved.len(),2); assert_eq!(projections.len(),2);
     let manifest = manifest.unwrap();
-    let mut prepared = prepare_draft_writes(&temporary.path,&draft, None).unwrap();
+    let mut prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path,&draft, None).unwrap();
     let manifest_path = temporary.path.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME);
     prepared.writes.retain(|write| write.path != manifest_path);
-    for projection in &projections { prepared.writes.extend(prepare_draft_writes(&temporary.path,projection, None).unwrap().writes); }
+    for projection in &projections { prepared.writes.extend(prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path,projection, None).unwrap().writes); }
     prepared.writes.push(PreparedWrite::json(manifest_path.clone(),&manifest));
     commit_prepared_writes(prepared.writes).unwrap_or_else(|failure| panic!("多地形画布保存失败：{}", failure.message()));
     let reopened: feathrise_scene_content::SceneManifestAsset = serde_json::from_slice(&std::fs::read(manifest_path).unwrap()).unwrap();
@@ -654,7 +654,7 @@ fn nested_scene_references_save_and_reopen_without_writing_source_files() {
     ]})).unwrap();
     std::fs::write(temporary.path.join(feathrise_scene_content::SCENE_CATALOG_ASSET_PATH), serde_json::to_vec(&catalog).unwrap()).unwrap();
     assert_eq!(validate_saved_scene_instances(&temporary.path, &catalog, &draft.manifest).unwrap().len(), 2);
-    let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+    let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
     commit_prepared_writes_checked(prepared.writes, |_, path| {
         assert!(!path.starts_with(&source_folder), "父图事务不可写入源图目录");
         Ok(())
@@ -695,7 +695,7 @@ fn clipmap_placement_saves_and_reopens_without_a_terrain_glb_and_rolls_back_as_o
     std::fs::write(&placement_path, original_placements).unwrap();
     std::fs::write(&manifest_path, original_manifest).unwrap();
     for fail in [true, false] {
-        let prepared = prepare_draft_writes(&temporary.path, &draft, None).unwrap();
+        let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None).unwrap();
         assert!(prepared.placements_changed);
         let guard =
             super::super::domain_files::DraftSourceSaveGuard::prepare(&temporary.path, &draft)

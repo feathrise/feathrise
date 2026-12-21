@@ -7,8 +7,7 @@ pub(super) struct Pending {
     pub scene_id: SceneId,
     pub revision: u64,
     pub selected: SceneInstanceId,
-    pub references: Arc<[SceneInstancePlacement]>,
-    pub task: Task<Result<(), String>>,
+    pub task: feathrise_editor_scene_model::subscenes::ReferenceTask,
 }
 pub(super) struct Scrub {
     pub entity: Entity,
@@ -27,8 +26,6 @@ pub(super) struct RenamePending {
 pub(crate) struct SubsceneEditorState {
     pub scene_id: Option<SceneId>,
     pub selected: Option<SceneInstanceId>,
-    /// 当前滚动窗口的首行，固定行池不限制完整引用数量。
-    pub list_start: usize,
     pub(super) pending: Option<Pending>,
     pub(super) scrub: Option<Scrub>,
     pub(super) rename: Option<RenamePending>,

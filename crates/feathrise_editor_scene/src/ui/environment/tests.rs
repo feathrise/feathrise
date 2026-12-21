@@ -14,9 +14,10 @@ use feathrise_atmosphere::{
 use feathrise_editor_ui::*;
 
 use super::{
-    EnvironmentPageState, components::*, handle_environment_library_buttons,
-    library::{EnvironmentPage, LibraryButton, SourceChoice}, sync_editor_environment_text, sync_environment_library, types::*,
+    EnvironmentPageState, handle_environment_library_buttons,
+    library::{EnvironmentPage, LibraryButton, SourceChoice}, sync_editor_environment_text, sync_environment_library,
 };
+use feathrise_editor_scene_model::environment::panel::{EnvironmentMapControls, EnvironmentSidebarText, EnvironmentTextField};
 use crate::authoring::*;
 use crate::authoring::environment_library::EnvironmentLibraryEditRequest;
 use crate::components::{SceneEditorActionButton, SceneEditorCamera, SceneEditorRightPanelScroll};
@@ -303,8 +304,8 @@ fn environment_domains_keep_one_scroll_host_and_original_controls() {
             1
         );
     }
-    assert_eq!(world.query::<(&super::components::EnvironmentSidebarText, &crate::ui::status_bar::PanelStatusText)>()
-        .iter(world).filter(|(field, _)| field.0 == super::types::EnvironmentTextField::SceneFeedback).count(), 1,
+    assert_eq!(world.query::<(&EnvironmentSidebarText, &crate::ui::status_bar::PanelStatusText)>()
+        .iter(world).filter(|(field, _)| field.0 == EnvironmentTextField::SceneFeedback).count(), 1,
         "原场景反馈实体保留，改由底栏统一呈现");
     for action in [
         crate::types::EditorAction::SkyModeDynamic,

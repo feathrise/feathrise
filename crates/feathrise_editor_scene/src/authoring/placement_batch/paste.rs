@@ -78,8 +78,9 @@ pub(super) fn begin(
         frozen_presets: None,
     });
     state.owns_mouse = true;
+    let ghosts = env.operations.ghosts;
     start_job(state, identity, async move {
-        BatchOutput::Ghosts(worker::ghost_records(&source, &prefix))
+        BatchOutput::Ghosts(ghosts(&source, &prefix))
     });
     editor.status = "正在准备粘贴预览；鼠标选择落点，左键确认，Esc取消".into();
 }
@@ -219,8 +220,9 @@ pub(super) fn advance(
                 }
                 work.sampler = sampler;
                 let base_len = session.draft.as_ref().unwrap().placements.placements.len();
+                let operations = *env.operations;
                 start_job(state, paste.identity.clone(), async move {
-                    worker::run_paste(*work, base_len)
+                    worker::run_paste(operations, *work, base_len)
                 });
             }
             Some(Err(error)) => {
@@ -273,8 +275,9 @@ pub(super) fn advance(
                     paste.building_revision = Some(work.building_revision);
                     paste.validating = true;
                     let base_len = session.draft.as_ref().unwrap().placements.placements.len();
+                    let operations = *env.operations;
                     start_job(state, paste.identity.clone(), async move {
-                        worker::run_paste(work, base_len)
+                        worker::run_paste(operations, work, base_len)
                     });
                     editor.status = "正在校验整组落点、地基及对象身份…".into();
                 }

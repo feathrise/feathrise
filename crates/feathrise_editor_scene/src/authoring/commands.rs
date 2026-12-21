@@ -1,12 +1,12 @@
 //! 场景编辑器可撤销命令与局部差分普通类型。
 
 use super::surface_layer_edit::SurfaceAuthoringChange; // 引入地表作者层事务所需类型和纯助手。
-use std::collections::{BTreeMap, BTreeSet}; // 作者画布快照与唯一Arc内存身份使用确定性集合。
+use std::collections::BTreeMap; // 作者画布快照与唯一Arc内存身份使用确定性集合。
 use std::sync::Arc; // 图层结构撤销不复制整套R8像素。 // 地表层表和两张作者图必须同命令精确恢复。
 
 use feathrise_scene_content::{
     CelestialLightingProfile, MAX_COURTYARD_MEMBERS_PER_PRESET, SceneEnvironmentDescriptor,
-    ScenePlacementRecord, ScenePortalRecord, SceneSurfaceLayer, SceneVegetationAuthoring,
+    ScenePlacementRecord, SceneSurfaceLayer, SceneVegetationAuthoring,
     SceneVegetationLayer, SceneWaterAsset, SceneWaterEndpoint, SceneWaterLayer, SceneWaterRiver,
     SceneWaterSplinePoint, SceneWaterfall,
 }; // 命令只保存可序列化作者值，不借用ECS世界。
@@ -104,21 +104,7 @@ pub enum EditorCommand {
     BuildingSparseTerrainChanged(Box<BuildingSparseTerrainChange>),
     /// 院落落印、整体变换或复制作为一条有界事务恢复全部成员。
     CourtyardBatch(Arc<CourtyardBatchChange>), // 栈顶和后台历史任务共享同一份冻结记录。
-    PortalAdded(ScenePortalRecord), // 新增点始终追加，撤销时可O(1)移除末项。
-    /// 删除已有源点时保存原数组位置及预览所有权，保证撤销恢复精确顺序和画面。
-    PortalRemoved {
-        index: usize,             // 删除前在当前场景传送数组中的稳定位置。
-        record: ScenePortalRecord,  // 完整作者记录供撤销原样插回。
-        had_author_preview: bool, // 仅未保存新增点需要在撤销时重建作者预览。
-    },
-    /// 作者传送点名称按稳定ID保存前后值，默认命名状态与文字必须原子撤销。
-    PortalLabelChanged {
-        portal_id: String,       // 当前场景内稳定ID，名称重名不参与定位。
-        before_label: String,    // 修改前保存的作者名称或默认快照。
-        before_customized: bool, // 修改前是否仍采用自动“前往目标场景”命名。
-        after_label: String,     // 修改后已去除首尾空白的作者名称。
-        after_customized: bool,  // 显式应用名称后固定为true。
-    },
+    Portal(feathrise_editor_scene_model::history::PortalChange),
     TerrainChanged(Vec<HeightChange>), // 局部GLB顶点世界Y差分。
     SparseTerrainChanged(Arc<Vec<super::sparse_terrain::SparseTerrainHeightChange>>), // 完整笔划只读共享，后台撤销不在输入帧复制格点数组。
     VolumeSculptChanged(Box<super::volume_sculpt::VolumeSculptChange>), // 密度前后Arc与自动placement构成一笔原子历史。
@@ -195,8 +181,8 @@ pub enum EditorCommand {
     },
 }
 
-impl EditorCommand {
-    pub(super) fn couples_main_glb(&self) -> bool {
+impl feathrise_editor_scene_model::history::HistoryEntry for EditorCommand {
+    fn couples_main_glb(&self) -> bool {
         match self.unscoped() {
             Self::BuildingTerrainChanged(change) => !change.heights.is_empty(),
             Self::BuildingSparseTerrainChanged(change) => !change.heights.is_empty(),
@@ -206,13 +192,16 @@ impl EditorCommand {
         }
     }
 
-    pub(super) fn coupled_sources(&self) -> Option<&[String; 2]> {
+    fn coupled_sources(&self) -> Option<&[String; 2]> {
         match self.unscoped() {
             Self::SourceGlbsChanged { coupled, .. } => coupled.as_ref(),
             _ => None,
         }
     }
 
+}
+
+impl EditorCommand {
     /// 主 GLB 的摆放、文件夹和场景动画共用写入权；植被画布有自己的作者文件。
     pub(crate) fn edits_main_glb(&self) -> bool {
         use EditorCommand::*;
@@ -396,24 +385,17 @@ impl CourtyardBatchChange {
         Ok(change)
     }
 
-    /// 删除只捕获选中的有限记录；交换移除避免按每个下标移动完整场景数组。
-    pub fn new_removed(mut removed: Vec<(usize, ScenePlacementRecord)>, original_len: usize) -> Result<Self, String> {
-        if removed.is_empty() || removed.len() > MAX_COURTYARD_MEMBERS_PER_PRESET {
-            return Err("批量删除数量无效".into());
+    /// 删除任务已校验记录身份、顺序和容量，命令直接接管整批快照。
+    pub(crate) fn from_removed(batch: feathrise_editor_scene_model::placement::batch::RemovedBatch) -> Self {
+        Self {
+            glb_delete: None, added: Vec::new(), changed: Vec::new(), removed: batch.records,
+            original_len: Some(batch.original_len), wall_base: None, heap_bytes: batch.heap_bytes,
         }
-        removed.sort_unstable_by(|a, b| b.0.cmp(&a.0));
-        if removed.iter().any(|(index, _)| *index >= original_len)
-            || removed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return Err("批量删除下标无效或重复".into());
-        }
-        let mut ids = std::collections::HashSet::with_capacity(removed.len());
-        if removed.iter().any(|(_, record)| record.id.is_empty() || !ids.insert(record.id.as_str())) {
-            return Err("批量删除实例身份无效或重复".into());
-        }
-        let heap_bytes = removed.capacity() * std::mem::size_of::<(usize, ScenePlacementRecord)>()
-            + removed.iter().map(|(_, record)| placement_record_heap_bytes(record)).sum::<usize>();
-        Ok(Self { glb_delete: None, added: Vec::new(), changed: Vec::new(), removed,
-            original_len: Some(original_len), wall_base: None, heap_bytes })
+    }
+
+    #[cfg(test)]
+    pub fn new_removed(records: Vec<(usize, ScenePlacementRecord)>, original_len: usize) -> Result<Self, String> {
+        feathrise_editor_placement::test_support::prepare_removal(records, original_len).map(Self::from_removed)
     }
 
     pub(crate) fn with_glb_delete(&mut self, deletion: super::source_glbs::deletion::GlbDeletion) {
@@ -503,34 +485,8 @@ pub struct WaterStrokeSnapshot {
     )>, // 纯擦除为None，实际下挖则成对恢复GLB。
 }
 
-/// 一次笔划内单个高度样本的前后值。
-#[derive(Clone, Debug)]
-pub struct HeightChange {
-    pub index: usize, // GLB原顶点顺序下标。
-    pub before: f32,  // 笔划首次触及时的世界Y。
-    pub after: f32,   // 笔划完成后的世界Y。
-}
-
-/// R8或RGBA8作者源中一个字节的局部可撤销差分。
-#[derive(Clone)]
-pub struct ByteChange {
-    pub index: usize, // 作者源连续字节下标。
-    pub before: u8,   // 操作前值。
-    pub after: u8,    // 操作后值。
-}
-
-const MAX_RETAINED_WATER_UNDO_SAMPLES: usize = 262_144 * 4; // 最多保留四笔满预算R8/GLB顶点局部差分。
-const MAX_RETAINED_WATER_MASK_SNAPSHOT_BYTES: usize = 160 * 1024 * 1024; // 八张4096² R8结构快照及一代写侧仍有明确硬上限。
-const MAX_RETAINED_WATER_ASSET_BYTES: usize = 128 * 1024 * 1024; // 完整水网前后快照合计堆内存硬上限。
-const MAX_RETAINED_WATER_COMMANDS: usize = 256; // 小型水位/参数命令也不得无界增长。
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct WaterHistoryUsage {
-    commands: usize,    // 所有会改变水表现的作者命令总数。
-    samples: usize,     // WaterStroke两类局部差分样本数。
-    mask_bytes: usize,  // WaterLayersChanged中按Arc指针去重后的Vec容量。
-    asset_bytes: usize, // 完整SceneWaterAsset及其字符串/Vec堆容量估算。
-}
+pub use feathrise_editor_scene_model::history::{ByteChange, HeightChange};
+use feathrise_editor_scene_model::history::HistoryCharge;
 
 fn endpoint_heap_bytes(endpoint: &SceneWaterEndpoint) -> usize {
     match endpoint {
@@ -580,35 +536,8 @@ fn water_asset_heap_bytes(asset: &SceneWaterAsset) -> usize {
     bytes
 }
 
-/// 估算摆放记录所持有的几何版本和节点身份。只读容量，不遍历网格的顶点与面。
-pub fn placement_record_heap_bytes(record: &ScenePlacementRecord) -> usize {
-    let bytes = record.editor.name.capacity() + record.editor.group.capacity() + record
-        .id
-        .capacity()
-        .saturating_add(record.asset_path.capacity())
-        .saturating_add(
-            record
-                .building_preset_id
-                .as_ref()
-                .map_or(0, String::capacity),
-        ) // 建筑稳定身份属于完整撤销快照持有的堆字符串。
-        .saturating_add(record.courtyard.as_ref().map_or(0, |courtyard| {
-            courtyard
-                .instance_id
-                .capacity()
-                .saturating_add(courtyard.preset_id.capacity())
-                .saturating_add(courtyard.member_id.capacity())
-        })); // 院落副本、预设和成员身份都由完整撤销快照持有。
-    bytes.saturating_add(authored_mesh_bytes(record))
-}
-
-fn authored_mesh_bytes(record: &ScenePlacementRecord) -> usize {
-    match &record.asset_target {
-        feathrise_scene_content::ScenePlacementAssetTarget::EditableMesh { geometry, .. } =>
-            geometry.allocation_bytes(),
-        _ => 0,
-    }
-}
+pub use feathrise_editor_scene_model::placement::batch::placement_record_heap_bytes;
+use feathrise_editor_scene_model::placement::batch::authored_mesh_bytes;
 
 fn has_owned_placement_snapshot(record: &ScenePlacementRecord) -> bool {
     authored_mesh_bytes(record) != 0
@@ -663,73 +592,87 @@ pub fn command_uses_bounded_water_history(command: &EditorCommand) -> bool {
     }
 }
 
-fn water_history_usage<'a>(commands: impl IntoIterator<Item = &'a EditorCommand>) -> WaterHistoryUsage {
-    let mut usage = WaterHistoryUsage::default();
-    let mut seen_masks = BTreeSet::new();
-    let mut seen_terrain = BTreeSet::new(); // 连续整笔共享的前后GLB版本只计一次。
-    for command in commands {
-        let command = command.unscoped(); // 包装只增加对象身份，不能使像素快照逃过统一历史预算。
-        if command_uses_bounded_water_history(command) {
-            usage.commands = usage.commands.saturating_add(1);
+/// 各领域描述自己持有的版本，顺序、预算和裁剪由历史插件统一决定。
+pub(super) fn charge(command: &EditorCommand, cost: &mut HistoryCharge) {
+    let HistoryCharge { usage, seen_masks, seen_terrain } = cost;
+    let command = command.unscoped(); // 包装只增加对象身份，不能使像素快照逃过统一历史预算。
+    if command_uses_bounded_water_history(command) {
+        usage.commands = usage.commands.saturating_add(1);
+    }
+    match command {
+        EditorCommand::BoundaryPathChanged { before, after, .. } => {
+            for geometry in boundary_mesh_changes(before, after) {
+                usage.asset_bytes = usage.asset_bytes.saturating_add(geometry.allocation_bytes());
+            }
         }
-        match command {
-            EditorCommand::BoundaryPathChanged { before, after, .. } => {
-                for geometry in boundary_mesh_changes(before, after) {
-                    usage.asset_bytes = usage.asset_bytes.saturating_add(geometry.allocation_bytes());
+        EditorCommand::ClipmapStitchesChanged {heap_bytes,..}=>{usage.asset_bytes=usage.asset_bytes.saturating_add(*heap_bytes);}
+        EditorCommand::VegetationPaintChanged(change) => {
+            usage.asset_bytes=usage.asset_bytes.saturating_add((change.before_groups.len()+change.after_groups.len())
+                .saturating_mul(std::mem::size_of::<feathrise_scene_content::SceneVegetationPaintGroup>())); // 组元数据同样承担历史预算，纯勾选不能无限积累。
+            for buffer in change.buffers() {
+                if seen_masks.insert(Arc::as_ptr(buffer) as usize) { usage.mask_bytes=usage.mask_bytes.saturating_add(buffer.capacity()); }
+            }
+        }
+        EditorCommand::PuddlesChanged { before, after } => {
+            // 只按Arc容量计费，不逐像素扫描。
+            for mask in [before.mask.as_ref(), after.mask.as_ref()]
+                .into_iter()
+                .flatten()
+            {
+                // 空层不持有画布。
+                if seen_masks.insert(Arc::as_ptr(mask) as usize) {
+                    // 连续历史共享版本只计一次。
+                    usage.mask_bytes = usage.mask_bytes.saturating_add(mask.capacity()); // 防止积水历史无界增长。
+                } // 完成去重累计。
+            } // 完成两个端点。
+        } // 结束积水快照计费。
+        EditorCommand::WaterStrokeSnapshot(change) => {
+            for mask in [&change.before_mask, &change.after_mask] {
+                // 同一完整R8版本按所有权身份去重。
+                if seen_masks.insert(Arc::as_ptr(mask) as usize) {
+                    // 与水层结构快照共享同一像素预算。
+                    usage.mask_bytes = usage.mask_bytes.saturating_add(mask.capacity()); // 容量包括Vec预留空间。
                 }
             }
-            EditorCommand::ClipmapStitchesChanged {heap_bytes,..}=>{usage.asset_bytes=usage.asset_bytes.saturating_add(*heap_bytes);}
-            EditorCommand::VegetationPaintChanged(change) => {
-                usage.asset_bytes=usage.asset_bytes.saturating_add((change.before_groups.len()+change.after_groups.len())
-                    .saturating_mul(std::mem::size_of::<feathrise_scene_content::SceneVegetationPaintGroup>())); // 组元数据同样承担历史预算，纯勾选不能无限积累。
-                for buffer in change.buffers() {
-                    if seen_masks.insert(Arc::as_ptr(buffer) as usize) { usage.mask_bytes=usage.mask_bytes.saturating_add(buffer.capacity()); }
-                }
-            }
-            EditorCommand::PuddlesChanged { before, after } => {
-                // 只按Arc容量计费，不逐像素扫描。
-                for mask in [before.mask.as_ref(), after.mask.as_ref()]
-                    .into_iter()
-                    .flatten()
-                {
-                    // 空层不持有画布。
-                    if seen_masks.insert(Arc::as_ptr(mask) as usize) {
-                        // 连续历史共享版本只计一次。
-                        usage.mask_bytes = usage.mask_bytes.saturating_add(mask.capacity()); // 防止积水历史无界增长。
-                    } // 完成去重累计。
-                } // 完成两个端点。
-            } // 结束积水快照计费。
-            EditorCommand::WaterStrokeSnapshot(change) => {
-                for mask in [&change.before_mask, &change.after_mask] {
-                    // 同一完整R8版本按所有权身份去重。
-                    if seen_masks.insert(Arc::as_ptr(mask) as usize) {
-                        // 与水层结构快照共享同一像素预算。
-                        usage.mask_bytes = usage.mask_bytes.saturating_add(mask.capacity()); // 容量包括Vec预留空间。
-                    }
-                }
-                if let Some((before, after)) = &change.terrain {
-                    // 纯擦除没有网格历史负担。
-                    for mesh in [before, after] {
-                        // 至多两个版本，不扫描任何顶点。
-                        if seen_terrain.insert(Arc::as_ptr(mesh) as usize) {
-                            // 历史相邻版本只计一次。
-                            usage.asset_bytes = usage
-                                .asset_bytes
-                                .saturating_add(mesh.positions.capacity() * 12)
-                                .saturating_add(mesh.indices.capacity() * 4); // 完整GLB位置和拓扑均进入字节预算。
-                        }
+            if let Some((before, after)) = &change.terrain {
+                // 纯擦除没有网格历史负担。
+                for mesh in [before, after] {
+                    // 至多两个版本，不扫描任何顶点。
+                    if seen_terrain.insert(Arc::as_ptr(mesh) as usize) {
+                        // 历史相邻版本只计一次。
+                        usage.asset_bytes = usage
+                            .asset_bytes
+                            .saturating_add(mesh.positions.capacity() * 12)
+                            .saturating_add(mesh.indices.capacity() * 4); // 完整GLB位置和拓扑均进入字节预算。
                     }
                 }
             }
-            EditorCommand::PlacementAdded(record)
-            | EditorCommand::PlacementRemoved { record, .. }
+        }
+        EditorCommand::PlacementAdded(record)
+        | EditorCommand::PlacementRemoved { record, .. }
+            if has_owned_placement_snapshot(record) =>
+        {
+            usage.asset_bytes = usage
+                .asset_bytes
+                .saturating_add(placement_record_heap_bytes(record)); // 结构操作只持有一份完整含水记录。
+        }
+        EditorCommand::PlacementChanged { before, after, .. }
+            if has_placement_snapshot_change(before, after) =>
+        {
+            usage.asset_bytes = usage
+                .asset_bytes
+                .saturating_add(placement_record_heap_bytes(before))
+                .saturating_add(placement_record_heap_bytes(after));
+        }
+        EditorCommand::BuildingTerrainChanged(change) => match &change.placement {
+            BuildingPlacementChange::Added { record, .. }
                 if has_owned_placement_snapshot(record) =>
             {
                 usage.asset_bytes = usage
                     .asset_bytes
-                    .saturating_add(placement_record_heap_bytes(record)); // 结构操作只持有一份完整含水记录。
+                    .saturating_add(placement_record_heap_bytes(record));
             }
-            EditorCommand::PlacementChanged { before, after, .. }
+            BuildingPlacementChange::Changed { before, after, .. }
                 if has_placement_snapshot_change(before, after) =>
             {
                 usage.asset_bytes = usage
@@ -737,156 +680,87 @@ fn water_history_usage<'a>(commands: impl IntoIterator<Item = &'a EditorCommand>
                     .saturating_add(placement_record_heap_bytes(before))
                     .saturating_add(placement_record_heap_bytes(after));
             }
-            EditorCommand::BuildingTerrainChanged(change) => match &change.placement {
-                BuildingPlacementChange::Added { record, .. }
-                    if has_owned_placement_snapshot(record) =>
-                {
-                    usage.asset_bytes = usage
-                        .asset_bytes
-                        .saturating_add(placement_record_heap_bytes(record));
-                }
-                BuildingPlacementChange::Changed { before, after, .. }
-                    if has_placement_snapshot_change(before, after) =>
-                {
-                    usage.asset_bytes = usage
-                        .asset_bytes
-                        .saturating_add(placement_record_heap_bytes(before))
-                        .saturating_add(placement_record_heap_bytes(after));
-                }
-                _ => {}
-            },
-            EditorCommand::CourtyardBatch(change) => {
-                usage.asset_bytes = usage.asset_bytes.saturating_add(change.heap_bytes); // 预计算成员字节让每次裁剪只按命令数线性工作。
-            }
-            EditorCommand::SceneObjectsChanged(change) => {
-                usage.asset_bytes = usage.asset_bytes.saturating_add(change.heap_bytes);
-            }
-            EditorCommand::SourceGlbsChanged { bytes, .. } => {
-                usage.asset_bytes = usage.asset_bytes.saturating_add(*bytes);
-            }
-            EditorCommand::BuildingSparseTerrainChanged(change) => {
-                usage.asset_bytes = usage.asset_bytes.saturating_add(
-                    change.heights.capacity()
-                        * std::mem::size_of::<super::sparse_terrain::SparseTerrainHeightChange>(),
-                );
-                usage.asset_bytes = usage.asset_bytes.saturating_add(match &change.placement {
-                    BuildingPlacementChange::Added { record, .. } => {
-                        placement_record_heap_bytes(record)
-                    }
-                    BuildingPlacementChange::Changed { before, after, .. } => {
-                        placement_record_heap_bytes(before)
-                            .saturating_add(placement_record_heap_bytes(after))
-                    }
-                }); // Arc差分以真实容量计费，统一前缀裁剪保留完整联合事务。
-            }
-            EditorCommand::WaterStroke {
-                mask_changes,
-                height_changes,
-                ..
-            } => {
-                usage.samples = usage
-                    .samples
-                    .saturating_add(mask_changes.len())
-                    .saturating_add(height_changes.len());
-            }
-            EditorCommand::WaterLayersChanged(change) => {
-                usage.asset_bytes = usage
-                    .asset_bytes
-                    .saturating_add(water_asset_heap_bytes(&change.before))
-                    .saturating_add(water_asset_heap_bytes(&change.after));
-                for mask in change
-                    .before_masks
-                    .values()
-                    .chain(change.after_masks.values())
-                {
-                    let identity = Arc::as_ptr(mask) as usize;
-                    if seen_masks.insert(identity) {
-                        usage.mask_bytes = usage.mask_bytes.saturating_add(mask.capacity());
-                    }
-                }
-            }
-            EditorCommand::WaterDefinitionsChanged { before, after } => {
-                usage.asset_bytes = usage
-                    .asset_bytes
-                    .saturating_add(water_asset_heap_bytes(before))
-                    .saturating_add(water_asset_heap_bytes(after));
-            }
-            EditorCommand::WaterLevelChanged { layer_id, .. } => {
-                usage.asset_bytes = usage.asset_bytes.saturating_add(layer_id.capacity());
-            }
             _ => {}
+        },
+        EditorCommand::CourtyardBatch(change) => {
+            usage.asset_bytes = usage.asset_bytes.saturating_add(change.heap_bytes); // 预计算成员字节让每次裁剪只按命令数线性工作。
         }
+        EditorCommand::SceneObjectsChanged(change) => {
+            usage.asset_bytes = usage.asset_bytes.saturating_add(change.heap_bytes);
+        }
+        EditorCommand::SourceGlbsChanged { bytes, .. } => {
+            usage.asset_bytes = usage.asset_bytes.saturating_add(*bytes);
+        }
+        EditorCommand::BuildingSparseTerrainChanged(change) => {
+            usage.asset_bytes = usage.asset_bytes.saturating_add(
+                change.heights.capacity()
+                    * std::mem::size_of::<super::sparse_terrain::SparseTerrainHeightChange>(),
+            );
+            usage.asset_bytes = usage.asset_bytes.saturating_add(match &change.placement {
+                BuildingPlacementChange::Added { record, .. } => {
+                    placement_record_heap_bytes(record)
+                }
+                BuildingPlacementChange::Changed { before, after, .. } => {
+                    placement_record_heap_bytes(before)
+                        .saturating_add(placement_record_heap_bytes(after))
+                }
+            }); // Arc差分以真实容量计费，统一前缀裁剪保留完整联合事务。
+        }
+        EditorCommand::WaterStroke {
+            mask_changes,
+            height_changes,
+            ..
+        } => {
+            usage.samples = usage
+                .samples
+                .saturating_add(mask_changes.len())
+                .saturating_add(height_changes.len());
+        }
+        EditorCommand::WaterLayersChanged(change) => {
+            usage.asset_bytes = usage
+                .asset_bytes
+                .saturating_add(water_asset_heap_bytes(&change.before))
+                .saturating_add(water_asset_heap_bytes(&change.after));
+            for mask in change
+                .before_masks
+                .values()
+                .chain(change.after_masks.values())
+            {
+                let identity = Arc::as_ptr(mask) as usize;
+                if seen_masks.insert(identity) {
+                    usage.mask_bytes = usage.mask_bytes.saturating_add(mask.capacity());
+                }
+            }
+        }
+        EditorCommand::WaterDefinitionsChanged { before, after } => {
+            usage.asset_bytes = usage
+                .asset_bytes
+                .saturating_add(water_asset_heap_bytes(before))
+                .saturating_add(water_asset_heap_bytes(after));
+        }
+        EditorCommand::WaterLevelChanged { layer_id, .. } => {
+            usage.asset_bytes = usage.asset_bytes.saturating_add(layer_id.capacity());
+        }
+        _ => {}
     }
-    usage
-}
-
-fn trim_water_history_to_budget(undo: &mut super::HistoryStack) {
-    trim_water_history_with_mask_budget(undo, MAX_RETAINED_WATER_MASK_SNAPSHOT_BYTES); // 正式容量保持原配置。
-}
-
-fn trim_water_history_with_mask_budget(undo: &mut super::HistoryStack, mask_budget: usize) {
-    trim_water_history(undo, mask_budget, |_| {});
-}
-
-fn trim_water_history(
-    undo: &mut super::HistoryStack,
-    mask_budget: usize,
-    mut retire: impl FnMut(std::vec::Drain<'_, Arc<EditorCommand>>),
-) {
-    loop {
-        let usage = water_history_usage(undo.iter());
-        if usage.samples <= MAX_RETAINED_WATER_UNDO_SAMPLES
-            && usage.mask_bytes <= mask_budget // 小测试预算复用同一生产裁剪路径。
-            && usage.asset_bytes <= MAX_RETAINED_WATER_ASSET_BYTES
-            && usage.commands <= MAX_RETAINED_WATER_COMMANDS
-        {
-            return;
-        }
-        let Some(oldest_water_index) = undo.iter().position(command_uses_bounded_water_history)
-        else {
-            return; // 统计只来自上述显式水载荷命令；防御未来修改造成无法收敛的循环。
-        };
-        if oldest_water_index + 1 == undo.len() {
-            // 水层、水网、绑定和笔划再大也保留最新完整事务，缓存预算不能变成作者容量门。
-            retire(undo.drain_prefix(oldest_water_index)); // 超预算时只保留最新一笔，峰值受两代作者源大小约束。
-            return; // 其余旧历史已释放，不能继续裁当前唯一事务。
-        }
-        retire(undo.drain_prefix(oldest_water_index + 1)); // 烘焙最旧水结果时同步删除其前方全部命令，保持线性撤销基线。
-    }
-}
-
-pub(super) fn push_bounded_history_retiring(
-    undo: &mut super::HistoryStack,
-    command: impl Into<Arc<EditorCommand>>,
-    retired: &mut Vec<Arc<EditorCommand>>,
-) {
-    undo.push(command);
-    trim_water_history(undo, MAX_RETAINED_WATER_MASK_SNAPSHOT_BYTES, |prefix| retired.extend(prefix));
-}
-
-/// 会话入口与纯测试复用此裁剪；生产调用须由会话同步调整画布归属游标。
-pub fn push_bounded_water_history(
-    undo: &mut super::HistoryStack,
-    redo: &mut super::HistoryStack,
-    command: EditorCommand,
-) {
-    redo.clear(); // 新作者操作首先终止旧重做分支，释放其中可能保留的整图Arc。
-    undo.push(command);
-    trim_water_history_to_budget(undo);
-}
-
-/// 重做保留后续redo链；生产调用须通过会话入口同步更新归属游标。
-pub fn push_redone_bounded_water_history(
-    undo: &mut super::HistoryStack,
-    command: impl Into<Arc<EditorCommand>>,
-) {
-    undo.push(command);
-    trim_water_history_to_budget(undo);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feathrise_editor_scene_history::{MAX_RETAINED_WATER_COMMANDS, prefix};
+    use feathrise_editor_scene_model::history::HistoryUsage as WaterHistoryUsage;
+
+    fn water_history_usage<'a>(commands: impl IntoIterator<Item = &'a EditorCommand>) -> WaterHistoryUsage {
+        let mut cost = HistoryCharge::default();
+        for command in commands { charge(command, &mut cost); }
+        cost.usage
+    }
+
+    fn trim_water_history_with_mask_budget(undo: &mut super::super::HistoryStack, bytes: usize) {
+        let remove = prefix(undo.len(), bytes, &|i, cost| charge(&undo[i], cost));
+        if remove != 0 { drop(undo.drain_prefix(remove)); }
+    }
 
     #[test]
     fn sparse_building_joint_history_counts_real_capacity_and_evicts_complete_prefix() {
@@ -912,14 +786,14 @@ mod tests {
         let usage = water_history_usage(std::slice::from_ref(&command));
         assert_eq!(usage.commands, 1);
         assert!(usage.asset_bytes > bytes); // 差分按容量、建筑按完整记录共同计费。
-        let mut undo = super::super::HistoryStack::from(vec![EditorCommand::TerrainChanged(Vec::new())]);
-        let mut redo = super::super::HistoryStack::default();
+        let mut session = super::super::EditorAuthoringSession::default();
+        session.undo.push(EditorCommand::TerrainChanged(Vec::new()));
         for _ in 0..=MAX_RETAINED_WATER_COMMANDS {
-            push_bounded_water_history(&mut undo, &mut redo, command.clone());
+            session.push_bounded_water_history(command.clone());
         }
-        assert_eq!(undo.len(), MAX_RETAINED_WATER_COMMANDS);
+        assert_eq!(session.undo.len(), MAX_RETAINED_WATER_COMMANDS);
         assert!(
-            undo.iter()
+            session.undo.iter()
                 .all(|item| matches!(item, EditorCommand::BuildingSparseTerrainChanged(_)))
         ); // 丢最旧完整前缀，联合命令不可拆半条。
     }
@@ -963,28 +837,27 @@ mod tests {
 
     #[test]
     fn over_budget_water_eviction_drains_the_whole_linear_prefix() {
-        let mut undo = vec![
+        let stroke = || EditorCommand::WaterStrokeSnapshot(Box::new(WaterStrokeSnapshot {
+            layer_id: "lake".into(),
+            before_mask: Arc::new(vec![0]),
+            after_mask: Arc::new(vec![1]),
+            terrain: None,
+        }));
+        let mut undo = super::super::HistoryStack::from(vec![
             EditorCommand::TerrainChanged(Vec::new()),
-            water_stroke(2),
+            stroke(),
             EditorCommand::SurfaceChanged {
                 weight_changes: Vec::new(),
                 index_changes: Vec::new(),
             },
-            water_stroke(2),
-        ];
+            stroke(),
+        ]);
 
-        // 用测试内的小预算复现：不能只remove索引1而留下依赖它之前基线的地形命令。
-        while water_history_usage(&undo).samples > 2 {
-            let oldest = undo
-                .iter()
-                .position(|command| matches!(command, EditorCommand::WaterStroke { .. }))
-                .expect("超预算来自水笔划");
-            undo.drain(..=oldest);
-        }
-
+        // 只容纳最后一笔的两份遮罩，必须连同第一笔之前的地形历史一起退役。
+        trim_water_history_with_mask_budget(&mut undo, 2);
         assert_eq!(undo.len(), 2);
         assert!(matches!(undo[0], EditorCommand::SurfaceChanged { .. }));
-        assert!(matches!(undo[1], EditorCommand::WaterStroke { .. }));
+        assert!(matches!(undo[1], EditorCommand::WaterStrokeSnapshot(_)));
     }
 
     #[test]
@@ -1030,13 +903,10 @@ mod tests {
 
     #[test]
     fn water_level_commands_share_the_same_count_bound_and_prefix_rule() {
-        let mut undo = super::super::HistoryStack::from(vec![EditorCommand::TerrainChanged(Vec::new())]);
-        let mut redo = super::super::HistoryStack::default();
+        let mut session = super::super::EditorAuthoringSession::default();
+        session.undo.push(EditorCommand::TerrainChanged(Vec::new()));
         for index in 0..=MAX_RETAINED_WATER_COMMANDS {
-            push_bounded_water_history(
-                &mut undo,
-                &mut redo,
-                EditorCommand::WaterLevelChanged {
+            session.push_bounded_water_history(EditorCommand::WaterLevelChanged {
                     layer_id: format!("lake-{index}"),
                     before: index as f32,
                     after: index as f32 + 1.0,
@@ -1045,12 +915,12 @@ mod tests {
         }
 
         assert_eq!(
-            water_history_usage(undo.iter()).commands,
+            water_history_usage(session.undo.iter()).commands,
             MAX_RETAINED_WATER_COMMANDS
         );
-        assert_eq!(undo.len(), MAX_RETAINED_WATER_COMMANDS); // 超限时地形前缀与最旧水位命令一起烘焙。
+        assert_eq!(session.undo.len(), MAX_RETAINED_WATER_COMMANDS); // 超限时地形前缀与最旧水位命令一起烘焙。
         assert!(matches!(
-            undo.first(),
+            session.undo.first(),
             Some(EditorCommand::WaterLevelChanged { .. })
         ));
     }

@@ -95,7 +95,7 @@ fn paste_prepares_complete_translations_and_one_history_for_target_scene() {
         scene_id: map(),
         building_revision: 0,
     };
-    let BatchOutput::Paste(Ok(prepared)) = worker::run_paste(work, 7) else {
+    let BatchOutput::Paste(Ok(prepared)) = worker::run_paste(feathrise_editor_placement::BATCH, work, 7) else {
         panic!("合法整组应完成");
     };
     assert_eq!(prepared.apply[0].translation, [3.0, 0.0, 5.0]);
@@ -111,15 +111,16 @@ fn invalid_member_rejects_paste_as_a_whole() {
     let mut invalid = record("copy-2", 1.0);
     invalid.scale[1] = f32::NAN;
     assert!(
-        worker::prepare_paste_records(vec![record("copy-1", -1.0), invalid], 0, &map(), bounds())
+        (feathrise_editor_placement::BATCH.members)(&[record("copy-1", -1.0), invalid], 0, &map(), bounds(), None)
             .is_err()
     );
     assert!(
-        worker::prepare_paste_records(
-            vec![record("same", -1.0), record("same", 1.0)],
+        (feathrise_editor_placement::BATCH.members)(
+            &[record("same", -1.0), record("same", 1.0)],
             0,
             &map(),
-            bounds()
+            bounds(),
+            None,
         )
         .is_err()
     );
@@ -177,7 +178,7 @@ fn transformed_object_paste_snaps_world_surface_and_rebinds_target_identity() {
     let clipboard = ClipboardData { records: vec![source.clone()], patch_frames: Arc::default(), origin: Vec3::from_array(source.translation), source_scene: map() };
     let ghosts = worker::ghost_records(&clipboard, "new-copy").unwrap();
     let sampler = PlacementTerrainSampler::from_sources(&draft, None, 0).unwrap();
-    let BatchOutput::Paste(Ok(prepared)) = worker::run_paste(PasteWork {
+    let BatchOutput::Paste(Ok(prepared)) = worker::run_paste(feathrise_editor_placement::BATCH, PasteWork {
         source: ghosts, delta: point - clipboard.origin, records: Vec::new(), validator: None,
         presets: Arc::new(vec![None]), sampler: Some(sampler), work_plane: false, patch: None, query: None,
         bounds: draft.manifest.world_bounds().unwrap(), scene_id: draft.scene_id.clone(), building_revision: 0,
@@ -228,7 +229,7 @@ fn object_paste_recomputes_source_follow_offsets_on_the_target_surface() {
     }).collect();
     let clipboard = ClipboardData { records: source.clone(), patch_frames: Arc::default(), origin: Vec3::new(5.125, 40.0, 5.0), source_scene: map() };
     let ghosts = worker::ghost_records(&clipboard, "new-copy").unwrap();
-    let BatchOutput::Paste(result) = worker::run_paste(PasteWork {
+    let BatchOutput::Paste(result) = worker::run_paste(feathrise_editor_placement::BATCH, PasteWork {
         source: ghosts, delta: Vec3::new(0.0, -30.0, 0.0), records: Vec::new(), validator: None,
         presets: Arc::new(vec![None, None]), sampler: Some(PlacementTerrainSampler::from_sources(&draft, None, 0).unwrap()), work_plane: false, patch: None,
         query: None, bounds: draft.manifest.world_bounds().unwrap(), scene_id: draft.scene_id.clone(), building_revision: 0,

@@ -8,7 +8,6 @@ pub(crate) use scene_menu::input as handle_scene_menu;
 mod systems;
 mod types;
 mod worker;
-use super::placement_pose as terrain_patch_pose; // 复制与直接编辑使用同一精确姿态边界。
 
 pub(crate) use components::PastePreviewGroup;
 pub(crate) use components::PlacementBatchButton;

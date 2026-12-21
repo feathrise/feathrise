@@ -81,7 +81,7 @@ fn paste_legacy_static_patch(cutout: Option<SceneTerrainCutout>) {
     let sampler = PlacementTerrainSampler::from_sources(&target, None, 0).unwrap();
     assert!(sampler.is_object_surface());
     let ghosts = worker::ghost_records(&clipboard, "static-patch-copy").unwrap();
-    let BatchOutput::Paste(result) = worker::run_paste(PasteWork {
+    let BatchOutput::Paste(result) = worker::run_paste(feathrise_editor_placement::BATCH, PasteWork {
         source: ghosts, delta: point - clipboard.origin, records: Vec::new(),
         validator: None, presets: Arc::new(vec![None]), sampler: Some(sampler),
         patch: Some(PatchPasteContext {

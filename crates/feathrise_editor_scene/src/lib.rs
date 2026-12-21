@@ -54,7 +54,6 @@ use ui::brush_controls::{
 }; // 中央数值框提供精确输入、实际值左拖和独立灵敏度右拖。
 use ui::close::finish_scene_editor_close; // 未保存地形的画面/碰撞联合关闭门。
 use ui::delete_scene_dialog::{configure_delete_scene_dialog_focus, sync_delete_scene_dialog}; // 可恢复删除确认框补齐模态焦点并做增量显隐和文字回显。
-use ui::environment::sync_editor_environment_text; // 天空盒草稿与统一加载阶段回显。
 use ui::gltf_browser::{
     EditorGltfBrowserState, handle_gltf_browser_input, refresh_gltf_browser_cache,
     sync_gltf_browser_rows,
@@ -72,11 +71,9 @@ use ui::placement_transform::{
     handle_placement_transform_actions, handle_placement_transform_numeric_input,
     setup_placement_transform_numeric_inputs, sync_placement_transform_panel,
 }; // 完整资产变换、复制、删除与视口落点共用正式placements草稿和历史。
-use ui::placement_instances::{
-    PlacementInstanceIndex, install_placement_instance_lifecycle, observe_placement_asset_inserted,
-    observe_placement_world_inserted, observe_placement_world_ready, observe_placement_world_removed,
-    register_placement_instance_root, unregister_placement_instance_root,
-};
+#[cfg(test)]
+use ui::placement_instances::PlacementInstanceIndex;
+use ui::placement_instances::register_placement_instance_root;
 use ui::portal_list::*; // 当前场景源点与场景树目标落点完整双列表的输入和Presentation。
 use ui::rows::*; // 固定场景/资产行池。
 use ui::scene::spawn_scene_editor_scene; // BSN全屏静态场景。
@@ -155,10 +152,19 @@ impl Plugin for SceneEditorPlugin {
         ui::text_input::install(app); // 先安装官方输入的公共消息保护与静态字段绑定。
         ui::scene_objects::install(app); // 场景对象管理独立推进，关闭与显隐恢复不被自己的作者输入门阻止。
         ui::scene_motion::install(app); // 当前场景的轨迹预览与统一作者历史。
-        app.init_resource::<PlacementInstanceIndex>(); // 观察器安装前先建立全局来源索引。
-        install_placement_instance_lifecycle(app);
+        let io = *app.world().resource::<feathrise_editor_scene_model::io::SceneIo>();
+        let history = *app.world().resource::<feathrise_editor_scene_model::history::SceneHistory>();
+        // 已有标签或工作台可预置任务和草稿，装配时只绑定当前 App 的实现。
+        app.init_resource::<SceneCreationTask>().init_resource::<EditorAuthoringSession>();
+        app.world_mut().resource_mut::<SceneCreationTask>().io = Some(io);
+        app.world_mut().resource_mut::<EditorAuthoringSession>().history = Some(history);
         ui::scene_source_glb::install(app);
-        ui::environment::preview::install(app);
+        app.configure_sets(Update, (
+            feathrise_editor_scene_model::environment::EnvironmentSetup
+                .after(setup_celestial_numeric_inputs).before(setup_vegetation_numeric_inputs),
+            feathrise_editor_scene_model::environment::EnvironmentPresentation
+                .after(sync_world_environment_controls),
+        ));
         app.init_resource::<ui::environment::SharedEnvironment>()
             .add_systems(Update, ui::environment::refresh_shared_environment.in_set(SceneEditorSystemSet::Presentation)
                 .before(sync_environment_numeric_inputs).before(sync_celestial_controls));
@@ -200,7 +206,6 @@ impl Plugin for SceneEditorPlugin {
             .init_resource::<SceneEditorViewMemory>() // 只记每个场景的轻量相机元数据，跨切换场景RTT回收保留。
             .init_resource::<SurfaceStrokeTrail>() // 地表即时路径只有固定容量，不进入持久化。
             .init_resource::<SurfaceSelectionOverlay>() // 当前选中作者层的固定预算辅助图。
-            .init_resource::<PortalRowEntityRevision>() // 传送完整列表跨帧补行时用结构修订唤醒Presentation。
             .init_resource::<SelectedWaterViewportState>() // 三类水域对象的高亮与双击定位只保留有限会话缓存。
             .init_resource::<SelectedPortalViewportState>() // 当前源传送点单击标记与双击定位只读取作者小型记录。
             .init_resource::<SelectedPlacementViewportState>() // Scene0网格选择只缓存当前活动根和有限primitive。
@@ -218,9 +223,7 @@ impl Plugin for SceneEditorPlugin {
                 ui::numeric_scrub_mouse_guard::track_floating_panel_pointer.after(bevy::ui::ui_focus_system),
             )
             .init_resource::<EditorAssetCatalog>()
-            .init_resource::<SceneCreationTask>()
             .init_resource::<SceneDeletionTask>() // 删除确认、切换场景等待与目录移动保持单一事务。
-            .init_resource::<EditorAuthoringSession>()
             .init_resource::<ui::scene_documents::SceneDocuments>() // 多场景草稿只在本进程保留，后台标签不创建运行时视图。
             .init_resource::<resources::SceneLoadingRecovery>()
             .init_resource::<feathrise_scene_content::SceneAuthorPreview>() // 只有活动标签的完整临时输入参与正式场景加载。
@@ -281,13 +284,8 @@ impl Plugin for SceneEditorPlugin {
             .init_resource::<LiveClipmapWaterState>() // 单后台任务、每帧一张R8后原子发布静水草稿。
             .init_resource::<EditorBladeViewHandoff>()
             .add_observer(register_placement_instance_root) // 正式、候选和预览根Add时建立作者写入索引。
-            .add_observer(observe_placement_asset_inserted) // 根组件原位换源时撤销旧文件的实例清单。
-            .add_observer(observe_placement_world_inserted) // 同实体加载其他 World 时撤销旧图元来源。
-            .add_observer(observe_placement_world_removed)
-            .add_observer(observe_placement_world_ready) // 同根热重载完成也不能沿用旧层级证明。
             .add_observer(authoring::placement_preview_ownership::reconcile_builtin_visual)
             .add_observer(observe_apply_transform_visual)
-            .add_observer(unregister_placement_instance_root) // Remove或despawn立即撤销旧实体信用。
             .add_observer(authoring::placement_batch::retire_empty_paste_group) // 原子显示的粘贴父级在失去最后一个孩子时回收。
             .configure_sets(
                 Update,
@@ -474,8 +472,7 @@ impl Plugin for SceneEditorPlugin {
             .add_systems(
                 Update,
                 (
-                    setup_selected_water_badge, // 中央视口左上角只创建一次当前水域对象身份徽标。
-                    setup_selected_portal_badge, // 传送工具复用第一信息位显示当前源点名称和坐标。
+                    setup_selected_water_badge.before(feathrise_editor_scene_model::portals::PortalBadgeSetup), // 中央视口左上角只创建一次当前水域对象身份徽标。
                     (ui::editor_settings::setup_snap_inputs, ui::editor_settings::setup_mesh_lod_inputs, ui::editor_settings::setup_wheel_scroll_input).chain(), // 固定槽初始化不扩大外层系统元组。
                     (
                         frame_selected_scene,
@@ -487,7 +484,7 @@ impl Plugin for SceneEditorPlugin {
                     sync_portal_directions_from_boundary, // 边界或传送修订变化时更新未保存预览的自动箭头方向。
                     resolve_selected_placement_mesh, // 选择或World实例换代后按固定预算解析精确primitive。
                     sync_selected_water_viewport, // 相机应用前解析精确水面、同步高亮并消费双击定位。
-                    sync_selected_portal_viewport, // 当前源点单击只标记，双击保持视图类型并定位完整光幕。
+                    sync_selected_portal_viewport.after(feathrise_editor_scene_model::portals::PortalBadgeSetup), // 当前源点单击只标记，双击保持视图类型并定位完整光幕。
                     sync_selected_placement_viewport, // 复用活动Scene0 Mesh并在双击后调整当前视角。
                     sync_editor_viewport_camera, // 必须使用本帧刚采用的草稿、最终视口尺寸和场景取景。
                     (resolve_vegetation_ground_cursor.after(feathrise_scene::ClipmapGroundPublishSet),
@@ -532,9 +529,8 @@ impl Plugin for SceneEditorPlugin {
                     (
                         (
                             poll_water_file_handoff, // 先消费已有JSON/R8/GLB地形事件；随后本帧新建的保存门只会看到发布后的新消息。
-                            cleanup_placement_handoff_previews, // 严格新Ready同帧只回收本批精确Scene0实体。
-                            cleanup_saved_portal_previews, // 传送正式新修订完整Ready后才无缝回收作者预览。
-                            poll_apply_transform, // 通过原作者事务采用已完整准备的几何，然后生成本帧保存快照。
+                            cleanup_placement_handoff_previews.before(feathrise_editor_scene_model::portals::PortalPreviewCleanup), // 严格新Ready同帧只回收本批精确Scene0实体。
+                            poll_apply_transform.after(feathrise_editor_scene_model::portals::PortalPreviewCleanup), // 通过原作者事务采用已完整准备的几何，然后生成本帧保存快照。
                             start_sparse_terrain_save, // 先收口在途高度笔划，再判定这次保存涉及哪些文件。
                             start_global_environment_save, // 仅全局脏时直接消费统一保存请求并绕过场景预检。
                             poll_global_environment_save, // 单文件结果非阻塞采用并立即发布动态场景配置。
@@ -568,12 +564,9 @@ impl Plugin for SceneEditorPlugin {
                             setup_boundary_thickness_input, // 挂载空气墙底部和顶部的公共数值框。
                             setup_environment_numeric_inputs, // 右栏四个天空环境槽位挂载开箱即用公共字段。
                             setup_celestial_numeric_inputs, // 全局与场景二十个天体标量挂载精确输入及拖动控件。
-                            setup_world_environment_controls, // 原 F1 世界环境组在 F12 固定槽位只生成一次。
-                            setup_world_environment_slider_layout, // 五条原轨道仅在创建帧适配栏宽，不改变运行时调试映射。
                             setup_vegetation_numeric_inputs, // 五个植被作者参数挂载完整公共专业字段。
                             spawn_vegetation_layer_rows,
                             spawn_water_feature_rows, // 水域面板只建立一次六行固定对象池。
-                            spawn_portal_list_rows.after(ui::scene_inspector::sync_selected_tool_properties), // 先移挂所选传送表单，再建立本帧列表。
                         )
                             .chain(),
                         (
@@ -669,7 +662,6 @@ impl Plugin for SceneEditorPlugin {
                                 (
                                     sync_editor_sidebar_presentation, // 八页实体原位切换并回显活动页签与折叠说明。
                                     sync_editor_sidebar_context, // 水域、植被和网格属性只显示当前选择真正适用的分组。
-                                    sync_portal_selection_panel, // 仅传送工具激活时让双列表参与玩法页布局。
                                     (
                                         sync_editor_shell,
                                         ui::world_session::sync_editor_world_controls,
@@ -706,9 +698,13 @@ impl Plugin for SceneEditorPlugin {
                                         .chain(), // 预设列表、作者行内容和即时交互保持局部严格顺序。
                                     sync_water_feature_rows, // 专用水域修订、选择或页码变化时才刷新当前六行。
                                     sync_water_feature_row_interactions, // 行悬停、按下和稳定选中态共享水墨铜边反馈。
-                                    sync_current_portal_rows, // 当前场景全部源点按传送修订或选择刷新。
-                                    sync_portal_name_editor, // 所选源点名称、IME候选和聚焦边框原位回显。
-                                    sync_target_portal_rows, // 目标场景列出默认出生点和具体arrival端点。
+                                    // 视口放置和关闭都能在本帧改写选择。收口后才读取两列，插件在绑定前补齐行。
+                                    (
+                                        prepare_portal_lists.after(ui::scene_inspector::sync_selected_tool_properties)
+                                            .in_set(feathrise_editor_scene_model::portals::PortalListsPrepared),
+                                        bind_portal_rows.in_set(feathrise_editor_scene_model::portals::PortalRowsBound),
+                                        sync_portal_name_editor,
+                                    ).chain(),
                                 )
                                     .chain(),
                             )
@@ -730,8 +726,7 @@ impl Plugin for SceneEditorPlugin {
                     sync_terrain_shading_button_styles, // 场景页地形模式独立高亮，不影响其他作者按钮。
                     sync_terrain_grid_button_style, // 显示网格使用同一铜金交互态并允许与任一着色模式同时选中。
                     sync_brush_slider_interaction_styles, // 紧凑数值拖动区只在交互变化时强化暗墨铜边。
-                    sync_current_portal_row_interactions, // 当前源点行提供即时按下与悬停反馈。
-                    sync_target_portal_row_interactions,  // 目标落点行保持独立选择反馈。
+                    viewport::sync_portal_visibility.after(finish_scene_editor_close),
                 )
                     .in_set(SceneEditorSystemSet::Presentation),
             )
@@ -739,10 +734,7 @@ impl Plugin for SceneEditorPlugin {
                 Update,
                 (
                     sync_celestial_controls, // 数值、继承按钮和颜色色块读取本帧最终作者与运行时采用结果。
-                    sync_editor_environment_text, // 天空与全局配置诊断在最终光照之后刷新。
                     ui::environment::sync_environment_library,
-                    ui::environment::sync_inspector,
-                    ui::environment::sync_profile_cards,
                     sync_world_environment_controls, // 时间、月份和天气摘要等待最终效果应用后刷新。
                 )
                     .chain()
@@ -774,12 +766,6 @@ impl Plugin for SceneEditorPlugin {
                 ui::sidebars::sync_asset_reveal_scroll
                     .after(bevy::ui::UiSystems::PostLayout) // 固定行池已经绑定新页并完成布局后才滚动。
                     .after(bevy::transform::TransformSystems::Propagate), // 读取与实际命中相同的最终UI坐标。
-            )
-            .add_systems(
-                PostUpdate,
-                sync_editor_portal_labels
-                    .before(bevy::transform::TransformSystems::Propagate) // 最终F12朝向必须在GlobalTransform传播前写入。
-                    .before(bevy::camera::visibility::VisibilitySystems::VisibilityPropagate), // 本帧渲染提取读取最终标签显隐。
             )
             .add_systems(
                 OnExit(ScenePhase::Active),
@@ -902,12 +888,23 @@ mod tests {
             feathrise_editor_water::WaterEditorPlugin, feathrise_editor_building::BuildingEditorPlugin,
             feathrise_editor_mesh_projection::MeshProjectionPlugin, feathrise_editor_audio::AudioPreviewPlugin,
             feathrise_editor_external_files::ExternalFilesPlugin, feathrise_editor_thumbnails::EditorThumbnailsPlugin,
-            feathrise_editor_monitor::EditorMonitorPlugin, SceneEditorPlugin, feathrise_editor_glb::GlbEditorPlugin,
+            feathrise_editor_monitor::EditorMonitorPlugin,
+        ));
+        app.add_plugins((
+            feathrise_editor_scene_io::SceneIoPlugin,
+            feathrise_editor_scene_history::SceneHistoryPlugin,
+            feathrise_editor_placement::PlacementPlugin,
+            feathrise_editor_subscenes::SubscenesPlugin,
+            feathrise_editor_boundary::BoundaryPlugin,
+            feathrise_editor_portals::PortalsPlugin,
+            feathrise_editor_environment::EnvironmentPlugin,
+            SceneEditorPlugin, feathrise_editor_glb::GlbEditorPlugin,
         ));
     }
 
     #[test] // 完整编辑器调度验证官方输入提前应用和最终焦点收口没有循环或Query冲突。
     fn official_editor_input_schedule_initializes_without_conflicts() {
+        use bevy::ecs::system::IntoSystem;
         let mut app = App::new(); // 不启动窗口或渲染，只构造真实插件系统图。
         app.add_plugins((MinimalPlugins, AssetPlugin::default())); // 正式编辑器安装会登记资产类型，夹具需要资产服务和任务池。
         install_workbench_plugins(&mut app);
@@ -919,6 +916,18 @@ mod tests {
         schedule
             .initialize(app.world_mut())
             .expect("官方输入与作者业务调度必须无环且查询互斥"); // 同时初始化系统参数并检查顺序约束。
+
+        // 在真实执行图上检查，夹具提前写好传送点会掩盖视口放置晚于列表快照的问题。
+        let expected = [
+            place_from_viewport.system_type_id(),
+            finish_scene_editor_close.system_type_id(),
+            prepare_portal_lists.system_type_id(),
+            bind_portal_rows.system_type_id(),
+            sync_portal_name_editor.system_type_id(),
+        ];
+        let order: Vec<_> = schedule.systems().unwrap()
+            .map(|(_, system)| system.system_type()).filter(|ty| expected.contains(ty)).collect();
+        assert_eq!(order, expected, "传送点双列表与名称框必须同帧采用视口新增的源点");
     } // 不执行任何场景文件或后台作者任务。
 
     #[derive(Resource, Default)]

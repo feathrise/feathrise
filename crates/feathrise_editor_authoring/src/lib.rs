@@ -43,6 +43,13 @@ impl PluginGroup for EditorAuthoringPlugins {
             .add(feathrise_editor_thumbnails::EditorThumbnailsPlugin)
             .add(feathrise_editor_monitor::EditorMonitorPlugin)
             .add(feathrise_editor_scene_browser::SceneBrowserPlugin)
+            .add(feathrise_editor_scene_io::SceneIoPlugin)
+            .add(feathrise_editor_scene_history::SceneHistoryPlugin)
+            .add(feathrise_editor_placement::PlacementPlugin)
+            .add(feathrise_editor_subscenes::SubscenesPlugin)
+            .add(feathrise_editor_boundary::BoundaryPlugin)
+            .add(feathrise_editor_portals::PortalsPlugin)
+            .add(feathrise_editor_environment::EnvironmentPlugin)
             .add(feathrise_editor_scene::SceneEditorPlugin)
             .add(feathrise_editor_animation::AnimationEditorPlugin)
             .add(feathrise_editor_project_save::ProjectSavePlugin)
@@ -121,6 +128,13 @@ mod tests {
             assert!(app.is_plugin_added::<feathrise_editor_cinematic::CinematicPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_animation_controller::AnimationControllerPlugin>());
             assert!(app.is_plugin_added::<feathrise_editor_collision_layers::CollisionLayersPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_scene_io::SceneIoPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_scene_history::SceneHistoryPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_placement::PlacementPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_subscenes::SubscenesPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_boundary::BoundaryPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_portals::PortalsPlugin>());
+            assert!(app.is_plugin_added::<feathrise_editor_environment::EnvironmentPlugin>());
             // 只初始化真实系统图，避免无窗口夹具运行磁盘任务。
             app.world_mut().schedule_scope(Update, |world, schedule| {
                 schedule.initialize(world).expect("插件装配后作者系统应能按依赖排序");

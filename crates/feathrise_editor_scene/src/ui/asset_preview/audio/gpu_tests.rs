@@ -3,7 +3,7 @@
 use feathrise_editor_ui::UiInteraction;
 use feathrise_editor_ui::InteractionButton;
 use super::super::{
-    components::*, resources::*, tab_menu::gpu_pointer_frame, types::*, workspace,
+    components::*, resources::*, types::*, workspace,
     workspace_gpu_tests::{media_gpu_app, save_snapshot},
 };
 use feathrise_editor_audio::test_support::*;
@@ -13,6 +13,7 @@ use crate::{
     resources::*,
     types::EditorAssetEntry,
     ui::sidebars::{EditorNavigatorTab, SceneEditorSidebarState},
+    ui::test_support::gpu_pointer_frame,
 };
 use bevy::{
     audio::AudioSinkPlayback,

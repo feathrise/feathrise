@@ -305,6 +305,7 @@ fn terrain_patch_legacy_history_deletions_reject_invalid_source_before_any_mutat
                 ScenePlacementInstance::new(&map, &patch), Transform::IDENTITY, Visibility::Inherited,
             )).id();
             let expected_revisions;
+            let stack_revision;
             {
                 let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
                 let draft = session.draft.as_mut().unwrap();
@@ -318,6 +319,7 @@ fn terrain_patch_legacy_history_deletions_reject_invalid_source_before_any_mutat
                 session.redo.clear();
                 if undoing { session.undo.push(command); } else { session.redo.push(command); }
                 expected_revisions = (session.revision, session.placement_structure_revision, session.terrain_revision);
+                stack_revision = if undoing { &session.undo } else { &session.redo }.revision().clone();
             }
             {
                 let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
@@ -332,6 +334,7 @@ fn terrain_patch_legacy_history_deletions_reject_invalid_source_before_any_mutat
             assert_eq!((session.revision, session.placement_structure_revision, session.terrain_revision), expected_revisions, "{label}");
             let history = if undoing { &session.undo } else { &session.redo };
             assert_eq!(history.len(), 1, "{label}");
+            assert!(Arc::ptr_eq(&stack_revision, history.revision()), "失败回放不能使后台历史快照失效，{label}");
             assert!(if undoing { session.redo.is_empty() } else { session.undo.is_empty() }, "{label}");
             match &history[0] {
                 EditorCommand::PlacementAdded(actual) => assert_eq!(actual, &patch, "{label}"),

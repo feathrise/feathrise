@@ -139,9 +139,8 @@ pub(super) fn advance(world: &mut World, kind: Kind, index: usize, phase: u8, re
             }
             let action = if phase == 4 { crate::types::EditorAction::Undo } else { crate::types::EditorAction::Redo };
             // 手柄在松手后的静默帧才归还输入。真实历史按钮恢复可用后，再消费这次修订与点击。
-            let Some(button) = crate::standalone::scene_format_validation::action_button(world, action) else { return Ok(Step::Handles(index, phase)); };
+            if !press_scene_history(world, action, pulse) { return Ok(Step::Handles(index, phase)); }
             *revision = applied;
-            world.entity_mut(button).insert(EditorButtonClick::triggered()); *pulse = Some(button);
         }
         7 => {
             let scene = &session.draft.as_ref().unwrap().scene_id;

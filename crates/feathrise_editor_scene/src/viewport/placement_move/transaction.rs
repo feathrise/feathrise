@@ -15,6 +15,8 @@ use feathrise_scene::{ScenePlacementInstance, ScenePlacementRuntimeStatus};
 
 #[derive(SystemParam)]
 pub(crate) struct MoveWorld<'w, 's> {
+    pub(super) transforms: Res<'w, feathrise_editor_scene_model::placement::transform::TransformOperations>,
+    pub(super) guides: Res<'w, feathrise_editor_scene_model::placement::guides::PlacementGuides>,
     pub(super) commands: Commands<'w, 's>,
     assets: Res<'w, AssetServer>,
     pub(super) index: Res<'w, PlacementInstanceIndex>,

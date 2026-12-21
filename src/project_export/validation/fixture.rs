@@ -112,18 +112,13 @@ fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, s
     if launch["export"]["assets"] != json!(assets) || launch["export"]["profile"] != "debug"
         || launch["export"]["backend"] != "cargo" { return Err("导出选择未通过原偏好队列实际落盘".into()); }
     evidence["persisted_export_options"] = launch["export"].clone();
-    let exported = receipt_directory(&child["receipt"])?;
-    let (inventory, marker) = package::verify(&exported, &project.id, &project.package)?;
-    // 夹具名称使用合法的中文与空格，直接核对作者名称，避免用生产转换函数掩盖重命名错误。
-    let expected_executable = format!("{}.exe", project.name);
+    let destination = root.join(if selected == Scenario::CustomCancelRetry { custom::DIRECTORY } else { "output" });
+    let Delivery { directory: exported, inventory, marker, .. } = verify_delivery(&project, &destination, &child["receipt"])?;
     let runtime_dlls: Vec<_> = inventory.files.keys().filter(|path| path.extension().is_some_and(|extension|
         extension.eq_ignore_ascii_case("dll"))).cloned().collect();
-    if marker["executable"] != expected_executable || child["receipt"]["executable"] != json!(exported.join(&expected_executable)) {
-        return Err("导出启动程序名称未使用当前工程名称，或回执与标记不一致".into());
-    }
     // 本中性工程不启用厂商原生组合，完整静态交付不应携带任何 Rust/Bevy 开发 DLL。
     if !runtime_dlls.is_empty() { return Err(format!("基础静态导出夹具仍携带动态运行库：{runtime_dlls:?}")); }
-    evidence["static_named_executable"] = json!({"executable":expected_executable,"runtime_dlls":runtime_dlls,
+    evidence["static_named_executable"] = json!({"executable":marker["executable"],"runtime_dlls":runtime_dlls,
         "receipt_and_marker_match":true,"cargo_manifest_bytes_preserved":true});
     evidence["default_output"] = json!(root.join("output"));
     evidence["exported_directory"] = json!(exported);
@@ -173,13 +168,37 @@ fn receipt_directory(receipt: &Value) -> Result<PathBuf, String> {
     receipt["directory"].as_str().map(PathBuf::from).ok_or_else(|| "导出验收缺少实际版本目录回执".into())
 }
 
+pub(crate) struct Delivery {
+    pub(crate) directory: PathBuf,
+    pub(crate) executable: PathBuf,
+    inventory: package::Inventory,
+    marker: Value,
+}
+
+/// 场景复制和导出专项均从本轮回执定位版本子目录，不能扫描父目录猜测最近生成的包。
+pub(crate) fn verify_delivery(
+    project: &crate::project::Project, destination: &Path, receipt: &Value,
+) -> Result<Delivery, String> {
+    let directory = receipt_directory(receipt)?;
+    package::build_number(&directory, destination, &project.name)?;
+    if directory.canonicalize().map_err(|error| error.to_string())? != directory {
+        return Err("导出版本目录发生重定向".into());
+    }
+    let (inventory, marker) = package::verify(&directory, &project.id, &project.package)?;
+    // 夹具使用合法的工程名称，直接核对磁盘标记与回执，避免生产命名错误被掩盖。
+    let name = format!("{}.exe", project.name);
+    let executable = directory.join(&name);
+    if marker["executable"] != name || receipt["executable"] != json!(executable) {
+        return Err("导出启动程序名称未使用当前工程名称，或回执与标记不一致".into());
+    }
+    Ok(Delivery { directory, executable, inventory, marker })
+}
+
 fn verify_editor(child: &Value, root: &Path, id: &str, project_name: &str, output: &Path, selected: Scenario) -> Result<(), String> {
-    let expected = root.join(if selected == Scenario::CustomCancelRetry { custom::DIRECTORY } else { "output" });
     if child["schema"] != 1 || child["scope"] != "owned-project-folder-export-editor" || child["passed"] != true
         || child["project_id"] != id || child["project_root"] != json!(root) || child["scenario"] != selected.label() {
         return Err(format!("原作者导出验收未通过：{}", child["error"]));
     }
-    package::build_number(&receipt_directory(&child["receipt"])?, &expected, project_name)?;
     let stages = child["stages"].as_array().ok_or("原作者导出缺少阶段证据")?;
     for required in ["unsaved_author_draft_prepared", "original_project_menu_pressed", "original_export_menu_pressed",
         "default_output_and_actual_dialog_gpu", "original_start_export_pressed", "real_worker_completed_and_author_preserved", "actual_success_dialog_gpu",

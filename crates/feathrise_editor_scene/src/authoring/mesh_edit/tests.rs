@@ -788,6 +788,7 @@ fn select_wall(app: &mut App, surface: Option<feathrise_scene_content::SceneBoun
         .init_gizmo_group::<SceneEditorBrushGizmos>()
         .init_resource::<BoundaryEditState>()
         .init_resource::<WallOutline>()
+        .add_plugins(feathrise_editor_boundary::BoundaryPlugin)
         .add_systems(Update, draw_scene_boundaries.after(super::MeshEditInput));
     let path = SceneBoundaryPath {
         id: "wall".into(), label: "空气墙".into(), role: SceneBoundaryRole::Internal,

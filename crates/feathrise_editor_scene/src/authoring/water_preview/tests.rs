@@ -197,6 +197,7 @@ fn changed_water_level_save_reports_the_exact_wait_and_resumes_only_after_curren
             source_revision: 9, definition, sources: default(), masks: default(),
         });
     app.init_asset::<bevy::world_serialization::WorldAsset>()
+        .insert_resource(feathrise_editor_scene_io::SCENE_IO)
         .init_resource::<DraftSaveTask>()
         .init_resource::<GlobalEnvironmentAuthoringState>()
         .init_resource::<GlobalEnvironmentSaveTask>()
@@ -205,6 +206,7 @@ fn changed_water_level_save_reports_the_exact_wait_and_resumes_only_after_curren
         .init_resource::<feathrise_scene::ScenePlacementRuntimeStatus>()
         .init_resource::<TerrainPreviewState>()
         .init_resource::<TerrainLiveApplyState>()
+        .insert_resource(feathrise_editor_placement::GROUNDING)
         .init_resource::<super::super::PlacementTerrainFollowState>()
         .init_resource::<crate::PlacementInstanceIndex>()
         .init_resource::<super::super::TerrainBrushStroke>()

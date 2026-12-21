@@ -8,33 +8,22 @@ use std::sync::Arc; // 地形采样器只克隆内存高度场强句柄，不复
 
 use bevy::prelude::*; // Resource、Commands、Query和世界范围类型。
 use feathrise_scene_content::{
-    SceneId, ScenePlacementHeightMode, ScenePlacementRecord, SceneTerrainKind, TerrainObjectTransform,
+    SceneId, ScenePlacementHeightMode, ScenePlacementRecord, SceneTerrainKind,
 }; // 作者与运行时共享高度模式、记录格式和正式三角形采样。
 use feathrise_scene::{
     ClipmapGroundHit, ClipmapGroundSnapshot, DynamicClipmapGroundSurface, ScenePlacementInstance,
 }; // Clipmap普通摆放与植被、水域读取同一已采用三角面快照；分帧更新只定向当前活动或作者预览根。
 
 use super::{EditorAuthoringSession, EditorSceneDraft, TerrainBrushStroke, WaterBrushStroke}; // 当前草稿、修订和两类可能改写地形高度的活动笔划。
-use super::placement_pose::placement_rotation;
+use feathrise_editor_scene_model::placement::grounding::{Grounding, GroundingFrame, GroundingWork, binding_pose, bind_pose};
 use crate::resources::SceneEditorState; // F12生命周期决定是否继续作者重贴地。
 use crate::ui::placement_transform::sync_placement_record_world; // 已解析记录复用单根预览同步链路。
 use crate::ui::placement_instances::PlacementInstanceIndex; // 稳定ID避免扫描完整世界实体集合。
-mod object_follow; // 多地形真实三角批次移出主线程，采用仍沿用同一记录与保存门。
+#[cfg(test)]
+mod object_follow;
 
 /// 每帧最多检查并采用的摆放记录数；与正式摆放规划预算保持一致。
 pub(crate) const PLACEMENT_GROUNDING_RECORD_BUDGET_PER_FRAME: usize = 128;
-
-/// 承托关系保存完整局部朝向，原本只有 Y 轴的记录保留角度原值。
-fn binding_pose(record: &ScenePlacementRecord) -> TerrainObjectTransform {
-    let pose = TerrainObjectTransform {
-        translation: record.translation,
-        yaw_degrees: record.yaw_degrees,
-        scale: record.scale,
-        ..Default::default()
-    };
-    let rotation = placement_rotation(record);
-    if rotation.x == 0.0 && rotation.z == 0.0 { pose } else { pose.with_rotation(rotation) }
-}
 
 /// 一次O(1)克隆得到的不可变地形采样输入。
 #[derive(Clone)]
@@ -317,8 +306,7 @@ impl PlacementTerrainSampler {
     pub(crate) fn bind_pose(&self,pose:feathrise_scene_content::TerrainObjectTransform,reference:Option<f32>)
         ->Result<Option<feathrise_scene_content::SceneTerrainBinding>,String> {
         let PlacementTerrainSource::Objects {ground,reference:selected}=&self.source else {return Ok(None);};
-        let Some((id,_))=ground.support_identity(pose.translation[0],pose.translation[2],reference.or(*selected))? else {return Err("内容落点没有真实地形承托面".into());};
-        ground.bind(&id,pose).map(Some)
+        bind_pose(ground, pose, reference.or(*selected)).map(Some)
     }
     /// 属性/手柄只改内容姿态时更新源局部记录；O(log N)，无需重新执行网格射线。
     pub(crate) fn refresh_record_binding(&self,record:&mut ScenePlacementRecord)->Result<(),String> {
@@ -429,7 +417,7 @@ pub(crate) struct PlacementTerrainFollowState {
     total: usize,                               // 冻结本轮数组长度供保存门复核。
     cursor: usize,                              // 下一条待检查记录下标。
     failure: Option<String>,                    // 同身份确定失败不在稳定帧重复工作。
-    object_work: Option<object_follow::Work>,
+    object_work: Option<GroundingWork>,
 }
 
 impl PlacementTerrainFollowState {
@@ -500,6 +488,7 @@ impl PlacementTerrainFollowState {
 /// 在地形笔划稳定后按固定记录预算更新所有跟随型实例及其当前可见根。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn reconcile_following_placements(
+    grounding: Res<Grounding>,
     mut commands: Commands,                  // 每条变化只写一个定向根Transform。
     editor: Res<SceneEditorState>,             // F12关闭后不再生成作者预览。
     terrain_stroke: Res<TerrainBrushStroke>, // 连续雕刻期间合并到最终地形修订。
@@ -551,8 +540,14 @@ pub(crate) fn reconcile_following_placements(
     let mut failure = None; // 首个确定错误停止本轮，避免发布后续半合法记录。
     let mut next_cursor = start; // Clipmap缺页时只提交已完成前缀，当前项留待后续帧重试。
     if draft.manifest.terrains.is_some() {
-        let Some(sampler)=sampler.as_ref().ok() else { return; };
-        let Some(result)=object_follow::advance(&mut state,draft,sampler,terrain_revision,structure_revision,clipmap_content_revision,start,end) else { return; };
+        // from_sources 已核对当前文档与地表修订。后台只冻结本帧前缀的姿态，不复制完整作者记录。
+        let Ok(PlacementTerrainSampler { source: PlacementTerrainSource::Objects { ground, .. } }) = &sampler else {
+            return;
+        };
+        let Some(result) = (grounding.0)(&mut state.object_work, GroundingFrame {
+            terrain: terrain_revision, structure: structure_revision, content: clipmap_content_revision,
+            start, records: &draft.placements.placements[start..end], ground,
+        }) else { return; };
         match result {
             Ok((next,changes))=> { next_cursor=next;
                 let draft=session.draft.as_mut().unwrap();

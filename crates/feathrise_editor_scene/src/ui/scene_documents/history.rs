@@ -1,7 +1,7 @@
 //! 在后台交接共享全局命令，并保持各场景原来的局部/全局撤销顺序。
 
 use crate::authoring::HistoryStack;
-use std::collections::{BTreeMap, VecDeque};
+use feathrise_editor_scene_model::history::SceneHistory;
 
 #[derive(Clone, Default)]
 pub(crate) struct SceneHistoryOrder {
@@ -40,35 +40,19 @@ pub(super) fn split_history(
 /// 【功能设计】返回旧图时，仍存在的共享命令回到原局部位置；别图新增的命令排在末尾。
 /// 不能简单extend，否则“场景操作→全局操作→场景操作”会在切标签后倒置撤销顺序。
 pub(super) fn merge_history(
+    history: SceneHistory,
     local: HistoryStack,
     global: HistoryStack,
     order: &[(u64, usize)],
 ) -> HistoryStack {
-    let positions: BTreeMap<_, _> = order.iter().copied().collect();
-    let local_len = local.len();
-    let mut slots: Vec<_> = global
-        .into_iter()
-        .map(|command| {
-            let position = command
-                .global_history_id()
-                .and_then(|id| positions.get(&id).copied())
-                .unwrap_or(local_len)
-                .min(local_len);
-            (position, command)
-        })
-        .collect();
-    slots.sort_by_key(|(position, _)| *position); // 稳定排序保留同一局部位置上的全局栈顺序。
-    let mut slots: VecDeque<_> = slots.into();
-    let mut merged = Vec::with_capacity(local_len + slots.len());
+    let mut slots = (history.merge)(local.len(), &mut global.iter().map(|entry| entry.global_history_id()), order).into_iter().peekable();
+    let mut merged = Vec::with_capacity(local.len() + global.len());
     for (index, command) in local.into_iter().enumerate() {
-        while slots
-            .front()
-            .is_some_and(|(position, _)| *position == index)
-        {
-            merged.push(slots.pop_front().unwrap().1);
+        while let Some((_, offset)) = slots.next_if(|(position, _)| *position == index) {
+            merged.push(global.entries()[offset].clone());
         }
         merged.push(command);
     }
-    merged.extend(slots.into_iter().map(|(_, command)| command));
+    merged.extend(slots.map(|(_, offset)| global.entries()[offset].clone()));
     merged.into()
 }

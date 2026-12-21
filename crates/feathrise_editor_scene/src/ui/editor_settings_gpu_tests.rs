@@ -4,13 +4,14 @@ use feathrise_editor_ui::UiInteraction;
 use super::components::*;
 use super::*;
 use crate::components::{SceneEditorShortcutBindingText, SceneEditorShortcutSettingsBody};
+use crate::ui::test_support::gpu_pointer_frame;
 use bevy::ecs::system::RunSystemOnce;
-use bevy::input::{ButtonState, mouse::MouseButtonInput};
+use bevy::input::ButtonState;
 use bevy::render::{
     gpu_readback::{Readback, ReadbackComplete},
     render_resource::{TextureFormat, TextureUsages},
 };
-use bevy::window::{CursorMoved, ExitCondition, PrimaryWindow, WindowEvent, WindowRef};
+use bevy::window::{ExitCondition, PrimaryWindow};
 use bevy::winit::WinitPlugin;
 use feathrise_editor_core::EditorShortcutAction;
 use feathrise_editor_core::EditorKeyBindings;
@@ -61,22 +62,9 @@ fn fixed_layout(app: &mut App) -> Vec<(Entity, Rect)> {
 }
 
 fn click_button(app: &mut App, window: Entity, camera: Entity, button: Entity, position: Vec2) {
-    use bevy::camera::RenderTarget;
-
-    let world = app.world_mut();
-    let target = world.get::<RenderTarget>(camera).unwrap().clone();
-    // 输入阶段借测试窗口执行原生拾取，布局与截图仍使用同一相机的离屏图像。
-    *world.get_mut::<RenderTarget>(camera).unwrap() = RenderTarget::Window(WindowRef::Entity(window));
-    world.get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(position.as_dvec2()));
-    let moved = CursorMoved { window, position, delta: None };
-    world.write_message(moved.clone());
-    world.write_message(WindowEvent::CursorMoved(moved));
     for state in [ButtonState::Pressed, ButtonState::Released] {
-        let event = MouseButtonInput { window, button: MouseButton::Left, state };
-        world.write_message(event);
-        world.write_message(WindowEvent::MouseButtonInput(event));
-        world.run_schedule(First);
-        world.run_schedule(PreUpdate);
+        gpu_pointer_frame(app, window, camera, position, Some((MouseButton::Left, state)));
+        let world = app.world_mut();
         let released = state == ButtonState::Released;
         if released {
             crate::ui::context_help::handle_input_for_test(world);
@@ -88,7 +76,6 @@ fn click_button(app: &mut App, window: Entity, camera: Entity, button: Entity, p
             "原控件内松开才执行点击");
         world.run_system_once(handle_settings_input).unwrap();
     }
-    *world.get_mut::<RenderTarget>(camera).unwrap() = target;
 }
 
 /// 设置和文档回归共用真实滚动、鼠标拾取与释放事务。关闭命令必须命中按钮，不能误选背后的整窗遮罩。

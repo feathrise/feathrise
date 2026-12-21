@@ -92,6 +92,7 @@ fn multi_terrain_content_failure_cancels_save_and_close_with_error_receipt() {
             revision: 7,
             ..default()
         })
+        .insert_resource(feathrise_editor_scene_io::SCENE_IO)
         .init_resource::<DraftSaveTask>()
         .init_resource::<GlobalEnvironmentAuthoringState>()
         .init_resource::<GlobalEnvironmentSaveTask>()

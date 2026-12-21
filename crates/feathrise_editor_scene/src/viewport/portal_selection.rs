@@ -13,7 +13,6 @@ mod systems; // 作者记录解析、中央世界标记和相机定位。
 mod ui; // 视口左上角紧凑身份徽标。
 
 pub(crate) use systems::{draw_selected_portal_marker, sync_selected_portal_viewport};
-pub(crate) use ui::setup_selected_portal_badge;
 
 const DOUBLE_CLICK_MAX_SECONDS: f64 = 0.36; // 与静水和Scene0网格保持相同双击节奏。
 const FOCUS_PADDING_SCALE: f32 = 1.25; // 完整十四米光幕外仍保留少量环境上下文。

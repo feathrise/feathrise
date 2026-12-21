@@ -214,6 +214,7 @@ pub fn refresh_test_clipmap_ground(draft: &mut EditorSceneDraft, revision: u64) 
 }
 
 /// 只轮询正式贴地系统；后台批次完整返回前不预先标记完成或执行无关输入系统。
+#[cfg(test)]
 pub(crate) fn drive_test_follow_to_completion(
     app: &mut bevy::prelude::App,
 ) -> super::PlacementGroundingReadiness {

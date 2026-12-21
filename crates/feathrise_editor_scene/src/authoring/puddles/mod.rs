@@ -5,7 +5,7 @@ mod image; // 预览与正式保存共用R8全Mip。
 mod resources; // 单在途任务和作者笔划身份。
 mod systems; // 输入与完整GPU画布采用。
 mod types; // 不含ECS借用的完整版本与后台完成值。 // 后台源读取及统一事务写入。
-pub(super) use files::{prepare_writes, read_source};
+pub(super) use files::prepare_writes;
 pub(crate) use resources::PuddleAuthoringState; // 插件与保存门共用唯一状态。
 pub(crate) use systems::{apply_puddle_brush, sync_puddle_preview}; // 依次受理输入与显示完整画布。
 pub(crate) use types::PuddleSnapshot; // 历史命令只保留Arc版本。 // 作者加载与保存沿用统一任务。

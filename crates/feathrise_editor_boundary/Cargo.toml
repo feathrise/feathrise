@@ -1,0 +1,18 @@
+# 空气墙辅助面、视口裁剪与未保存碰撞。
+[package]
+name = "feathrise_editor_boundary"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+test-support = []
+validation = []
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_scene_core = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_scene = { workspace = true }

@@ -78,42 +78,6 @@ impl EnvironmentLibraryChange {
     }
 }
 
-impl GlobalEnvironmentAuthoringState {
-    pub(crate) fn maintain_environment_selection(&mut self) {
-        if self.selected_environment().is_none() {
-            self.selected_environment_id = Some(self.draft.library.default_profile_id.clone())
-                .filter(|id| self.draft.library.profiles.contains_key(id));
-        }
-    }
-
-    pub(crate) fn selected_environment(&self) -> Option<&WorldEnvironmentProfile> {
-        self.draft
-            .library
-            .profiles
-            .get(self.selected_environment_id.as_deref()?)
-    }
-
-    pub(crate) fn selected_celestial(&self) -> &feathrise_scene_content::CelestialLightingProfile {
-        self.selected_environment()
-            .map_or(&self.draft.celestial_lighting, |profile| {
-                &profile.appearance.celestial_lighting
-            })
-    }
-
-    pub(crate) fn selected_celestial_mut(
-        &mut self,
-    ) -> &mut feathrise_scene_content::CelestialLightingProfile {
-        // 旧文件的基础天体参数给遗留场景使用。库套装修改只写选中的完整方案。
-        if let Some(id) = self.selected_environment_id.as_deref()
-            && let Some(profile) = self.draft.library.profiles_mut().get_mut(id)
-        {
-            &mut profile.appearance.celestial_lighting
-        } else {
-            &mut self.draft.celestial_lighting
-        }
-    }
-}
-
 pub(crate) fn scene_environment_editable(environment: &SceneEnvironmentDescriptor) -> bool {
     matches!(
         environment.source,
@@ -155,7 +119,7 @@ fn commit_library_change(
             change: Box::new(change),
         });
     session.redo.clear();
-    global.mark_changed(session, editor);
+    global.mark_changed(&mut session.revision, &mut editor.dirty);
     editor.status = "全局环境库草稿已更新".into();
     Ok(())
 }
@@ -338,11 +302,11 @@ pub(crate) fn apply_picked_skybox(
 ) {
     use crate::ui::{file_manager::SkyboxTarget, sidebars::EditorRightSidebarTab};
     let visible = editor.open && !editor.close_requested && sidebar.right == EditorRightSidebarTab::Environment;
-    let current = |target: &SkyboxTarget| visible && page.page.owns_skybox(target, &editor, &session, &global);
+    let current = |target: &SkyboxTarget| visible && crate::ui::environment::owns_skybox(page.page, target, &editor, &session, &global);
     files.close_stale_skybox_picker(current);
     for pick in picks.read() {
         if pick.context != files.service_context() || !visible || session.saving || save.task.is_some()
-            || !page.page.owns_skybox(&pick.target, &editor, &session, &global) { continue; }
+            || !crate::ui::environment::owns_skybox(page.page, &pick.target, &editor, &session, &global) { continue; }
         let action = EnvironmentEditAction::SetSkybox(pick.path.clone());
         match &pick.target {
             SkyboxTarget::Scene(_) => super::environment::edit_scene_environment(&mut session, &mut editor, action),

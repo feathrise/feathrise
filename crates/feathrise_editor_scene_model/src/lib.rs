@@ -1,4 +1,11 @@
 //! 场景身份、工具选择与各入口交换的输入和显示数据。场景草稿与历史仍由场景会话持有。
+pub mod io;
+pub mod history;
+pub mod placement;
+pub mod environment;
+pub mod boundary;
+pub mod subscenes;
+pub mod portals;
 pub mod audio;
 pub mod browser;
 pub mod input;

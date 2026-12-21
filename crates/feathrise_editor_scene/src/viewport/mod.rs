@@ -73,9 +73,9 @@ pub(crate) use placement_selection::{
     primitive_source_node, resolve_selected_placement_mesh,
     sync_selected_placement_viewport,
 };
-pub(crate) use portal_labels::sync_editor_portal_labels; // PostUpdate以最终编辑相机姿态呈现传送文字。
+pub(crate) use portal_labels::sync_portal_visibility;
 pub(crate) use portal_selection::{
-    SelectedPortalViewportState, draw_selected_portal_marker, setup_selected_portal_badge,
+    SelectedPortalViewportState, draw_selected_portal_marker,
     sync_selected_portal_viewport,
 };
 pub(crate) use surface_trail::{SurfaceStrokeTrail, SurfaceTrailSource, draw_surface_stroke_trail}; // 输入与显示共享固定柔边覆盖图。

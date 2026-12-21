@@ -481,7 +481,8 @@ pub(crate) fn handle_placement_move(
             .filter(|handle| local || frame_pose.is_none() || handle.mode() != ViewportMode::Rotate);
         // 轴、平面和旋转环先取得其原有命中区域，灯界只接管剩余指针位置。
         let optical = if handle.is_none() && light_available && frame_pose.is_none() {
-            super::light::LightGuide::new(origin, basis, record).and_then(|guide| guide.pick(camera, normalized))
+            feathrise_editor_scene_model::placement::guides::LightGuide::new(origin, basis, record)
+                .and_then(|guide| (world.guides.pick_light)(guide, camera, normalized))
         } else { None };
         let Some(handle) = capture_gizmo(&mut state, mouse, handle.or_else(|| optical.map(|(handle, _)| MoveHandle::Light(handle)))) else {
             return;
@@ -637,7 +638,7 @@ pub(crate) fn handle_placement_move(
         let was_valid = drag.valid;
         let snapping = drag.snapping.active(keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
         let candidate = match drag.handle {
-            MoveHandle::Light(handle) => super::light::update(&mut drag, handle, normalized, moved),
+            MoveHandle::Light(handle) => super::light::update(&world.guides, &mut drag, handle, normalized, moved),
             MoveHandle::RotationY => {
                 let step = if drag.before.building_preset_id.is_some() {
                     90.0

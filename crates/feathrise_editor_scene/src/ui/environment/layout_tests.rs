@@ -6,7 +6,7 @@ use crate::ui::environment::{inspector::{Caption, Group}, library::LibraryPanel}
 
 #[test]
 fn environment_sky_views_show_the_same_recipe_on_scene_and_default_profile_cards() {
-    use crate::ui::environment::preview::{SkyPreview, SkySource};
+    use feathrise_editor_scene_model::environment::panel::{SkyPreview, SkySource};
 
     let (mut app, host) = page();
     app.world_mut().get_mut::<Node>(host).unwrap().width = px(260);

@@ -95,14 +95,14 @@ fn held_job(app: &mut App, prepare_before_gate: bool) -> (WorkerGate, Arc<Atomic
     let mut state = app.world_mut().resource_mut::<PlacementBatchState>();
     start_job(&mut state, identity, async move {
         if prepare_before_gate {
-            let output = worker::capture_with_deletions(capture, Some(source));
+            let output = worker::capture_with_deletions(feathrise_editor_placement::BATCH, capture, Some(source));
             worker_reached.store(true, Ordering::Release);
             worker_gate.wait().await;
             output
         } else {
             worker_reached.store(true, Ordering::Release);
             worker_gate.wait().await;
-            worker::capture_with_deletions(capture, Some(source))
+            worker::capture_with_deletions(feathrise_editor_placement::BATCH, capture, Some(source))
         }
     });
     (gate, reached)

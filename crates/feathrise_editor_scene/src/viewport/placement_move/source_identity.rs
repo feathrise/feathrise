@@ -50,13 +50,4 @@ impl MoveWorld<'_, '_> {
     }
 }
 
-/// 大坐标只允许毫米级位移残差；线性轴按自身长度归一比较，不能把真实倾斜/剪切当成缩放舍入。
-pub(super) fn same_source_matrix(actual: Mat4, expected: Mat4) -> bool {
-    actual.is_finite() && expected.is_finite()
-        && actual.w_axis.abs_diff_eq(expected.w_axis, 0.002)
-        && [actual.x_axis, actual.y_axis, actual.z_axis].into_iter()
-            .zip([expected.x_axis, expected.y_axis, expected.z_axis]).all(|(actual, expected)| {
-                let size = expected.truncate().length();
-                size > 0.0 && (actual / size).abs_diff_eq(expected / size, 32.0 * f32::EPSILON)
-            })
-}
+pub(super) use feathrise_editor_scene_model::placement::pose::same_source_matrix;

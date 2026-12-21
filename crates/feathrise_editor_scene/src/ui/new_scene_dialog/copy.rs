@@ -5,7 +5,7 @@ use feathrise_scene_content::{SceneCatalogEntry, SceneId};
 
 use crate::authoring::{
     EditorAuthoringSession, creation_input::{normalize_display_name, scene_directory_name},
-    scene_copy::copy_scene, workspace_asset_root,
+    workspace_asset_root,
 };
 use crate::resources::{
     SceneCopyAfterSave, SceneCopyControl, SceneCopySaveStage, SceneCreationResult, SceneCreationTask,
@@ -181,8 +181,9 @@ fn start(editor: &mut SceneEditorState, task: &mut SceneCreationTask, source: Sc
     let ticket = task.ticket;
     task.feedback_target = Some(EditorStatusTarget::new(source.as_str(), &name));
     task.copy_control = Some(control);
+    let copy_scene = task.io().copy;
     task.task = Some(IoTaskPool::get().spawn(async move {
-        let result = copy_scene(&asset_root, &source, &name, &worker.cancelled, |stage| {
+        let result = copy_scene(&asset_root, &source, &name, &worker.cancelled, &mut |stage| {
             if let Ok(mut progress) = worker.progress.lock() {
                 *progress = stage;
             }

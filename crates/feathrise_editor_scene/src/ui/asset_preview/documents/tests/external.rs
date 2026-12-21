@@ -127,7 +127,6 @@ fn click_action(app: &mut App, window: Entity, camera: Entity, action: DocumentA
             .find(|(_, candidate, _, node)| **candidate == action && node.size().cmpgt(Vec2::ZERO).all())
             .map(|(entity, _, transform, _)| (entity, transform.affine().translation)).unwrap()
     };
-    use super::super::super::tab_menu::gpu_pointer_frame;
     use bevy::input::ButtonState;
     gpu_pointer_frame(app, window, camera, position, Some((MouseButton::Left, ButtonState::Pressed)));
     assert_eq!(*app.world().get::<UiInteraction>(button).unwrap(), UiInteraction::Pressed);

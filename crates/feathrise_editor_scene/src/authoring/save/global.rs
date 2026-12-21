@@ -9,11 +9,12 @@ use super::super::resources::{
     GlobalEnvironmentSaveTask,
 }; // 全局单文件任务与联合场景任务共用同一保存互斥位。
 use super::super::{SurfaceBrushStroke, SurfaceLayerEditTask}; // 全局保存也必须等待尚未dirty的地表删除或冻结单击。
-use super::save_global_environment; // 文件写入仍经过统一 PreparedWrite 回滚事务。
+use feathrise_editor_scene_model::io::SceneIo;
 use crate::resources::{SceneDeletionTask, SceneEditorState}; // 回收互斥、顶部保存请求、脏状态与关闭反馈。
 
 /// 只有全局配置脏且场景无修改时，直接启动唯一配置文件原子保存。
 pub(crate) fn start_global_environment_save(
+    io: Res<SceneIo>,
     mut editor: ResMut<SceneEditorState>, // 消费顶部统一保存请求并发布状态。
     mut session: ResMut<EditorAuthoringSession>, // 复用 saving 与联合作者修订身份。
     global: Res<GlobalEnvironmentAuthoringState>, // 冻结完整有效全局草稿。
@@ -74,6 +75,7 @@ pub(crate) fn start_global_environment_save(
     task.ticket = task.ticket.wrapping_add(1); // 每次启动使用不可复用票据。
     let ticket = task.ticket;
     session.saving = true; // 保存期间所有作者输入与撤销统一暂停。
+    let save_global_environment = io.save_global_environment; // 后台只接收保存入口与冻结值，不持有 ECS 资源。
     task.task = Some(IoTaskPool::get().spawn(async move {
         let result = save_global_environment(&snapshot); // 不触碰任何场景文件或派生构建器。
         (ticket, session_revision, global_revision, snapshot, result)

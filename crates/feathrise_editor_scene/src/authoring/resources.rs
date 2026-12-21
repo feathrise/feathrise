@@ -173,6 +173,7 @@ pub struct EditorAuthoringSession {
     pub(crate) scene_objects_revision: u64,
     /// 只在传送点增删、目标修改或草稿换代时递增，双列表稳定帧不扫描完整传送图。
     pub(crate) portal_revision: u64,
+    pub(crate) history: Option<feathrise_editor_scene_model::history::SceneHistory>,
     pub(crate) undo: super::HistoryStack,
     pub(crate) redo: super::HistoryStack,
     pub(crate) placement_previews: BTreeMap<String, Entity>,
@@ -247,24 +248,38 @@ impl EditorAuthoringSession {
         } // 独立作者测试未安装退役资源时保留原清理方式。
     }
 
-    /// 水域历史可裁剪完整旧前缀；按删除数量移动归属游标，不重新扫描既有记录。
+    /// 停放或关闭场景时，空白会话沿用当前 App 的历史策略。每个标签只持有自己的历史数据。
+    pub(crate) fn take_session(&mut self) -> Self {
+        std::mem::replace(self, Self { history: self.history, ..Default::default() })
+    }
+
+    pub(crate) fn history_engine(&self) -> feathrise_editor_scene_model::history::SceneHistory {
+        #[cfg(test)]
+        if self.history.is_none() { return feathrise_editor_scene_history::HISTORY; }
+        self.history.expect("作者会话需要安装 SceneHistoryPlugin")
+    }
+
     pub(crate) fn push_bounded_water_history(&mut self, command: EditorCommand) {
-        let previous_len = self.undo.len();
-        super::commands::push_bounded_water_history(&mut self.undo, &mut self.redo, command);
-        self.adjust_history_scope_after_append(previous_len);
+        self.redo.clear();
+        self.append_bounded(command, None);
     }
 
-    /// 重做保留后续重做链，同时仍按同一水域预算调整线性历史前缀。
     pub(crate) fn push_redone_bounded_water_history(&mut self, command: impl Into<Arc<EditorCommand>>) {
-        let previous_len = self.undo.len();
-        super::commands::push_redone_bounded_water_history(&mut self.undo, command);
-        self.adjust_history_scope_after_append(previous_len);
+        self.append_bounded(command, None);
     }
 
-    /// 整组历史裁剪只转移旧命令所有权，大量元数据随管理事务退役槽后台析构。
     pub(crate) fn push_bounded_history_retiring(&mut self, command: impl Into<Arc<EditorCommand>>, retired: &mut Vec<Arc<EditorCommand>>) {
+        self.append_bounded(command, Some(retired));
+    }
+
+    fn append_bounded(&mut self, command: impl Into<Arc<EditorCommand>>, retired: Option<&mut Vec<Arc<EditorCommand>>>) {
         let previous_len = self.undo.len();
-        super::commands::push_bounded_history_retiring(&mut self.undo, command, retired);
+        self.undo.push(command);
+        let count = (self.history_engine().prune)(self.undo.len(), &|i, cost| super::commands::charge(&self.undo[i], cost));
+        if count != 0 {
+            let prefix = self.undo.drain_prefix(count);
+            if let Some(retired) = retired { retired.extend(prefix); }
+        }
         self.adjust_history_scope_after_append(previous_len);
     }
 
@@ -415,58 +430,7 @@ impl EditorAuthoringSession {
     }
 }
 
-/// F12 对唯一全局世界环境文件的作者草稿与保存基线。
-#[derive(Resource, Clone, Debug)]
-pub struct GlobalEnvironmentAuthoringState {
-    /// 当前实时预览和下一次保存使用的完整有效配置。
-    pub draft: WorldEnvironmentAsset,
-    /// 最近一次成功加载或保存的磁盘基线，用于判断拖回起点和测试。
-    pub saved: WorldEnvironmentAsset,
-    /// 用户是否已经修改全局草稿且尚未成功落盘。
-    pub dirty: bool,
-    /// 每次完整全局操作递增；单文件和联合任务都按该身份拒收过期结果。
-    pub revision: u64,
-    /// 最近一次观察到的运行时全局资产修订。
-    pub source_revision: u64,
-    /// 文件缺失、加载或校验失败的可见诊断；编辑仍从安全默认值继续。
-    pub load_error: Option<String>,
-    /// 首次同步完成前草稿仍使用编译期安全默认值。
-    pub initialized: bool,
-    /// 当前选中的全局套装与列表修订属于作者界面。
-    pub selected_environment_id: Option<String>,
-    pub library_listing_revision: u64,
-}
-
-impl Default for GlobalEnvironmentAuthoringState {
-    fn default() -> Self {
-        let asset = WorldEnvironmentAsset::default(); // 编辑器即使独立启动也有完整可保存配置。
-        Self {
-            draft: asset.clone(), // 初始预览不等待磁盘 IO。
-            saved: asset,         // 首次资产事件到达后再替换真实基线。
-            dirty: false,         // 默认值尚未被作者修改。
-            revision: 0,          // 首次操作才推进作者身份。
-            source_revision: 0,   // 尚未观察运行时资产注册表。
-            load_error: None,     // 文件未决不等于失败。
-            initialized: false,   // 同步系统会采用全局注册表当前有效值与错误。
-            selected_environment_id: None,
-            library_listing_revision: 0,
-        }
-    }
-}
-
-impl GlobalEnvironmentAuthoringState {
-    /// 提交一次完整全局快照变化并进入统一关闭/保存门。
-    pub fn mark_changed(
-        &mut self,
-        session: &mut EditorAuthoringSession,
-        editor: &mut crate::resources::SceneEditorState,
-    ) {
-        self.dirty = true; // 全局文件与场景文件保存责任保持独立。
-        self.revision = self.revision.wrapping_add(1); // 迟到单文件或联合任务失去采用资格。
-        session.revision = session.revision.wrapping_add(1); // 联合事务使用统一作者身份冻结两份草稿。
-        editor.dirty = true; // 顶部保存和关闭确认继续使用唯一可见脏状态。
-    }
-}
+pub use feathrise_editor_scene_model::environment::GlobalEnvironmentAuthoringState;
 
 /// 一次水位左拖的作者事务；途中可实时刷新，松开只压入一条前后值命令。
 #[derive(Resource, Default)]
@@ -703,36 +667,7 @@ pub struct DraftLoadTask {
     pub task: Option<Task<(u64, Result<EditorSceneDraft, String>)>>,
 }
 
-/// 场景草稿保存任务槽。
-#[derive(Debug)]
-pub struct WaterSaveHandoffSnapshot {
-    pub scene_id: SceneId,               // IO启动时当前玩法场景的稳定身份。
-    pub water_revision: u64,         // 成功发布门只接受这次冻结的作者水修订。
-    pub root_water_revision: u64, // 根水停放期间不随私有笔划换代，正式根门冻结其自身修订。
-    pub terrain_revision: u64,       // 水面构建同时依赖的GLB地形作者修订。
-    pub baseline_generation: u64,    // 后续正式水域必须严格越过的运行时代次。
-    pub manifest_asset_path: String, // 水网世界范围与高度参数也必须完成同批交接。
-    pub water_asset_path: String,    // 目录实际声明的自定义water JSON路径。
-    /// 本批真正改写的(layer id, raw R8路径, KTX2路径)；正式采用和回滚必须同时验证两份遮罩。
-    pub dirty_layers: Vec<(String, String, String)>,
-    pub dirty_height_path: Option<String>, // 仅供静态/专用兼容场景记录真正改写的raw R16。
-    pub catalog_registration_required: bool, // 首次水体登记失败时正式状态仍应保持无水。
-    /// 显式场景冻结本批脏画布；完成路径再按后台真实水改动回执筛选，不能借当前选择代替整个保存批次。
-    pub terrains: Vec<TerrainWaterSaveHandoffSnapshot>,
-}
-
-/// 独立画布的水域交接身份；一个旧活动实例和一个在途候选分别保留自己的代次下限。
-#[derive(Clone, Debug)]
-pub struct TerrainWaterSaveHandoffSnapshot {
-    pub terrain_id: feathrise_scene_content::TerrainId,
-    pub water_asset_path: String,
-    pub baselines: Vec<(Entity, u64)>,
-    pub dirty_layers: Vec<(String, String, String)>,
-    pub catalog_registration_required: bool,
-    pub retry_required: bool,
-    /// 本批清单仍启用该对象时才等待运行时采用；禁用或删除目标只承担完整正式文件责任。
-    pub runtime_required: bool,
-}
+pub use feathrise_editor_scene_model::io::rollback::{WaterSaveHandoffSnapshot, TerrainWaterSaveHandoffSnapshot};
 
 /// 一个保存批次对精确作者预览的回收证据；Entity地址不能代表同地址上的后来作者版本。
 #[derive(Debug)]
@@ -959,13 +894,4 @@ impl WaterNetworkEditState {
     }
 }
 
-/// F12未保存边界覆盖最近一次发布身份，稳定帧不重复写运行时资源。
-#[derive(Resource, Default)]
-pub struct BoundaryLiveOverrideState {
-    /// 最近发布或清除的场景身份。
-    pub scene_id: Option<SceneId>,
-    /// 最近发布的作者边界修订。
-    pub revision: u64,
-    /// true表示正式动态场景当前由F12内存草稿接管。
-    pub active: bool,
-}
+pub use feathrise_editor_scene_model::boundary::BoundaryLiveOverrideState;

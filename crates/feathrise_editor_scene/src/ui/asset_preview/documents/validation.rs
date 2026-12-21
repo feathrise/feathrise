@@ -7,6 +7,16 @@ use serde_json::{Value, json};
 
 pub(crate) const PATH: &str = "feathrise-close-validation.txt";
 
+/// 顶栏按钮可能仍绑定上次输入前的修订。与正式分派共用身份判定，不提前触发旧手势。
+#[cfg(feature = "validation")]
+pub(crate) fn bound_to_scene(world: &World, button: Entity) -> bool {
+    let session = world.resource::<crate::authoring::EditorAuthoringSession>();
+    session.draft.as_ref().is_some_and(|draft| {
+        world.get::<super::SharedDocumentTarget>(button)
+            .is_some_and(|target| target.matches_scene(&draft.scene_id, session.revision))
+    })
+}
+
 /// 自有行换绑夹具请求正常的外部核对，不改变文档正文、磁盘身份或后台任务的回执。
 #[cfg(feature = "validation")]
 pub(crate) fn recheck_project_rules(world: &mut World) -> Result<(), String> {

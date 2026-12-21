@@ -3,12 +3,9 @@
 use crate::ui::scene_context_menu::SceneObjectAccess;
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::EditorButtonClick;
-use bevy::{prelude::*, tasks::{IoTaskPool, futures_lite::future}};
-use feathrise_scene_content::{SceneCatalogAsset, SceneInstanceAuthorPreview, SceneInstanceId, SceneInstancePlacement,
-    SceneInstanceTransform, SceneManifestAsset, SCENE_CATALOG_ASSET_PATH, authoring_io::read_json_file,
-    validate_saved_scene_instances};
-use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, NumericInputDisabled,
-    NumericInputSetValue, NumericInputValue, NumericValue};
+use bevy::{prelude::*, tasks::futures::check_ready};
+use feathrise_scene_content::{SceneCatalogAsset, SceneInstanceAuthorPreview, SceneInstanceId, SceneInstancePlacement, SceneInstanceTransform};
+use feathrise_editor_scene_model::subscenes::{SubsceneOperations, SubscenePanel};
 use std::sync::Arc;
 use super::{components::*, resources::*};
 use super::SceneReferenceCoordinates;
@@ -62,13 +59,6 @@ pub(crate) fn apply(session: &mut EditorAuthoringSession, editor: &mut SceneEdit
     session.mark_changed(editor);
 }
 
-fn validate_add(manifest: SceneManifestAsset) -> Result<(), String> {
-    let root = feathrise_editor_core::workspace_asset_root();
-    let _lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?; // 与源图保存和删除共享正式作者锁。
-    let catalog: SceneCatalogAsset = read_json_file(&root.join(SCENE_CATALOG_ASSET_PATH))?;
-    validate_saved_scene_instances(&root, &catalog, &manifest).map(|_| ())
-}
-
 #[allow(clippy::too_many_arguments)]
 pub(super) fn input(mut editor: ResMut<SceneEditorState>, mut session: ResMut<EditorAuthoringSession>,
     mut state: ResMut<SubsceneEditorState>,
@@ -79,7 +69,7 @@ pub(super) fn input(mut editor: ResMut<SceneEditorState>, mut session: ResMut<Ed
     menu: Option<Res<crate::ui::scene_context_menu::SceneContextMenuState>>,
     sidebars: Option<Res<crate::ui::sidebars::SceneEditorSidebarState>>,
     layout: Option<Res<crate::resources::SceneEditorLayoutState>>,
-    coordinates: Res<SceneReferenceCoordinates>,
+    coordinates: Res<SceneReferenceCoordinates>, operations: Res<SubsceneOperations>,
     instances: Query<(&feathrise_scene::SubsceneInstance, &GlobalTransform)>,
     active_batches: Query<(), With<feathrise_scene::SubsceneActive>>,
     buttons: Query<(&EditorButtonClick, &ActionButton), (With<InteractionButton>, Changed<EditorButtonClick>)>) {
@@ -110,7 +100,7 @@ pub(super) fn input(mut editor: ResMut<SceneEditorState>, mut session: ResMut<Ed
             Action::OpenSource => {
                 let Some(index) = index else { continue; };
                 let reference = &draft.manifest.subscenes[index];
-                let frame = match coordinates.freeze(&draft.scene_id, reference, &instances, &active_batches) {
+                let frame = match (operations.freeze)(&coordinates, &draft.scene_id, reference, &instances, &active_batches) {
                     Ok(frame) => frame,
                     Err(error) => { editor.status = error; continue; }
                 };
@@ -129,10 +119,9 @@ pub(super) fn input(mut editor: ResMut<SceneEditorState>, mut session: ResMut<Ed
                 apply(&mut session, &mut editor, references.into()); state.selected = None; candidates.clear_for_scene_tree();
             }
             Action::Add | Action::Duplicate => {
-                let mut references = draft.manifest.subscenes.to_vec();
-                let mut manifest = draft.manifest.clone(); let scene_id = draft.scene_id.clone();
+                let manifest = draft.manifest.clone(); let scene_id = draft.scene_id.clone();
                 let mut record = if matches!(action, Action::Duplicate) {
-                    let Some(index) = index else { continue; }; references[index].clone()
+                    let Some(index) = index else { continue; }; manifest.subscenes[index].clone()
                 } else {
                     let Some(source) = creation_source(&editor, &session, &browser).cloned() else { continue; };
                     let label = catalog.and_then(|catalog| catalog.scenes.iter()
@@ -144,15 +133,13 @@ pub(super) fn input(mut editor: ResMut<SceneEditorState>, mut session: ResMut<Ed
                 loop {
                     session.next_serial = session.next_serial.wrapping_add(1);
                     record.id = SceneInstanceId(format!("sub-{}", session.next_serial));
-                    if references.iter().all(|other| other.id != record.id) { break; }
+                    if manifest.subscenes.iter().all(|other| other.id != record.id) { break; }
                 }
-                if matches!(action, Action::Duplicate) { record.transform.translation[0] += 2.0; }
-                let selected = record.id.clone(); references.push(record);
-                let references: Arc<[SceneInstancePlacement]> = references.into();
-                manifest.subscenes = references.clone();
-                state.pending = Some(Pending { scene_id, revision: session.revision, selected, references,
-                    task: IoTaskPool::get().spawn(async move { validate_add(manifest) }) });
+                let selected = record.id.clone();
+                state.pending = Some(Pending { scene_id, revision: session.revision, selected,
+                    task: (operations.add)(manifest, record, matches!(action, Action::Duplicate)) });
                 editor.status = "正在检查完整子场景引用链".into();
+                break; // 同一帧只占一个引用校验槽。
             }
         }
     }
@@ -163,13 +150,13 @@ pub(super) fn poll(mut editor: ResMut<SceneEditorState>, mut session: ResMut<Edi
     characters: Res<crate::game_authoring::scene_interaction::SceneInteractionState>,
     mut candidates: ResMut<crate::viewport::LayerCandidateState>) {
     let Some(pending) = state.pending.as_mut() else { return; };
-    let Some(result) = future::block_on(future::poll_once(&mut pending.task)) else { return; };
+    let Some(result) = check_ready(&mut pending.task) else { return; };
     let pending = state.pending.take().unwrap();
     if deletion.busy() || session.saving || editor.save_requested || editor.close_requested || session.revision != pending.revision || session.draft.as_ref().is_none_or(|draft| draft.scene_id != pending.scene_id) {
         editor.status = "引用校验期间父场景已变更，请重新添加".into(); return;
     }
     match result {
-        Ok(()) => { apply(&mut session, &mut editor, pending.references); if modes.mode == crate::viewport::modes::ViewportMode::Select { candidates.confirm_subscene(&pending.selected,
+        Ok(references) => { apply(&mut session, &mut editor, references); if modes.mode == crate::viewport::modes::ViewportMode::Select { candidates.confirm_subscene(&pending.selected,
             &session, characters.observed_generation, modes.selection_filter(&editor)); state.scene_id = Some(pending.scene_id); state.selected = Some(pending.selected); }
             editor.status = "已添加完整子场景；内部内容通过源场景编辑".into(); }
         Err(error) => { editor.status = error; }
@@ -189,129 +176,32 @@ pub(super) fn publish(session: Res<EditorAuthoringSession>, mut preview: ResMut<
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn sync(mut commands: Commands, editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>,
-    mut state: ResMut<SubsceneEditorState>, active: Res<ActiveNumericInput>, scrub: Res<ActiveNumericInputScrub>,
-    mut values: MessageWriter<NumericInputSetValue>,
-    runtime: Option<Res<feathrise_scene::SubsceneRuntimeStatus>>,
+/// 不复制引用数组。拖动中读取当前手柄预览，结束后回到同一份作者清单。
+pub(super) fn prepare_panel(
+    editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>,
+    mut state: ResMut<SubsceneEditorState>, mut panel: ResMut<SubscenePanel>,
     transform: Option<Res<crate::viewport::subscenes::SubsceneTransformState>>,
-    mut summaries: Query<&mut Text, (With<Summary>, Without<RowText>)>,
-    mut row_texts: Query<(&RowText, &mut Text), Without<Summary>>,
-    mut rows: Query<(&Row, &mut Node, Option<&mut EditorButtonClick>), (Without<ListViewport>, Without<ListContent>)>,
-    fields: Query<(Entity, &Field, &NumericInputValue, Has<NumericInputDisabled>)>,
-    mut lists: (Query<(&mut Node, &mut ScrollPosition), (With<ListViewport>, Without<ListContent>)>,
-        Query<&mut Node, (With<ListContent>, Without<ListViewport>)>),
-    mut branches: Query<&mut Node, (With<SceneBranch>, Without<Row>, Without<ListViewport>, Without<ListContent>)>,
-    identities: (Local<Option<(Option<feathrise_scene_content::SceneId>, u64, usize)>>,
-        Local<Option<(Option<feathrise_scene_content::SceneId>, Option<SceneInstanceId>, usize)>>,
-        Option<Res<crate::ui::gltf_browser::TreeReveal>>)) {
-    let (mut presented_scope, mut list_identity, tree_reveal) = identities;
+    tree_reveal: Option<Res<crate::ui::gltf_browser::TreeReveal>>,
+) {
     let scene_id = session.draft.as_ref().map(|draft| draft.scene_id.clone());
-    if state.scene_id != scene_id { state.scene_id = scene_id; state.selected = None; state.list_start = 0; }
-    let references = transform.as_ref().and_then(|state| state.preview(&session)).map(|value| value.as_ref()).or_else(|| session.draft.as_ref().map(|draft| draft.manifest.subscenes.as_ref())).unwrap_or(&[]);
-    let identity = (state.scene_id.clone(), state.selected.clone(), references.len());
-    let reset = list_identity.as_ref().is_none_or(|old| old.0 != identity.0);
-    // 只有正式选择变化才定位；滚动查看其他行不会被旧选中项拉回。
-    let requested = tree_reveal.as_ref().and_then(|reveal| {
+    if state.scene_id != scene_id {
+        state.scene_id = scene_id;
+        state.selected = None;
+    }
+    let references = transform.as_ref().and_then(|drag| drag.preview(&session))
+        .or_else(|| session.draft.as_ref().map(|draft| &draft.manifest.subscenes));
+    let reveal = tree_reveal.as_ref().and_then(|reveal| {
         let (scene, crate::ui::scene_context_menu::SceneObjectKey::Subscene { index, id }) = reveal.object()? else { return None; };
-        (state.scene_id.as_ref() == Some(scene) && references.get(*index).is_some_and(|record| &record.id == id)).then_some(*index)
+        (state.scene_id.as_ref() == Some(scene) && references?.get(*index).is_some_and(|record| &record.id == id)).then_some(*index)
     });
-    let reveal = requested.or_else(|| (list_identity.as_ref() != Some(&identity)).then(|| state.selected.as_ref()
-        .and_then(|id| references.iter().position(|record| &record.id == id))).flatten());
-    if let (Ok((mut viewport, mut scroll)), Ok(mut content)) = (lists.0.single_mut(), lists.1.single_mut()) {
-        if requested.is_some() || list_identity.as_ref() != Some(&identity) || scroll.is_changed() {
-            // 稳定帧不重写布局，滚动与结构变化只更新固定可见窗口。
-            let start = crate::ui::list_layout::fit_scene_object_list(
-                references.len(), reset, reveal, &mut viewport, &mut content, &mut scroll);
-            if state.list_start != start { state.list_start = start; }
-            *list_identity = Some(identity);
-        }
+    let enabled = enabled(&editor, &session, &state);
+    if panel.scene_id == state.scene_id && panel.revision == session.revision && panel.selected == state.selected
+        && panel.enabled == enabled && panel.checking == state.pending.is_some() && panel.reveal == reveal
+        && references.map_or_else(|| panel.references.is_empty(), |items| Arc::ptr_eq(&panel.references, items)) {
+        return;
     }
-    let selected = state.selected.as_ref().and_then(|id| references.iter().find(|record| &record.id == id));
-    // 热更新失败也须在工作台可见；初次进图加载页之外不能只把错误留在后台资源。
-    let loading = if state.pending.is_some() { " · 检查引用中".to_owned() }
-        else if let Some(runtime) = runtime.as_deref().filter(|runtime| runtime.root_scene_id == state.scene_id) {
-            if let Some(error) = &runtime.last_error { format!(" · {error}") }
-            else if !references.is_empty() && (!runtime.ready || runtime.prepared < runtime.total || runtime.total < references.len()) {
-                format!(" · 加载 {}/{}{}", runtime.prepared, runtime.total.max(references.len()),
-                    runtime.loading_detail.as_deref().map(|detail| format!(" · {detail}")).unwrap_or_default())
-            } else { String::new() }
-        } else { String::new() };
-    for mut node in &mut branches {
-        let display = if !references.is_empty() || !loading.is_empty() { Display::Flex } else { Display::None };
-        if node.display != display { node.display = display; }
-    }
-    for mut text in &mut summaries {
-        let value = format!("{} 个子场景{}", references.len(), loading); if text.0 != value { text.0 = value; }
-    }
-    let scope = (state.scene_id.clone(), session.revision, state.list_start);
-    let scope_changed = presented_scope.as_ref() != Some(&scope);
-    *presented_scope = Some(scope);
-    for (row, mut node, click) in &mut rows {
-        if scope_changed && let Some(mut click) = click { click.invalidate(); }
-        let top = px((state.list_start + row.0) as f32 * crate::ui::list_layout::SCENE_OBJECT_ROW_PITCH);
-        if node.top != top { node.top = top; }
-        let display = if references.get(state.list_start + row.0).is_some() { Display::Flex } else { Display::None };
-        if node.display != display { node.display = display; }
-    }
-    for (row, mut text) in &mut row_texts {
-        let value = references.get(state.list_start + row.0).map(|record| record.label.clone()).unwrap_or_default(); // 图标说明类型，完整源图身份保留在所选属性中。
-        if text.0 != value { text.0 = value; }
-    }
-    let usable = enabled(&editor, &session, &state) && selected.is_some();
-    for (entity, field, current, disabled) in &fields {
-        if usable && disabled { commands.entity(entity).remove::<NumericInputDisabled>(); }
-        if !usable && !disabled { commands.entity(entity).insert(NumericInputDisabled); }
-        if active.entity == Some(entity) || scrub.entity == Some(entity) { continue; }
-        let value = selected.map_or(0.0, |record| if field.0 < 3 { record.transform.translation[field.0] } else { record.transform.yaw_degrees });
-        if current.0.as_f32() != Some(value) { values.write(NumericInputSetValue { entity, value: NumericValue::F32(value), cancel_edit: true }); }
-    }
-}
-
-#[cfg(test)]
-mod continuous_list_tests {
-    use super::*;
-
-    #[test]
-    fn subscene_list_reuses_rows_for_later_references_and_clamps_after_removal() {
-        let mut app = App::new();
-        let mut draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
-        draft.manifest.subscenes = (0..40).map(|index| SceneInstancePlacement {
-            id: SceneInstanceId::parse(format!("instance-{index}")).unwrap(),
-            source_scene_id: feathrise_scene_content::SceneId::parse("source").unwrap(),
-            label: format!("子场景{index}"), transform: default(),
-        }).collect::<Vec<_>>().into();
-        app.insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() })
-            .insert_resource(SceneEditorState { open: true, ..default() })
-            .init_resource::<SubsceneEditorState>()
-            .init_resource::<ActiveNumericInput>()
-            .init_resource::<ActiveNumericInputScrub>()
-            .add_message::<NumericInputSetValue>()
-            .add_systems(Update, sync);
-        let viewport = app.world_mut().spawn((ListViewport, Node::default(), ScrollPosition::default())).id();
-        app.world_mut().spawn((ListContent, Node::default()));
-        let summary = app.world_mut().spawn((Summary, Text::default())).id();
-        for slot in 0..crate::ui::list_layout::SCENE_OBJECT_LIST_ROWS {
-            app.world_mut().spawn((Row(slot), Node::default()));
-            app.world_mut().spawn((RowText(slot), Text::default()));
-        }
-        app.update();
-        app.world_mut().get_mut::<ScrollPosition>(viewport).unwrap().y = 27.0 * 24.0;
-        app.update();
-        assert_eq!(app.world().resource::<SubsceneEditorState>().list_start, 23);
-        assert!(!app.world().get::<Text>(summary).unwrap().contains("页"));
-        let world = app.world_mut();
-        assert!(world.query::<(&RowText, &Text)>().iter(world)
-            .any(|(row, text)| row.0 == 2 && text.contains("子场景25")));
-        // 视口选中最后一个引用会定位；普通滚动不改变引用或产生作者历史。
-        world.resource_mut::<SubsceneEditorState>().selected = Some(SceneInstanceId::parse("instance-39").unwrap());
-        app.update();
-        let start = app.world().resource::<SubsceneEditorState>().list_start;
-        assert!(start <= 39 && start + crate::ui::list_layout::SCENE_OBJECT_LIST_ROWS > 39);
-        app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().manifest.subscenes = Arc::from([]);
-        app.update();
-        assert_eq!(app.world().get::<ScrollPosition>(viewport).unwrap().y, 0.0);
-        assert_eq!(app.world().get::<Node>(viewport).unwrap().display, Display::None);
-        assert!(app.world().resource::<EditorAuthoringSession>().undo.is_empty());
-    }
+    *panel = SubscenePanel {
+        scene_id: state.scene_id.clone(), revision: session.revision, selected: state.selected.clone(),
+        references: references.cloned().unwrap_or_default(), enabled, checking: state.pending.is_some(), reveal,
+    };
 }

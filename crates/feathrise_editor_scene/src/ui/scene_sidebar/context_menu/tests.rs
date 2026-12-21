@@ -1,13 +1,12 @@
 //! 目录菜单运行真实右键、原文件夹事务入口与鼠标门；不访问场景文件或启动原生窗口。
 
 use feathrise_editor_ui::UiInteraction;
-use feathrise_editor_ui::InteractionButton;
-use super::super::components::{SceneSidebarActionBinding, SceneSidebarActionLabel};
+use super::super::components::SceneSidebarActionBinding;
 use super::super::tests::{entry, initialize, scene_item, published_index};
-use super::{SceneDirectoryMenuState, components::*, systems};
+use super::{SceneDirectoryMenuState, components::*};
 use crate::{components::*, resources::*, types::*};
 use bevy::{
-    input_focus::InputFocus, math::DVec2, prelude::*, time::Real, ui::RelativeCursorPosition,
+    input_focus::InputFocus, math::DVec2, prelude::*, ui::RelativeCursorPosition,
     window::PrimaryWindow,
 };
 
@@ -21,22 +20,25 @@ struct Fixture {
 
 fn fixture(item: Option<SceneBrowserItem>) -> Fixture {
     let mut app = App::new();
-    app.add_plugins(feathrise_editor_ui::EditorButtonInputPlugin);
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        bevy::scene::ScenePlugin,
+        feathrise_editor_ui::EditorButtonInputPlugin,
+    ))
+    .init_asset::<Font>();
     initialize(&mut app);
+    super::install(&mut app);
     app.init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<ButtonInput<KeyCode>>()
-        .init_resource::<Time<Real>>()
         .init_resource::<InputFocus>()
         .init_resource::<feathrise_editor_ui::ActiveNumericInputScrub>()
-        .init_resource::<SceneDirectoryMenuState>()
         .add_systems(
             Update,
             (
-                systems::control_menu,
                 crate::scene_browser::handle_scene_browser_input,
                 crate::ui::numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard,
                 super::super::systems::sync_sidebar,
-                super::scene::sync,
             )
                 .chain(),
         );
@@ -108,51 +110,22 @@ fn fixture(item: Option<SceneBrowserItem>) -> Fixture {
                 });
         }
     }
-    for action in [
-        EditorAction::NewScene,
-        EditorAction::SceneFolderCreate,
-        EditorAction::EnterSelectedScene,
-        EditorAction::SceneFolderRename,
-        EditorAction::DeleteScene,
-    ] {
-        app.world_mut().spawn((
-            InteractionButton,
-            InheritedVisibility::VISIBLE,
-            ComputedNode { size: Vec2::new(120.0, 24.0), ..default() },
-            RelativeCursorPosition { cursor_over: true, ..default() },
-            SceneEditorActionButton(action),
-            SceneSidebarActionBinding {
-                menu_owned: true,
-                ..default()
-            },
-            UiInteraction::None,
-            Node::default(),
-            BackgroundColor::default(),
-            BorderColor::default(),
-        ));
-        app.world_mut().spawn((
-            SceneSidebarActionLabel(action),
-            Text::default(),
-            TextColor::default(),
-        ));
+    // 让正式菜单创建按钮、标签及绑定。无窗口夹具只补齐可见性和鼠标命中几何。
+    step(&mut app);
+    let world = app.world_mut();
+    let popup = world.query_filtered::<Entity, With<DirectoryMenuPopup>>().single(world).unwrap();
+    let backdrop = world.query_filtered::<Entity, With<DirectoryMenuBackdrop>>().single(world).unwrap();
+    for mut visibility in world.query::<&mut InheritedVisibility>().iter_mut(world) {
+        *visibility = InheritedVisibility::VISIBLE;
     }
-    let popup = app
-        .world_mut()
-        .spawn((DirectoryMenuPopup, Node::default()))
-        .id();
-    let backdrop = app
-        .world_mut()
-        .spawn((DirectoryMenuBackdrop, Node::default()))
-        .id();
-    let mut fixture = Fixture {
-        app,
-        row,
-        root,
-        popup,
-        backdrop,
-    };
-    step(&mut fixture.app);
-    fixture
+    for (mut node, mut cursor) in world
+        .query_filtered::<(&mut ComputedNode, &mut RelativeCursorPosition), With<SceneSidebarActionBinding>>()
+        .iter_mut(world)
+    {
+        node.size = Vec2::new(120.0, 24.0);
+        cursor.cursor_over = true;
+    }
+    Fixture { app, row, root, popup, backdrop }
 }
 
 fn step(app: &mut App) {
@@ -240,20 +213,20 @@ fn right_click_selects_stable_context_without_expansion_or_entry_and_changes_men
                 .pending_scene_transition
                 .is_none()
         );
-        let expected = match item {
-            Some(SceneBrowserItem::Scene(_)) => 5,
-            Some(SceneBrowserItem::Folder(_)) => 4,
-            _ => 2,
+        use EditorAction::{CopySelectedScene, DeleteScene, EnterSelectedScene, NewScene, SceneFolderCreate, SceneFolderRename};
+        let expected: &[EditorAction] = match item {
+            Some(SceneBrowserItem::Scene(_)) => &[
+                EnterSelectedScene, SceneFolderRename, CopySelectedScene, DeleteScene, NewScene, SceneFolderCreate,
+            ],
+            Some(SceneBrowserItem::Folder(_)) => &[SceneFolderRename, DeleteScene, NewScene, SceneFolderCreate],
+            _ => &[NewScene, SceneFolderCreate],
         };
-        let world = test.app.world_mut();
-        assert_eq!(
-            world
-                .query::<(&SceneSidebarActionBinding, &Node)>()
-                .iter(world)
-                .filter(|(_, node)| node.display == Display::Flex)
-                .count(),
-            expected
-        );
+        let world = test.app.world();
+        let visible: Vec<_> = world.get::<Children>(test.popup).unwrap().iter()
+            .filter(|&button| world.get::<Node>(button).unwrap().display == Display::Flex)
+            .map(|button| world.get::<SceneEditorActionButton>(button).unwrap().0)
+            .collect();
+        assert_eq!(visible, expected);
         assert_eq!(
             world.get::<Node>(test.backdrop).unwrap().display,
             Display::Flex
@@ -425,7 +398,7 @@ fn row_rebinding_cannot_redirect_an_open_menu_and_folder_children_disable_delete
 }
 
 #[test]
-fn popup_is_inside_scaled_root_at_bottom_right_and_has_only_five_original_buttons() {
+fn popup_is_inside_scaled_root_at_bottom_right_and_owns_every_directory_action() {
     let mut test = fixture(Some(scene_item("SCENE-2")));
     open(&mut test);
     test.app
@@ -441,11 +414,8 @@ fn popup_is_inside_scaled_root_at_bottom_right_and_has_only_five_original_button
     };
     assert!(left >= 0.0 && top >= 0.0 && left + width <= 1280.0 && top + height <= 720.0);
     let world = test.app.world_mut();
-    assert_eq!(
-        world
-            .query::<&SceneSidebarActionBinding>()
-            .iter(world)
-            .count(),
-        5
-    );
+    for (entity, binding) in world.query::<(Entity, &SceneSidebarActionBinding)>().iter(world) {
+        assert!(binding.menu_owned);
+        assert_eq!(world.get::<ChildOf>(entity).unwrap().parent(), test.popup);
+    }
 }

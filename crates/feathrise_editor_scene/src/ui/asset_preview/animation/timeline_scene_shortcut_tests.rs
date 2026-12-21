@@ -279,6 +279,7 @@ fn assert_production_batch_order(app: &App) {
 fn batch_fixture() -> (App, Entity) {
     let (mut app, track) = fixture(false, false);
     app.add_plugins(bevy::asset::AssetPlugin::default())
+        .insert_resource(feathrise_editor_placement::BATCH)
         .init_resource::<PlacementBatchState>()
         .init_resource::<PlacementSelectionSet>()
         .init_resource::<crate::viewport::placement_move::PlacementMoveState>()

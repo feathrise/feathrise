@@ -507,7 +507,21 @@ fn saved_source_reloads_and_encoding_failure_keeps_previous_files() {
     let texture = root.join("scenes/EDGE-TEST/puddles.potential.ktx2"); // 同版GPU派生图。
     let old_texture = std::fs::read(&texture).unwrap(); // 记录完整原派生文件。
     draft.puddle_mask = None; // 模拟重新打开时尚未读取R8。
-    read_source(&root, &mut draft).unwrap(); // 使用正式后台IO读取助手。
+    // 夹具只保存积水文件，重新打开时使用正式场景加载操作，不依赖旧地形 PNG。
+    draft.manifest.terrain.height_texture_path = None;
+    let loaded = bevy::tasks::block_on((feathrise_editor_scene_io::SCENE_IO.load)(
+        feathrise_editor_scene_model::io::load::SceneLoadRequest {
+            root: &root,
+            folder: &draft.folder,
+            manifest: &draft.manifest,
+            placement_path: draft.placements_path(),
+            placement_glb: false,
+            boundaries: None,
+            water_path: None,
+            surface: None,
+        },
+    )).unwrap();
+    draft.puddle_mask = loaded.puddle_mask;
     assert_eq!(
         draft.puddle_mask.as_ref().unwrap().as_slice(),
         &[0, 64, 128, 255]

@@ -3,6 +3,7 @@
 use feathrise_editor_ui::UiInteraction;
 use super::{components::*, constants::*, io, parser, resources::DocumentState, session, types::*};
 use crate::asset_catalog::{DocumentFormat, document_format};
+use crate::ui::test_support::gpu_pointer_frame;
 use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool},
@@ -1017,7 +1018,7 @@ pub(super) fn gpu_click(
 ) {
     use bevy::input::ButtonState;
     for state in [ButtonState::Pressed, ButtonState::Released] {
-        super::super::tab_menu::gpu_pointer_frame(app, window, camera, position, Some((button, state)));
+        gpu_pointer_frame(app, window, camera, position, Some((button, state)));
         handle(app, state);
         app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
     }
@@ -2018,7 +2019,7 @@ fn gpu_document_sidebar(
     }
 
     fn pointer_frame(app: &mut App, window: Entity, camera: Entity, position: Vec2, button: Option<ButtonState>) {
-        super::super::tab_menu::gpu_pointer_frame(app, window, camera, position,
+        gpu_pointer_frame(app, window, camera, position,
             button.map(|state| (MouseButton::Left, state)));
     }
 

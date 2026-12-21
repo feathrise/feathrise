@@ -497,7 +497,7 @@ fn global_history_returns_to_its_original_position_and_new_commands_follow_it() 
         EditorCommand::PlacementAdded(placement("last", 2.0)),
     ].into());
     shared.push(global(2));
-    let restored = merge_history(local, shared, &order);
+    let restored = merge_history(feathrise_editor_scene_history::HISTORY, local, shared, &order);
     assert!(matches!(&restored[0], EditorCommand::PlacementAdded(item) if item.id == "first"));
     assert_eq!(restored[1].global_history_id(), Some(1));
     assert!(matches!(&restored[2], EditorCommand::PlacementAdded(item) if item.id == "last"));
@@ -521,6 +521,7 @@ fn saving_shared_global_values_in_another_tab_does_not_dirty_a_clean_scene_on_re
     let b = SceneId::parse("MAP-global-b").unwrap();
     let mut app = document_app();
     app.insert_resource(EditorAuthoringSession {
+        history: Some(feathrise_editor_scene_history::HISTORY),
         draft: Some(draft(&a)),
         undo: vec![EditorCommand::GlobalCelestialLightingChanged {
             sequence: 1,
@@ -545,6 +546,9 @@ fn saving_shared_global_values_in_another_tab_does_not_dirty_a_clean_scene_on_re
     app.world_mut().resource_mut::<DraftLoadTask>().task =
         Some(AsyncComputeTaskPool::get().spawn(async move { (ticket, Ok(fresh)) }));
     await_document(&mut app, &b);
+    // 停放和恢复都须保留正式插件注入的历史策略，防止测试默认后端掩盖丢失。
+    assert!(app.world().resource::<EditorAuthoringSession>().history.is_some());
+    assert!(app.world().resource::<SceneDocuments>().parked[&a].session.history.is_some());
     assert!(!app.world().resource::<SceneDocuments>().parked[&a].dirty);
     app.world_mut()
         .resource_mut::<GlobalEnvironmentAuthoringState>()
@@ -557,6 +561,8 @@ fn saving_shared_global_values_in_another_tab_does_not_dirty_a_clean_scene_on_re
     app.insert_resource(Target(a.clone()));
     app.world_mut().run_system_once(pause_to_target).unwrap();
     await_document(&mut app, &a);
+    assert!(app.world().resource::<EditorAuthoringSession>().history.is_some());
+    assert!(app.world().resource::<SceneDocuments>().parked[&b].session.history.is_some());
     assert!(!app.world().resource::<SceneEditorState>().dirty);
     assert!(
         app.world()

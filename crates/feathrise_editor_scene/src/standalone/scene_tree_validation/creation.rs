@@ -420,12 +420,10 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
             if session.revision != revision.wrapping_add(1) || contains_mesh(ASSET_PATH) == moved
                 || contains_mesh(&target) != moved
             { return Err("跨 GLB 拖放和撤销应一次迁移完整网格并保留源身份".into()); }
-            *revision = session.revision;
+            let applied = session.revision;
+            if moved && !press_scene_history(world, EditorAction::Undo, pulse) { return Ok(false); }
+            *revision = applied;
             if moved {
-                let Some(button) = crate::standalone::scene_format_validation::action_button(world, EditorAction::Undo)
-                else { return Err("跨 GLB 拖放缺少撤销入口".into()); };
-                world.entity_mut(button).insert(EditorButtonClick::triggered());
-                *pulse = Some(button);
                 Stage::MeshRestored
             } else { Stage::Menu(SourceFolder, 0) }
         }
@@ -447,9 +445,7 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
         }
         Stage::Undo(case) => {
             if case != NewSourceCuboid && case.node(world, cube).is_some() { return Ok(false); }
-            let Some(button) = crate::standalone::scene_format_validation::action_button(world, EditorAction::Undo) else { return Ok(false); };
-            world.entity_mut(button).insert(EditorButtonClick::triggered());
-            *pulse = Some(button);
+            if !press_scene_history(world, EditorAction::Undo, pulse) { return Ok(false); }
             Stage::Restored(case)
         }
         Stage::Restored(case) => {

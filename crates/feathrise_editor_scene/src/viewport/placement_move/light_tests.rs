@@ -98,6 +98,13 @@ fn local_light_default_zero_inner_cone_opens_by_dragging_the_axis() {
 #[test]
 fn local_light_spot_cones_pick_and_drag_at_window_pixel_positions_in_move_mode() {
     if !crate::authoring::local_lights::AVAILABLE { return; }
+    // 同时覆盖整数与半像素中心。不同 DPI 的同一次拖动都必须落在原角度精度内。
+    for (size, scale) in [(UVec2::new(1122, 852), 1.5), (UVec2::new(1143, 833), 1.25)] {
+        assert_spot_cone_drag(size, scale);
+    }
+}
+
+fn assert_spot_cone_drag(size: UVec2, scale: f32) {
     let (mut app, root, node) = fixture(spot(8.0));
     let position = Vec3::new(4.875, 5.5, 0.0);
     let rotation = Quat::from_rotation_x(-45f32.to_radians());
@@ -110,9 +117,9 @@ fn local_light_spot_cones_pick_and_drag_at_window_pixel_positions_in_move_mode()
         lamp.asset_target = local_lights::target(Parameters { color: [1.0, 1.0, 0.5], intensity: 850.0,
             range: Some(14.005), shape: Shape::Spot([8f32.to_radians(), 24f32.to_radians()]) }).unwrap();
     }
-    let size = UVec2::new(1122, 852);
-    let layout = ComputedNode { size: size.as_vec2(), inverse_scale_factor: 1.0 / 1.5, ..default() };
-    let transform = UiGlobalTransform::from_xy(918.0, 618.0);
+    let layout = ComputedNode { size: size.as_vec2(), inverse_scale_factor: 1.0 / scale, ..default() };
+    let center = Vec2::new(357.0, 192.0) + layout.size() * 0.5;
+    let transform = UiGlobalTransform::from_xy(center.x, center.y);
     app.world_mut().entity_mut(node).insert((layout, transform));
     app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Move;
     app.world_mut().resource_mut::<SceneEditorState>().placement_transform_enabled = true;

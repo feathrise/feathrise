@@ -1,5 +1,6 @@
 //! 传送双列表的目标身份收口、点击选择和当前源点删除输入。
 
+use feathrise_editor_scene_model::history::PortalChange;
 use feathrise_editor_ui::EditorButtonClick;
 use bevy::prelude::*; // Changed交互、资产集合与资源系统参数。
 use feathrise_scene_content::{
@@ -286,11 +287,11 @@ pub(crate) fn handle_portal_delete_button(
                 commands.entity(entity).try_despawn(); // 未保存新增点立即从作者视口消失。
                 true
             });
-        session.undo.push(EditorCommand::PortalRemoved {
+        session.undo.push(EditorCommand::Portal(PortalChange::Removed {
             index,                  // 撤销时恢复原列表顺序而非追加到末尾。
             record: record.clone(), // 小型JSON记录由命令完整拥有。
             had_author_preview,     // 只有原未保存点需要在撤销时重建预览。
-        });
+        }));
         session.redo.clear(); // 新删除操作终止旧重做分支。
         editor.selected_current_portal_id = None; // 删除后不把高亮误指向列表中的下一项。
         session.mark_portals_changed(&mut editor); // 刷新当前/同图目标列表并进入统一保存门。

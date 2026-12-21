@@ -46,11 +46,6 @@ pub(in super::super) enum Step { Input(usize), ClickIntensity(usize, Entity, u8)
 
 pub(super) fn advance(world: &mut World, step: &mut Step, kind: Kind, revision: &mut u64, pulse: &mut Option<Entity>) -> Result<bool, String> {
     let edits = kind.edits();
-    let press = |world: &mut World, action| -> Result<Entity, String> {
-        let entity = crate::standalone::scene_format_validation::action_button(world, action).ok_or("灯光验收找不到历史按钮")?;
-        world.entity_mut(entity).insert(EditorButtonClick::triggered());
-        Ok(entity)
-    };
     match *step {
         Step::Input(index) => {
             let (field, value) = edits[index];
@@ -93,8 +88,9 @@ pub(super) fn advance(world: &mut World, step: &mut Step, kind: Kind, revision: 
             let session = world.resource::<EditorAuthoringSession>();
             if session.revision == *revision { return Ok(false); }
             if session.revision != revision.wrapping_add(1) { return Err("灯光属性操作未形成单笔历史".into()); }
-            *revision = session.revision;
+            let applied = session.revision;
             if let Step::Applied(index) = *step && index + 1 < edits.len() {
+                *revision = applied;
                 *step = Step::Input(index + 1);
                 return Ok(false);
             }
@@ -105,11 +101,13 @@ pub(super) fn advance(world: &mut World, step: &mut Step, kind: Kind, revision: 
             if local_lights::parameters(&record.asset_target).and_then(|light| light.range) != Some(expected_range) {
                 return Err(format!("灯光范围未随编辑或历史切换到 {expected_range} 米"));
             }
-            match *step {
-                Step::Applied(_) => { *pulse = Some(press(world, crate::types::EditorAction::Undo)?); *step = Step::Undo; }
-                Step::Undo => { *pulse = Some(press(world, crate::types::EditorAction::Redo)?); *step = Step::Redo; }
-                _ => { handles::frame(world, kind)?; *step = Step::Handles(0, 0); }
-            }
+            *step = match *step {
+                Step::Applied(_) if press_scene_history(world, crate::types::EditorAction::Undo, pulse) => Step::Undo,
+                Step::Undo if press_scene_history(world, crate::types::EditorAction::Redo, pulse) => Step::Redo,
+                Step::Redo => { handles::frame(world, kind)?; Step::Handles(0, 0) }
+                _ => return Ok(false),
+            };
+            *revision = applied;
         }
         Step::Handles(index, phase) => {
             *step = handles::advance(world, kind, index, phase, revision, pulse)?;

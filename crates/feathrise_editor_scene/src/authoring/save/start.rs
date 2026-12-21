@@ -31,6 +31,7 @@ use crate::resources::{SceneDeletionTask, SceneEditorState};
 pub(in crate::authoring) use placement_snapshot::PlacementSaveCapture;
 #[derive(SystemParam)]
 pub(crate) struct SaveRuntimeReadiness<'w, 's> {
+    io: Res<'w, feathrise_editor_scene_model::io::SceneIo>,
     mesh: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>, // 首次转换也要等历史接管后才能冻结场景。
     scene_motion: Option<Res<'w, crate::ui::scene_motion::Workbench>>, // 等待已释放的关键帧拖动整笔采用后再冻结保存快照。
     placement_previews: placement_snapshot::PlacementPreviewRoots<'w, 's>,
@@ -477,12 +478,13 @@ pub(crate) fn start_draft_save(
     let volume_files = readiness.volume.as_ref().map_or_else(Vec::new, |state| state.save_files());
     let file_access = readiness.file_writes.as_deref_mut().map(|files| files.begin_scene_save());
     if let Some(access) = &file_access { readiness.external_file_authors.observe_scene_save(access); }
+    let io = *readiness.io;
     let glb_backend = readiness.glb_backend.as_deref().copied();
     save.task = Some(IoTaskPool::get().spawn(async move {
         (
             ticket,
             revision,
-            super::batch::save_draft_with_volumes(draft, global_environment_snapshot.as_ref(), &volume_files, file_access, glb_backend).await, // 自动GLB与placements同批发布，失败共同回滚。
+            super::batch::save_draft_with_volumes(io, draft, global_environment_snapshot.as_ref(), &volume_files, file_access, glb_backend).await, // 自动GLB与placements同批发布，失败共同回滚。
         )
     }));
     // 高度作者源由分页事务保存；场景模型继续使用既有scene.glb保存，不派生旧地形GLB/Blend。
