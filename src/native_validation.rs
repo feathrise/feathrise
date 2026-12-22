@@ -2260,6 +2260,7 @@ fn verify_game_with_prior_manifest(
         || report["source"]["project_root"] != json!(project.root)
         || report["source"]["project_id"] != project.id
         || report["capture"]["bytes"].as_u64().unwrap_or_default() == 0
+        || report["render_readiness"]["ready"] != true
         || !output.join("game.png").is_file()
     {
         return Err(format!(
