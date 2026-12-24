@@ -50,7 +50,8 @@ Select an editable mesh and press `Tab`. All three entry points use the same too
 ### Modeling, UVs, and Materials
 
 - **Shape the mesh.** Use X symmetry to edit both sides together. Extrude faces, slide or bridge edge loops, merge vertices by distance, and join adjacent triangles into quads. Shape the surface with sculpt brushes, then inspect topology and repair normals as needed. [Modeling tools](docs/使用说明.en.md#character-modeling-tools)
-- **Keep the base mesh editable.** Preview mirror and subdivision modifiers, then switch back to **Edit Base** to refine the original. Choose **Apply** to turn the result into editable geometry.
+- **Position and combine objects.** Enter distances, angles, and per-axis scale factors. Set a pivot or origin and snap to vertices, edges, or faces. Separate faces into a new object, join two meshes, or use union, difference, and intersection on closed solids. [Precision tools](docs/使用说明.en.md#precise-transforms-origins-and-snapping) · [Cutting a recess](docs/使用说明.en.md#join-separate-and-boolean-operations)
+- **Keep the base mesh editable.** Combine mirror, solidify, multi-segment bevel, subdivision, and array modifiers. Switch back to **Edit Base** to refine the original. Choose **Apply** to turn the result into editable geometry. [Modifiers](docs/使用说明.en.md#keep-the-base-mesh-editable)
 - **Unwrap and paint.** Open **UV & Materials → UV Editor** to mark seams, unwrap faces, pack islands, and check for overlap or stretching. In 3D, assign colors or images to faces, paint textures on the model, or combine colors using material nodes. [UV workflow](docs/使用说明.en.md#edit-uv-islands-and-seams) · [Materials and texture painting](docs/使用说明.en.md#materials-and-texture-painting)
 - **Inspect model detail.** Set display and collision LOD independently. Compare the active level, triangle edges, and triangle count with the original mesh from the same viewpoint. You can also [edit a single mesh in Blender](docs/使用说明.en.md#edit-a-mesh-in-blender) and save to see the result in place.
 
@@ -59,6 +60,8 @@ Select an editable mesh and press `Tab`. All three entry points use the same too
 Open a GLB in its own tab, right-click the file root in the GLB tree, and choose **New → Base Humanoid** to start from a T or A pose. Save the model, then rig it using the built-in humanoid skeleton or a compatible project skeleton. The Blender rigging option requires a reference file. Paint, smooth, or mirror skin weights and compare deformations at the same animation frame.
 
 On a compatible rigged humanoid, choose **New → Basic Motions** to generate idle, walk, and run clips. Refine their keyframes on the timeline. Walk and run clips play in place, leaving movement through the scene to your project. [Creating a humanoid and basic motions](docs/使用说明.en.md#create-a-humanoid-and-basic-motions)
+
+Rename a branch, insert a joint, adjust roll, dissolve joints, or transfer weights to a parent. In a clip, create a wrist control, guide the arm and elbow with two-bone IK, and bake the result to a new clip while keeping the source. [Skeletons and weights](docs/使用说明.en.md#build-a-skeleton-and-fix-skin-weights) · [Controls and baking](docs/使用说明.en.md#drive-bones-with-controls-and-bake-a-clip)
 
 ### Scene Animation
 
@@ -107,6 +110,7 @@ Preview opens in a separate window with mesh and collision overlays. You can kee
 
 ### Project Tools
 
+- **Custom components.** Connect Project 3D and use the Inspector to configure project components per placement. Save their values with the scene. [Set different rewards for two chests](docs/使用说明.en.md#add-a-custom-component-to-one-placement)
 - **Interaction and rules.** Define locations, project variables, and triggers under **Interact**. For example, entering a region can start a cutscene. Use **Scene Tree → Scene Settings** for scene-specific variables and rules. [Rule examples](docs/使用说明.en.md#project-variables-and-trigger-rules)
 - **UI layouts.** Create a layout in **Files**, edit native Bevy `bsn!` on the canvas or in source, and save it as a Rust module your project can import. [UI layout guide](docs/使用说明.en.md#design-ui-layouts)
 - **Extensions and export.** Add tools with [authoring plugins](docs/作者插件.md). On Windows, [export the saved project](docs/使用说明.en.md#export-a-project) to a standalone runtime directory.
