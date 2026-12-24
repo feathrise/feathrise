@@ -3,6 +3,19 @@ use super::*;
 use std::sync::Arc;
 
 #[test]
+fn sdk_movie_timeline_accepts_editor_document_and_settings() {
+    // 直接传入作者侧类型。若再次引入同名副本，即使 JSON 相同也无法通过编译。
+    let mut document = Cinematic::new("intro", "开场");
+    document.duration = 1.5;
+    let settings = MovieSettings { fps: 24, ..Default::default() };
+    let timeline = feathrise_runtime::cinematic::movie::MovieTimeline::new(
+        &document, &settings, &Default::default(),
+    ).unwrap();
+    assert_eq!(timeline.frames, 36);
+    assert_eq!(timeline.frame(12).unwrap().time, 0.5);
+}
+
+#[test]
 fn film_progress_uses_the_real_frame_counts_and_encoder_completion() {
     assert_eq!(capture_frames("FEATHRISE_MOVIE_FRAMES 30/150"), Some((30, 150)));
     assert_eq!(capture_frames("FEATHRISE_MOVIE_FRAMES 30/0"), None);

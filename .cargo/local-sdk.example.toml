@@ -13,6 +13,7 @@ dlss_wgpu = { path = "../feathrise_patches/dlss_wgpu" }
 feathrise_atmosphere = { path = "../feathrise_runtime/crates/feathrise_atmosphere" }
 feathrise_author_tools = { path = "../feathrise_runtime/crates/feathrise_author_tools" }
 feathrise_billboard_text = { path = "../feathrise_runtime/crates/feathrise_billboard_text" }
+feathrise_cinematic = { path = "../feathrise_runtime/crates/feathrise_cinematic" }
 feathrise_editor_protocol = { path = "../feathrise_runtime/crates/feathrise_editor_protocol" }
 feathrise_environment = { path = "../feathrise_runtime/crates/feathrise_environment" }
 feathrise_fps_display = { path = "../feathrise_runtime/crates/feathrise_fps_display" }
@@ -25,6 +26,7 @@ feathrise_scene_content = { path = "../feathrise_runtime/crates/feathrise_scene_
 feathrise_terrain = { path = "../feathrise_runtime/crates/feathrise_terrain" }
 feathrise_plugin_api = { path = "../feathrise_runtime/crates/feathrise_plugin_api" }
 feathrise_portal = { path = "../feathrise_runtime/crates/feathrise_portal" }
+feathrise_project_rules = { path = "../feathrise_runtime/crates/feathrise_project_rules" }
 feathrise_raytracing = { path = "../feathrise_runtime/crates/feathrise_raytracing" }
 feathrise_runtime = { path = "../feathrise_runtime" }
 feathrise_runtime_manifest = { path = "../feathrise_runtime/crates/feathrise_runtime_manifest" }
