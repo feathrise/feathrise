@@ -1,12 +1,12 @@
 //! 面选区的 GLB 表面编辑。新材质和 UV 接缝只影响目标节点，共享网格、其他材质和原文件保持原样。
 
-mod assignment;
+pub(super) mod assignment;
 mod unwrap;
 mod texture;
 #[cfg(test)]
 mod tests;
 
-use super::{GlbStructure, accessor::check_cancel, append_indices, index_field, index_value, list, object_at, publish_node_mesh, push};
+use super::{GlbStructure, accessor::check_cancel, index_field, index_value, list, object_at, publish_node_mesh, push};
 use bevy::prelude::{Mat2, Vec2, Vec3};
 use serde_json::{Value, json};
 use std::{collections::{BTreeMap, BTreeSet, HashMap, HashSet}, sync::{Arc, atomic::AtomicBool}};
@@ -270,7 +270,7 @@ impl GlbStructure {
         self.copy_parts(draft, binary, primitive, &[(&source, vertices)], indices, replacing, &AtomicBool::new(false))
     }
 
-    fn copy_parts(&self, draft: &mut Value, binary: &mut Vec<u8>, primitive: &mut Value,
+    pub(super) fn copy_parts(&self, draft: &mut Value, binary: &mut Vec<u8>, primitive: &mut Value,
         sources: &[(&Value, &[usize])], indices: &[u32], replacing: impl Fn(bool, &str) -> bool,
         cancel: &AtomicBool) -> Result<(), String>
     {
@@ -304,7 +304,7 @@ impl GlbStructure {
                 copy(target, Some(i))?;
             }
         }
-        primitive["indices"] = json!(append_indices(draft, binary, indices)?);
+        primitive["indices"] = json!(super::append_indices_checked(draft, binary, indices, Some(cancel))?);
         primitive["mode"] = json!(4);
         Ok(())
     }

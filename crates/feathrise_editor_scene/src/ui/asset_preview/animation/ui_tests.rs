@@ -2,7 +2,7 @@
 
 use feathrise_editor_animation::test_support::{
     AnimationAction, AnimationButton,
-    AnimationNumericField, AnimationNumericInput, AnimationPanel,
+    AnimationNumericField, AnimationNumericInput, AnimationPanel, RigAction,
     install_ui, panel,
 };
 use feathrise_editor_animation_model::{
@@ -140,6 +140,12 @@ fn count<M: Component>(app: &mut App) -> usize {
         .count()
 }
 
+fn panel_scroll_areas(world: &World, panel: Entity) -> [Entity; 2] {
+    world.get::<Children>(panel).unwrap().iter()
+        .filter(|&id| world.get::<feathrise_editor_core::SceneEditorPresetWorkspaceScroll>(id).is_some())
+        .collect::<Vec<_>>().try_into().expect("时间轴工具区和底栏各自保留一处滚动位置")
+}
+
 fn values(app: &mut App) -> Vec<NumericInputSetValue> {
     app.world_mut()
         .resource_mut::<Messages<NumericInputSetValue>>()
@@ -171,8 +177,14 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
         app.world().get::<Node>(panel).unwrap().display,
         Display::None
     );
+    for area in panel_scroll_areas(app.world(), panel) {
+        let entity = app.world().entity(area);
+        assert!(entity.contains::<feathrise_editor_ui::EditorScrollArea>());
+        assert!(entity.contains::<ScrollPosition>() && entity.contains::<bevy::ui::RelativeCursorPosition>());
+        assert_eq!(entity.get::<Node>().unwrap().overflow, Overflow::scroll_y());
+    }
     app.update();
-    assert_eq!(count::<AnimationNumericInput>(&mut app), 11);
+    assert_eq!(count::<AnimationNumericInput>(&mut app), 15);
     let fields: Vec<_> = app
         .world_mut()
         .query_filtered::<Entity, With<AnimationNumericInput>>()
@@ -222,7 +234,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
                 }
             }
             assert_eq!(app.world().entities().len(), entity_count);
-            assert_eq!(count::<AnimationNumericInput>(&mut app), 11);
+            assert_eq!(count::<AnimationNumericInput>(&mut app), fields.len());
         }
     }
     assert_eq!(
@@ -257,10 +269,24 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
                 assert!((value.0.as_f32().unwrap() - 34.0).abs() < 0.001)
             }
             AnimationNumericField::Color(_) | AnimationNumericField::Roughness | AnimationNumericField::MorphWeight
-            | AnimationNumericField::OnionStep | AnimationNumericField::MinAngle | AnimationNumericField::MaxAngle =>
+            | AnimationNumericField::OnionStep | AnimationNumericField::MinAngle | AnimationNumericField::MaxAngle
+            | AnimationNumericField::Rig(_) =>
                 assert!(app.world().get::<NumericInputDisabled>(entity).is_some()),
         }
     }
+}
+
+#[test]
+fn animation_ui_localizes_rig_diagnostics_and_preserves_source_name() {
+    let source = Source::new();
+    let mut app = fixture(&source);
+    let mut state = source.state();
+    state.status = "约束求解失败，显示原动作：第 2 条约束：朝向轴缩放为零".into();
+    app.insert_resource(feathrise_editor_ui::localization::EditorLocale::English).insert_resource(state);
+    app.update();
+    let world = app.world_mut();
+    assert!(world.query::<&Text>().iter(world).any(|text| text.contains("动作.glb")
+        && text.ends_with("Showing the original clip because the solver failed. Constraint 2. The aim axis has zero scale.")));
 }
 
 #[test]
@@ -506,8 +532,7 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
         }
         let size = app.world().get::<ComputedNode>(panel).unwrap().size();
         let world = app.world_mut();
-        let footer = world.get::<Children>(panel).unwrap().iter()
-            .find(|&id| world.get::<feathrise_editor_core::SceneEditorPresetWorkspaceScroll>(id).is_some()).unwrap();
+        let [tools, footer] = panel_scroll_areas(world, panel);
         let layout = world.get::<ComputedNode>(footer).unwrap();
         let footer_height = layout.size().y;
         assert!(layout.content_size().y <= layout.size().y + 0.5,
@@ -644,6 +669,50 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
                 assert_eq!(layout.content_size().y > layout.size().y + 0.5, overflow);
                 assert_eq!(app.world().get::<Node>(footer).unwrap().scrollbar_width > 0., overflow);
             }
+            check_narrow_rig_controls(&mut app, panel, tools);
         }
     }
+}
+
+/// 使用原停靠区高度和字体。展开约束前后只改变面板宽度与工具选项，不给子控件伪造尺寸。
+fn check_narrow_rig_controls(app: &mut App, panel: Entity, tools: Entity) {
+    use feathrise_editor_animation_model::{data::RigKind, resources::RigDraft};
+    use feathrise_editor_ui::animation_timeline::CONTROL_HEIGHT;
+    app.world_mut().get_mut::<Node>(panel).unwrap().width = px(480);
+    {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        let session = state.current_mut().unwrap();
+        session.show_skeleton_tools = true;
+        session.rig_controls.open = true;
+        session.rig_controls.draft = Some(RigDraft {
+            index: None, node: Some(0), target: Some(1), enabled: true, weight: 1.,
+            kind: RigKind::Copy { translation: true, rotation: true, scale: true },
+        });
+        state.changed();
+    }
+    for _ in 0..6 { app.update(); }
+    let world = app.world_mut();
+    let layout = world.get::<ComputedNode>(tools).unwrap();
+    let extent = (layout.content_size().y - layout.size().y) * layout.inverse_scale_factor();
+    assert!(extent > 0. && world.get::<Node>(tools).unwrap().scrollbar_width > 0.);
+    let rect = |id| Rect::from_center_size(world.get::<UiGlobalTransform>(id).unwrap().translation,
+        world.get::<ComputedNode>(id).unwrap().size());
+    let viewport = rect(panel).intersect(rect(tools));
+    assert!(viewport.height() >= CONTROL_HEIGHT);
+    let mut controls = world.query::<(&AnimationButton, &ComputedNode, &UiGlobalTransform,
+        &bevy::ui::CalculatedClip, Has<bevy::ui::InteractionDisabled>)>();
+    let mut visible = |world: &World, action| {
+        let (_, node, transform, clip, disabled) = controls.iter(world)
+            .find(|(button, ..)| button.action == action).expect("工具按钮必须挂在原滚动区");
+        let button = Rect::from_center_size(transform.translation, node.size());
+        assert!(button.height() >= CONTROL_HEIGHT, "{action:?} 被压扁");
+        if action == AnimationAction::Rig(RigAction::Add) { assert!(!disabled); }
+        clip.contains_point(button.center()) && viewport.intersect(button).size().distance(button.size()) < 1.
+    };
+    assert!(visible(world, AnimationAction::ToggleAutoKey));
+    assert!(!visible(world, AnimationAction::Rig(RigAction::Bake)));
+    world.get_mut::<ScrollPosition>(tools).unwrap().y = extent;
+    for _ in 0..3 { app.update(); }
+    assert!(visible(app.world(), AnimationAction::Rig(RigAction::Add)));
+    assert!(visible(app.world(), AnimationAction::Rig(RigAction::Bake)));
 }

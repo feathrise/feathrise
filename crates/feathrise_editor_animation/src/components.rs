@@ -19,6 +19,8 @@ pub(super) enum AnimationWriteControls {
     SkeletonTools,
     PoseLibrary,
     JointLimit,
+    RigPanel,
+    RigButton(RigAction),
     MorphTrack,
     MorphValues,
 }
@@ -32,6 +34,15 @@ pub(super) struct ClipNavigation;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LibraryAction { Previous, Next, Save, Apply, Copy, Paste, Rename, Delete, Refresh }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RigAction {
+    Toggle, Previous, Next, Controller, SetNode, SetTarget, SetPole, ClearPole, Kind, Enabled,
+    Axis, Translation, Rotation, Scale, Add, Apply, Reset, Remove, Bake,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RigField { Weight, Length, Stiffness, Damping }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AnimationAction {
@@ -71,6 +82,7 @@ pub enum AnimationAction {
     ClearJointLimit,
     KeyJointLimit,
     Library(LibraryAction),
+    Rig(RigAction),
     InsertPose,
     ToggleAutoKey,
     ResetPose,
@@ -121,6 +133,7 @@ pub(super) enum AnimationLabel {
     ClipParameters,
     ClipSummary,
     PoseSummary,
+    RigSummary,
     Status,
     Bone,
     Model,
@@ -141,6 +154,7 @@ pub enum AnimationNumericField {
     OnionStep,
     MinAngle,
     MaxAngle,
+    Rig(RigField),
 }
 
 impl AnimationNumericField {

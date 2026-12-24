@@ -19,12 +19,22 @@ pub struct MeshEditButton(pub MeshEditAction);
 pub struct MeshEditToggleCaption;
 
 #[derive(Component)]
+pub struct PrecisionAxis(pub usize);
+
+#[derive(Component)]
 pub enum MeshEditInfo {
     Selection,
+    PrecisionControls,
+    PrecisionPosition,
     JoinControls,
     TopologyControls,
     ModifierControls,
     ModifierCaption,
+    OperandCaption,
+    ModifierSteps,
+    SolidifyCaption,
+    BevelCaption,
+    ArrayCaption,
     InspectionControls,
     InspectionCaption,
     AdjustmentControls,

@@ -7,6 +7,8 @@ use feathrise_editor_mesh_model::{
 };
 use std::sync::atomic::{AtomicBool, Ordering};
 
+const HIT_RADIUS: f32 = 10.;
+
 pub(super) fn update_box(selection: &mut BoxSelection, input: BoxInput<'_>) -> BoxStep {
     let BoxInput { camera, mouse, primary_active, keys, request, press, cursor } = input;
     let confirm = request == Some(MeshEditAction::Confirm) || keys.just_pressed(KeyCode::Enter);
@@ -40,38 +42,53 @@ pub(super) fn update_box(selection: &mut BoxSelection, input: BoxInput<'_>) -> B
 
 pub(super) fn pick(mesh: &WorldMesh, kind: MeshElementKind, camera: GizmoCamera, cursor: Vec2,
     cancel: Option<&AtomicBool>) -> Option<usize> {
+    pick_target(mesh, kind, camera, cursor, None, cancel).map(|(i, _)| i)
+}
+
+/// 点选与移动吸附共用投影、线段透视插值和遮挡规则。吸附跳过随手势变形的元素，
+/// 但不能透过前景面去找被遮挡的目标。返回实际世界落点，避免对边和面取中心。
+pub(crate) fn pick_target(mesh: &WorldMesh, kind: MeshElementKind, camera: GizmoCamera, cursor: Vec2,
+    moving: Option<&MeshSelection>, cancel: Option<&AtomicBool>) -> Option<(usize, Vec3)> {
     if !cursor.is_finite() {
         return None;
     }
     if kind == MeshElementKind::Face {
         let hit = mesh.surface_hit(camera, cursor, Mat4::IDENTITY, cancel)?;
-        return mesh.triangle_face(hit.triangle);
+        let face = mesh.triangle_face(hit.triangle)?;
+        if moving.is_some_and(|mask| mesh.faces()[face].indices().iter().any(|&v| mask.contains(v as usize))) {
+            return None;
+        }
+        return Some((face, hit.point()));
     }
     let logical = camera.size * camera.inverse_scale;
     let pointer = cursor * logical;
-    let radius = Vec2::splat(10.0) / logical;
+    let radius = Vec2::splat(HIT_RADIUS) / logical;
     let mut nearest = None;
     mesh.visit_while(kind, camera, cursor - radius, cursor + radius, |index| {
         if cancel.is_some_and(|flag| flag.load(Ordering::Relaxed)) { return false; }
         let candidate = match kind {
             MeshElementKind::Vertex => {
+                if moving.is_some_and(|mask| mask.contains(index)) { return true; }
                 let point = mesh.vertices[index];
                 camera.project(point).map(|screen| (point.as_dvec3(), screen))
             }
-            MeshElementKind::Edge => edge_pick_point(mesh, index, camera, logical, pointer),
+            MeshElementKind::Edge => {
+                if moving.is_some_and(|mask| mesh.edges()[index].iter().any(|&v| mask.contains(v))) { return true; }
+                edge_pick_point(mesh, index, camera, logical, pointer)
+            }
             MeshElementKind::Face => unreachable!(),
         };
         let Some((point, screen)) = candidate else { return true; };
         let distance = pointer.distance(screen * logical);
-        if distance <= 10.0
-            && nearest.is_none_or(|(best_index, best)| (distance, index) < (best, best_index))
+        if distance <= HIT_RADIUS
+            && nearest.is_none_or(|(best_index, best, _)| (distance, index) < (best, best_index))
             && mesh.visible_at(camera, point, screen, cancel)
         {
-            nearest = Some((index, distance));
+            nearest = Some((index, distance, point.as_vec3()));
         }
         true
     });
-    nearest.map(|(i, _)| i)
+    nearest.map(|(i, _, point)| (i, point))
 }
 
 fn edge_pick_point(
@@ -117,7 +134,7 @@ fn edge_pick_point(
     }
     let t = ((pointer - screen_start * logical).dot(edge) / squared).clamp(0.0, 1.0);
     let cursor = screen_start + edge / logical * t;
-    if pointer.distance_squared(cursor * logical) > 100.0 {
+    if pointer.distance_squared(cursor * logical) > HIT_RADIUS * HIT_RADIUS {
         return None;
     }
     // 用屏幕比例与透视 w 反算源边参数，遮挡射线锚在共享 BVH 的真实边上。

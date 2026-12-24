@@ -344,6 +344,25 @@ impl Edit {
     }
 }
 
+/// 控制器表单随文件标签保存。后台结构换代或撤销后，旧节点选择不能覆盖新约束。
+#[derive(Default)]
+pub struct RigControls {
+    pub open: bool,
+    pub index: usize,
+    pub draft: Option<RigDraft>,
+}
+
+/// 两端可分别从视口和时间轴选取。只有填妥后才组成文档中的 RigConstraint。
+#[derive(Clone, Copy)]
+pub struct RigDraft {
+    pub index: Option<usize>,
+    pub node: Option<usize>,
+    pub target: Option<usize>,
+    pub enabled: bool,
+    pub weight: f32,
+    pub kind: RigKind,
+}
+
 pub struct Session {
     pub document: Arc<AnimationDocument>,
     /// 同路径关闭重开是新会话，迟到的作者历史不能认领新会话。
@@ -394,6 +413,7 @@ pub struct Session {
     /// 0 关闭洋葱皮，正数表示相邻姿势与播放头相隔多少帧。
     pub onion_frames: u32,
     pub show_joint_limit: bool,
+    pub rig_controls: RigControls,
     pub foot_start: Option<FootAnchor>,
     pub model_path: Option<String>,
     pub retarget_model: bool,
@@ -603,6 +623,7 @@ impl Session {
             show_motion_path: false,
             onion_frames: 0,
             show_joint_limit: false,
+            rig_controls: RigControls::default(),
             foot_start: None,
             model_path: None,
             retarget_model: false,
@@ -773,6 +794,12 @@ pub struct GlbPublication {
     pub sequence: u64,
     pub origin: super::host::GlbSaveOrigin,
 }
+pub struct RigBake {
+    pub version: AnimationDocumentVersion,
+    pub clip: usize,
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
 pub struct Work {
     pub path: PathBuf,
     /// 同路径热更新也会换代；旧校验/读取不得清掉请求启动后的新变更标记。
@@ -1075,6 +1102,7 @@ pub struct AnimationEditorState {
     pub export_overwrite: Option<(std::sync::Weak<AnimationDocument>, PathBuf, String)>,
     /// 本轮组合的唯一授权，切工程、文件或目标热更立即撤销；后台发布仅持弱引用。
     pub composition_ticket: Option<Arc<()>>,
+    pub rig_bake: Option<RigBake>,
     /// 所选另存的写入目标可以与其作者源不同，两个入口都核对真正的目标。
     pub composition_output: Option<PathBuf>,
     pub selection_written: bool,
@@ -1138,6 +1166,7 @@ impl Default for AnimationEditorState {
             mesh_geometry_work: None,
             export_overwrite: None,
             composition_ticket: None,
+            rig_bake: None,
             composition_output: None,
             selection_written: false,
             active: None,

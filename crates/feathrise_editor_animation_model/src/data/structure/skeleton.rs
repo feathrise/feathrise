@@ -1,16 +1,29 @@
-//! 静置骨架是节点树的一部分。所有结构编辑共用原文档后台事务，不改变既有节点和关节槽的编号。
+//! 关节是标准 GLB 节点。只追加或断开节点，删除蒙皮槽时同步重排所有受影响的权重与逆绑定。
+mod channels;
+mod hierarchy;
+mod influences;
+#[cfg(test)]
+mod tests;
 use super::*;
 use crate::data::{skeleton_mirror, verify_scene_mesh_edit};
 use std::{collections::HashMap, sync::atomic::AtomicBool};
 
 /// 位移使用直属父节点的局部空间。根关节位于模型空间，骨长为父子关节之间的距离。
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum JointEdit {
     Add { parent: Option<usize>, offset: Vec3 },
     Rest { node: usize, translation: Vec3, rotation: Quat },
     Reparent { node: usize, parent: Option<usize> },
     Mirror { node: usize },
+    Rename { node: usize, name: String },
+    RenameBranch { node: usize, prefix: String, suffix: String },
+    /// 在父关节到所选关节的骨段上插入，factor 从父关节起算。
+    Insert { node: usize, factor: f32 },
+    /// 补偿直属子节点的静置姿态与曲线。滚转只改变选中关节的局部轴。
+    Roll { node: usize, degrees: f32 },
     Delete { node: usize },
+    Dissolve { node: usize },
+    MergeParent { node: usize },
 }
 
 pub fn is_manual_joint(node: &Value) -> bool {
@@ -30,6 +43,9 @@ impl GlbStructure {
     /// 失败只丢弃当前候选。返回新的活动关节下标，删除时回到仍在树中的父关节。
     pub fn edit_joint(&mut self, edit: JointEdit) -> Result<Option<usize>, String> {
         verify_scene_mesh_edit(self)?;
+        if !self.partitioned_skin_sources()?.is_empty() {
+            return Err("该模型包含分片蒙皮，不能仅修改局部骨架".into());
+        }
         let mut draft = self.clone();
         let joints = joint_set(&draft.json)?;
         let check = |node| if joints.contains(&node) { Ok(()) } else { Err("请先选择骨骼关节") };
@@ -53,9 +69,28 @@ impl GlbStructure {
                 draft.change_rest(node, transform, &mut update)?;
                 Some(node)
             }
-            JointEdit::Delete { node } => {
+            JointEdit::Rename { node, name } => {
                 check(node)?;
-                draft.delete_joint(node, &joints, &mut update)?
+                draft.rename_joints(vec![(node, name)])?;
+                Some(node)
+            }
+            JointEdit::RenameBranch { node, prefix, suffix } => {
+                check(node)?;
+                draft.rename_branch(node, &prefix, &suffix, &joints)?;
+                Some(node)
+            }
+            JointEdit::Insert { node, factor } => {
+                check(node)?;
+                Some(draft.insert_joint(node, factor, &joints, &mut update)?)
+            }
+            JointEdit::Roll { node, degrees } => {
+                check(node)?;
+                draft.roll_joint(node, degrees, &joints, &mut update)?;
+                Some(node)
+            }
+            JointEdit::Delete { node } | JointEdit::Dissolve { node } | JointEdit::MergeParent { node } => {
+                check(node)?;
+                draft.remove_joint(node, &joints, &edit, &mut update)?
             }
             JointEdit::Reparent { node, parent } => {
                 check(node)?;
@@ -69,7 +104,7 @@ impl GlbStructure {
                     }
                 }
                 let parent = parent.map(GlbParent::Node).unwrap_or(GlbParent::Scene(0));
-                draft.move_node_checked(node, parent, true)?;
+                draft.move_node_checked(node, parent, |glb, basis| update.reframe(glb, node, basis))?;
                 Some(node)
             }
             JointEdit::Mirror { node } => {
@@ -78,27 +113,39 @@ impl GlbStructure {
                 Some(node)
             }
         };
+        draft.recheck_rig(self, update.removed)?;
         draft.refresh_bindings(update)?;
         *self = draft;
         Ok(selected)
+    }
+
+    pub(in crate::data) fn append_controller(&mut self, name: String, translation: Vec3) -> Result<usize, String> {
+        let name = checked_name(&name)?.to_owned();
+        self.append_joint(None, name, Transform::from_translation(translation), &mut BindingEdit::default())
     }
 
     fn append_joint(&mut self, parent: Option<usize>, name: String, pose: Transform, edit: &mut BindingEdit)
         -> Result<usize, String>
     {
         let holder = if let Some(parent) = parent { GlbParent::Node(parent) } else { self.ensure_scene_zero()? };
+        let node = self.new_joint(name, pose)?;
+        attach(&mut self.json, holder, node);
+        if let Some(parent) = parent {
+            // 新子骨和父骨在静置时应产生相同的蒙皮变换。此时尚无权重指向新槽。
+            edit.added.push(NewSlot {node, reference:parent, basis:invert(pose.to_matrix())?, segment_parent:None});
+        }
+        Ok(node)
+    }
+
+    fn new_joint(&mut self, name: String, pose: Transform) -> Result<usize, String> {
         let node = list(&self.json, "nodes")?.len();
-        if list(&self.json, "nodes")?.iter().any(|n| n["name"].as_str().is_some_and(|s| s.eq_ignore_ascii_case(&name))) {
+        let key = name.to_lowercase();
+        if list(&self.json, "nodes")?.iter().any(|n| n["name"].as_str().is_some_and(|s| s.trim().to_lowercase() == key)) {
             return Err(format!("骨骼名称重复，无法创建 {name}"));
         }
         let mut value = json!({"name":name,"extras":{"feathrise_joint":true}});
         write_trs(&mut value, checked_trs(pose)?);
         push(&mut self.json, "nodes", value);
-        attach(&mut self.json, holder, node);
-        if let Some(parent) = parent {
-            // 新子骨和父骨在静置时应产生相同的蒙皮变换。此时尚无权重指向新槽。
-            edit.added.push((parent, node, invert(pose.to_matrix())?));
-        }
         Ok(node)
     }
 
@@ -106,7 +153,8 @@ impl GlbStructure {
         let before = self.node_transform(node)?;
         let pose = checked_trs(pose)?;
         if before == pose { return Err("关节静置姿态没有变化".into()); }
-        // 子节点的局部姿态不变。保持新世界矩阵 × 新逆绑定 = 旧世界矩阵 × 旧逆绑定。
+        if self.branch_has_motion(node)? { return self.compensate_rest(node, before, pose, edit); }
+        // 无动作分支沿用挤出后的静置编辑语义：子节点跟随移动，原蒙皮形状不变。
         let mut stack = vec![(node, invert(pose.to_matrix())? * before.to_matrix())];
         while let Some((index, correction)) = stack.pop() {
             if edit.corrections.insert(index, correction).is_some() {
@@ -118,53 +166,6 @@ impl GlbStructure {
             }
         }
         self.set_node_transform(node, pose)
-    }
-
-    fn delete_joint(&mut self, node: usize, joints: &HashSet<usize>, edit: &mut BindingEdit) -> Result<Option<usize>, String> {
-        let original = &self.json["nodes"][node];
-        if !indices(original, "children")?.is_empty() || ["mesh", "camera", "skin", "extensions"].iter().any(|key| original.get(key).is_some()) {
-            return Err("仅能删除不带附件的末端关节，请先处理子节点".into());
-        }
-        check_static_ancestors(&self.json, [node])?;
-        for clip in list(&self.json, "animations")? {
-            if list(clip, "channels")?.iter().any(|channel| channel["target"]["node"].as_u64() == Some(node as u64)) {
-                return Err("该关节仍被动作引用".into());
-            }
-        }
-        let parent = Hierarchy::read(&self.json)?.parent(node)?;
-        for (skin, value) in list(&self.json, "skins")?.iter().enumerate() {
-            let slots = indices(value, "joints")?;
-            if value["skeleton"].as_u64() == Some(node as u64) { return Err("不能删除正在使用的骨架根".into()); }
-            if let Some(slot) = slots.iter().position(|&joint| joint == node) {
-                if slot == 0 || slot + 1 != slots.len() {
-                    return Err("删除该关节会改变现有权重槽编号，只能删除未使用的末槽".into());
-                }
-                self.require_unused_slot(skin, slot)?;
-                edit.removed = Some(node);
-            }
-        }
-        detach(&mut self.json, parent, node);
-        self.json["nodes"][node] = json!({}); // 保留节点号，不能改写同文件其他骨骼和动画的地址。
-        Ok(match parent { GlbParent::Node(parent) if joints.contains(&parent) => Some(parent), _ => None })
-    }
-
-    fn require_unused_slot(&self, skin: usize, slot: usize) -> Result<(), String> {
-        use bevy::gltf::gltf::Semantic;
-        let (model, buffers) = self.geometry_document()?;
-        for node in model.nodes().filter(|n| n.skin().is_some_and(|s| s.index() == skin)) {
-            let mesh = node.mesh().ok_or("蒙皮缺少网格")?;
-            for part in mesh.primitives() {
-                let reader = part.reader(|buffer| buffers.get(buffer.index()).map(AsRef::as_ref));
-                for (attribute, _) in part.attributes() {
-                    let Semantic::Joints(set) = attribute else { continue };
-                    let rows = reader.read_joints(set).ok_or("无法核对顶点关节槽")?.into_u16();
-                    if rows.into_iter().flatten().any(|index| usize::from(index) == slot) {
-                        return Err("该关节仍由网格引用，请先调整蒙皮".into());
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     fn mirror_joint(&mut self, node: usize, joints: &HashSet<usize>, edit: &mut BindingEdit) -> Result<(), String> {
@@ -223,22 +224,21 @@ impl GlbStructure {
 
     fn refresh_bindings(&mut self, edit: BindingEdit) -> Result<(), String> {
         let skins = list(&self.json, "skins")?;
-        if skins.is_empty() || edit.is_empty() { return Ok(()); }
-        if !self.partitioned_skin_sources()?.is_empty() {
-            return Err("该模型包含分片蒙皮，不能仅修改局部骨架".into());
-        }
+        if edit.is_empty() { return Ok(()); }
         // 位置草稿不会改动逆绑定矩阵。
         let buffers = self.base_buffers()?;
         let mut json = self.json.clone();
         let mut output = self.append_output()?;
-        let mut changed = false;
+        let mut changed = edit.compensate_tracks(self, &mut json, &mut output)?;
+        let mut removals = HashMap::new();
         for (skin, original) in skins.iter().enumerate() {
             let mut joints = indices(original, "joints")?;
             let mut slots: HashMap<_, _> = joints.iter().enumerate().map(|(i, &node)| (node, i)).collect();
             if slots.len() != joints.len() { return Err("蒙皮包含重复关节".into()); }
             if !joints.iter().any(|index| edit.corrections.contains_key(index) || edit.removed == Some(*index))
-                && !edit.added.iter().any(|(parent, _, _)| slots.contains_key(parent))
+                && !edit.added.iter().any(|added| added.reference_slot(&slots).is_some())
             { continue; }
+            if original.get("extensions").is_some() { return Err("蒙皮含扩展，无法安全修改关节槽".into()); }
             let (accessor, mut matrices) = if let Some(array) = original.get("inverseBindMatrices") {
                 let index = index_value(array)?;
                 let meta = object_at(&self.json, "accessors", index)?;
@@ -251,36 +251,64 @@ impl GlbStructure {
             for (&joint, matrix) in joints.iter().zip(&mut matrices) {
                 if let Some(delta) = edit.corrections.get(&joint) { *matrix = *delta * *matrix; }
             }
-            for &(parent, node, inverse) in &edit.added {
-                if let Some(&slot) = slots.get(&parent) {
-                    slots.insert(node, joints.len());
-                    joints.push(node);
-                    matrices.push(inverse * matrices[slot]);
+            for added in &edit.added {
+                if let Some(slot) = added.reference_slot(&slots) {
+                    slots.insert(added.node, joints.len());
+                    joints.push(added.node);
+                    matrices.push(added.basis * matrices[slot]);
                 }
             }
-            if edit.removed.is_some() && joints.last().copied() == edit.removed {
-                joints.pop();
-                matrices.pop();
+            if let Some(removed) = edit.removed && let Some(&slot) = slots.get(&removed) {
+                if joints.len() == 1 { return Err("不能移除蒙皮的最后一个关节".into()); }
+                let parent = edit.merge.map(|(parent, basis)| {
+                    let parent = slots.get(&parent).copied().ok_or("父关节不属于同一蒙皮，无法合并权重")?;
+                    // 只有父子两槽在静置时的蒙皮变换一致，权重合并才能对所有父级姿态保真。
+                    if !(basis * matrices[slot]).abs_diff_eq(matrices[parent], 1e-4) {
+                        return Err("父子关节的绑定姿态不同，合并权重会改变模型".to_owned());
+                    }
+                    Ok(parent)
+                }).transpose()?;
+                removals.insert(skin, influences::SlotRemoval { slot, parent, count: joints.len() });
+                joints.remove(slot);
+                matrices.remove(slot);
             }
             let index = weights::append_inverses(&mut json, &mut output, accessor, matrices.into_iter(), &AtomicBool::new(false))?;
             json["skins"][skin]["inverseBindMatrices"] = index;
             json["skins"][skin]["joints"] = json!(joints);
             changed = true;
         }
+        if !removals.is_empty() { self.remap_joint_slots(&removals, &mut json, &mut output)?; }
         if changed { self.adopt_output(json, output)?; }
         Ok(())
+    }
+}
+
+/// 挤出靠父骨确定归属。插骨还需确认原骨段两端都在这套蒙皮中，不能跨越另一套蒙皮的根。
+struct NewSlot {
+    node: usize,
+    reference: usize,
+    basis: Mat4,
+    segment_parent: Option<usize>,
+}
+
+impl NewSlot {
+    fn reference_slot(&self, slots: &HashMap<usize, usize>) -> Option<usize> {
+        if let Some(parent) = self.segment_parent { slots.get(&parent)?; }
+        slots.get(&self.reference).copied()
     }
 }
 
 #[derive(Default)]
 struct BindingEdit {
     corrections: HashMap<usize, Mat4>,
-    added: Vec<(usize, usize, Mat4)>,
+    added: Vec<NewSlot>,
     removed: Option<usize>,
+    merge: Option<(usize, Mat4)>,
+    frames: HashMap<usize, channels::JointFrame>,
 }
 
 impl BindingEdit {
     fn is_empty(&self) -> bool {
-        self.corrections.is_empty() && self.added.is_empty() && self.removed.is_none()
+        self.corrections.is_empty() && self.added.is_empty() && self.removed.is_none() && self.frames.is_empty()
     }
 }

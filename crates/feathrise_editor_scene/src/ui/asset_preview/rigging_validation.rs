@@ -1,6 +1,7 @@
 //! 人形绑骨真窗口验收。只在显式 validation 及本轮自有工程启用，走原按钮、后台和发布流程。
 
 mod character_motion;
+mod structure;
 mod humanoid;
 use crate::authoring::mesh_edit::character_validation;
 use feathrise_editor_project_browser_model::file_operations::{
@@ -87,7 +88,7 @@ enum Phase {
     CharacterImage,
     CheckHumanoid,
     OpenManual,
-    ExtrudeJoint,
+    Structure(structure::Step),
     SaveJoint,
     ConfirmJoint,
     FinishCharacter,
@@ -399,7 +400,7 @@ fn drive(world: &mut World) {
         let short_phase = matches!(
             run.phase,
             Phase::CreateBlank | Phase::WaitBlank(_) | Phase::Generate(_) | Phase::CharacterImage | Phase::CheckHumanoid
-                | Phase::OpenManual | Phase::ExtrudeJoint | Phase::SaveJoint | Phase::ConfirmJoint
+                | Phase::OpenManual | Phase::Structure(_) | Phase::SaveJoint | Phase::ConfirmJoint
                 | Phase::NavigateScene | Phase::GltfSkyView | Phase::HidePictureGrid | Phase::GltfTreeImage
                 | Phase::RestorePictureGrid | Phase::ToggleGrid | Phase::RestoreGrid | Phase::VerifyGridCycle
                 | Phase::SelectWire | Phase::RestoreShading | Phase::OpenShadingMenu | Phase::CloseShadingMenu
@@ -1068,22 +1069,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let Some(model) = animation.sessions.get(&path) else { return Ok(None); };
             if animation.busy() || model.document.skin_preview_topology().len() != 65 { return Ok(None); }
             if !click(world, run, window, RigAction::Manual(ManualAction::Open)) { return Ok(None); }
-            Phase::ExtrudeJoint
+            Phase::Structure(structure::Step::Extrude)
         }
-        Phase::ExtrudeJoint => {
-            let path = world.resource::<DocumentState>().asset_root().join(OUTPUT);
-            // 自动绑骨后目录可能先于完整草稿根就绪。等同一路径的换代复验完成，
-            // 才向实际绑定该文档的手动面板按下挤出，避免把一次被忙碌门拒绝的点击当成提交。
-            let animation = world.resource::<super::AnimationEditorState>();
-            let Some(model) = animation.sessions.get(&path) else { return Ok(None); };
-            let preview = world.resource::<AssetPreviewState>();
-            let Some(shown) = preview.displayed_model_document(&model.document) else { return Ok(None); };
-            if animation.busy() || model.source_changed || animation.author_path() != Some(path.as_path())
-                || !animation.model_generation.as_ref().is_some_and(|(file, generation)| file == &path && *generation == shown.generation)
-                || gltf_tree::validation_file_index(world, &path).is_none()
-            { return Ok(None); }
-            if !click(world, run, window, RigAction::Manual(ManualAction::Extrude)) { return Ok(None); }
-            Phase::SaveJoint
+        Phase::Structure(step) => {
+            let Some(next) = structure::advance(world, run, window, step)? else { return Ok(None); };
+            next
         }
         Phase::SaveJoint => {
             let animation = world.resource::<super::AnimationEditorState>();

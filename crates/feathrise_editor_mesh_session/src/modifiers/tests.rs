@@ -33,19 +33,99 @@ fn read(document: &GlbStructure) -> (usize,usize,usize) {
     (mesh.vertices.len(), mesh.edges().len(), mesh.faces().len())
 }
 
-#[test]
-fn mirror_then_subdivide_reopens_and_uses_the_edited_base() {
+fn plane() -> GlbStructure {
     let half = EditableMeshGeometry::from_open_surface(
         vec![[0,0,0],[0,0,2000],[2000,0,2000],[2000,0,0]], vec![MeshFace::new(&[0,1,2,3]).unwrap()]).unwrap();
-    let (original, _) = fixture(half);
-    let revise = |before: &GlbStructure, command| {
-        let next = before.edit_surface_transaction(1, |draft| {
-            draft.edit_mesh_modifiers(1, draft.node(1)?.mesh.unwrap(), command, |glb, mesh, options|
-                evaluate(feathrise_editor_mesh::OPERATIONS.topology, glb, 1, mesh, Mat4::IDENTITY, options, &AtomicBool::new(false)))
-        }).unwrap().unwrap();
-        GlbStructure::from_bytes(&next.encode().unwrap()).unwrap()
+    fixture(half).0
+}
+
+fn edit(before: &GlbStructure, command: MeshModifierEdit) -> Result<Option<GlbStructure>, String> {
+    before.edit_surface_transaction(1, |draft| {
+        draft.edit_mesh_modifiers(1, draft.node(1)?.mesh.unwrap(), command, |glb, mesh, options|
+            evaluate(feathrise_editor_mesh::OPERATIONS.topology, glb, 1, mesh, Mat4::IDENTITY, options, &AtomicBool::new(false)))
+    })
+}
+
+fn revise(before: &GlbStructure, command: MeshModifierEdit) -> GlbStructure {
+    let next = edit(before, command).unwrap().unwrap();
+    GlbStructure::from_bytes(&next.encode().unwrap()).unwrap()
+}
+
+#[test]
+fn modifier_controls_reach_plain_mesh_and_skip_zero_spacing() {
+    use super::ModifierAction::*;
+    let mut current = MeshModifiers::default();
+    let mut apply = |action| {
+        let MeshModifierEdit::Set(next) = super::change(current, action).unwrap() else { panic!() };
+        current = next;
+        next
     };
-    let options = MeshModifiers { mirror_x: true, subdivisions: 1, show_base: false };
+    assert_eq!(apply(Solidify(1)).solidify_mm, 1);
+    assert_eq!(apply(Solidify(-5)).solidify_mm, 0);
+    assert_eq!(apply(Bevel(1)).bevel_mm, 1);
+    assert_eq!(apply(Segments(-3)).bevel_segments, 1);
+    assert_eq!(apply(Segments(2)).bevel_segments, 3);
+    assert_eq!(apply(Bevel(-1)).bevel_mm, 0);
+    assert_eq!(apply(Array(1)).array_count, 2);
+    for axis in [1, 2, 0] { assert_eq!(apply(Axis).array_axis, axis); }
+    assert_eq!(apply(Spacing(-19)).spacing_mm, 100);
+    assert_eq!(apply(Spacing(-1)).spacing_mm, -100);
+    assert_eq!(apply(Spacing(1)).spacing_mm, 100);
+    assert_eq!(apply(Spacing(19)).spacing_mm, 2000);
+    assert_eq!(apply(Array(-2)), MeshModifiers::default());
+}
+
+#[test]
+fn solidify_bevel_and_array_share_the_same_editable_base() {
+    use MeshModifierEdit::*;
+    let solid = MeshModifiers { solidify_mm: 100, ..Default::default() };
+    let one = revise(&plane(), Set(solid));
+    assert_eq!(read(&one), (8, 12, 6));
+    let copies = MeshModifiers { array_count: 3, array_axis: 2, spacing_mm: -3000, ..solid };
+    let three = revise(&one, Set(copies));
+    assert_eq!(read(&three), (24, 36, 18));
+    let beveled = MeshModifiers { bevel_mm: 10, bevel_segments: 3, ..copies };
+    let smooth = revise(&three, Set(beveled));
+    let flat = revise(&smooth, Set(MeshModifiers { bevel_segments: 1, ..beveled }));
+    assert!(read(&smooth).2 > read(&flat).2);
+    for (document, min_z) in [(&one, 0.), (&three, -6.), (&flat, -6.), (&smooth, -6.)] {
+        let (_, parts, _, data) = source_glbs::read_editable_geometry(document, 1, &AtomicBool::new(false)).unwrap();
+        let mesh = native_edit_mesh(&parts, None, Mat4::IDENTITY, data).unwrap();
+        assert!((0..mesh.edges().len()).all(|i| mesh.edge_faces(i).count() == 2));
+        assert_eq!(parts[0].0.iter().map(|p| p.z).fold(f32::MAX, f32::min), min_z);
+    }
+    let base = revise(&smooth, Set(MeshModifiers { show_base: true, ..beveled }));
+    assert_eq!(read(&base), (4, 4, 1));
+    let restored = revise(&base, Set(beveled));
+    assert_eq!(restored.mesh_modifiers(1).unwrap(), Some(beveled));
+    assert_eq!(read(&restored), read(&smooth));
+    assert_eq!(read(&revise(&restored, Set(MeshModifiers::default()))), (4, 4, 1));
+    let applied = revise(&restored, Apply);
+    assert_eq!(read(&applied), read(&smooth));
+    assert!(applied.mesh_modifiers(1).unwrap().is_none());
+}
+
+#[test]
+fn modifier_stack_welds_before_shell_and_rolls_back_unusable_bevel() {
+    use MeshModifierEdit::*;
+    let recipe = MeshModifiers { mirror_x: true, solidify_mm: 10, bevel_mm: 1,
+        subdivisions: 1, array_count: 2, array_axis: 1, ..Default::default() };
+    let doc = revise(&plane(), Set(recipe));
+    let (_, parts, _, data) = source_glbs::read_editable_geometry(&doc, 1, &AtomicBool::new(false)).unwrap();
+    let mesh = native_edit_mesh(&parts, None, Mat4::IDENTITY, data).unwrap();
+    assert!((0..mesh.edges().len()).all(|i| mesh.edge_faces(i).count() == 2));
+    assert!(mesh.faces().iter().all(|f| f.indices().len() == 4));
+    let before = doc.encode().unwrap();
+    let too_wide = MeshModifiers { bevel_mm: 10, ..recipe };
+    assert!(edit(&doc, Set(too_wide)).is_err());
+    assert_eq!(doc.encode().unwrap(), before);
+    assert_eq!(read(&revise(&doc, Remove)), (4, 4, 1));
+}
+
+#[test]
+fn mirror_then_subdivide_reopens_and_uses_the_edited_base() {
+    let original = plane();
+    let options = MeshModifiers { mirror_x: true, subdivisions: 1, ..Default::default() };
     let one = revise(&original, MeshModifierEdit::Set(options));
     assert_eq!(read(&one), (15,22,8));
     let two = revise(&one, MeshModifierEdit::Set(MeshModifiers { subdivisions: 2, ..options }));

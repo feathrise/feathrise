@@ -4,6 +4,7 @@ pub(crate) mod interrupt;
 mod actions;
 mod motion;
 mod picking;
+mod precision;
 
 use super::{
     BoxSelectionTools, MeshEditState, SelectElements, modeling::Modeling, uv_input::UvTools,

@@ -4,7 +4,10 @@
 use super::*;
 pub use feathrise_editor_animation_model::resources::MeshCommitKind;
 use crate::{motion::SceneMotionDocument, tree::{main_file::MainFile, SceneObjectTarget}};
-use feathrise_scene_content::{ScenePlacementRecord, read_scene_placements, replace_scene_author_placements};
+use feathrise_scene_content::{ScenePlacementRecord, read_scene_placements};
+#[path = "objects.rs"]
+mod objects;
+pub use objects::{Companion, MainMeshChange};
 
 pub struct MountedSurface {
     pub(super) data: Arc<SourceData>,
@@ -13,6 +16,7 @@ pub struct MountedSurface {
 
 pub struct SurfaceState {
     pub index: usize,
+    pub companion: Option<Companion>,
     pub before: ScenePlacementRecord,
     pub after: ScenePlacementRecord,
     pub before_file: Option<Arc<MainFile>>,
@@ -52,8 +56,24 @@ pub struct SurfaceDraft {
     frozen: FrozenSource,
 }
 
+fn with_native_mesh(record: &ScenePlacementRecord, changed: &ScenePlacementRecord) -> ScenePlacementRecord {
+    let mut after = record.clone();
+    after.asset_path = changed.asset_path.clone();
+    after.asset_target = changed.asset_target.clone();
+    // 主场景中的碰撞开关可能仍是未保存的摆放属性，表面事务只替换网格与材质绑定。
+    if let (ScenePlacementAssetTarget::Primitive { collision: previous, .. } | ScenePlacementAssetTarget::Mesh { collision: previous, .. },
+            ScenePlacementAssetTarget::Primitive { collision, .. } | ScenePlacementAssetTarget::Mesh { collision, .. })
+        = (&record.asset_target, &mut after.asset_target) {
+        *collision = *previous;
+    }
+    after
+}
+
 impl SurfaceInput {
     pub fn edits(&self) -> &SourceGlbEdits { &self.before }
+
+    /// 主场景在首次转换后也会持有源节点地址，不能用 target 是否为空区分外链。
+    pub fn main_scene(&self) -> bool { self.before.scene(&self.path).is_some() }
 
     /// 首次转换前，场景中的直接图元仍由原配方生成。编辑身份来自展开后的文档。
     pub fn builtin(&self) -> Option<(usize, &ScenePlacementRecord)> {
@@ -76,13 +96,7 @@ impl SurfaceInput {
         if staged.scene_id != self.object.scene_id { return Err("主场景已变化".into()); }
         let mut bytes = None;
         if builtin {
-            if let Some(target) = staged.placements.iter_mut().find(|r| r.id == self.record.id) {
-                if !target.asset_target.is_builtin_mesh() { return Err("内置网格配方已变化".into()); }
-                target.asset_target = self.record.asset_target.clone();
-            } else {
-                staged.placements.push(self.record.clone());
-            }
-            bytes = replace_scene_author_placements(&base, &self.path, &staged)?;
+            bytes = objects::materialize_builtin(&base, &self.path, &mut staged, &self.record)?;
         }
         // 已加载的场景目录和摘要绑定同一份来源。仅物化了未保存对象时才重建。
         let (document, directory, hash) = if let Some(bytes) = bytes {
@@ -102,7 +116,8 @@ impl SurfaceInput {
     }
 
     /// 主场景表面修改需要同步摆放与目录，普通引用的文档不需要此文件边界。
-    fn scene_surface(&self, root: &Path, node: usize, displayed: MountedSurface, bytes: &[u8]) -> Result<SurfaceState, String> {
+    fn scene_surface(&self, root: &Path, node: usize, displayed: MountedSurface, bytes: &[u8],
+        structure: &GlbStructure, change: Option<MainMeshChange>) -> Result<SurfaceState, String> {
         let path = &self.path;
         let staged = read_scene_placements(bytes, path)?;
         let changed = staged.placements.iter().find(|r| r.id == self.record.id).ok_or("修改后场景对象丢失")?;
@@ -110,15 +125,7 @@ impl SurfaceInput {
             ScenePlacementAssetTarget::Primitive { .. } | ScenePlacementAssetTarget::Mesh { .. }) {
             return Err("修改后未能取得内嵌网格".into());
         }
-        let mut after = self.record.clone();
-        after.asset_path = changed.asset_path.clone();
-        after.asset_target = changed.asset_target.clone();
-        // 主场景中的碰撞开关可能仍是未保存的摆放属性，表面事务只替换网格与材质绑定。
-        if let (ScenePlacementAssetTarget::Primitive { collision: previous, .. } | ScenePlacementAssetTarget::Mesh { collision: previous, .. },
-                ScenePlacementAssetTarget::Primitive { collision, .. } | ScenePlacementAssetTarget::Mesh { collision, .. })
-            = (&self.record.asset_target, &mut after.asset_target) {
-            *collision = *previous;
-        }
+        let mut after = with_native_mesh(&self.record, changed);
         let directory = self.motion.refresh_file(&root.join(path), bytes, &staged)?;
         let after_file = directory.main_file().cloned().ok_or("修改后场景文件无效")?;
         if after_file.scene_node(&after.id).is_none_or(|n| n.index != node) {
@@ -127,7 +134,17 @@ impl SurfaceInput {
         let previous = self.before.version(path);
         let mut nodes = previous.and_then(|v| v.surface.as_ref()).map(|s| s.nodes.clone()).unwrap_or_default();
         nodes.insert(after.id.clone(), node);
-        Ok(SurfaceState { displayed, before: self.record.clone(), after, index: self.index, nodes,
+        let companion = if let Some(change) = change {
+            if matches!(change, MainMeshChange::Origin(_)) && self.motion.has_placement_track(&after.id) {
+                return Err("摆放带有场景动画，修改原点会改变动作".into());
+            }
+            change.resolve(structure, &staged, &mut after, self.index, node)?
+        } else { None };
+        if let Some(other) = &companion {
+            let address = after_file.scene_node(&other.record.id).ok_or("建模对象缺少主场景节点")?;
+            nodes.insert(other.record.id.clone(), address.index);
+        }
+        Ok(SurfaceState { companion, displayed, before: self.record.clone(), after, index: self.index, nodes,
             before_file: self.motion.main_file().cloned(), after_file })
     }
 }
@@ -137,6 +154,11 @@ impl SurfaceDraft {
     /// 确认前复核原文件和外链，不重复计算手势。首次转换还须同步主场景的摆放与目录。
     pub async fn commit_document(&self, root: &Path, cancel: &AtomicBool,
         document: Arc<AnimationDocument>, kind: MeshCommitKind) -> Result<PreparedSceneMeshEdit, String> {
+        self.commit_mesh_edit(root, cancel, document, kind, None).await
+    }
+
+    pub async fn commit_mesh_edit(&self, root: &Path, cancel: &AtomicBool, document: Arc<AnimationDocument>,
+        kind: MeshCommitKind, change: Option<MainMeshChange>) -> Result<PreparedSceneMeshEdit, String> {
         check_edit_cancel(cancel)?;
         if !Arc::ptr_eq(document.disk_bytes(), self.document.disk_bytes()) {
             return Err("网格候选来自其他文档，请重新操作".into());
@@ -166,6 +188,7 @@ impl SurfaceDraft {
         let mut material_changes = previous.map(|v| v.material_changes.clone()).unwrap_or_default();
         let mut surface = previous.and_then(|v| v.surface.clone());
         let mut mounted_surface = previous.and_then(|v| v.mounted_surface.clone());
+        let mut original_node_poses = before.original_poses(path);
         let mut geometry_projection = previous.map(|v| v.geometry_projection.clone()).unwrap_or_default().after_edit(Some(node));
         let mut bytes = structure.draft_heap_bytes();
         let mut file = None;
@@ -174,7 +197,7 @@ impl SurfaceDraft {
             if before.scene(path).is_some() {
                 let encoded = data.encoded_bytes(&frozen.external)?;
                 bytes = bytes.saturating_add(encoded.capacity());
-                let state = input.scene_surface(root, node, displayed, &encoded)?;
+                let state = input.scene_surface(root, node, displayed, &encoded, &structure, change)?;
                 file = Some(state.after_file.file.clone());
                 surface = Some(Arc::new(state));
                 // 该对象已采用当前材质号，保存时不再重放此前的清理映射。
@@ -184,6 +207,9 @@ impl SurfaceDraft {
             } else {
                 mounted_surface = Some(Arc::new(displayed));
                 geometry_projection = Default::default();
+                // 外链完整重挂会载入整份草稿的节点姿态。旧差量若再叠加到新实例，会重复平移原点。
+                // 纯几何沿用挂载面及其基线，历史旧版本保留原有差量，后续节点编辑从新姿态开始。
+                original_node_poses = Arc::default();
             }
         }
         let file = match file {
@@ -196,7 +222,7 @@ impl SurfaceDraft {
             cleanup: None, material_changes, surface, mounted_surface, geometry_projection,
             original_hash: frozen.original_hash.clone(), original: frozen.original.clone(), external: frozen.external.clone(),
             original_scene_meshes: SourceGlbVersion::original_meshes_after(previous, source.node.as_ref(), &file),
-            original_node_poses: previous.map(|v| v.original_node_poses.clone()).unwrap_or_default(),
+            original_node_poses,
             content_hash, data, file, preview_requires_rewrite: structure.requires_self_contained_preview(),
         };
         let mut after = before.clone();

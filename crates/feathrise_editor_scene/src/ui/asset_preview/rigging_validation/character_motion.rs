@@ -93,13 +93,15 @@ pub(super) fn manual_joint(path: &Path) -> Result<Value, String> {
         let root = joints.next().ok_or("骨架没有根关节")?;
         let child = joints.nth(64).ok_or("重开后缺少新挤出的末端骨骼")?;
         if root.name() != Some("mixamorig:Hips") || !root.children().any(|node| node.index() == child.index())
-            || !child.name().is_some_and(|name| name.starts_with("Bone."))
+            || !child.name().is_some_and(|name| name.starts_with("Bone.") && name.ends_with("tool"))
+            || !bevy::math::Quat::from_array(child.transform().decomposed().1)
+                .abs_diff_eq(bevy::math::Quat::from_rotation_y(15.0_f32.to_radians()), 1e-5)
             || child.transform().decomposed().0 != [0., 0.2, 0.] || joints.next().is_some()
             || skin.inverse_bind_matrices().is_none_or(|accessor| accessor.count() != 66)
             || identity.replace(child.index()).is_some_and(|previous| previous != child.index())
         { return Err("新增关节的父级、静置姿态或逆绑定未保留".into()); }
     }
-    Ok(json!({"node":identity.ok_or("新增关节未绑定")?,"parent":"mixamorig:Hips","offset":[0.,0.2,0.]}))
+    Ok(json!({"node":identity.ok_or("新增关节未绑定")?,"parent":"mixamorig:Hips","offset":[0.,0.2,0.],"suffix":"tool","roll_degrees":15}))
 }
 
 fn publish(document: &AnimationDocument, path: &Path) -> Result<AnimationDocument, String> {

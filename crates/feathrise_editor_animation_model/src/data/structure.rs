@@ -463,6 +463,7 @@ impl GlbStructure {
             return Err("只能删除没有内容的源 GLB 文件夹".into());
         }
         check_unbound(&self.json, &HashSet::from([index]))?;
+        self.check_rig_detach(|i| i == index)?;
         check_static_ancestors(&self.json, [index])?;
         let parent = Hierarchy::read(&self.json)?.parent(index)?;
         detach(&mut self.json, parent, index);
@@ -485,10 +486,20 @@ impl GlbStructure {
 
     /// 文件内移动保留节点序号、其余场景和所有资源。只有可无损变换父空间时才接纳换父。
     pub fn move_node(&mut self, index: usize, parent: GlbParent) -> Result<(), String> {
-        self.move_node_checked(index, parent, false)
+        self.move_node_checked(index, parent, |glb, basis| {
+            let subtree = subtree_indices(&glb.json, index)?;
+            check_unbound(&glb.json, &subtree)?;
+            glb.check_rig_move(&subtree, index, parent)?;
+            if let Some(transform) = preserved_local(&glb.json, index, basis)? {
+                write_trs(&mut glb.json["nodes"][index], transform);
+            }
+            Ok(())
+        })
     }
 
-    fn move_node_checked(&mut self, index: usize, parent: GlbParent, joint: bool) -> Result<(), String> {
+    /// 普通节点只改静置变换；关节还需用同一个父空间换算动作曲线。
+    fn move_node_checked(&mut self, index: usize, parent: GlbParent,
+        preserve: impl FnOnce(&mut Self, Mat4) -> Result<(), String>) -> Result<(), String> {
         child_indices(&self.json, parent)?;
         let hierarchy = Hierarchy::read(&self.json)?;
         let previous = hierarchy.parent(index)?;
@@ -500,8 +511,6 @@ impl GlbStructure {
         if next_lineage.contains(&index) {
             return Err("不能将节点移动到自身或其子节点下".into());
         }
-        // 骨架专用命令已验证蒙皮归属，其余节点仍须禁止隐式改变骨架结构。
-        if !joint { check_unbound(&self.json, &subtree_indices(&self.json, index)?)?; }
         let shared = previous_lineage
             .iter()
             .zip(&next_lineage)
@@ -512,12 +521,9 @@ impl GlbStructure {
         check_static_ancestors(&self.json, source.iter().chain(destination).copied())?;
         // 同一动画祖先下改换静态父节点时，共有祖先的姿态相消；子树内的曲线可原样保留。
         let basis = invert(accumulate(&self.json, destination)?)? * accumulate(&self.json, source)?;
-        let replacement = preserved_local(&self.json, index, basis)?;
+        preserve(self, basis)?;
         detach(&mut self.json, previous, index);
         attach(&mut self.json, parent, index);
-        if let Some(transform) = replacement {
-            write_trs(&mut self.json["nodes"][index], transform);
-        }
         Ok(())
     }
 }

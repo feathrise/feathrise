@@ -54,6 +54,30 @@ pub(super) fn append_inverses(
     Ok(json!(replacement))
 }
 
+/// 关节槽删除和调权保存共用同一交错布局，原访问器仍供其他蒙皮和实例使用。
+pub(super) fn append_weight_set(json: &mut Value, output: &mut AppendBuffer, bytes: &[u8],
+    count: usize, cancel: &AtomicBool) -> Result<(usize, usize), String> {
+    let offset = output.bytes.len();
+    let end = offset.checked_add(bytes.len())
+        .and_then(|size| u32::try_from(size).ok()).ok_or("GLB 权重缓冲超过 4 GiB")?;
+    output.bytes.try_reserve(bytes.len()).map_err(|_| "无法为权重缓冲分配空间")?;
+    for block in bytes.chunks(1024 * 1024) {
+        active(cancel)?;
+        output.bytes.extend_from_slice(block);
+    }
+    debug_assert_eq!(output.bytes.len(), end as usize);
+    let view = list(json, "bufferViews")?.len();
+    push(json, "bufferViews", json!({"buffer": 0, "byteOffset": offset,
+        "byteLength": bytes.len(), "byteStride": 24, "target": 34962}));
+    let joints = list(json, "accessors")?.len();
+    push(json, "accessors", json!({"bufferView": view, "componentType": 5123,
+        "count": count, "type": "VEC4"}));
+    let weights = list(json, "accessors")?.len();
+    push(json, "accessors", json!({"bufferView": view, "byteOffset": 8,
+        "componentType": 5126, "count": count, "type": "VEC4"}));
+    Ok((joints, weights))
+}
+
 impl GlbStructure {
     /// 保留原缓冲、外链 URI 和旧访问器，按节点复用建模器的网格写时复制。
     pub fn replace_skin_weights(&mut self, updates: &[GlbWeightUpdate<'_>], remaps: &[GlbSkinRemap<'_>], cancel: &AtomicBool) -> Result<(), String> {
@@ -83,24 +107,7 @@ impl GlbStructure {
                     return Err("草稿顶点数与原图元不一致".into());
                 }
             }
-            let offset = output.bytes.len();
-            let end = offset.checked_add(update.bytes.len())
-                .and_then(|size| u32::try_from(size).ok()).ok_or("GLB 权重缓冲超过 4 GiB")?;
-            output.bytes.try_reserve(update.bytes.len()).map_err(|_| "无法为权重缓冲分配空间")?;
-            for block in update.bytes.chunks(1024 * 1024) {
-                active(cancel)?;
-                output.bytes.extend_from_slice(block);
-            }
-            debug_assert_eq!(output.bytes.len(), end as usize);
-            let view = list(&json, "bufferViews")?.len();
-            push(&mut json, "bufferViews", json!({"buffer": 0, "byteOffset": offset,
-                "byteLength": update.bytes.len(), "byteStride": 24, "target": 34962}));
-            let joints = list(&json, "accessors")?.len();
-            push(&mut json, "accessors", json!({"bufferView": view, "componentType": 5123,
-                "count": update.count, "type": "VEC4"}));
-            let weights = list(&json, "accessors")?.len();
-            push(&mut json, "accessors", json!({"bufferView": view, "byteOffset": 8,
-                "componentType": 5126, "count": update.count, "type": "VEC4"}));
+            let (joints, weights) = append_weight_set(&mut json, &mut output, update.bytes, update.count, cancel)?;
             let (source, draft) = edited.entry(update.node).or_insert_with(|| (update.mesh, mesh.clone()));
             if *source != update.mesh { return Err("同一节点的网格身份不一致".into()); }
             let attributes = &mut draft["primitives"][update.primitive]["attributes"];

@@ -12,13 +12,15 @@ pub(super) fn pointer_preview(
 ) -> Result<PointerPreview, String> {
     let source = &movement.before.source;
     let frozen = source.preview_source(movement.preview.change.as_ref());
-    let (change, topology) = match (ops.preview)(&frozen, &movement.gesture, mesh, kind, cursor, control, cancel)? {
+    let (change, topology, snap_hit) = match (ops.preview)(&frozen, &movement.gesture, mesh, kind, cursor, control, cancel)? {
         PreviewChange::Unchanged => return Ok((movement.before.clone(), None)),
         PreviewChange::KeepPrevious => return Ok((movement.preview.clone(), None)),
-        PreviewChange::Positions(points, frames) => (source.position_change(points, frames)?, None),
+        PreviewChange::Positions(points, frames, hit) => (source.position_change(points, frames)?, None, hit),
         PreviewChange::Topology(result) => (
-            source.topology_change(result.primitives)?, Some((result.mesh, result.selected)),
+            source.topology_change(result.primitives)?, Some((result.mesh, result.selected)), None,
         ),
     };
-    Ok((MeshDraft::new(source.clone(), Some(change)), topology))
+    let mut draft = MeshDraft::new(source.clone(), Some(change));
+    draft.snap_hit = snap_hit;
+    Ok((draft, topology))
 }

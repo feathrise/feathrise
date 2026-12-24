@@ -432,7 +432,7 @@ pub(crate) mod tests {
         let key = super::super::resources::Key { root: Default::default(), path: "fixture.glb".into(), tab: 1 };
         let session = Session::new(key, Handle::default(), doc, document.clone(), ModelEditOwner { tab: 1, root, generation: 1 });
         let pose = Arc::new(Pose { document: Arc::downgrade(&document), clip: 0, draft: None, time: 0.0,
-            local: Vec::new(), materials: Default::default(), morph_weights: default(), model_local: None, world: matrices, model_world: None, skeleton: Arc::from([]),
+            local: Vec::new(), materials: Default::default(), morph_weights: default(), model_local: None, world: matrices, rig: Default::default(), model_world: None, skeleton: Arc::from([]),
             bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE } });
         let motion = AnimationPreviewRuntime { published_pose: Some(pose.clone()), ..default() };
         let mut binding = WeightBinding::default();
@@ -531,7 +531,7 @@ pub(crate) mod tests {
         let next = Pose {
             document: old.document.clone(), clip: old.clip, draft: old.draft.clone(), time: old.time,
             local: old.local.clone(), materials: old.materials.clone(), morph_weights: old.morph_weights.clone(), model_local: old.model_local.clone(),
-            world: old.world.clone(), model_world: old.model_world.clone(), skeleton: old.skeleton.clone(), bounds: old.bounds,
+            world: old.world.clone(), rig: Default::default(), model_world: old.model_world.clone(), skeleton: old.skeleton.clone(), bounds: old.bounds,
         };
         motion.published_pose = Some(Arc::new(next));
         let error = state.get(&world).unwrap().advance(&mut capture, &parts, &session, &motion, &binding).unwrap_err();
@@ -621,7 +621,7 @@ pub(crate) mod tests {
         };
         let make_pose = || Arc::new(Pose {
             document: Arc::downgrade(&document), clip: 0, draft: None, time: 0.0,
-            local: Vec::new(), materials: Default::default(), morph_weights: default(), model_local: None, world: Vec::new(), model_world: None,
+            local: Vec::new(), materials: Default::default(), morph_weights: default(), model_local: None, world: Vec::new(), rig: Default::default(), model_world: None,
             skeleton: Arc::from([]), bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE },
         });
         let first = make_pose();

@@ -64,6 +64,7 @@ pub(super) enum Event {
     Progress(String),
     HotpatchBaseline(Arc<crate::code_iteration::hotpatch::FatBaseline>),
     Protocol(Envelope),
+    Components(SessionIdentity, u64, feathrise_scene_content::editor_components::ComponentCatalog),
     SceneTree(super::scene_tree::Response),
 }
 

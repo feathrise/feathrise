@@ -113,13 +113,15 @@ pub struct MeshDraft {
     pub source: Arc<NativeSource>,
     pub change: Option<NativeChange>,
     pub boundary: Option<Arc<NativeSource>>,
+    /// 只属于本次已采用预览，不写入文档或撤销历史。
+    pub snap_hit: Option<Vec3>,
 }
 
 pub use crate::source_glbs::NativeChange;
 
 impl MeshDraft {
     pub fn new(source: Arc<NativeSource>, change: Option<NativeChange>) -> Self {
-        Self { source, change, boundary: None }
+        Self { source, change, boundary: None, snap_hit: None }
     }
 
     pub fn scene(&self) -> Result<&ScenePlacementRecord, String> {

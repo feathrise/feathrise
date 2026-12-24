@@ -5,6 +5,10 @@ use ModifierAction as Modifier;
 
 pub(super) fn caption(state: &MeshEditState, action: Action, locale: EditorLocale) -> Option<String> {
     Some(match action {
+        Action::Precision(feathrise_editor_mesh_model::precision::Action::Apply) =>
+            locale.editor_label(if state.precision.mode == feathrise_editor_mesh_model::precision::Mode::Coordinates {
+                "移至坐标"
+            } else { "应用变换" }).into(),
         Action::SelectIssue(issue) => format!("{} {}", locale.editor_label(issue.label()), state.issue_count(issue)),
         Action::AdjustParameter(delta) => {
             let (slide, ..) = state.adjustment()?;
@@ -18,10 +22,34 @@ pub(super) fn caption(state: &MeshEditState, action: Action, locale: EditorLocal
     })
 }
 
-pub(super) fn modifier_caption(state: &MeshEditState, locale: EditorLocale) -> String {
+pub(super) fn modifier_caption(state: &MeshEditState, locale: EditorLocale, menu_open: bool) -> String {
     if state.stale_modifiers() { return locale.editor_label("修改器配方已失效").into(); }
     let Some(current) = state.modifiers() else { return locale.editor_label("修改器").into(); };
-    locale.format("mesh.modifiers.caption", &[("level", current.subdivisions.to_string())])
+    let mut text = if current.subdivisions > 0 {
+        locale.format("mesh.modifiers.caption", &[("level", current.subdivisions.to_string())])
+    } else { locale.editor_label("修改器").to_owned() };
+    if !menu_open {
+        for (enabled, label) in [(current.solidify_mm > 0, "实体化"), (current.bevel_mm > 0, "倒角"),
+            (current.array_count > 1, "阵列")] {
+            if enabled {
+                text.push_str(" · ");
+                text.push_str(locale.editor_label(label));
+            }
+        }
+    }
+    text
+}
+
+pub(super) fn setting(state: &MeshEditState, item: &MeshEditInfo, locale: EditorLocale) -> Option<String> {
+    let m = state.modifiers().unwrap_or_default();
+    Some(match item {
+        MeshEditInfo::SolidifyCaption => format!("{} {} mm", locale.editor_label("实体化"), m.solidify_mm),
+        MeshEditInfo::BevelCaption => format!("{} {} mm · {} {}", locale.editor_label("倒角"), m.bevel_mm,
+            m.bevel_segments, locale.editor_label("段")),
+        MeshEditInfo::ArrayCaption => format!("{} ×{} · {} {:.1} m", locale.editor_label("阵列"), m.array_count,
+            ["X", "Y", "Z"].get(m.array_axis as usize).copied().unwrap_or("?"), m.spacing_mm as f32 / 1000.),
+        _ => return None,
+    })
 }
 
 pub(super) fn adjustment_caption(state: &MeshEditState, locale: EditorLocale) -> Option<String> {

@@ -4,6 +4,7 @@
 
 mod actions; // 高度模式、复制、删除及运行时根定向同步。
 pub(crate) mod animation_controller;
+pub(crate) mod custom_components;
 pub(crate) mod apply_transform; // 普通内置网格应用对象变换，完整候选就绪后发布。
 pub(super) mod cuboid; // 内置立方体的米制尺寸、材质和盒碰撞，复用完整记录事务。
 mod light;
@@ -443,6 +444,7 @@ pub(crate) enum PlacementPropertiesSection {
     WindZone,
     Collision,
     Controller,
+    Components,
     DisplayLod,
     CollisionLod,
 }
@@ -458,14 +460,14 @@ pub(crate) struct SceneEditorAnimationRotationRow;
 impl PlacementPropertiesSection {
     pub(super) fn supported_by(self, record: &ScenePlacementRecord) -> bool {
         if crate::authoring::local_lights::parameters(&record.asset_target).is_some() {
-            return matches!(self, Self::Light | Self::Transform | Self::Apply | Self::Height);
+            return matches!(self, Self::Light | Self::Transform | Self::Apply | Self::Height | Self::Components);
         }
         if crate::authoring::wind_zones::parameters(&record.asset_target).is_some() {
-            return matches!(self, Self::WindZone | Self::Transform | Self::Apply | Self::Height);
+            return matches!(self, Self::WindZone | Self::Transform | Self::Apply | Self::Height | Self::Components);
         }
         match self {
             Self::Light | Self::WindZone => false,
-            Self::Transform | Self::Apply | Self::Height | Self::Geometry => true,
+            Self::Transform | Self::Apply | Self::Height | Self::Geometry | Self::Components => true,
             Self::Material => record.asset_target.is_builtin(),
             Self::Controller => record.asset_target.is_scene0() && record.terrain_patch.is_none()
                 && record.building_preset_id.is_none() && !record.asset_path.is_empty(),

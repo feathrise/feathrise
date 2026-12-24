@@ -22,7 +22,17 @@ pub struct SourceIdentity {
 
 pub use feathrise_scene_content::SceneMotionMaterialSample;
 
+/// 连续播放才继承上个已发布姿态的弹簧状态。临时姿势、跳帧和换片不共享速度。
+#[derive(Default)]
+pub struct RigFrame {
+    pub root: Mat4,
+    pub dynamics: crate::rig::RigState,
+    pub controllers: std::collections::HashSet<usize>,
+    pub error: Option<String>,
+}
+
 pub struct Pose {
+    pub rig: RigFrame,
     /// 仅保留精确文档的弱身份；旧完整画面可以继续显示，但不能按新文档或动作开始编辑。
     pub document: Weak<AnimationDocument>,
     pub clip: usize,

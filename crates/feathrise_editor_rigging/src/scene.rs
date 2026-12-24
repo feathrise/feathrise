@@ -158,6 +158,45 @@ pub(super) fn manual_entry() -> impl Scene {
     fixed_button(RigAction::Manual(ManualAction::Open), "rig.manual.open")
 }
 
+fn joint_text(field: ManualText, key: &'static str) -> impl Scene {
+    bsn! {
+        Node { min_width: px(0), align_items: AlignItems::Center, column_gap: px(6) }
+        Children [
+            @caption(key, colors::TEXT_PRIMARY, ui_metrics::FONT_CONTROL)--
+            ~{field} feathrise_editor_core::EditorTextInput ~{bevy::input_focus::tab_navigation::TabIndex(0)}
+            ~{FocusPolicy::Block} bevy::text::TextCursorStyle::default()
+            ~{bevy::text::EditableText { allow_newlines: false, ..default() }}
+            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
+                font_size: px(ui_metrics::FONT_CONTROL) }
+            TextColor(colors::TEXT_PRIMARY) TextLayout::no_wrap()
+            Node { min_width: px(0), flex_grow: 1.0, flex_basis: px(0), height: px(26),
+                padding: UiRect::horizontal(px(5)), border: px(1), overflow: Overflow::clip() }
+            BackgroundColor(colors::INPUT_BG) BorderColor::all(colors::INPUT_BORDER)
+        ]
+    }
+}
+
+fn joint_structure() -> impl Scene {
+    use ManualAction::*;
+    let command = |action, key| fixed_button(RigAction::Manual(action), key);
+    bsn! {
+        ~{ManualPage::Structure} @section()
+        Children [
+            @command(RestPanel, "rig.manual.rest_panel")--
+            @joint_text(ManualText::Name, "rig.manual.name")--
+            @command(Rename, "rig.manual.rename")--
+            @joint_text(ManualText::Prefix, "rig.manual.prefix")--
+            @joint_text(ManualText::Suffix, "rig.manual.suffix")--
+            @command(RenameBranch, "rig.manual.rename_branch")--
+            @hint("rig.manual.segment_hint")--
+            ManualFields ~{ManualPage::Structure} Node { min_width: px(0), row_gap: px(2), flex_direction: FlexDirection::Column }--
+            @row() Children [@command(Insert, "rig.manual.insert")-- @command(Roll, "rig.manual.roll")]--
+            @row() Children [@command(Dissolve, "rig.manual.dissolve")-- @command(MergeParent, "rig.manual.merge")]--
+            @hint("rig.manual.merge_hint")
+        ]
+    }
+}
+
 fn manual_panel() -> impl Scene {
     use ManualAction::*;
     let command = |action, key| fixed_button(RigAction::Manual(action), key);
@@ -168,12 +207,16 @@ fn manual_panel() -> impl Scene {
             @label(RigText::Manual, colors::TEXT_VALUE, false)--
             @row() Children [@command(Previous, "rig.manual.prev")-- @command(Next, "rig.manual.next")]--
             @row() Children [@command(Root, "rig.manual.root")-- @command(Extrude, "rig.manual.extrude")]--
-            @hint("rig.manual.transform")--
-            ManualFields Node { min_width: px(0), row_gap: px(2), flex_direction: FlexDirection::Column }--
-            @row() Children [@command(Apply, "rig.manual.apply")-- @command(Parent, "rig.manual.parent")]--
-            @row() Children [@command(Mirror, "rig.manual.mirror")-- @command(Delete, "rig.manual.delete")]--
-            @command(Bind, "rig.manual.bind")--
-            @hint("rig.manual.hint")
+            ~{ManualPage::Rest} @section() Children [
+                @command(Structure, "rig.manual.structure")--
+                @hint("rig.manual.transform")--
+                ManualFields ~{ManualPage::Rest} Node { min_width: px(0), row_gap: px(2), flex_direction: FlexDirection::Column }--
+                @row() Children [@command(Apply, "rig.manual.apply")-- @command(Parent, "rig.manual.parent")]--
+                @row() Children [@command(Mirror, "rig.manual.mirror")-- @command(Delete, "rig.manual.delete")]--
+                @command(Bind, "rig.manual.bind")--
+                @hint("rig.manual.hint")
+            ]--
+            @joint_structure()
         ]
     }
 }

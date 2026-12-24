@@ -1,5 +1,5 @@
 //! 手动关节编辑器的表单和选区说明。
-use bevy::prelude::*;
+use bevy::{prelude::*, text::EditableText};
 use feathrise_editor_scene_model::{rigging::{Context, ManualSubmit}, sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}};
 use feathrise_editor_glb_model::rigging::resources::RiggingState;
 use feathrise_editor_weights_model::WeightEditor;
@@ -21,12 +21,22 @@ pub(super) fn caption(tool: &Tool, locale: EditorLocale) -> String {
         ("total", joints.len().to_string()), ("name", doc.nodes[joint.node].name.clone()), ("length", length)])
 }
 
-pub(super) fn mount(mut commands: Commands, assets: Option<Res<AssetServer>>, rows: Query<Entity, Added<ManualFields>>) {
+pub(super) fn pages(state: Res<RiggingState>, mut pages: Query<(&ManualPage, &mut Node), Without<ManualFields>>) {
+    let structure = state.manual.as_ref().is_some_and(|tool| tool.structure && tool.count() > 0);
+    for (page, mut node) in &mut pages {
+        let display = if structure == (*page == ManualPage::Structure) { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+    }
+}
+
+pub(super) fn mount(mut commands: Commands, assets: Option<Res<AssetServer>>,
+    rows: Query<(Entity, &ManualPage), Added<ManualFields>>) {
     let Some(assets) = assets else { return; };
-    for row in &rows {
+    for (row, page) in &rows {
         let font = feathrise_editor_core::editor_font(&assets, FONT_PATH);
         commands.entity(row).with_children(|parent| {
-            for (index, label) in ["X", "Y", "Z", "RX", "RY", "RZ", "P"].into_iter().enumerate() {
+            for (index, label) in ["X", "Y", "Z", "RX", "RY", "RZ", "P", "%", "°"].into_iter().enumerate() {
+                if (index >= 7) != (*page == ManualPage::Structure) { continue; }
                 let step = if index < 3 { 0.01 } else { 1. };
                 let options = NumericScrubFieldOptions::new(label, "", NumericValue::F32(0.),
                     NumericInputSpec::f32(if index == 6 { 0 } else { 3 }).with_step_buttons(false)
@@ -48,6 +58,7 @@ pub(super) fn input(
     mut submit: MessageWriter<ManualSubmit>,
     clicks: Query<(&RigAction, &EditorButtonClick), Changed<EditorButtonClick>>,
     fields: Query<(Entity, &ManualField)>,
+    mut names: Query<(&ManualText, &mut EditableText)>,
     mut commits: MessageReader<NumericInputCommitted>,
     mut values: MessageWriter<NumericInputSetValue>,
 ) {
@@ -96,13 +107,18 @@ pub(super) fn input(
         return;
     };
     let joints = doc.skin_preview_topology();
-    if !std::ptr::eq(tool.source.as_ptr(), Arc::as_ptr(&doc)) {
-        let slot = tool.pending.take().unwrap_or(tool.slot);
+    let changed = !std::ptr::eq(tool.source.as_ptr(), Arc::as_ptr(&doc));
+    if changed {
+        // 插骨可能落在另一个 skin 的旧槽之前。按 GLB 节点重新定位，不能假定新关节总在末尾。
+        let previous = tool.source.upgrade().and_then(|old| old.skin_preview_topology().get(tool.slot).map(|j| j.node));
+        let slot = tool.pending.take().and_then(|node| doc.joint_slot(node))
+            .or_else(|| previous.and_then(|node| doc.joint_slot(node))).unwrap_or(tool.slot);
         tool.select(slot, &doc);
-        if !opening { intent = None; } // 迟到的点击不能应用到刚换代的文档。
+        if joints.is_empty() { tool.structure = false; }
+        if !opening { intent = None; }
     }
     for commit in commits.read() {
-        if commit.outcome == NumericInputCommitOutcome::Accepted
+        if !changed && !tool.refresh_names && commit.outcome == NumericInputCommitOutcome::Accepted
             && let Ok((_, axis)) = fields.get(commit.entity)
             && let Some(value) = commit.value.as_f32().filter(|value| value.is_finite()) {
             tool.values[axis.0] = value;
@@ -110,20 +126,36 @@ pub(super) fn input(
     }
     if let Some(action) = intent && !opening {
         tool.dragged = false;
-        if matches!(action, Previous | Next) && !joints.is_empty() {
+        if matches!(action, RestPanel | Structure) {
+            tool.structure = action == Structure;
+        } else if matches!(action, Previous | Next) && !joints.is_empty() {
             let step = if action == Previous { joints.len() - 1 } else { 1 };
             tool.select((tool.slot + step) % joints.len(), &doc);
         } else {
             let pending = match action {
-                Root | Extrude => Some(joints.len()),
-                Delete => joints.get(tool.slot).and_then(|joint| joint.parent),
+                Root | Extrude | Insert => Some(doc.nodes.len()),
+                Delete | Dissolve | MergeParent => joints.get(tool.slot).and_then(|joint| joint.parent)
+                    .and_then(|index| joints.get(index)).map(|joint| joint.node),
                 _ => None,
             };
-            let request = match (action != Bind).then(|| tool.command(action, &joints)).transpose() {
+            let read = |key| {
+                let (_, field) = names.iter().find(|(kind, _)| **kind == key).ok_or("骨骼名称框未就绪")?;
+                if field.is_composing() { return Err("请先确认输入法中的骨骼名称".into()); }
+                Ok(field.value().to_string())
+            };
+            let request = match (action != Bind).then(|| tool.command(action, &joints, read)).transpose() {
                 Ok(edit) => ManualSubmit::Edit { source: doc.clone(), edit, pending },
                 Err(error) => ManualSubmit::Status(error),
             };
             submit.write(request);
+        }
+    }
+    // 换选或采用新文档才重置名称，视口拖动只更新数字，保留输入法的组合文字。
+    if std::mem::take(&mut tool.refresh_names) {
+        let name = tool.name().unwrap_or_default();
+        for (kind, mut field) in &mut names {
+            let text = if *kind == ManualText::Name { name.as_str() } else { "" };
+            feathrise_editor_ui::replace_single_line_value(&mut field, text, None);
         }
     }
     if std::mem::take(&mut tool.refresh) {

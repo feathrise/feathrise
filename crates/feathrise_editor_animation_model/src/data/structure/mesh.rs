@@ -2,6 +2,7 @@
 
 mod accessor;
 mod polygons;
+mod parts;
 mod seams;
 pub use polygons::{EditFace, MeshEditingData};
 mod frames;
@@ -163,6 +164,39 @@ impl MeshGeometry {
     }
 }
 
+impl super::AnimationDocument {
+    /// 局部顶点减去偏移，节点原点沿相同局部向量移动。主场景的位姿由摆放历史统一写回，
+    /// 此处只改变它的网格，避免覆盖尚未保存的旋转和缩放，或在联合保存时叠加两次位移。
+    pub fn move_mesh_origin(&self, node: usize, offset: Vec3, placement: bool, cancel: &AtomicBool)
+        -> Result<Option<Self>, String> {
+        if !offset.is_finite() { return Err("原点坐标无效".into()); }
+        if offset == Vec3::ZERO { return Ok(None); }
+        let previous = self.structure_snapshot()?;
+        let mut next = previous.as_ref().clone();
+        let bake = Mat4::from_translation(-offset);
+        let poses = if placement {
+            if !previous.node(node)?.children.is_empty() {
+                return Err("请先移出主场景网格的子节点，再设置原点".into());
+            }
+            Vec::new()
+        } else {
+            let mut remaining = previous.node_transform(node)?;
+            let translation = remaining.transform_point(offset);
+            if translation == remaining.translation { return Err("原点偏移小于当前节点可保存的精度".into()); }
+            remaining.translation = translation;
+            previous.baked_poses(node, remaining, bake)?
+        };
+        next.prepare_surface(node)?;
+        next.bake_geometry(node, bake, cancel)?;
+        previous.finish_surface(node, &mut next, |draft| {
+            for (index, pose) in poses { write_trs(&mut draft.json["nodes"][index], pose); }
+            Ok(())
+        })?;
+        accessor::check_cancel(Some(cancel))?;
+        self.adopt_structure(next)
+    }
+}
+
 impl GlbStructure {
     /// 归零指定分量时，把差额折入几何并补偿子节点，保留编辑前的世界形状。
     pub fn bake_mesh_transform(
@@ -175,6 +209,26 @@ impl GlbStructure {
         if original == remaining {
             return Ok(false);
         }
+        let bake = invert(remaining.to_matrix())? * original.to_matrix();
+        let poses = self.baked_poses(index, remaining, bake)?;
+        self.bake_geometry(index, bake, &AtomicBool::new(false))?;
+        for (node, pose) in poses { write_trs(&mut self.json["nodes"][node], pose); }
+        Ok(true)
+    }
+
+    /// 应用变换与移动原点共用子节点补偿。先检查整组姿态，失败时不发布部分结果。
+    fn baked_poses(&self, index: usize, remaining: Transform, bake: Mat4)
+        -> Result<Vec<(usize, Transform)>, String> {
+        let mut poses = vec![(index, checked_trs(remaining)?)];
+        for child in self.node(index)?.children {
+            if let Some(local) = preserved_local(&self.json, child, bake)? {
+                poses.push((child, local));
+            }
+        }
+        Ok(poses)
+    }
+
+    fn bake_geometry(&mut self, index: usize, bake: Mat4, cancel: &AtomicBool) -> Result<(), String> {
         let node = self.node(index)?;
         let mesh_index = node.mesh.ok_or("请选择源 GLB 内的网格")?;
         let source = object_at(&self.json, "nodes", index)?;
@@ -189,20 +243,43 @@ impl GlbStructure {
         check_unbound(&self.json, &HashSet::from([index]))?;
         check_static_ancestors(&self.json, [index])
             .map_err(|_| "该网格含变换动画，无法直接应用变换")?;
-        let bake = invert(remaining.to_matrix())? * original.to_matrix();
+        let mut mesh = object_at(&self.json, "meshes", mesh_index)?.clone();
+        let mut draft = self.json.clone();
+        let mut output = crate::data::writer::AppendBuffer::from_structure(self, &draft, Some(cancel))?;
+        self.transform_primitives(&mut mesh, bake, false, &mut draft, &mut output.bytes, cancel)?;
+        let shared = self.mesh_is_shared(mesh_index)?;
+        publish_node_mesh(&mut draft, index, mesh_index, mesh, shared)?;
+        let mut polygons = self.checked_faces(mesh_index).unwrap_or_default();
+        let mut seams = self.uv_seams(index)?;
+        if bake.determinant() < 0.0 {
+            Self::mirror_mesh_metadata(&mut polygons, &mut seams);
+        }
+        self.adopt_output(draft, output)?;
+        self.set_edit_faces_checked(index, &polygons, Some(cancel))?;
+        self.replace_uv_seams(index, &seams)?;
+        Ok(())
+    }
+
+    fn mirror_mesh_metadata(polygons: &mut [EditFace], seams: &mut [(usize, usize)]) {
+        // 反射将三角 [a,b,c] 改成 [a,c,b]，原 ab、bc、ca 对应新起始角 2、1、0。
+        for (_, corner) in seams {
+            *corner = *corner / 3 * 3 + (2 - *corner % 3);
+        }
+        for face in polygons {
+            face.boundary[1..].reverse();
+            for corner in &mut face.boundary {
+                *corner = *corner / 3 * 3 + [0, 2, 1][*corner % 3];
+            }
+        }
+    }
+
+    /// 应用变换与合并源网格共用局部空间换算。差集的切面额外反转法线，
+    /// 其绕序由布尔运算决定，不能在此再反转一次。
+    fn transform_primitives(&self, mesh: &mut Value, bake: Mat4, invert_normals: bool,
+        draft: &mut Value, binary: &mut Vec<u8>, cancel: &AtomicBool) -> Result<(), String> {
         let normals = invert(bake)?.transpose();
         let mirrored = bake.determinant() < 0.0;
         let linear_changed = [bake.x_axis, bake.y_axis, bake.z_axis] != [Vec4::X, Vec4::Y, Vec4::Z];
-        let children = node
-            .children
-            .into_iter()
-            .map(|child| Ok((child, preserved_local(&self.json, child, bake)?)))
-            .collect::<Result<Vec<_>, String>>()?;
-
-        let mut mesh = object_at(&self.json, "meshes", mesh_index)?.clone();
-        let mut draft = self.json.clone();
-        let mut output = self.append_output()?;
-        let mut binary = &mut output.bytes;
         let mut remapped = HashMap::new();
         for primitive in mesh["primitives"]
             .as_array_mut()
@@ -218,7 +295,8 @@ impl GlbStructure {
             let position = index_field(&primitive["attributes"], "POSITION")?;
             let vertex_count = index_field(object_at(&self.json, "accessors", position)?, "count")?;
             for (name, dimensions) in [("POSITION", 3), ("NORMAL", 3), ("TANGENT", 4)] {
-                if name != "POSITION" && !linear_changed {
+                if (name == "POSITION" && bake == Mat4::IDENTITY)
+                    || (name != "POSITION" && !linear_changed && !invert_normals) {
                     continue;
                 }
                 let Some(accessor) = primitive["attributes"].get(name) else {
@@ -235,14 +313,16 @@ impl GlbStructure {
                         return Err(format!("应用变换需要非稀疏的 FLOAT 属性 {name}"));
                     }
                     // 与网格手势按同一属性视图读取，避免逐图元、逐属性拼接整份草稿。
-                    let mut values = self.read_frames(&primitive["attributes"], name, vertex_count, dimensions, None)?
+                    let mut values = self.read_frames(&primitive["attributes"], name, vertex_count, dimensions, Some(cancel))?
                         .ok_or("缺少待变换的顶点属性")?;
                     let (mut min, mut max) =
                         (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-                    for vertex in values.chunks_exact_mut(dimensions) {
+                    for (i, vertex) in values.chunks_exact_mut(dimensions).enumerate() {
+                        if i % 4096 == 0 { accessor::check_cancel(Some(cancel))?; }
                         let vector = Vec3::new(vertex[0], vertex[1], vertex[2]);
                         let value = match name {
                             "POSITION" => bake.transform_point3(vector),
+                            "NORMAL" if invert_normals => -normalized(normals, vector)?,
                             "NORMAL" => normalized(normals, vector)?,
                             _ => normalized(bake, vector)?,
                         };
@@ -252,12 +332,12 @@ impl GlbStructure {
                         vertex[..3].copy_from_slice(&value.to_array());
                         min = min.min(value);
                         max = max.max(value);
-                        if dimensions == 4 && mirrored {
+                        if dimensions == 4 && mirrored != invert_normals {
                             vertex[3] = -vertex[3];
                         }
                     }
-                    let replacement =
-                        append_accessor(&mut draft, &mut binary, &values, dimensions, false)?;
+                    let replacement = crate::data::writer::append_accessor_cancellable(
+                        draft, binary, &values, dimensions, false, cancel)?;
                     let info_out = &mut draft["accessors"][replacement];
                     if name == "POSITION" {
                         info_out["min"] = json!(min.to_array());
@@ -275,40 +355,15 @@ impl GlbStructure {
             }
             if mirrored && let mode @ 4..=6 = primitive["mode"].as_u64().unwrap_or(4) {
                 // 镜像消去节点行列式的负号，同时翻转绕序和切线手性以保留剔除与法线贴图。
-                let mut indices = self.triangle_indices(primitive, vertex_count, mode)?;
+                let mut indices = self.triangle_indices_inner(primitive, vertex_count, mode, Some(cancel))?;
                 for triangle in indices.chunks_exact_mut(3) {
                     triangle.swap(1, 2);
                 }
-                primitive["indices"] = json!(append_indices(&mut draft, &mut binary, &indices)?);
+                primitive["indices"] = json!(append_indices_checked(draft, binary, &indices, Some(cancel))?);
                 primitive["mode"] = json!(4);
             }
         }
-        let shared = self.mesh_is_shared(mesh_index)?;
-        publish_node_mesh(&mut draft, index, mesh_index, mesh, shared)?;
-        write_trs(&mut draft["nodes"][index], remaining);
-        for (child, pose) in children {
-            if let Some(pose) = pose {
-                write_trs(&mut draft["nodes"][child], pose);
-            }
-        }
-        let mut polygons = self.checked_faces(mesh_index).unwrap_or_default();
-        let mut seams = self.uv_seams(index)?;
-        if mirrored {
-            // 反射将三角 [a,b,c] 改成 [a,c,b]，原 ab、bc、ca 对应新起始角 2、1、0。
-            for (_, corner) in &mut seams {
-                *corner = *corner / 3 * 3 + (2 - *corner % 3);
-            }
-            for face in &mut polygons {
-                face.boundary[1..].reverse();
-                for corner in &mut face.boundary {
-                    *corner = *corner / 3 * 3 + [0, 2, 1][*corner % 3];
-                }
-            }
-        }
-        self.adopt_output(draft, output)?;
-        self.set_edit_faces(index, &polygons)?;
-        self.replace_uv_seams(index, &seams)?;
-        Ok(true)
+        Ok(())
     }
 
     fn buffer_view<'a>(&'a self, accessor: &Value) -> Result<&'a Value, String> {
@@ -324,15 +379,6 @@ impl GlbStructure {
             return Err("压缩网格请在 Blender 中应用变换".into());
         }
         Ok(view)
-    }
-
-    fn triangle_indices(
-        &self,
-        primitive: &Value,
-        vertices: usize,
-        mode: u64,
-    ) -> Result<Vec<u32>, String> {
-        self.triangle_indices_inner(primitive, vertices, mode, None)
     }
 
     fn triangle_indices_inner(&self, primitive: &Value, vertices: usize, mode: u64,

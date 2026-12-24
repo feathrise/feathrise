@@ -38,6 +38,24 @@ fn uv_seams_are_sorted_validated_and_isolated_without_uv0() {
 }
 
 #[test]
+fn reversed_cut_keeps_only_marked_uv_edges_including_clipped_segments() {
+    let mut glb = fixture();
+    glb.set_uv_seams(0, &[(0, 0), (1, 2)], true).unwrap();
+    let (old, indices) = glb.primitive_geometry(0, 0).unwrap();
+    let mut positions = old.clone();
+    let mut vertices = (0..old.len()).map(|i| VertexSource::Reversed(vec![(i, 1.)])).collect::<Vec<_>>();
+    positions.push((old[0] + old[1]) * 0.5);
+    vertices.push(VertexSource::Reversed(vec![(0, 0.5), (1, 0.5)]));
+    // 反向后原 0→1 边分成 1→4 与 4→0。另一个图元及共享原网格的实例不受影响。
+    let edit = PrimitiveTopologyEdit { primitive: 0, expected_positions: &old, expected_indices: &indices,
+        positions: &positions, vertices: &vertices, indices: &[2, 4, 0, 2, 1, 4] };
+    glb.replace_mesh_topology(0, 1, &[edit]).unwrap();
+    let glb = reopen(&glb);
+    assert_eq!(glb.uv_seams(0).unwrap(), [(0, 1), (0, 4), (1, 2)]);
+    assert!(glb.uv_seams(1).unwrap().is_empty());
+}
+
+#[test]
 fn uv_seams_follow_subdivision_uv_splits_and_material_primitives() {
     let mut glb = fixture();
     glb.set_uv_seams(0, &[(0, 0), (1, 2)], true).unwrap();

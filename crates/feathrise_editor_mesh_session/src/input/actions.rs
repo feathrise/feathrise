@@ -21,6 +21,16 @@ pub(super) fn actions(mut frame: Interaction, pointer: &feathrise_editor_ui::Can
         *status = "已清除元素选择；Tab 返回对象模式".into();
         return;
     }
+    if let Some(MeshEditAction::Precision(action)) = request {
+        super::precision::handle(frame, action, mouse);
+        return;
+    }
+    if let Some(MeshEditAction::Object(action)) = request {
+        // 物体级命令和表面编辑共用输入保护；文档所有者负责跨网格的第二个身份。
+        *frame.action = DocumentAction::Object(action);
+        state.release_capture = true;
+        return;
+    }
     if let Some(action @ (MeshEditAction::Surface(_) | MeshEditAction::Modifier(_))) = request {
         *status = match action {
             MeshEditAction::Modifier(edit) => crate::modifiers::prepare(state, frame.ops.topology, edit).map(|edit| {
@@ -94,6 +104,17 @@ pub(super) fn actions(mut frame: Interaction, pointer: &feathrise_editor_ui::Can
         state.release_capture = true;
         *status = if state.symmetry_x { "已开启局部 X 对称，变换、挤出和雕刻同步对侧".into() }
             else { "已关闭局部 X 对称".into() };
+        return;
+    }
+    if let Some(MeshEditAction::SnapTarget(kind)) = request {
+        state.snap_target = (state.snap_target != Some(kind)).then_some(kind);
+        state.release_capture = true;
+        *status = match state.snap_target {
+            Some(MeshElementKind::Vertex) => "移动时优先吸附顶点",
+            Some(MeshElementKind::Edge) => "移动时优先吸附边",
+            Some(MeshElementKind::Face) => "移动时优先吸附面",
+            None => "已关闭几何吸附",
+        }.into();
         return;
     }
     frame.request = request;
@@ -209,6 +230,8 @@ fn start_topology(mut frame: Interaction, action: MeshEditAction, stroke: Option
         gesture: Gesture {
             selected_vertices: mask,
             selected_elements: state.selected.clone(),
+            snap_target: None,
+            exact: None,
             symmetry_x: state.symmetry_x,
             proportional: state.proportional,
             origin,

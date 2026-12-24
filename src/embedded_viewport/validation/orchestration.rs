@@ -362,6 +362,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         Ok("native-preview") => "native_preview_owned_window_validation",
         Ok("preview-chrome") => "preview_chrome_owned_three_level_window_validation",
         Ok("scene-tree") => "resident_project_scene_tree_owned_window_validation",
+        Ok("project-components") => "project_components_owned_window_validation",
         Ok(super::WIND_PREVIEW_SCENARIO) => super::WIND_PREVIEW_SCOPE,
         _ => "resident_dual_mode_owned_window_validation",
     };

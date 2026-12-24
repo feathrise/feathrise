@@ -76,6 +76,12 @@ pub(super) fn advance(scan: &mut InstanceNodeScan, world: &mut World, budget: us
                 if !transform.is_finite() || !transform.inverse().is_finite() { return Err("源节点世界姿态无效".into()); }
                 scan.node = Some((frame.entity, transform, frame.children_tick));
             }
+            let belongs = scan.node.is_some_and(|(node, _, _)| {
+                let parent = if matches!(scan.kind, NodeKind::DirectMesh { .. }) {
+                    PublishedMeshGroup::parent(world, node)
+                } else { Some(node) };
+                entity.get::<ChildOf>().is_some_and(|child| Some(child.parent()) == parent)
+            });
             let marker = match scan.kind {
                 NodeKind::Embedded => entity.get_ref::<EmbeddedPrimitive>().map(|marker|
                     (marker.index, marker.material, marker.inverted, PrimitiveMarker::Embedded(marker.last_changed()))),
@@ -85,13 +91,12 @@ pub(super) fn advance(scan: &mut InstanceNodeScan, world: &mut World, budget: us
                     (Some(visual), Some(marker)) => Some((marker.index, marker.material, marker.inverted,
                         PrimitiveMarker::DirectMesh { visual: visual.last_changed(), embedded: marker.last_changed() })),
                     (None, None) => None,
-                    _ if scan.node.is_some_and(|(node, _, _)| entity.get::<ChildOf>().is_some_and(|parent| parent.parent() == node)) =>
+                    _ if belongs =>
                         return Err("主场景图元的来源标记不完整".into()),
                     _ => None,
                 },
             };
-            if let Some((index, material_index, inverted, marker)) = marker
-                && scan.node.is_some_and(|(node, _, _)| entity.get::<ChildOf>().is_some_and(|parent| parent.parent() == node)) {
+            if let Some((index, material_index, inverted, marker)) = marker && belongs {
                 if index >= scan.expected_primitives || scan.primitives.contains_key(&index) {
                     return Err("实例图元索引无效或重复".into());
                 }
@@ -551,6 +556,34 @@ mod tests {
         let entity = captured.primitives[&1].entity;
         world.entity_mut(entity).remove::<ScenePlacementPrimitiveVisual>();
         assert!(!captured.primitives[&1].matches(&world, root));
+    }
+
+    #[test]
+    fn direct_mesh_reuses_published_group_and_rejects_reparenting() {
+        let mut world = watched_world();
+        let root = world.spawn(GlobalTransform::IDENTITY).id();
+        let group = world.spawn((feathrise_editor_mesh_projection_model::NodeSurfaceGroup { node: root },
+            ChildOf(root), Visibility::Inherited, Transform::IDENTITY)).id();
+        for index in 0..2 {
+            world.spawn((ScenePlacementPrimitiveVisual, EmbeddedPrimitive { index, material: None, inverted: false },
+                Mesh3d::default(), MeshMaterial3d::<StandardMaterial>::default(), ChildOf(group)));
+        }
+        let scan = || InstanceNodeScan::new_direct_mesh(SceneWatch::Foreground, root, 4, 2,
+            SceneMeshMaterials::from(vec![None, None]));
+        assert!(scan().advance(&mut world, 32).is_err(), "未发布的组不能认领");
+        world.entity_mut(root).insert(PublishedMeshGroup(group));
+        let captured = scan().advance(&mut world, 32).unwrap().unwrap();
+        let mut surfaces = NodeSurfaces::begin(&mut world, root).unwrap();
+        assert_eq!(surfaces.group, group);
+        assert!(surfaces.wrap_step(&mut world).unwrap());
+        assert_eq!(surfaces.originals.len(), 2);
+        assert!(captured.primitives.values().all(|p| p.matches_wrapped(&world, &surfaces)));
+        assert!(surfaces.unwrap_step(&mut world));
+        assert_eq!(world.get::<Children>(group).unwrap().len(), 2);
+        let foreign = world.spawn_empty().id();
+        world.entity_mut(group).insert(ChildOf(foreign));
+        assert!(!captured.primitives[&0].matches(&world, root));
+        assert!(NodeSurfaces::begin(&mut world, root).is_none());
     }
 
     #[test]

@@ -2018,6 +2018,14 @@ fn verify_placement(observed: &Value, proof: &Value) -> Result<(), String> {
             let part = &mesh["primitives"][primitive as usize];
             let topology = &mesh["extras"]["feathriseTopology"];
             let seams = &mesh["extras"]["feathriseUvSeams"];
+            if std::env::var("FEATHRISE_MESH_MODELING_VALIDATION").as_deref() == Ok("1") {
+                let m = &mesh["extras"]["feathriseModifiers"];
+                if plane["modeling"]["screenshot"] != "plane-stack.png" || m["version"] != 2 || m["showBase"] != true
+                    || m["solidifyMm"] != 10 || m["bevelMm"] != 1 || m["bevelSegments"] != 4
+                    || m["arrayCount"] != 2 || m["arrayAxis"] != 1 || m["spacingMm"] != 2000 || !m["result"].is_object() {
+                    return Err("缺少分离合并验收证据，或重开后实体化、倒角和阵列配方不完整".into());
+                }
+            }
             if seams["version"] != 1 || seams["edges"].as_array().is_none_or(|e| e.len() != 8) {
                 return Err("重开后中央四条接缝没有保留双侧角映射".into());
             }

@@ -12,6 +12,7 @@ pub struct PreviewSource<'a> {
 pub enum PreviewChange {
     Unchanged,
     KeepPrevious,
-    Positions(Vec<Vec<Vec3>>, Vec<NativePositionTransform>),
+    /// 命中点随同一次求值返回，轴约束下它与实际移动后的支点可以不同。
+    Positions(Vec<Vec<Vec3>>, Vec<NativePositionTransform>, Option<Vec3>),
     Topology(NativeSubdivision),
 }

@@ -58,6 +58,7 @@ pub enum AnimationCommand {
     ToggleMotionPath,
     ToggleOnion,
     ToggleJointLimit,
+    Rig(crate::components::RigAction),
     HingeX,
     KeyJointLimit,
     CopyPose,

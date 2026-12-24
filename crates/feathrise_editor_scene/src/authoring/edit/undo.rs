@@ -233,6 +233,8 @@ pub(crate) fn apply_undo_redo(
         return;
     }
     let changes_deletion = matches!(candidate, EditorCommand::PlacementAdded(_) | EditorCommand::PlacementRemoved { .. })
+        || matches!(candidate, EditorCommand::SourceGlbsChanged { before, after, .. }
+            if after.surface_change_since(before).is_some_and(|change| change.companion.is_some()))
         || matches!(candidate, EditorCommand::BuildingTerrainChanged(change)
             if matches!(change.placement, BuildingPlacementChange::Added { .. }));
     if changes_deletion && session.placement_deletions.write_shared() {
@@ -499,15 +501,17 @@ pub(crate) fn apply_undo_redo(
                     let (expected, replacement) = if undoing { (after, before) } else { (before, after) };
                     draft.source_glb_edits.verify_current(expected)?;
                     if let Some(change) = after.surface_change_since(before) {
-                        let (current, desired, file) = if undoing {
-                            (&change.after, &change.before, change.before_file.clone())
-                        } else { (&change.before, &change.after, Some(change.after_file.clone())) };
+                        let (desired, file) = if undoing {
+                            (&change.before, change.before_file.clone())
+                        } else { (&change.after, Some(change.after_file.clone())) };
                         let bounds = placement_record_bounds(draft, desired)?;
                         desired.validated_transform(&draft.scene_id, bounds)?;
                         patch_preview_parent(draft, &terrain_queries, desired)?;
-                        let target = draft.placements.placements.get_mut(change.index)
-                            .filter(|r| *r == current).ok_or("表面历史的目标对象已变化")?;
-                        *target = desired.clone();
+                        change.validate_records(&draft.placements.placements, undoing)?;
+                        if let Some(other) = &change.companion {
+                            other.record.validated_transform(&draft.scene_id, bounds)?;
+                        }
+                        change.apply_records(&mut draft.placements.placements, undoing);
                         draft.motion.set_main_file(file);
                         refresh_surface = true;
                         placement_world_update = Some((desired.clone(), bounds, true, true));
@@ -972,6 +976,14 @@ pub(crate) fn apply_undo_redo(
             _ => {}
         }
     }
+    if let EditorCommand::SourceGlbsChanged { before, after, .. } = command
+        && let Some(other) = after.surface_change_since(before).and_then(|change| change.companion.as_ref())
+        && let Some((_, bounds, ..)) = &placement_world_update
+        && let Err(error) = crate::authoring::mesh_edit::sync_companion(&mut commands, &asset_server,
+            &mut session, &root_index, &placement_roots, other, *bounds, undoing)
+    {
+        editor.status = format!("网格历史已采用，但另一摆放画面同步失败：{error}");
+    }
     if let Some((ref record, bounds, visible, spawn_when_missing)) = placement_world_update
         && let Err(error) = sync_placement_record_world_impl(
             &mut commands,      // 同帧恢复Transform或删除显隐。
@@ -1084,7 +1096,8 @@ pub(crate) fn apply_undo_redo(
             && let Some(mut edit) = mesh_edit
         {
             let (previous, current) = if undoing { (&change.after, &change.before) } else { (&change.before, &change.after) };
-            edit.reload_scene_history(&session, change.index, previous, current);
+            let indices = (change.index, change.after_index());
+            edit.reload_scene_history(&session, if undoing { (indices.1, indices.0) } else { indices }, previous, current);
         }
     } else if let Some((placement_structure_changed, terrain_changed)) = building_terrain_changed {
         session.mark_building_terrain_changed(
@@ -1152,7 +1165,7 @@ pub(crate) fn apply_undo_redo(
             && let Some(mut edit) = mesh_edit
         {
             let (previous, current) = if undoing { (after, before) } else { (before, after) };
-            edit.reload_scene_history(&session, *record_index, previous, current);
+            edit.reload_scene_history(&session, (*record_index, *record_index), previous, current);
         }
     }
     if let Some(updates) = courtyard_world_updates {

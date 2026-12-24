@@ -110,32 +110,8 @@ pub fn rig_animation_diagnostic(world: &World) -> Option<&str> {
     Some(if editor.model_status.is_empty() { &editor.status } else { &editor.model_status })
 }
 
-use super::data::{normalized_rotation as rotation, world_matrices_under};
-
-/// 通道插值与 glTF 作者面板共用同一实现，防止保存值和预览值使用不同曲线规则。
-pub(super) fn sampled_local(nodes: &[Node], channels: &[Channel], time: f32) -> Vec<Transform> {
-    let mut local: Vec<_> = nodes.iter().map(Node::rest_transform).collect();
-    for channel in channels {
-        if !matches!(channel.path.as_str(), "translation" | "scale" | "rotation") { continue; }
-        let Some(transform) = local.get_mut(channel.node) else {
-            continue;
-        };
-        sample_channel(transform, channel, time);
-    }
-    local
-}
-
-/// 轨迹只需要祖先链，完整姿势和局部采样仍使用同一通道插值与四元数规则。
-pub(super) fn sample_channel(transform: &mut Transform, channel: &Channel, time: f32) {
-    let value = channel.sample(time);
-    if value.iter().any(|value| !value.is_finite()) { return; }
-    match (channel.path.as_str(), value.as_slice()) {
-        ("translation", [x, y, z]) => transform.translation = Vec3::new(*x, *y, *z),
-        ("scale", [x, y, z]) => transform.scale = Vec3::new(*x, *y, *z),
-        ("rotation", [x, y, z, w]) => transform.rotation = rotation([*x, *y, *z, *w]),
-        _ => {}
-    }
-}
+use super::data::world_matrices_under;
+pub(super) use super::data::{sample_channel, sampled_local};
 
 pub(super) fn sampled_pose(nodes: &[Node], channels: &[Channel], time: f32, draft: Option<&PoseDraft>) -> Vec<Transform> {
     let mut local = sampled_local(nodes, channels, time);
@@ -160,7 +136,7 @@ fn prepare_pose(document: Arc<AnimationDocument>, clip: usize, time: f32) -> Pos
 }
 #[cfg(test)]
 fn prepare_pose_draft(document: Arc<AnimationDocument>, clip: usize, time: f32, draft: Option<PoseDraft>) -> Pose {
-    prepare_placed_pose(document, clip, time, draft, Mat4::IDENTITY)
+    prepare_placed_pose(document, clip, time, draft, Mat4::IDENTITY, None)
 }
 
 fn prepare_placed_pose(
@@ -169,12 +145,25 @@ fn prepare_placed_pose(
     time: f32,
     draft: Option<PoseDraft>,
     root: Mat4,
+    previous: Option<&Pose>,
 ) -> Pose {
     let channels = document
         .clips
         .get(clip)
         .map_or(&[][..], |clip| clip.channels.as_slice());
-    let local = sampled_pose(&document.nodes, channels, time, draft.as_ref());
+    let mut local = sampled_pose(&document.nodes, channels, time, draft.as_ref());
+    let mut rig = RigFrame {
+        root, controllers: document.rig().controllers.iter().copied().collect(), ..default()
+    };
+    if !document.rig().constraints.is_empty() && !document.rig_is_baked(clip) {
+        let previous = previous.filter(|p| p.clip == clip && time > p.time && p.rig.error.is_none()
+            && p.draft.is_none() && draft.is_none() && std::ptr::eq(p.document.as_ptr(), Arc::as_ptr(&document)));
+        if let Some(p) = previous { rig.dynamics = p.rig.dynamics.clone(); }
+        let dt = previous.map_or(0., |p| time - p.time);
+        // 求解器失败时整组回退到原动作，骨架和蒙皮始终使用同一个局部姿态。
+        rig.error = feathrise_editor_animation_model::rig::solve(
+            &document, &document.rig().constraints, &mut local, &mut rig.dynamics, dt).err();
+    }
     // 先采用节点默认权重。切换到不含形态键轨道的动作时，两份预览容器都能恢复默认值。
     let mut morph_weights: HashMap<_, _> = (0..document.nodes.len()).filter_map(|node|
         document.morph_weights(node).map(|weights| (node, weights.to_vec()))).collect();
@@ -204,6 +193,7 @@ fn prepare_placed_pose(
     // 保留原取景留白，轮廓本身改为相机投影的固定像素尺寸。
     let padding = Vec3::splat(((maximum - minimum).max_element() * 0.03).max(0.02));
     Pose {
+        rig,
         document: Arc::downgrade(&document),
         clip,
         draft,
@@ -494,6 +484,9 @@ pub(super) fn drive(
                         runtime.candidate_skeleton = prepared.skeleton.take();
                     }
                 } else {
+                    if let Some(error) = &prepared.pose.rig.error {
+                        editor.status = format!("约束求解失败，显示原动作：{error}");
+                    }
                     if let Some(previous) = runtime.pose.replace(prepared.pose) {
                         runtime.retired.poses.push(previous);
                     }
@@ -527,6 +520,7 @@ pub(super) fn drive(
             let retarget = binding.as_ref().filter(|binding| binding.ready())
                 .and_then(|binding| binding.mapping.as_ref()?.retarget.as_ref())
                 .filter(|rig| rig.supports(clip)).cloned();
+            let previous = editor.playing.then(|| runtime.published_pose.clone()).flatten();
             runtime.pending = Some(PendingPose {
                 identity: wanted.clone(),
                 revision: request.0,
@@ -537,7 +531,7 @@ pub(super) fn drive(
                 task: AsyncComputeTaskPool::get().spawn(async move {
                     drop(retired);
                     let pose = published.or_else(|| snapshot.map(|document| {
-                        let mut pose = prepare_placed_pose(document, clip, position, draft, root);
+                        let mut pose = prepare_placed_pose(document, clip, position, draft, root, previous.as_deref());
                         if let Some(rig) = retarget {
                             apply_retarget(&mut pose, &rig);
                         }
@@ -677,7 +671,7 @@ fn scene_placement_transforms_visible_joints_without_changing_keyframe_values() 
     let file = prepare_pose(document.clone(), 0, 0.25);
     let root = Mat4::from_scale_rotation_translation(Vec3::new(2., 3., 0.8),
         Quat::from_rotation_y(0.4), Vec3::new(6., 3., -4.));
-    let scene = prepare_placed_pose(document, 0, 0.25, None, root);
+    let scene = prepare_placed_pose(document, 0, 0.25, None, root, None);
     assert_eq!(file.local, scene.local);
     assert!(!file.world.is_empty());
     for (local, placed) in file.world.iter().zip(&scene.world) {

@@ -6,6 +6,7 @@ use feathrise_editor_mesh_model::{MeshElementKind, ShapeEdit, SubdivisionCorner,
 use feathrise_editor_ui::{EditorChecked, InteractionButton, UiInteraction, colors, localization::editor_label};
 
 mod modeling;
+mod precision;
 
 pub(super) const TOOLBAR: Toolbar = Toolbar { spawn, button };
 
@@ -39,6 +40,7 @@ fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host: ViewportH
             for (label, action, width) in [
                 ("全选 A", MeshEditAction::SelectAll, 74.0),
                 ("框选 B", MeshEditAction::BoxSelect, 74.0),
+                ("精确建模", MeshEditAction::Precision(feathrise_editor_mesh_model::precision::Action::Toggle), 68.),
                 ("挤出 E", MeshEditAction::Extrude, 74.0),
                 ("UV 与材质", MeshEditAction::Surface(MeshSurfaceAction::Toggle), 78.0),
                 ("确认", MeshEditAction::Confirm, 54.0),
@@ -100,6 +102,10 @@ fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host: ViewportH
                 button(tools, font, "三角面转四边面", MeshEditAction::JoinTriangles, 106.0, true, false);
             });
             button(menu, font, "X 对称", MeshEditAction::ToggleSymmetry, 68.0, true, false);
+            for (label, kind) in [("吸附顶点", MeshElementKind::Vertex), ("吸附边", MeshElementKind::Edge),
+                ("吸附面", MeshElementKind::Face)] {
+                button(menu, font, label, MeshEditAction::SnapTarget(kind), 80., true, false);
+            }
             button(menu, font, "比例编辑", MeshEditAction::ToggleProportional, 80.0, true, false);
             button(menu, font, "雕刻", MeshEditAction::Sculpt(SculptAction::Toggle), 68.0, true, false);
             for (label, action) in [("半径 −", MeshEditAction::ProportionalRadius(false)),
@@ -113,7 +119,9 @@ fn spawn(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, host: ViewportH
                 ShapeEdit::Fill, ShapeEdit::Bridge, ShapeEdit::Delete] {
                 button(menu, font, edit.label(), MeshEditAction::Shape(edit), 68.0, true, false);
             }
+            modeling::object_buttons(menu, font, &row);
         }); // 高级入口仍在原工具栏背景内折行，避免单行拉长或浮层溢出窄视口。
+        precision::spawn(bar, font, &row);
         modeling::spawn(bar, font, &row);
         subdivision_controls(bar, font);
         join_angle(bar, font);
@@ -227,6 +235,7 @@ fn button(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, label: &str,
     if editing_only { button.insert(MeshEditOnly); }
     if moving_only { button.insert(MeshMoveOnly); }
     let checked = matches!(action, MeshEditAction::ToggleSymmetry | MeshEditAction::ToggleProportional
+        | MeshEditAction::SnapTarget(_)
         | MeshEditAction::ToggleLinearFalloff | MeshEditAction::Sculpt(SculptAction::Toggle | SculptAction::Mask));
     if checked { button.insert(EditorChecked::default()); }
     button.with_children(|parent| {

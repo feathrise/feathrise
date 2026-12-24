@@ -17,7 +17,7 @@ pub(super) fn submit(
     let Some(request) = requests.read().last() else { return; };
     let (source, edit, pending) = match request {
         ManualSubmit::Status(reason) => { editor.status.clone_from(reason); return; }
-        ManualSubmit::Edit { source, edit, pending } => (source, *edit, *pending),
+        ManualSubmit::Edit { source, edit, pending } => (source, edit.clone(), *pending),
     };
     let Some(tool) = state.manual.as_mut() else { return; };
     if !std::ptr::eq(tool.source.as_ptr(), std::sync::Arc::as_ptr(source)) { return; }

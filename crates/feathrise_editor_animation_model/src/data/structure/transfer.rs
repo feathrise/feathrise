@@ -46,6 +46,7 @@ impl GlbStructure {
         };
         let subtree = subtree_indices(&self.json, index)?;
         check_unbound(&self.json, &subtree)?;
+        self.check_rig_detach(|i| subtree.contains(&i))?;
 
         // 依赖检查、重新编号和编码准备发生在独立候选上。出错时两份草稿保持原状。
         let mut draft = destination.json.clone();

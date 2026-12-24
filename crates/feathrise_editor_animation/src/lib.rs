@@ -36,7 +36,9 @@ mod motion_path;
 mod presentation;
 mod preview;
 mod request;
+mod rig;
 mod retarget;
+mod rig_controls;
 mod scene;
 mod skeleton;
 mod timeline;
@@ -48,7 +50,7 @@ pub mod test_support;
 pub mod workflow_validation;
 
 #[cfg(feature = "validation")]
-pub use components::{AnimationButton, AnimationAction, AnimationNumericInput, AnimationNumericField};
+pub use components::{AnimationButton, AnimationAction, AnimationNumericInput, AnimationNumericField, RigAction, RigField};
 #[cfg(feature = "validation")]
 pub use docking::{ProjectClipProperties, project_clip_properties, properties_panel_visible};
 #[cfg(feature = "validation")]

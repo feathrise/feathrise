@@ -129,12 +129,21 @@ fn clip_header() -> impl Scene {
     }
 }
 
+/// 只让上下工具区分别滚动。标题和轨道留在原位，换行后的按钮保持完整命中高度。
+fn controls_scroll() -> impl Scene {
+    bsn! {
+        SceneEditorPresetWorkspaceScroll ScrollPosition::default() feathrise_editor_ui::EditorScrollArea RelativeCursorPosition::default()
+        Node { width: percent(100), min_width: px(0), min_height: px(0), flex_shrink: 1.0,
+            overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column }
+    }
+}
+
 /// 两种文档只提供数据。节点、姿势、播放区间和动作导航始终属于这一行。
 fn clip_tools() -> impl Scene {
     bsn! {
-        Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column }
+        @controls_scroll() Node { min_height: px(timeline::CONTROL_HEIGHT) }
         Children [
-            @wrap_row() Node { width: percent(100), column_gap: px(2) }
+            @wrap_row() Node { width: percent(100), column_gap: px(2), flex_shrink: 0.0 }
             Children [
                 // 名称只用这一行的剩余宽度，切换到长骨骼名不能挤走右侧的还原按钮。
                 @property_home(PropertySection::Pose) Node { flex_basis: px(126), flex_grow: 1.0, max_width: px(230) }
@@ -161,7 +170,7 @@ fn clip_tools() -> impl Scene {
                 ~{AnimationWriteControls::History} @button("还原姿势", AnimationAction::ResetPose)
             ]--
             // 高级工具按需展开。默认停靠时为整组变换通道保留五行，所有控件仍按自然宽度换行。
-            ~{AnimationWriteControls::SkeletonTools} @wrap_row() Node { display: Display::None, width: percent(100) }
+            ~{AnimationWriteControls::SkeletonTools} @wrap_row() Node { display: Display::None, width: percent(100), flex_shrink: 0.0 }
             Children [
                 @button("末端 IK", AnimationAction::ToggleIk)--
                 @button("锁脚起点", AnimationAction::LockFoot)--
@@ -170,9 +179,11 @@ fn clip_tools() -> impl Scene {
                 @button("运动轨迹", AnimationAction::ToggleMotionPath)--
                 @button("洋葱皮", AnimationAction::ToggleOnion)--
                 @numeric_slot(AnimationNumericField::OnionStep) Node { max_width: px(118) }--
-                @button("旋转限制", AnimationAction::ToggleJointLimit)
+                @button("旋转限制", AnimationAction::ToggleJointLimit)--
+                @rig_button(RigAction::Toggle)
             ]--
-            ~{AnimationWriteControls::JointLimit} @wrap_row() Node { display: Display::None, width: percent(100) }
+            @rig_tools()--
+            ~{AnimationWriteControls::JointLimit} @wrap_row() Node { display: Display::None, width: percent(100), flex_shrink: 0.0 }
             Children [
                 @button("绕 X 轴", AnimationAction::Hinge(0))--
                 @button("绕 Y 轴", AnimationAction::Hinge(1))--
@@ -182,7 +193,7 @@ fn clip_tools() -> impl Scene {
                 @button("限制插帧", AnimationAction::KeyJointLimit)--
                 @button("解除限制", AnimationAction::ClearJointLimit)
             ]--
-            ~{AnimationWriteControls::PoseLibrary} @wrap_row() Node { display: Display::None, width: percent(100) }
+            ~{AnimationWriteControls::PoseLibrary} @wrap_row() Node { display: Display::None, width: percent(100), flex_shrink: 0.0 }
             Children [
                 @button("复制姿势", AnimationAction::Library(LibraryAction::Copy))--
                 @button("粘贴插帧", AnimationAction::Library(LibraryAction::Paste))--
@@ -196,11 +207,52 @@ fn clip_tools() -> impl Scene {
                 @button("删除姿势", AnimationAction::Library(LibraryAction::Delete))--
                 @button("刷新", AnimationAction::Library(LibraryAction::Refresh))
             ]--
-            @property_home(PropertySection::Binding)
+            @property_home(PropertySection::Binding) Node { flex_shrink: 0.0 }
             Children [
                 ~{PropertySection::Binding} BindModelHome @wrap_row()
                 Children [@bind_button()-- @button("仅骨架", AnimationAction::UnbindModel)-- @bind_status()]
             ]
+        ]
+    }
+}
+
+fn rig_button(action: RigAction) -> impl Scene {
+    bsn! { ~{AnimationWriteControls::RigButton(action)} @button("", AnimationAction::Rig(action)) }
+}
+
+fn rig_value(field: RigField) -> impl Scene {
+    bsn! { @numeric_slot(AnimationNumericField::Rig(field)) Node { max_width: px(138) } }
+}
+
+/// 控制器和约束复用动作面板的输入、按钮与焦点。只有当前约束类型需要的参数参与排版。
+fn rig_tools() -> impl Scene {
+    bsn! {
+        ~{AnimationWriteControls::RigPanel} @wrap_row() Node { display: Display::None, width: percent(100), flex_shrink: 0.0 }
+        Children [
+            @super::clip_management::field(super::clip_management::Field::ControllerName)--
+            @rig_button(RigAction::Controller)--
+            @step_button(AnimationAction::Rig(RigAction::Previous), Icon::Up, "上条约束")--
+            @label("", AnimationLabel::RigSummary) Node { flex_grow: 1.0, flex_basis: px(205), overflow: Overflow::clip() }--
+            @step_button(AnimationAction::Rig(RigAction::Next), Icon::Down, "下条约束")--
+            @rig_button(RigAction::SetNode)--
+            @rig_button(RigAction::SetTarget)--
+            @rig_button(RigAction::SetPole)--
+            @rig_button(RigAction::ClearPole)--
+            @rig_button(RigAction::Kind)--
+            @rig_button(RigAction::Enabled)--
+            @rig_button(RigAction::Translation)--
+            @rig_button(RigAction::Rotation)--
+            @rig_button(RigAction::Scale)--
+            @rig_button(RigAction::Axis)--
+            @rig_value(RigField::Length)--
+            @rig_value(RigField::Stiffness)--
+            @rig_value(RigField::Damping)--
+            @rig_value(RigField::Weight)--
+            @rig_button(RigAction::Add)--
+            @rig_button(RigAction::Apply)--
+            @rig_button(RigAction::Reset)--
+            @rig_button(RigAction::Remove)--
+            @rig_button(RigAction::Bake)
         ]
     }
 }
@@ -220,10 +272,7 @@ fn key_fields() -> impl Scene {
 
 fn curve_footer() -> impl Scene {
     bsn! {
-        SceneEditorPresetWorkspaceScroll ScrollPosition::default() feathrise_editor_ui::EditorScrollArea RelativeCursorPosition::default()
-        // 按实际内容占高。材质、形态键或曲线展开后才增加行，停靠区不足时仍能滚到曲线手柄。
-        Node { width: percent(100), min_width: px(0), min_height: px(0), flex_shrink: 1.0,
-            overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column }
+        @controls_scroll()
         Children [
             @timeline::panel::operations(key_fields())--
             AnimationWriteControls @wrap_row() Node { width: percent(100), flex_shrink: 0.0 }
@@ -276,6 +325,7 @@ pub(super) fn setup_numeric_inputs(
             AnimationNumericField::OnionStep => ("间隔帧", 1.0, 1.0, u32::MAX as f32, 0),
             AnimationNumericField::MinAngle => ("最小角°", 1.0, -180.0, 180.0, 2),
             AnimationNumericField::MaxAngle => ("最大角°", 1.0, -180.0, 180.0, 2),
+            AnimationNumericField::Rig(field) => field.spec(),
         };
         let spec = NumericInputSpec::f32(decimals)
             .with_step_buttons(false)

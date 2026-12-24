@@ -25,7 +25,7 @@ impl SelectElements for MeshEditState {
             self.pivot = Some(SelectionGeometry::build(mesh, self.kind, self.selected.clone(), false,
                 &AtomicBool::new(false)).expect("同步选区没有取消来源"));
         }
-        self.cached_origin(mesh)
+        self.cached_origin(mesh).map(|p| self.transform_origin(p))
     }
 
     fn defer_pick(&mut self, mesh: &Arc<WorldMesh>, camera: MoveCamera, proposed: MeshSelection) {

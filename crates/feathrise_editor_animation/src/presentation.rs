@@ -48,6 +48,7 @@ fn button_label(
         AnimationAction::ToggleMotionPath => locale.editor_label("运动轨迹").into(),
         AnimationAction::ToggleOnion => locale.editor_label("洋葱皮").into(),
         AnimationAction::ToggleJointLimit => locale.editor_label("旋转限制").into(),
+        AnimationAction::Rig(RigAction::Toggle) => locale.editor_label("控制与约束").into(),
         AnimationAction::Hinge(axis) => locale.editor_label(["绕 X 轴", "绕 Y 轴", "绕 Z 轴"][axis]).into(),
         AnimationAction::ClearJointLimit => locale.editor_label("解除限制").into(),
         AnimationAction::KeyJointLimit => locale.editor_label("限制插帧").into(),
@@ -221,6 +222,8 @@ pub(super) fn sync(
     let show_path = skeleton.is_some_and(|s| s.show_motion_path);
     let onion = skeleton.map_or(0, |s| s.onion_frames);
     let limits = skeleton.filter(|s| s.show_joint_limit);
+    let rig_source = skeleton.is_some() && expanded_glb && !dock.scene_reference();
+    let rig = rig_source.then(|| super::rig_controls::Panel::open(&state)).flatten();
     let limit = limits.and_then(|s| s.document.joint_limit(s.selected_node?));
     if let Ok(mut rail) = rails.single_mut() {
         let mut selected = None;
@@ -263,6 +266,9 @@ pub(super) fn sync(
                     AnimationWriteControls::SkeletonTools => skeleton.is_some(),
                     AnimationWriteControls::PoseLibrary => show_library,
                     AnimationWriteControls::JointLimit => limits.is_some(),
+                    AnimationWriteControls::RigPanel => rig.is_some(),
+                    AnimationWriteControls::RigButton(RigAction::Toggle) => rig_source,
+                    AnimationWriteControls::RigButton(op) => rig.is_some_and(|panel| panel.visible(*op)),
                     AnimationWriteControls::History => true,
                     AnimationWriteControls::MorphTrack => clip_ui && morph_track.is_some(),
                     AnimationWriteControls::MorphValues => clip_ui && morph.is_some(),
@@ -291,6 +297,7 @@ pub(super) fn sync(
             let display = match slot.0 {
                 AnimationNumericField::Range(_) if !clip_ui => Display::None,
                 AnimationNumericField::OnionStep if onion == 0 => Display::None,
+                AnimationNumericField::Rig(field) if rig.and_then(|panel| panel.value(field)).is_none() => Display::None,
                 AnimationNumericField::Color(_) | AnimationNumericField::Roughness
                     if slot.0.material_axis(path).is_none() => Display::None,
                 _ => Display::Flex,
@@ -332,6 +339,8 @@ pub(super) fn sync(
                 && match marker.action {
                     AnimationAction::CreateMorphTrack => morph_track.is_some(),
                     AnimationAction::Library(op) => show_library && library.as_deref().is_some_and(|l| l.enabled(op, view.pose_dirty)),
+                    AnimationAction::Rig(RigAction::Toggle) => rig_source && view.editable,
+                    AnimationAction::Rig(op) => rig.is_some_and(|panel| panel.enabled(op)),
                     AnimationAction::PreviousMorphTarget => morph.is_some_and(|morph| morph.index > 0),
                     AnimationAction::NextMorphTarget => morph.is_some_and(|morph| morph.index + 1 < morph.count),
                     _ => true,
@@ -346,6 +355,8 @@ pub(super) fn sync(
             || marker.action == AnimationAction::ToggleMotionPath && show_path
             || marker.action == AnimationAction::ToggleOnion && onion > 0
             || marker.action == AnimationAction::ToggleJointLimit && limits.is_some()
+            || marker.action == AnimationAction::Rig(RigAction::Toggle) && rig.is_some()
+            || matches!(marker.action, AnimationAction::Rig(op) if rig.is_some_and(|panel| panel.selected(op)))
             || limit.is_some_and(|l| marker.action == AnimationAction::Hinge(l.axis))
             || marker.action == AnimationAction::LockFoot && locking
             || (marker.action == AnimationAction::ToggleEditing && (writing_ui || model.is_some() && state.can_edit_selected()));
@@ -362,6 +373,9 @@ pub(super) fn sync(
             AnimationLabel::Clip if !in_place => view.clip_name.clone(),
             AnimationLabel::PoseSummary if show_library => library.as_deref().map(|l| l.summary(locale)).unwrap_or_default(),
             AnimationLabel::PoseSummary => String::new(),
+            AnimationLabel::RigSummary => rig.map(|panel| panel.summary(locale)).unwrap_or_default(),
+            AnimationLabel::Button(AnimationAction::Rig(op)) if op != RigAction::Toggle =>
+                rig.map(|panel| panel.label(op, locale)).unwrap_or_default(),
             AnimationLabel::Button(AnimationAction::Library(LibraryAction::Delete))
                 if library.as_deref().is_some_and(|l| l.confirming) => locale.editor_label("确认删除").into(),
             AnimationLabel::Clip => {
@@ -439,7 +453,11 @@ pub(super) fn sync(
                 };
                 if !view.status.is_empty() {
                     status.push_str(" · ");
-                    status.push_str(&locale.editor_notice(&view.status));
+                    // 求解器会在回退原因中附带具体约束诊断，只有这个参数也是编辑器文案。
+                    let notice = locale.editor_notice_with("animation.rig.preview_error", &view.status,
+                        |_, error| locale.editor_notice(error).into_owned())
+                        .map_or_else(|| locale.editor_notice(&view.status), std::borrow::Cow::Owned);
+                    status.push_str(&notice);
                 }
                 status
             }
@@ -463,9 +481,11 @@ pub(super) fn sync(
             AnimationNumericField::OnionStep => (onion > 0).then_some(onion as f32),
             AnimationNumericField::MinAngle => limit.map(|l| l.min),
             AnimationNumericField::MaxAngle => limit.map(|l| l.max),
+            AnimationNumericField::Rig(field) => rig.and_then(|panel| panel.value(field)),
         };
         let enabled = ready && target.is_some() && match marker.field {
             AnimationNumericField::Range(ClipFrameField::Frame) => !view.pose_dirty,
+            AnimationNumericField::Rig(_) => rig.is_some_and(|panel| panel.writable()),
             AnimationNumericField::MorphWeight => writing_ui && view.editable && morph.is_some_and(|m| m.editable_weight),
             AnimationNumericField::Color(_) | AnimationNumericField::Roughness =>
                 writing_ui && view.editable && (scene.is_some() || super::control::can_edit_value(&state)),
@@ -492,6 +512,7 @@ pub(super) fn sync(
             AnimationNumericField::Range(_) | AnimationNumericField::OnionStep => 0,
             AnimationNumericField::MinAngle | AnimationNumericField::MaxAngle => 2,
             AnimationNumericField::Frame => 3,
+            AnimationNumericField::Rig(field) => field.spec().4,
             AnimationNumericField::Color(_) | AnimationNumericField::Roughness | AnimationNumericField::MorphWeight => 5,
         };
         let target = round_to_decimals(target.unwrap_or(0.0), decimals).clamp(f32::MIN, f32::MAX);

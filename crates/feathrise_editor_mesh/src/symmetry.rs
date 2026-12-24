@@ -15,9 +15,9 @@ fn native_pair(source: &PreviewSource<'_>, p: usize, i: usize) -> [Vec3; 2] {
     [point, point + offset]
 }
 
-pub fn extrusion_selection(source: &PreviewSource<'_>, movement: &Gesture, mesh: &WorldMesh, cancel: &AtomicBool) -> Result<MeshSelection, String> {
-    let mut faces = movement.selected_elements.clone();
-    if !movement.symmetry_x { return Ok(faces); }
+/// 挤出和吸附都按局部来源、静置形态两套坐标确认对侧，不在已旋转的世界空间翻转 X。
+pub(super) fn mirrored(source: &PreviewSource<'_>, mesh: &WorldMesh, selected: &MeshSelection,
+    cancel: &AtomicBool) -> Result<impl Fn(usize) -> bool, String> {
     let mut positions = vec![[Vec3::ZERO; 2]; mesh.vertices.len()];
     let mut ids = mesh.source_vertices().iter();
     for (p, (points, _)) in source.geometry.primitives.iter().enumerate() {
@@ -26,16 +26,23 @@ pub fn extrusion_selection(source: &PreviewSource<'_>, movement: &Gesture, mesh:
             positions[*ids.next().ok_or("图元来源已变化")?] = native_pair(source, p, i);
         }
     }
-    // 对侧三角化可能选择另一条对角线，因此按完整面区的顶点集合查找。
-    let selected = mesh.selected_vertices_checked(MeshElementKind::Face, &faces, cancel)?;
     let mut reflected = HashSet::with_capacity(selected.len());
     for v in selected.iter() {
         check_cancel(cancel)?;
         reflected.insert(positions[v].map(|p| point_key(mirror(p))));
     }
+    Ok(move |vertex: usize| reflected.contains(&positions[vertex].map(point_key)))
+}
+
+pub fn extrusion_selection(source: &PreviewSource<'_>, movement: &Gesture, mesh: &WorldMesh, cancel: &AtomicBool) -> Result<MeshSelection, String> {
+    let mut faces = movement.selected_elements.clone();
+    if !movement.symmetry_x { return Ok(faces); }
+    // 对侧三角化可能选择另一条对角线，因此按完整面区的顶点集合查找。
+    let selected = mesh.selected_vertices_checked(MeshElementKind::Face, &faces, cancel)?;
+    let mirrored = mirrored(source, mesh, &selected, cancel)?;
     for (i, face) in mesh.faces().iter().enumerate() {
         check_cancel(cancel)?;
-        if face.indices().iter().all(|&v| reflected.contains(&positions[v as usize].map(point_key))) { faces.insert(i); }
+        if face.indices().iter().all(|&v| mirrored(v as usize)) { faces.insert(i); }
     }
     Ok(faces)
 }

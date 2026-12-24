@@ -1,0 +1,233 @@
+//! 覆盖真实 GLB 写入、时间轴增量、操作失败与跨保存的历史。
+use super::*;
+use crate::data::{JointEdit, sampled_local, tests::{TemporaryDirectory, test_scene}};
+use crate::resources::{Edit, StructureOrigin};
+use std::sync::{Arc, atomic::AtomicBool};
+
+fn rig_source() -> AnimationDocument {
+    let doc = test_scene(&json!({
+        "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+        "extras":{"unknown":{"preserve":12}},
+        "nodes":[{"name":"Root","children":[1],"extras":{"feathrise_joint":true}},
+                 {"name":"Arm","children":[2],"translation":[0,1,0],"extras":{"feathrise_joint":true}},
+                 {"name":"Palm","translation":[0,1,0],"extras":{"feathrise_joint":true}}],
+    }));
+    doc.edit_structure(|draft| {
+        assert_eq!(draft.edit_rig(RigEdit::AddController {name:"Target".into(),translation:Vec3::X})?, Some(3));
+        assert_eq!(draft.edit_rig(RigEdit::AddController {name:"Pole".into(),translation:Vec3::Z})?, Some(4));
+        Ok(())
+    }).unwrap()
+}
+
+fn constraint(kind: RigKind) -> RigConstraint {
+    RigConstraint {node:2,target:3,weight:1.,enabled:true,kind}
+}
+
+fn edit(doc: &AnimationDocument, action: RigEdit) -> AnimationDocument {
+    doc.edit_structure(|draft| draft.edit_rig(action).map(drop)).unwrap()
+}
+
+fn motion(doc: &mut AnimationDocument) {
+    let mut clip = doc.create_clip().unwrap();
+    clip.channels.retain(|channel| channel.node == 3 && channel.path == "translation");
+    let target = &mut clip.channels[0];
+    target.source_index = 0;
+    target.keys[1].value = vec![1.,1.,0.];
+    target.keys[1].time = 1.11;
+    target.insert_key(0.37, vec![0.75,0.25,0.]).unwrap();
+    doc.insert_clip(0, &clip, None).unwrap();
+}
+
+#[test]
+fn controls_and_constraint_types_round_trip_and_disabled_ik_is_fk() {
+    let doc = rig_source();
+    assert_eq!(doc.rig().controllers, [3,4]);
+    assert_eq!(doc.nodes[3].parent, None);
+    assert_eq!(doc.joint_slot(3), Some(3));
+    assert!(doc.can_animate_node(3));
+    let mut draft = doc.clone();
+    for kind in [
+        RigKind::TwoBoneIk {pole:Some(4)}, RigKind::Parent,
+        RigKind::Copy {translation:true,rotation:false,scale:true}, RigKind::Aim {axis:Vec3::X},
+        RigKind::ChainIk {length:2}, RigKind::Twist {length:2, axis:Vec3::Y},
+        RigKind::Spring {stiffness:100., damping:16.},
+    ] {
+        let c = constraint(kind);
+        draft = edit(&draft, RigEdit::Add(c));
+        assert_eq!(draft.rig().constraints, [c]);
+        let mut active = draft.clone();
+        motion(&mut active);
+        let snapshot = active.bake_rig(0, 30., &AtomicBool::new(false)).unwrap();
+        active.insert_clip(1, &snapshot.clip, Some(&snapshot)).unwrap();
+        let bytes = active.encode().unwrap();
+        bevy::gltf::gltf::Gltf::from_slice(&bytes).unwrap();
+        let reloaded = AnimationDocument::from_glb_bytes(std::path::Path::new("kinematics.glb"), bytes).unwrap();
+        assert_eq!(reloaded.rig().constraints, [c]);
+        assert!(reloaded.rig_is_baked(1));
+        assert_eq!(reloaded.clips[1].duration(), 1.11);
+        let mut fk = c;
+        fk.enabled = false;
+        draft = edit(&draft, RigEdit::Replace {index:0,constraint:fk});
+        assert_eq!(draft.rig().constraints, [fk]);
+        let mut disabled = draft.clone();
+        motion(&mut disabled);
+        assert!(disabled.bake_rig(0,30.,&AtomicBool::new(false)).is_err());
+        draft = edit(&draft, RigEdit::Remove {index:0});
+    }
+    assert_eq!(draft.rig(), doc.rig());
+    assert_eq!(draft.source.json["extras"]["unknown"]["preserve"], 12);
+}
+
+#[test]
+fn invalid_edits_and_deleting_a_referenced_controller_leave_original_intact() {
+    let doc = edit(&rig_source(), RigEdit::Add(constraint(RigKind::TwoBoneIk {pole:Some(4)})));
+    let mut draft = doc.source_structure().clone();
+    let before = draft.encode().unwrap();
+    for invalid in [
+        RigEdit::Remove {index:1},
+        RigEdit::AddController {name:"Target".into(),translation:Vec3::ZERO},
+        RigEdit::Add(RigConstraint {target:2,..constraint(RigKind::Parent)}),
+        RigEdit::Add(RigConstraint {weight:f32::NAN,..constraint(RigKind::Parent)}),
+        RigEdit::Add(constraint(RigKind::ChainIk {length:99})),
+    ] {
+        assert!(draft.edit_rig(invalid).is_err());
+        assert_eq!(draft.encode().unwrap(), before);
+    }
+    for node in [2,3,4] {
+        assert!(draft.edit_joint(JointEdit::Delete {node}).is_err());
+        assert_eq!(draft.encode().unwrap(), before);
+    }
+    draft.edit_rig(RigEdit::Remove {index:0}).unwrap();
+    draft.edit_joint(JointEdit::Delete {node:3}).unwrap();
+    assert_eq!(draft.json["extras"][RIG]["controllers"], json!([4]));
+    draft.json["extras"][RIG]["future"] = json!(123);
+    let before = draft.encode().unwrap();
+    assert!(draft.edit_rig(RigEdit::Add(constraint(RigKind::Parent))).is_err());
+    assert_eq!(draft.encode().unwrap(), before);
+}
+
+#[test]
+fn structure_edits_cannot_retarget_an_existing_chain_even_when_disabled() {
+    // 父链 0 → 1 → 5 → 2 足够长。插骨、溶解或换父后链长仍合法，但受控骨会被悄悄替换。
+    let mut base = rig_source().source_structure().clone();
+    assert_eq!(base.edit_joint(JointEdit::Insert {node:2, factor:0.5}).unwrap(), Some(5));
+    for c in [
+        constraint(RigKind::TwoBoneIk {pole:Some(4)}),
+        RigConstraint {enabled:false, ..constraint(RigKind::ChainIk {length:2})},
+        RigConstraint {weight:0., ..constraint(RigKind::Twist {length:2, axis:Vec3::Y})},
+    ] {
+        let mut draft = base.clone();
+        draft.edit_rig(RigEdit::Add(c)).unwrap();
+        let before = draft.encode().unwrap();
+        for action in [
+            JointEdit::Insert {node:2, factor:0.5},
+            JointEdit::Dissolve {node:5},
+            JointEdit::Reparent {node:2, parent:Some(1)},
+        ] {
+            assert!(draft.edit_joint(action.clone()).unwrap_err().contains("实际驱动"));
+            assert_eq!(draft.encode().unwrap(), before);
+            base.clone().edit_joint(action).unwrap();
+        }
+        draft.edit_joint(JointEdit::Rename {node:5, name:"Elbow".into()}).unwrap();
+    }
+}
+
+#[test]
+fn tree_moves_preserve_chains_and_cannot_detach_rig_nodes_from_the_source() {
+    use GlbParent::{Node, Scene};
+    let mut source = rig_source().source_structure().clone();
+    let mut destination = source.clone();
+    source.edit_joint(JointEdit::Insert {node:2, factor:0.5}).unwrap();
+    let pole = source.create_folder(Scene(0), "Pole target").unwrap();
+    let wrapper = source.create_folder(Scene(0), "Controls").unwrap();
+    source.edit_rig(RigEdit::Add(constraint(RigKind::TwoBoneIk {pole:Some(pole)}))).unwrap();
+    // 同一文件整理目标层级不会改绑。将目标移入受控分支则成环，普通树拖动也必须拒绝。
+    source.move_node(3, Node(wrapper)).unwrap();
+    let before = source.encode().unwrap();
+    let other = destination.encode().unwrap();
+    assert!(source.move_node(2, Node(1)).unwrap_err().contains("实际驱动"));
+    assert!(source.move_node(wrapper, Node(2)).unwrap_err().contains("循环"));
+    assert!(source.remove_empty_folder(pole).is_err());
+    // 4 是未被约束使用的控制器，移植子树同样不能丢失它的文件级身份。
+    for node in [0, 2, 4, pole, wrapper] {
+        assert!(source.transfer_node_to(node, &mut destination, Scene(0)).is_err());
+        assert_eq!(source.encode().unwrap(), before);
+        assert_eq!(destination.encode().unwrap(), other);
+    }
+    let loose = source.create_folder(Scene(0), "Props").unwrap();
+    source.transfer_node_to(loose, &mut destination, Scene(0)).unwrap();
+}
+
+#[test]
+fn spring_bake_preserves_target_subframes_and_ignores_unrelated_keys() {
+    use crate::types::PoseProperty;
+    let mut doc = edit(&rig_source(), RigEdit::Add(constraint(RigKind::Spring {stiffness:100., damping:16.})));
+    motion(&mut doc);
+    let cancel = AtomicBool::new(false);
+    let bake = |doc: &AnimationDocument| doc.bake_rig(0, 20., &cancel).unwrap().clip;
+    let original = bake(&doc);
+    let driven = |clip: &crate::data::Clip| clip.channels.iter()
+        .find(|c| c.node == 2 && c.path == "translation").unwrap().keys.clone();
+    let expected = driven(&original);
+    assert!(expected.iter().any(|k| k.time == 0.37));
+    // 未用作极向的独立控制器保留自己的帧间键，不能让弹簧多积分一步。
+    let mut track = doc.create_pose_tracks(&doc.clips[0], &[(4, PoseProperty::Translation)]).unwrap().remove(0);
+    track.insert_key(0.28, vec![1.,2.,3.]).unwrap();
+    doc.clips[0].channels.push(track.clone());
+    let result = bake(&doc);
+    assert!(result.channels.contains(&track));
+    assert_eq!(driven(&result), expected);
+}
+
+#[test]
+fn copied_location_bakes_only_driven_keys_and_survives_save_undo_rename_and_reopen() {
+    let directory = TemporaryDirectory::new();
+    let path = directory.0.join("控制骨架.glb");
+    std::fs::write(&path, rig_source().encode().unwrap()).unwrap();
+    let mut doc = AnimationDocument::load(&path).unwrap();
+    let before = Arc::new(doc.clone());
+    let kind = RigKind::Copy {translation:true,rotation:false,scale:false};
+    let changed = edit(&doc, RigEdit::Add(constraint(kind)));
+    let structure = Edit::Structure {before,after:Arc::new(changed),origin:StructureOrigin::General};
+    structure.apply(&mut doc, true).unwrap();
+    structure.apply(&mut doc, false).unwrap();
+    assert!(doc.rig().constraints.is_empty());
+    structure.apply(&mut doc, true).unwrap();
+    motion(&mut doc);
+    let original = doc.clips[0].clone();
+    assert!(doc.bake_rig(0, 0., &AtomicBool::new(false)).is_err());
+    assert!(doc.bake_rig(0, 20., &AtomicBool::new(true)).is_err());
+    let snapshot = doc.bake_rig(0, 20., &AtomicBool::new(false)).unwrap();
+    let append = Edit::ClipSlot {position:1,snapshot,insert_forward:true};
+    append.apply(&mut doc, true).unwrap();
+    assert_eq!(doc.clips[0],original);
+    assert!(!doc.rig_is_baked(0) && doc.rig_is_baked(1));
+    assert!(doc.bake_rig(1, 20., &AtomicBool::new(false)).is_err());
+    let baked = &doc.clips[1];
+    assert_eq!(baked.channels.len(),2);
+    assert_eq!(baked.channels[0],original.channels[0]);
+    assert_eq!(baked.channels[1].node,2);
+    assert_eq!(baked.channels[1].path,"translation");
+    assert_eq!(baked.duration(),1.11);
+    assert!(baked.channels[1].keys.iter().any(|k| k.time == 0.37));
+    for key in &baked.channels[1].keys {
+        let local = sampled_local(&doc.nodes, &baked.channels, key.time);
+        let world = crate::data::world_matrices_under(&doc.nodes,&local,bevy::prelude::Mat4::IDENTITY);
+        assert!(world[2].w_axis.abs_diff_eq(world[3].w_axis,1e-5));
+    }
+    let mut saved = doc.save_rebased(&path).unwrap();
+    append.apply(&mut saved, false).unwrap();
+    assert_eq!(saved.clips, [original.clone()]);
+    append.apply(&mut saved, true).unwrap();
+    assert!(saved.rig_is_baked(1));
+    saved.clips[1].name = "保留控制结果".into();
+    let copy = saved.duplicate_clip(1).unwrap();
+    saved.insert_clip(2,&copy.clip,Some(&copy)).unwrap();
+    saved.save(&path).unwrap();
+    let disk = AnimationDocument::load(&path).unwrap();
+    assert_eq!(disk.clips,saved.clips);
+    assert_eq!(disk.rig(),doc.rig());
+    assert!(!disk.rig_is_baked(0) && disk.rig_is_baked(1) && disk.rig_is_baked(2));
+    assert_eq!(disk.source.json["extras"]["unknown"]["preserve"],12);
+    bevy::gltf::gltf::Gltf::from_slice(disk.disk_bytes()).unwrap();
+}

@@ -10,7 +10,7 @@ use std::any::TypeId;
 pub use crate::{
     components::{
         AnimationAction, AnimationButton,
-        AnimationNumericField, AnimationNumericInput, AnimationPanel,
+        AnimationNumericField, AnimationNumericInput, AnimationPanel, RigAction,
     },
     editing::copy,
     scene::panel,

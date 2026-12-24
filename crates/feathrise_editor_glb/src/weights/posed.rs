@@ -254,7 +254,7 @@ mod tests {
         let pose = Arc::new(Pose { document: std::sync::Weak::new(), clip: 0, draft: None, time: 0.0,
             local: Vec::new(), materials: Default::default(), morph_weights: Default::default(), model_local: None,
             world: vec![Mat4::from_translation(Vec3::Y * 50.0); 300],
-            model_world: Some((0..300).map(|index| Mat4::from_translation(Vec3::X * index as f32)).collect()),
+            rig: Default::default(), model_world: Some((0..300).map(|index| Mat4::from_translation(Vec3::X * index as f32)).collect()),
             skeleton: Arc::from([]), bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE } });
         let snapshot = FrozenSkinPose { pose: Arc::downgrade(&pose), skin: Arc::downgrade(&skin),
             root_world: Mat4::from_translation(Vec3::Y), embedded: false };

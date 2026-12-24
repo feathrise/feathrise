@@ -118,9 +118,17 @@ impl GlbStructure {
         let mut next = self.clone();
         next.prepare_surface(node)?;
         if !edit(&mut next)? { return Ok(None); }
-        let Some(marker) = self.scene_marker()? else { return Ok(Some(next)); };
+        self.finish_surface(node, &mut next, |_| Ok(()))?;
+        Ok(Some(next))
+    }
+
+    /// 先验证当前网格与追加的属性数据，再挂接分离出的同级节点或移除被合并的节点。
+    /// 对象级编辑不能借新增节点绕过其他已有网格的写时复制与配方保护。
+    pub(super) fn finish_surface(&self, node: usize, next: &mut Self,
+        commit_nodes: impl FnOnce(&mut Self) -> Result<(), String>) -> Result<(), String> {
+        let Some(marker) = self.scene_marker()? else { return commit_nodes(next); };
         let has_recipe = list(&self.json, "nodes")?.iter().any(|n| n["extras"]["feathrise_builtin"].is_string());
-        let converted = self.conversion_baseline(&next, node)?;
+        let converted = self.conversion_baseline(next, node)?;
         let baseline = converted.as_ref().unwrap_or(self);
         let mut nodes = baseline.json["nodes"].clone();
         let old_mesh = self.node(node)?.mesh.ok_or("当前节点没有网格")?;
@@ -135,14 +143,15 @@ impl GlbStructure {
             || old.iter().enumerate().any(|(i, item)| i != mesh && item != &new[i]) {
             return Err("表面操作改变了无关的网格或摆放".into());
         }
-        self.verify_surface_assets(&next, old_mesh)?;
+        self.verify_surface_assets(next, old_mesh)?;
+        commit_nodes(next)?;
         // 外部改动已使配方失效时，仍检查写入范围，但不以新摘要认领过期配方。
         if !has_recipe || self.trusted_geometry(marker)? {
             let hash = next.geometry_hash();
             next.set_node_extra(marker, "feathrise_geometry_hash", Some(Value::String(hash)))?;
         }
         verify_scene_author_geometry_preserved(&baseline.encode()?, &next.encode()?)?;
-        Ok(Some(next))
+        Ok(())
     }
 }
 

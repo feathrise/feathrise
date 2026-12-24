@@ -25,7 +25,11 @@ pub(super) const REPORT: &str = "project-scene-tree.json";
 const SCREENSHOT: &str = "project-scene-tree.png";
 
 pub(super) fn active() -> bool {
-    std::env::var("FEATHRISE_EMBEDDED_SCENARIO").as_deref() == Ok("scene-tree")
+    matches!(std::env::var("FEATHRISE_EMBEDDED_SCENARIO").as_deref(), Ok("scene-tree" | "project-components"))
+}
+
+fn components() -> bool {
+    std::env::var("FEATHRISE_EMBEDDED_SCENARIO").as_deref() == Ok("project-components")
 }
 
 pub(super) fn prepare(root: &Path) -> Result<(), String> {
@@ -40,6 +44,24 @@ pub(super) fn prepare(root: &Path) -> Result<(), String> {
         startup,
         ".add_systems(Startup, (spawn_observer, scene_tree_fixture))",
     );
+    if components() {
+        // 自定义组件专项既要证明宿主收到类型，也要证明实际工程读到了 GLB 中的非默认实例值。
+        source = source.replace(".add_systems(Startup, (spawn_observer, scene_tree_fixture))",
+            r#".register_editor_component_as::<Chest>("validation.chest")
+                .add_observer(observe_chest)
+                .add_systems(Startup, (spawn_observer, scene_tree_fixture))"#);
+        source.push_str(r#"
+use feathrise_runtime::{EditorComponentAppExt, ScenePlacementInstance};
+#[derive(Component, Reflect, Default)]
+struct Chest { coins: u32 }
+
+fn observe_chest(event: On<Add<Chest>>, roots: Query<(&ScenePlacementInstance, &Chest)>, mut commands: Commands) {
+    if let Ok((root, chest)) = roots.get(event.entity) && root.is_active() {
+        commands.spawn((Name::new(format!("宝箱 {} · {}", root.id(), chest.coins)), PointLight { intensity: 0., ..default() }));
+    }
+}
+"#);
+    }
     source.push_str(r#"
 
 // 由工程自己的 Startup 创建，故意不登记到作者场景。
@@ -274,6 +296,17 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 "object_count":received.len(), "scene_objects_filtered":true,
                 "source_objects":received.iter().map(|row| row.name.as_deref().unwrap_or(row.category[0])).collect::<Vec<_>>(),
                 "rows":rows.iter().map(|(text, indent)| json!([text, format!("{indent:?}")])).collect::<Vec<_>>()});
+            if components() {
+                let schema = world.get_resource::<feathrise_scene_content::editor_components::ComponentCatalog>()
+                    .and_then(|catalog| catalog.0.get("validation.chest"));
+                let chest = received.iter().find_map(|row| row.name.as_deref().filter(|name| *name == "宝箱 sample-model · 37"));
+                if schema.is_none_or(|field| field.default["coins"] != 0) || chest.is_none() {
+                    if ready_at.elapsed() < Duration::from_secs(20) { return Ok(false); }
+                    return Err(format!("工程组件未完整到达 · 字段 {schema:?}，实例 {chest:?}"));
+                }
+                run.observed["component_default"] = schema.unwrap().default.clone();
+                run.observed["component_instance"] = json!(chest);
+            }
             let path = run.directory.join(SCREENSHOT);
             let (sender, receiver) = async_channel::bounded(1);
             run.picture = Some(receiver);
@@ -324,6 +357,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                     return Err(format!("工程 3D 切回后缺少完整停止回执：{status:?}"));
                 }
                 run.observed["completed_after_return"] = json!(status.completed);
+                if components() && world.contains_resource::<feathrise_scene_content::editor_components::ComponentCatalog>() {
+                    return Err("工程退出后组件说明未清除".into());
+                }
                 if !rendered_rows(world).is_empty() {
                     return Err("切回编辑器 3D 后仍有工程对象行".into());
                 }
@@ -343,6 +379,8 @@ pub(super) fn verify(directory: &Path, report: &Value) -> Result<Vec<Value>, Str
         || report["original_mode_and_navigator_buttons"] != true
         || report["observed"]["cleared_after_return"] != true
         || report["observed"]["scene_objects_filtered"] != true
+        || (components() && (report["observed"]["component_default"]["coins"] != 0
+            || report["observed"]["component_instance"] != "宝箱 sample-model · 37"))
     {
         return Err("工程场景树实窗截图或切回编辑器后的清除证据无效".into());
     }

@@ -593,7 +593,7 @@ fn playback_waits_for_the_complete_draft_scene_and_its_published_pose() {
             generation: 1, gltf: default(), scene: default(), valid: true, complete_root: false });
     }
     let pose = Arc::new(Pose { document: Arc::downgrade(&document), clip, draft: None, time: position,
-        local: default(), materials: Default::default(), morph_weights: default(), model_local: None, world: default(), model_world: None,
+        local: default(), materials: Default::default(), morph_weights: default(), model_local: None, world: default(), rig: Default::default(), model_world: None,
         skeleton: Arc::from([]), bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE } });
     let identity = BindingIdentity { source, revision, request, model: "animation-regression-alpha.glb".into(),
         retarget: false, embedded_generation: Some(1), target: Some(BindingTarget { root, generation: 1,
@@ -653,7 +653,7 @@ fn numeric_controls_follow_the_bound_target_and_never_write_a_background_clip() 
     assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
 }
 
-fn commit_numeric_value(app: &mut App, field: AnimationNumericField, value: f32) {
+pub(super) fn commit_numeric_value(app: &mut App, field: AnimationNumericField, value: f32) {
     let binding = app.world().resource::<AnimationEditorState>().revision();
     let entity = app.world_mut().spawn(AnimationNumericInput {
         field,
@@ -1906,7 +1906,7 @@ fn weight_history_rejects_a_changed_pose_binding_or_displayed_document() {
             let source = session.document.clone();
             let pose = Arc::new(Pose { document: Arc::downgrade(&source), clip: session.clip,
                 draft: session.pose.clone(), time: session.position, local: Vec::new(), materials: Default::default(), morph_weights: default(),
-                model_local: None, world: Vec::new(), model_world: None, skeleton: Arc::from([]),
+                model_local: None, world: Vec::new(), rig: Default::default(), model_world: None, skeleton: Arc::from([]),
                 bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE } });
             (source, state.weight_frame(session.position).unwrap(), pose, state.source_revision(), state.model_binding_revision)
         };

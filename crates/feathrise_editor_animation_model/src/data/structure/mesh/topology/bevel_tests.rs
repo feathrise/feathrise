@@ -37,7 +37,7 @@ fn candidate(old: &[Vec3]) -> (Vec<VertexSource>, Vec<Vec3>, Vec<u32>) {
         (corner(1, [0, 2]), vec![corner(0, [0, 2])]),
     ].into_iter().enumerate() {
         vertices.push(VertexSource::Beveled(Box::new(BevelCorner {
-            source, alternatives, triangle, corner: index as u8, frame: points,
+            source, alternatives, triangle, corner: index as u8, frame: points, offset: Vec3::ZERO,
         })));
         positions.push(points[index]);
     }

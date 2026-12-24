@@ -51,7 +51,15 @@ pub enum RigAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManualAction {
     Open, FromMarkers, Close, Root, Extrude, Previous, Next, Parent, Apply, Mirror, Delete, Bind,
+    Structure, RestPanel, Rename, RenameBranch, Insert, Roll, Dissolve, MergeParent,
 }
+
+/// 两页共享同一活动骨骼和操作票据，切页不修改静置姿态。
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum ManualPage { Rest, Structure }
+
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum ManualText { Name, Prefix, Suffix }
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct ManualPanel;

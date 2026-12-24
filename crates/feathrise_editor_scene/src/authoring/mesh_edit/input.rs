@@ -56,17 +56,18 @@ pub(crate) struct MeshEditExternalOwners<'w, 's> {
     shared: crate::ui::input_ownership::PointerOwners<'w>,
     navigation: Option<Res<'w, crate::viewport::navigation::ViewportNavigationState>>,
     preview: Option<Res<'w, crate::ui::asset_preview::AssetPreviewNavigation>>,
-    colors: Query<'w, 's, (), With<crate::viewport::modes::SurfaceColorChannel>>,
+    fields: Query<'w, 's, (), Or<(With<crate::viewport::modes::SurfaceColorChannel>,
+        With<feathrise_editor_mesh_model::toolbar::PrecisionAxis>)>>,
     commits: Option<MessageReader<'w, 's, feathrise_editor_ui::NumericInputCommitted>>,
 }
 
 impl MeshEditExternalOwners<'_, '_> {
-    // 同帧输入末位数字和回车时焦点已经清空，1/2/3 仍属于色值，不能再切换点边面。
-    fn owns_color_input(&mut self, field: Option<Entity>) -> bool {
-        let mut owned = field.is_some_and(|entity| self.colors.contains(entity));
+    // 同帧输入末位数字和回车时焦点已经清空，1/2/3 仍属于数值框，不能再切换点边面。
+    fn owns_mesh_input(&mut self, field: Option<Entity>) -> bool {
+        let mut owned = field.is_some_and(|entity| self.fields.contains(entity));
         // 编辑器暂停时消息可能多帧留在同一批次，只拦截首次收到提交的那一帧。
         if let Some(commits) = &mut self.commits {
-            for event in commits.read() { owned |= self.colors.contains(event.entity); }
+            for event in commits.read() { owned |= self.fields.contains(event.entity); }
         }
         owned
     }
@@ -170,7 +171,7 @@ impl MeshEditState {
     /// 跨过首次修改的撤销边界时，编辑模式和选择属于同一对象，底层来源在配方与场景节点间切换。
     pub(in crate::authoring) fn reload_scene_history(
         &mut self, session: &EditorAuthoringSession,
-        index: usize, previous: &feathrise_scene_content::ScenePlacementRecord, current: &feathrise_scene_content::ScenePlacementRecord,
+        (old_index, index): (usize, usize), previous: &feathrise_scene_content::ScenePlacementRecord, current: &feathrise_scene_content::ScenePlacementRecord,
     ) {
         let Some(draft) = &session.draft else { return; };
         if (self.moving() && self.jobs.waiting() != Some(JobKind::Enter)) || self.committing() || self.surface.paint.drawing()
@@ -178,13 +179,13 @@ impl MeshEditState {
             || current.terrain_patch.is_some() || current.building_preset_id.is_some()
             || !self.edits_placement(&draft.scene_id, &current.id, None) { return; }
         let revision = match self.target.as_ref() {
-            Some(EditTarget::Scene(target)) if target.index == index && target.record == *previous => target.author_revision,
+            Some(EditTarget::Scene(target)) if target.index == old_index && target.record == *previous => target.author_revision,
             Some(EditTarget::Native(target)) => {
                 let NativeOrigin::Scene { object, source, .. } = &target.origin else { return; };
                 let recipe = self.scene_document.as_ref().and_then(|scene| scene.input.builtin());
-                if recipe.map_or(source.path != previous.asset_path, |old| old != (index, previous))
+                if recipe.map_or(source.path != previous.asset_path, |old| old != (old_index, previous))
                     || source.path != draft.placements_path()
-                    || !matches!(&object.key, crate::ui::scene_context_menu::SceneObjectKey::Placement { index: i, .. } if *i == index)
+                    || !matches!(&object.key, crate::ui::scene_context_menu::SceneObjectKey::Placement { index: i, .. } if *i == old_index)
                 { return; }
                 object.revision
             }
@@ -268,7 +269,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     let (
         document_ready,
         field_owns_input,
-        color_input,
+        mesh_input,
         layout_owns_mouse,
         window_focused,
         pointer_over_ui,
@@ -286,11 +287,11 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         let scene_placement = context.browser.transform_placement_id().map(str::to_owned);
         let indexing_placement = !context.browser.placement_index_ready(session.placement_structure_revision);
         let ready = if asset_host { context.asset_document_ready(&editor) } else { context.scene_document_ready(&editor) };
-        let color_input = owners.p0().owns_color_input(context.numeric_field());
+        let mesh_input = owners.p0().owns_mesh_input(context.numeric_field());
         (
             ready && !external_owns_mouse,
-            context.field_owns_input() || color_input,
-            color_input,
+            context.field_owns_input() || mesh_input,
+            mesh_input,
             context.layout_owns_mouse(),
             context.window_focused(),
             context.pointer_over_ui(),
@@ -324,9 +325,9 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         && !matches!(&state.target, Some(EditTarget::Native(target)) if target.pending_commit.is_some()) {
         state.retire_overlay(&mut world.preview(None));
     }
-    // 本网格的调色框只暂停工具。场景中改用其他输入框仍结束编辑，文档和选中对象也须继续有效。
+    // 本网格的调色与精确建模字段只暂停工具。别的输入框仍结束编辑，文档和选中对象也须继续有效。
     let context_ready = document_ready && (asset_host || !field_owns_input
-        || color_input && state.surface_active() && !state.moving());
+        || mesh_input && (state.surface_active() || state.precision.open) && !state.moving());
     #[cfg(feature = "validation")]
     let validation_move_key = keyboard.just_pressed(KeyCode::KeyG);
     #[cfg(feature = "validation")]
@@ -724,6 +725,14 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
     // 文档只在来源仍受本帧保护时写入。手势插件不持有场景、外链或文件事务。
     match action {
         DocumentAction::None => {}
+        DocumentAction::SetOrigin(point) => {
+            editor.status = state.set_mesh_origin(point, &session, owners.p1().documents.as_deref())
+                .unwrap_or_else(|reason| reason);
+        }
+        DocumentAction::Object(command) => {
+            editor.status = state.object_action(command, operations.topology, &session, owners.p1().documents.as_deref())
+                .unwrap_or_else(|reason| reason);
+        }
         DocumentAction::Surface(edit, completion) => {
             match state.queue_surface_edit(&session, owners.p1().documents.as_deref(), edit) {
                 Ok(()) => completion.submitted(&mut state),

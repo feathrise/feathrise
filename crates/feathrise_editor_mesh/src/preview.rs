@@ -12,6 +12,8 @@ use feathrise_editor_mesh_model::{
 };
 use std::sync::atomic::AtomicBool;
 
+mod snapping;
+
 fn loop_factor(movement: &Gesture, cursor: Vec2) -> f32 {
     let pixels = (cursor - movement.start_cursor.unwrap_or(cursor)) * movement.camera.size * movement.camera.inverse_scale;
     (0.5 + pixels.x / 200.0).clamp(0.05, 0.95)
@@ -103,7 +105,8 @@ fn pointer_transform(
                     ScaleGesture::ScreenDelta(constraint), step, bounds))
         };
         let factor = factor.ok_or("当前视角或缩放倍率无效")?;
-        return Ok(ElementTransform::Scale { origin, axes, factor });
+        let factors = Vec3::select(axes.cmpeq(Vec3::ONE), Vec3::splat(factor), Vec3::ONE);
+        return Ok(ElementTransform::Scale { origin, factors });
     }
     match drag_delta(movement.tool, *camera, start, cursor, origin, constraint, snapping, control)? {
         TransformDelta::Rotate { axis, radians } => Ok(ElementTransform::Rotate { origin, axis, radians }),
@@ -168,15 +171,18 @@ pub(super) fn pointer_preview(
         return Ok(result.map_or(PreviewChange::Unchanged, PreviewChange::Topology));
     }
     let (mask, weights) = movement.proportional.influence(ops.brush, mesh, &movement.selected_vertices, cancel)?;
-    let transform = pointer_transform(movement, cursor, control)?;
+    let hit = snapping::hit(source, movement, mesh, &mask, cursor, cancel)?;
+    let transform = if let Some(exact) = movement.exact { exact }
+        else if let Some(point) = hit { snapping::translation(movement, point) }
+        else { pointer_transform(movement, cursor, control)? };
     // 每次都从手势起点的原始图元计算，拖动中不累计舍入误差。
     let (positions, transforms) = (ops.transform)(source.geometry.primitives, mesh, &mask, source.world, transform, &weights, cancel)?;
-    positions_change(source, positions, transforms, movement.symmetry_x, cancel)
+    positions_change(source, positions, transforms, movement.symmetry_x, hit, cancel)
 }
 
 fn positions_change(
     source: &PreviewSource<'_>, mut positions: Vec<Vec<Vec3>>,
-    mut transforms: Vec<NativePositionTransform>, symmetry_x: bool, cancel: &std::sync::atomic::AtomicBool,
+    mut transforms: Vec<NativePositionTransform>, symmetry_x: bool, hit: Option<Vec3>, cancel: &AtomicBool,
 ) -> Result<PreviewChange, String> {
     if symmetry_x {
         crate::symmetry::sync_native(source, &mut positions, &mut transforms, cancel)?;
@@ -185,7 +191,7 @@ fn positions_change(
     let changed = positions.iter().zip(source.geometry.primitives.iter()).any(|(after, (before, _))| after != before)
         || transforms.iter().enumerate().any(|(p, part)| part.edit(p).changes_frames());
     check_cancel(cancel)?;
-    Ok(if changed { PreviewChange::Positions(positions, transforms) } else { PreviewChange::Unchanged })
+    Ok(if changed { PreviewChange::Positions(positions, transforms, hit) } else { PreviewChange::Unchanged })
 }
 
 fn preview(
@@ -267,5 +273,5 @@ fn displaced_draft(
             weighted: Vec::new(),
         });
     }
-    positions_change(source, output, transforms, movement.symmetry_x, cancel)
+    positions_change(source, output, transforms, movement.symmetry_x, None, cancel)
 }

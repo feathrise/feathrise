@@ -18,6 +18,7 @@ pub enum MeshEditAction {
     Extrude,
     Shape(ShapeEdit),
     ToggleSymmetry,
+    SnapTarget(MeshElementKind),
     ToggleProportional,
     ProportionalRadius(bool),
     ToggleLinearFalloff,
@@ -30,6 +31,8 @@ pub enum MeshEditAction {
     Inspect,
     SelectIssue(super::quality::Issue),
     Modifier(ModifierAction),
+    Object(ObjectAction),
+    Precision(crate::precision::Action),
     AdjustParameter(i8),
     PointerParameter,
     Knife,
@@ -159,9 +162,26 @@ impl Default for Proportional {
     fn default() -> Self { Self { enabled: false, radius: 1.0, linear: false } }
 }
 
-/// 增减细分级数和镜像开关都以原始控制网格为基准，只有显式应用才固化几何。
+/// 方向只由活动网格 A 和作者标记的 B 决定，差集固定为 A 减 B。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ModifierAction { Mirror, Subdivision(i8), ToggleBase, Apply, Remove }
+pub enum BooleanOperation { Union, Difference, Intersection }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ObjectAction {
+    MarkOperand,
+    ClearOperand,
+    Separate,
+    Join,
+    Boolean(BooleanOperation),
+}
+
+/// 各参数都在原始控制网格上重算，只有显式应用才固化几何。
+/// 厚度、倒角宽度以毫米增减，阵列步距以 0.1 米增减。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModifierAction {
+    Mirror, Subdivision(i8), Solidify(i8), Array(i8), Axis, Spacing(i8), Bevel(i8), Segments(i8),
+    ToggleBase, Apply, Remove,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SculptAction {

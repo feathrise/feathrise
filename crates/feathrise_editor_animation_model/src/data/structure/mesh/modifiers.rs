@@ -14,12 +14,64 @@ const MAPPING: [&str; 2] = [polygons::KEY, seams::KEY];
 #[cfg(test)]
 mod tests;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MeshModifiers {
     pub mirror_x: bool,
     pub subdivisions: u8,
+    /// 参数按模型局部毫米存储，同一文件的不同缩放摆放共享同一份配方。
+    pub solidify_mm: u32,
+    pub bevel_mm: u32,
+    pub bevel_segments: u32,
+    pub array_count: u32,
+    pub array_axis: u8,
+    pub spacing_mm: i32,
     /// 显示基础网格时，标准图元就是唯一的基础数据，直接编辑后再次求值取最新内容。
     pub show_base: bool,
+}
+
+impl MeshModifiers {
+    const PLAIN: Self = Self {
+        mirror_x: false, subdivisions: 0, show_base: false,
+        solidify_mm: 0, bevel_mm: 0, bevel_segments: 3,
+        array_count: 1, array_axis: 0, spacing_mm: 2000,
+    };
+
+    fn extended(self) -> bool {
+        self.solidify_mm != 0 || self.bevel_mm != 0 || self.array_count > 1
+            || self.bevel_segments != Self::PLAIN.bevel_segments
+            || self.array_axis != 0 || self.spacing_mm != Self::PLAIN.spacing_mm
+    }
+
+    fn active(self) -> bool {
+        self.mirror_x || self.subdivisions > 0 || self.solidify_mm > 0 || self.bevel_mm > 0 || self.array_count > 1
+    }
+
+    fn validate(self) -> Result<(), String> {
+        if self.array_axis > 2 || self.array_count == 0 || self.spacing_mm == 0 || self.bevel_segments == 0 {
+            return Err("阵列需要有效方向、非零间距及正件数，倒角段数必须为正".into());
+        }
+        Ok(())
+    }
+
+    fn record(self) -> Value {
+        let mut data = json!({"version":1,"mirrorX":self.mirror_x,
+            "subdivisions":self.subdivisions,"showBase":self.show_base});
+        if self.extended() {
+            // 旧编辑器会把新版配方识别为只读失效配方，避免切换基础时丢失新增操作。
+            data["version"] = json!(2);
+            data["solidifyMm"] = json!(self.solidify_mm);
+            data["bevelMm"] = json!(self.bevel_mm);
+            data["bevelSegments"] = json!(self.bevel_segments);
+            data["arrayCount"] = json!(self.array_count);
+            data["arrayAxis"] = json!(self.array_axis);
+            data["spacingMm"] = json!(self.spacing_mm);
+        }
+        data
+    }
+}
+
+impl Default for MeshModifiers {
+    fn default() -> Self { Self::PLAIN }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,13 +82,23 @@ pub enum MeshModifierEdit {
 }
 
 fn settings(data: &Value) -> Result<MeshModifiers, String> {
-    if data["version"] != 1 { return Err("不支持的网格修改器版本".into()); }
-    let options = MeshModifiers {
+    let mut options = MeshModifiers {
         mirror_x: data["mirrorX"].as_bool().ok_or("镜像参数无效")?,
         subdivisions: u8::try_from(index_value(&data["subdivisions"])?).map_err(|_| "细分级数无效")?,
         show_base: data["showBase"].as_bool().ok_or("基础网格显示参数无效")?,
+        ..Default::default()
     };
-    if (!options.mirror_x && options.subdivisions == 0)
+    if data["version"] == 2 {
+        let number = |name: &str| u32::try_from(index_value(&data[name])?).map_err(|_| "修改器参数超出范围".to_owned());
+        options.solidify_mm = number("solidifyMm")?;
+        options.bevel_mm = number("bevelMm")?;
+        options.bevel_segments = number("bevelSegments")?;
+        options.array_count = number("arrayCount")?;
+        options.array_axis = u8::try_from(number("arrayAxis")?).map_err(|_| "阵列轴向无效")?;
+        options.spacing_mm = data["spacingMm"].as_i64().and_then(|v| i32::try_from(v).ok()).ok_or("阵列间距无效")?;
+        options.validate()?;
+    } else if data["version"] != 1 { return Err("不支持的网格修改器版本".into()); }
+    if !options.active()
         || data.get(if options.show_base { "base" } else { "result" }).is_some() {
         return Err("网格修改器配方无效".into());
     }
@@ -47,7 +109,7 @@ fn fields(source: &Value, keys: &[&str]) -> Value {
     Value::Object(keys.iter().filter_map(|&key| source.get(key).map(|v| (key.to_owned(), v.clone()))).collect())
 }
 
-/// 材质、名称和其他插件数据始终沿用当前标准网格。镜像和细分不增减图元，也不改材质槽。
+/// 材质、名称和其他插件数据始终沿用当前标准网格。修改器不增减图元，也不改材质槽。
 pub(super) fn base_geometry(mesh: &Value) -> Result<Value, String> {
     let primitives = list(mesh, "primitives")?.iter().map(|p| fields(p, &GEOMETRY)).collect();
     let mut result = json!({});
@@ -87,6 +149,10 @@ impl GlbStructure {
         cancel: Option<&AtomicBool>) -> Result<String, String> {
         let mut hash = Sha256::new();
         hash.update([options.mirror_x as u8, options.subdivisions]);
+        // v1 摘要保持原样。切换基础/结果不改变求值输入，其余参数都参与缓存核对。
+        if options.extended() {
+            hash.update(MeshModifiers { show_base: false, ..options }.record().to_string());
+        }
         let mut cache = HashMap::new();
         let mut resolve = |item: &mut Value| -> Result<(), String> {
             let index = index_value(item)?;
@@ -177,7 +243,7 @@ impl GlbStructure {
         let old = if edit == Apply { previous.and_then(|data| settings(data).ok()) }
             else { self.read_modifiers(source, Some(cancel))? };
         let desired = match edit {
-            Set(options) if options.mirror_x || options.subdivisions > 0 => Some(options),
+            Set(options) => { options.validate()?; options.active().then_some(options) }
             _ => None,
         };
         if (edit == Apply && previous.is_none()) || (edit != Apply && desired == old) { return Ok(false); }
@@ -192,8 +258,7 @@ impl GlbStructure {
         if edit != Apply && old.is_some_and(|v| !v.show_base) {
             restore(mesh, &source["extras"][KEY]["base"])?;
         }
-        let mut record = desired.map(|v| json!({"version":1,"mirrorX":v.mirror_x,
-            "subdivisions":v.subdivisions,"showBase":v.show_base}));
+        let mut record = desired.map(MeshModifiers::record);
         let prior = &source["extras"][KEY];
         if let (Some(data), Some(settings), Some(previous)) = (&mut record, desired, old)
             && settings.show_base && !previous.show_base && (MeshModifiers { show_base: false, ..settings }) == previous {

@@ -44,6 +44,7 @@ fn cancel_tool(state: &mut MeshEditState, world: &mut PreviewWorld) -> Option<&'
         }
         Some(JobKind::Commit) => match state.jobs.commit_guard()? {
             CommitGuard::Modifier => "已取消修改器求值",
+            CommitGuard::Object => "已取消网格组合操作，原网格未改变",
             CommitGuard::SurfaceProjection => "已取消等待显示的表面编辑",
         },
         None if state.surface.paint.drawing() => {

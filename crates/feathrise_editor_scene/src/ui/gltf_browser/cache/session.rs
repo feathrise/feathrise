@@ -138,7 +138,8 @@ pub(crate) fn refresh_gltf_browser_cache(
         ].into_iter().flatten().any(|change| {
             change.before.id == id && change.after.id == id
                 && change.before.asset_target.is_builtin_mesh() && !change.after.asset_target.is_builtin_mesh()
-                && draft.placements.placements.get(change.index).is_some_and(|r| r == &change.before || r == &change.after)
+                && (draft.placements.placements.get(change.index) == Some(&change.before)
+                    || draft.placements.placements.get(change.after_index()) == Some(&change.after))
         })
     {
         let id = id.to_owned();

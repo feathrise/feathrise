@@ -140,10 +140,11 @@ fn origin(source: &VertexSource, primitive: usize) -> Option<Origin> {
     use VertexSource::*;
     let weights = match source {
         Original(i) | Smooth { source: i, .. } => return Some(Origin::Point(*i)),
+        Offset { source, flipped, .. } => return Some(if *flipped { Origin::Mirror(*source) } else { Origin::Point(*source) }),
         MirroredX(i) => return Some(Origin::Mirror(*i)),
-        Interpolated(weights) => weights,
+        Interpolated(weights) | Reversed(weights) => weights,
         Refined { corner, .. } | Extruded { source: corner, side: None, .. } => return origin(corner, primitive),
-        Beveled(corner) if corner.source.primitive == primitive => &corner.source.weights,
+        Beveled(corner) if corner.offset == bevy::math::Vec3::ZERO && corner.source.primitive == primitive => &corner.source.weights,
         Welded(points) => {
             let mut local = points.iter().filter(|(p, _)| *p == primitive);
             let index = local.next()?.1;
@@ -199,10 +200,12 @@ fn remap(edges: Vec<Edge>, edits: &[PrimitiveTopologyEdit<'_>]) -> Vec<Edge> {
             if !marked.contains(&i) { allowed.remove(&pair(i)); }
         }
         let sources: Vec<_> = edit.vertices.iter().map(|v| origin(v, p)).collect();
-        let at = |i: usize| sources[edit.indices[i] as usize];
         for i in 0..edit.indices.len() {
-            if let (Some(a), Some(b)) = (at(i), at(next(i)))
-                && source_edge(a, b).is_some_and(|edge| allowed.contains(&edge)) {
+            let (a, b) = (edit.indices[i] as usize, edit.indices[next(i)] as usize);
+            // 反向裁剪后的起始角落在原边终点一侧。先交换来源再还原插值区间，不能把对侧未标记的缝也带上。
+            let (a, b) = if matches!(edit.vertices[a], VertexSource::Reversed(_)) { (b, a) } else { (a, b) };
+            if let (Some(from), Some(to)) = (sources[a], sources[b])
+                && source_edge(from, to).is_some_and(|edge| allowed.contains(&edge)) {
                 result.push((p, i));
             }
         }

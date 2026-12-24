@@ -13,6 +13,7 @@ pub mod preview;
 pub mod request;
 pub mod resources;
 pub mod retarget;
+pub mod rig;
 pub mod skeleton;
 pub mod surface;
 pub mod types;

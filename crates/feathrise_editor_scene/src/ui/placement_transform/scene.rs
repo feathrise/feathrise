@@ -233,6 +233,8 @@ pub(in crate::ui) fn placement_transform_panel(material_slots: impl Scene) -> im
             --
                 ~{PlacementPropertiesSection::Controller} @super::animation_controller::panel()
             --
+                ~{PlacementPropertiesSection::Components} super::custom_components::Panel ~{property_column()}
+            --
                 ~{PlacementPropertiesSection::DisplayLod}
                 Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
                 Children [

@@ -52,6 +52,8 @@ pub enum DocumentAction {
     #[default]
     None,
     Surface(SurfaceEdit, SurfaceCommit),
+    Object(ObjectAction),
+    SetOrigin(Vec3),
     PickTexture(super::surface::TexturePick),
     Confirm { keep_preview: bool },
 }

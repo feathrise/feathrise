@@ -32,19 +32,19 @@ impl JointLimit {
         limit.valid().then_some(limit)
     }
 
+    /// 关节限制和骨链扭转分配共用四元数投影。绕垂直轴纯半转时没有唯一扭转角。
+    pub(crate) fn twist_radians(delta: Quat, axis: Vec3) -> Option<f32> {
+        let along = delta.xyz().dot(axis);
+        (along * along + delta.w * delta.w >= 1e-12).then(|| 2. * along.atan2(delta.w))
+    }
+
     fn project(self, rest: Quat, rotation: Quat) -> Quat {
         let axis = Vec3::AXES[self.axis];
-        let delta = rest.inverse() * rotation;
-        let along = delta.xyz().dot(axis);
-        // 投影四元数的扭转分量。纯垂直半转没有唯一扭转角，采用最接近静置的允许角。
-        let degrees = if along * along + delta.w * delta.w < 1e-12 {
-            0.
-        } else {
-            let angle = (2. * along.atan2(delta.w)).to_degrees();
+        let degrees = Self::twist_radians(rest.inverse() * rotation, axis).map_or(0., |angle| {
             // 以区间中点为中心展开一周，q 与 -q 始终落到相同方向，跨 ±180° 选最近的端点。
             let start = (self.min + self.max) * 0.5 - 180.;
-            (angle - start).rem_euclid(360.) + start
-        };
+            (angle.to_degrees() - start).rem_euclid(360.) + start
+        });
         let angle = degrees.clamp(self.min, self.max).to_radians();
         (rest * Quat::from_axis_angle(axis, angle)).normalize()
     }

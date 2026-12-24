@@ -3423,6 +3423,7 @@ dependencies = [
  "feathrise_editor_core",
  "feathrise_scene_content",
  "meshopt",
+ "serde",
  "serde_json",
  "sha2",
 ]

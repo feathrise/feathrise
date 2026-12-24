@@ -156,6 +156,7 @@ fn humanoid_does_not_override_explicit_files_or_blender() {
 fn manual_skeleton_reopens_and_preserves_existing_skin_identity() {
     use bevy::prelude::{Mat4, Quat, Vec3};
     use feathrise_editor_animation_model::{data::{AnimationDocument, JointEdit::*}, resources::{Edit, StructureOrigin}};
+    use feathrise_editor_animation_model::data::{sampled_local, world_matrices_under};
     let slot = files::Stage::new(&std::env::temp_dir().join("assets")).unwrap();
     let path = slot.path("manual.glb");
     fs::write(&path, person()).unwrap();
@@ -192,11 +193,16 @@ fn manual_skeleton_reopens_and_preserves_existing_skin_identity() {
     let read = || {
         let glb = gltf::Gltf::open(&path).unwrap();
         let source = AnimationDocument::load(&path).unwrap();
+        let poses = [0., 0.5, 1.].map(|time| {
+            let local = sampled_local(&source.nodes, &source.clips[0].channels, time);
+            world_matrices_under(&source.nodes, &local, Mat4::IDENTITY)
+        });
         let matrices: Vec<_> = glb.skins().flat_map(|skin| {
             let inv = skin.reader(|_| glb.blob.as_deref()).read_inverse_bind_matrices().unwrap();
             skin.joints().zip(inv).map(|(joint, matrix)| {
                 let world = source.inspect_structure(|doc| doc.node_world_matrix(joint.index())).unwrap();
-                (joint.index(), world * Mat4::from_cols_array_2d(&matrix))
+                let bind = Mat4::from_cols_array_2d(&matrix);
+                (joint.index(), world * bind, poses.each_ref().map(|pose| pose[joint.index()] * bind))
             }).collect::<Vec<_>>()
         }).collect();
         (source, matrices)
@@ -212,11 +218,23 @@ fn manual_skeleton_reopens_and_preserves_existing_skin_identity() {
     }).unwrap();
     next.save_rebased(&path).unwrap();
     let (loaded, current) = read();
-    assert_eq!(loaded.clips[0].channels, rig.clips[0].channels);
+    // 受影响的局部键要换算到新静置轴。其余通道、时刻和插值不变，播放时逐槽核对实际蒙皮。
+    assert_eq!(loaded.clips[0].channels.len(), rig.clips[0].channels.len());
+    for (old, new) in rig.clips[0].channels.iter().zip(&loaded.clips[0].channels) {
+        if old.path == "scale" || (old.node != chest && rig.nodes[old.node].parent != Some(chest)) {
+            assert_eq!(old, new);
+        } else {
+            assert_eq!((old.node, &old.path, &old.interpolation), (new.node, &new.path, &new.interpolation));
+            assert!(old.keys.iter().map(|k| k.time).eq(new.keys.iter().map(|k| k.time)));
+        }
+    }
     assert_eq!(loaded.nodes[chest].translation, [0., 0.5, 0.]);
     assert_eq!(current.len(), matrices.len());
-    for ((node, matrix), (now, other)) in current.iter().zip(&matrices) {
+    for ((node, matrix, poses), (now, other, original)) in current.iter().zip(&matrices) {
         assert_eq!(node, now);
         assert!(matrix.abs_diff_eq(*other, 1e-5));
+        for (pose, before) in poses.iter().zip(original) {
+            assert!(pose.abs_diff_eq(*before, 1e-5), "关节 {node} 播放时的蒙皮发生改变");
+        }
     }
 }

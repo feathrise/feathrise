@@ -132,7 +132,6 @@ pub(super) fn action(state: &mut MeshEditState, ops: &'static SurfaceOperations,
     let selected = state.selected.clone();
     let material = matches!(action, NewMaterial | Texture | Nodes(NodeAction::Apply)).then_some(count);
     *output = DocumentAction::Surface(Box::new(move |draft, cancel, assigned| {
-        let mut chosen = Vec::new();
         let edit = match operation {
             SurfaceChange::Seams { marked, edges } => {
                 // 选面时只标区域外轮廓。显式选边时保留区域内部的切口。
@@ -151,14 +150,8 @@ pub(super) fn action(state: &mut MeshEditState, ops: &'static SurfaceOperations,
             SurfaceChange::Direct(edit) => edit,
             SurfaceChange::Bake(graph) => (ops.bake)(&graph, cancel)?,
         };
-        if !matches!(edit, MeshSurfaceEdit::Seams { .. }) {
-            for face in selected.iter() {
-                if cancel.load(Ordering::Relaxed) { return Err("已取消表面编辑".into()); }
-                // 多边面按整体操作，图元写入器仍按三角号处理属性角。
-                let sources = mesh.face_sources(face).ok_or("选面已变化")?;
-                chosen.extend(sources.iter().map(|face| (face.primitive, face.triangle)));
-            }
-        }
+        let chosen = if matches!(edit, MeshSurfaceEdit::Seams { .. }) { Vec::new() }
+            else { selected.source_triangles(&mesh, cancel)? };
         let mut mapped = std::collections::HashSet::new();
         let changed = draft.edit_mesh_surface_mapped(node, expected_mesh, &chosen, edit, cancel, Some(&mut mapped))?;
         if !mapped.is_empty() { let _ = assigned.set(mapped); }

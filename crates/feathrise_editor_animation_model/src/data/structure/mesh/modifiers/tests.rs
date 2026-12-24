@@ -7,7 +7,7 @@ use bevy::prelude::Vec2;
 use serde_json::json;
 use std::sync::{Arc, atomic::AtomicBool};
 
-const ON: MeshModifiers = MeshModifiers { mirror_x: false, subdivisions: 1, show_base: false };
+const ON: MeshModifiers = MeshModifiers { subdivisions: 1, ..MeshModifiers::PLAIN };
 const BASE: MeshModifiers = MeshModifiers { show_base: true, ..ON };
 
 fn reopen(doc: &GlbStructure) -> GlbStructure {
@@ -34,6 +34,36 @@ fn split(doc: &mut GlbStructure, mesh: usize, options: MeshModifiers) -> Result<
 
 fn unexpected(_: &mut GlbStructure, _: usize, _: MeshModifiers) -> Result<(), String> {
     panic!("当前操作不应重新求值")
+}
+
+#[test]
+fn mesh_modifiers_read_old_recipes_and_invalidate_cached_extended_results() {
+    let mut doc = fixture();
+    doc.edit_mesh_modifiers(0, 0, Set(ON), split).unwrap();
+    assert_eq!(doc.json["meshes"][1]["extras"][KEY]["version"], 1);
+    let options = MeshModifiers { solidify_mm: 4, bevel_mm: 1, bevel_segments: 2,
+        array_count: 3, array_axis: 1, spacing_mm: -400, ..ON };
+    doc.edit_mesh_modifiers(0, 1, Set(options), split).unwrap();
+    let mut doc = reopen(&doc);
+    assert_eq!(doc.json["meshes"][1]["extras"][KEY]["version"], 2);
+    assert_eq!(doc.mesh_modifiers(0).unwrap(), Some(options));
+    let unchanged = doc.encode().unwrap();
+    for bad in [MeshModifiers { bevel_segments: 0, ..options }, MeshModifiers { spacing_mm: 0, ..options },
+        MeshModifiers { array_count: 0, ..options }, MeshModifiers { array_axis: 3, ..options }] {
+        assert!(doc.edit_mesh_modifiers(0, 1, Set(bad), unexpected).is_err());
+        assert_eq!(doc.encode().unwrap(), unchanged);
+    }
+    doc.edit_mesh_modifiers(0, 1, Set(MeshModifiers { show_base: true, ..options }), unexpected).unwrap();
+    let mut base = reopen(&doc);
+    for changed in [MeshModifiers { solidify_mm: 8, ..options }, MeshModifiers { bevel_mm: 2, ..options },
+        MeshModifiers { bevel_segments: 4, ..options }, MeshModifiers { spacing_mm: 400, ..options },
+        MeshModifiers { array_count: 4, ..options }, MeshModifiers { array_axis: 2, ..options }] {
+        let mut next = base.clone();
+        next.edit_mesh_modifiers(0, 1, Set(changed), split).unwrap();
+        assert!(next.binary.len() > base.binary.len());
+    }
+    base.edit_mesh_modifiers(0, 1, Set(options), unexpected).unwrap();
+    assert_eq!(base.encode().unwrap(), unchanged);
 }
 
 #[test]

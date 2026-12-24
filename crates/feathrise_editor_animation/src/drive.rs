@@ -78,6 +78,7 @@ fn conflict_history_current(origin: &MeshGeometryWork, action: &PendingAction, s
 
 pub(super) fn drive(
     context: AnimationContext,
+    keyboard: Option<Res<ButtonInput<KeyCode>>>,
     preview: Res<AssetPreviewState>,
     media: Res<AssetPreviewWorkspace>,
     documents: Res<AnimationHost>,
@@ -161,6 +162,7 @@ pub(super) fn drive(
         state.timeline_held = false;
     }
 
+    super::rig::poll_bake(&state, keyboard.as_deref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape)));
     // 不丢弃旧任务句柄：即使切换文件，旧工作真正结束前仍占唯一并发槽。
     let completed = state
         .work
@@ -172,6 +174,8 @@ pub(super) fn drive(
         let moved_during_read = std::mem::take(&mut state.moved_during_read);
         let geometry_work = state.mesh_geometry_work.take();
         let composition_current = state.composition_ticket.take().is_some();
+        let bake = state.rig_bake.take();
+        let cancelled_bake = bake.as_ref().is_some_and(|b| b.cancel.load(std::sync::atomic::Ordering::Acquire));
         let (model_owner, expected, hidden_weight, pose, completed) = match completed {
             TaskResult::ModelEdit { owner, expected, origin, pose, result } =>
                 (Some(owner), Some(expected), origin == StructureOrigin::Weights, pose, *result),
@@ -253,7 +257,7 @@ pub(super) fn drive(
             && matches!(&completed, TaskResult::Load(_) | TaskResult::RigLoad { .. } | TaskResult::Unchanged | TaskResult::DirtySourceChanged);
         let completed =
             if reserved_read || (stale_source && matches!(&completed, TaskResult::Unchanged | TaskResult::DirtySourceChanged | TaskResult::Load(_)))
-                || (batch && (!composition_current || !is_current || stale_source))
+                || cancelled_bake || ((batch || bake.is_some()) && (!composition_current || !is_current || stale_source))
                 || (model_owner.is_some() && !confirmed_mesh && (!model_current || !pose_current || stale_source || replaced_document))
                 // 同文件材质撤销编辑的是已冻结的作者草稿。子资产在原路径换代不能吞掉用户刚确认的历史动作。
                 || (asset_edit && !confirmed_mesh && if model_owner.is_some() { !model_current } else {
@@ -267,7 +271,8 @@ pub(super) fn drive(
                 }
                 if !reserved_read { state.failed = None; }
                 if is_current && !reserved_read {
-                    state.status = if !pose_current { "动作帧已变化，权重草稿仍保留" }
+                    state.status = if cancelled_bake { "已取消约束烘焙" }
+                        else if !pose_current { "动作帧已变化，权重草稿仍保留" }
                         else if replaced_document { "GLB 草稿已变化，本次编辑未采用" }
                         else if stale_source { "GLB 来源已更新，正在复验磁盘文件" }
                         else { "目标视图已切换，本次编辑已取消" }.to_owned();
@@ -534,6 +539,7 @@ pub(super) fn drive(
                                     session.locate_node(node);
                                 }
                             }
+                            if structure { super::rig::after_structure(session, &previous); }
                             session.elapsed = f64::from(session.position);
                             Retired::Document {
                                 document: previous,
@@ -860,7 +866,16 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
         .map(|(_, generation)| *generation);
     if let PendingAction::Command(command) = action {
         state.playing = false;
-        if matches!(command, super::editing::Command::ImportClips { .. } | super::editing::Command::GenerateMotions { .. }) {
+        if let super::editing::Command::BakeRig { expected, clip, cancel, .. } = &command {
+            if !Arc::ptr_eq(expected, &snapshot) || *clip != session.clip || session.pose.is_some() {
+                state.status = "动作已变化，请重新烘焙".into();
+                return;
+            }
+            state.rig_bake = Some(RigBake {
+                version: AnimationDocumentVersion::capture(session), clip: *clip, cancel: cancel.clone(),
+            });
+            state.composition_ticket = Some(Arc::new(()));
+        } else if matches!(command, super::editing::Command::ImportClips { .. } | super::editing::Command::GenerateMotions { .. }) {
             state.composition_ticket = Some(Arc::new(()));
         }
         state.work = Some(Work {

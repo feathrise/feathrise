@@ -90,6 +90,17 @@ fn draw_elements(
             sample.work_mesh = state.world_mesh.as_ref().is_some_and(|current| Arc::ptr_eq(current, mesh));
         }
     }
+    // 只标绘与当前可见候选同票的命中，不在绘制系统重做拾取。轴约束时标出真实目标点。
+    if let Some(hit) = state.movement.as_ref().filter(|m| m.gesture.valid).and_then(|m| m.preview.snap_hit)
+        && let Some(point) = camera.project(hit) {
+        let size = camera.size * camera.inverse_scale;
+        let mut canvas = foreground.canvas(size);
+        let center = point * size;
+        let corners = [Vec2::X, Vec2::Y, Vec2::NEG_X, Vec2::NEG_Y, Vec2::X].map(|p| center + p * 8.);
+        for (width, color) in [(4., Color::BLACK), (2., Color::srgb(0.25, 1., 0.85))] {
+            for edge in corners.windows(2) { canvas.line(edge[0], edge[1], width, color); }
+        }
+    }
 }
 
 #[test]

@@ -95,7 +95,7 @@ mod tests {
                 let origin = selection_center(&mesh.vertices, &selected).unwrap();
                 for transform in [
                     ElementTransform::Rotate { origin, axis: Vec3::Y, radians: 0.12 },
-                    ElementTransform::Scale { origin, axes: Vec3::X, factor: 1.15 },
+                    ElementTransform::Scale { origin, factors: Vec3::new(1.15, 1., 1.) },
                 ] {
                     let (points, frames) = (OPERATIONS.transform)(&source.primitives, &mesh, &selected, source.world,
                         transform, &[], &Default::default()).unwrap();
@@ -112,7 +112,7 @@ mod tests {
                         }
                         let expected = match transform {
                             ElementTransform::Rotate { radians, .. } => Quat::from_rotation_y(radians) * (point - origin),
-                            ElementTransform::Scale { factor, .. } => (point - origin) * Vec3::new(factor, 1., 1.),
+                            ElementTransform::Scale { factors, .. } => (point - origin) * factors,
                             _ => unreachable!(),
                         };
                         assert!(actual.distance(origin + expected) < 1e-5);
@@ -134,7 +134,7 @@ mod tests {
         let (document, source, mesh) = cube(&record(), Mat4::IDENTITY);
         let selected = mesh.all(MeshElementKind::Vertex);
         let origin = mesh.vertices[0];
-        let scale = |factor| ElementTransform::Scale { origin, axes: Vec3::ONE, factor };
+        let scale = |factor| ElementTransform::Scale { origin, factors: Vec3::splat(factor) };
         for transform in [scale(1.0), ElementTransform::Rotate { origin, axis: Vec3::Z, radians: 0.0 }] {
             let (points, frames) = (OPERATIONS.transform)(&source.primitives, &mesh, &selected, source.world,
                 transform, &[], &Default::default()).unwrap();
@@ -174,7 +174,7 @@ mod tests {
             let origin = selection_center(&mesh.vertices, &mask).unwrap();
             let rotation = ElementTransform::Rotate { origin, axis: Vec3::Y, radians: 1.2 };
             let scales = [Vec3::ONE, Vec3::X, Vec3::Y, Vec3::Z].into_iter().flat_map(|axes|
-                [0.5, 2.0].map(|factor| ElementTransform::Scale { origin, axes, factor }));
+                [0.5, 2.0].map(|factor| ElementTransform::Scale { origin, factors: Vec3::ONE + axes * (factor - 1.) }));
             for transform in scales.chain([rotation]) {
                 let (points, _) = (OPERATIONS.transform)(&source.primitives, &mesh, &mask, source.world,
                     transform, &[], &Default::default()).unwrap();
@@ -189,7 +189,7 @@ mod tests {
     fn single_point_scale_noop_still_rejects_invalid_instance_transform() {
         let (_, source, mesh) = cube(&record(), Mat4::IDENTITY);
         let selected = MeshSelection::single(0);
-        let scale = ElementTransform::Scale { origin: mesh.vertices[0], axes: Vec3::ONE, factor: 2.0 };
+        let scale = ElementTransform::Scale { origin: mesh.vertices[0], factors: Vec3::splat(2.) };
         let apply = |world| (OPERATIONS.transform)(&source.primitives, &mesh, &selected, world, scale, &[], &Default::default());
         assert!(apply(Mat4::from_scale(Vec3::new(-1., 1., 1.))).is_ok());
         for value in [0.0, f32::NAN, f32::INFINITY] {

@@ -204,7 +204,7 @@ pub(super) fn motion(mut frame: Interaction, pointer: &feathrise_editor_ui::Canv
                     };
                 }
             }
-            Err(error) if fixed_shape => {
+            Err(error) if fixed_shape || movement.gesture.exact.is_some() => {
                 // 没有可调参数的操作失败后，立即允许用户补选或改选，不需要先取消空预览。
                 world.restore(state);
                 state.release_capture = true;
@@ -265,7 +265,8 @@ pub(super) fn motion(mut frame: Interaction, pointer: &feathrise_editor_ui::Canv
                 Ok(Prepared::Motion { draft, mesh, visual, origin, selected })
             };
             let small_source = projected && movement.before.source.small_motion();
-            if (ops.input.background)(&movement.gesture, projected, small_source, mesh.vertices.len()) {
+            let dense_snap = movement.gesture.snap_target.as_ref().is_some_and(|snap| !mesh.immediate_pick(snap.kind));
+            if dense_snap || (ops.input.background)(&movement.gesture, projected, small_source, mesh.vertices.len()) {
                 movement.gesture.valid = false;
                 state.jobs.submit(JobKind::Motion, work);
                 *status = format!("正在计算{}预览", movement.gesture.label());
@@ -311,10 +312,10 @@ pub(super) fn motion(mut frame: Interaction, pointer: &feathrise_editor_ui::Canv
         let keep_preview = !movement.gesture.valid && movement.gesture.dragging && movement.gesture.topology.is_none()
             && movement.visual_mesh.is_some();
         if !movement.gesture.valid && !keep_preview {
-            if movement.gesture.dragging {
+            if movement.gesture.dragging || movement.gesture.exact.is_some() {
                 world.restore(state);
                 state.release_capture = true;
-                if !sculpting { *status = "没有有效的变换位置，网格未改变".into(); }
+                if !sculpting && movement.gesture.exact.is_none() { *status = "没有有效的变换位置，网格未改变".into(); }
                 world.retire(movement);
                 return;
             }

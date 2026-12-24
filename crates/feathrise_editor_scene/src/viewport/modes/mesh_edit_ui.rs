@@ -22,6 +22,7 @@ pub(super) use feathrise_editor_mesh_model::toolbar::{MeshEditButton, MeshAdvanc
 
 pub(super) mod surface;
 pub(super) mod join_angle;
+pub(super) mod precision;
 mod modeling;
 
 #[derive(Resource, Default)]
@@ -92,6 +93,8 @@ fn action_available(state: &MeshEditState, action: MeshEditAction) -> bool {
         | MeshEditAction::BoxSelect | MeshEditAction::Kind(_) | MeshEditAction::Tool(_)) { return false; }
     match action {
         MeshEditAction::Modifier(edit) => state.modifier_available(edit),
+        MeshEditAction::Object(action) => state.object_action_available(action),
+        MeshEditAction::Precision(action) => state.precision_available(action),
         MeshEditAction::SelectIssue(issue) => state.issue_count(issue) > 0,
         MeshEditAction::SelectLoop { .. } | MeshEditAction::Slide => state.kind == MeshElementKind::Edge && state.selected_count() > 0,
         MeshEditAction::Sculpt(SculptAction::Toggle) => true,
@@ -143,10 +146,11 @@ pub(super) fn input(
     host: super::ui::WorkbenchHost,
 ) {
     let Some(state) = state.as_deref_mut() else { return; };
-    if !state.active() || state.moving() || state.boxing() || !editor.open || editor.close_requested {
+    // 参数求值及其后的文档重读会暂时隐藏工具，保留“更多”的展开意图以便继续调参。
+    if !state.active() || state.movement.is_some() || state.boxing() || !editor.open || editor.close_requested {
         if let Some(menu) = menu.as_deref_mut() { menu.open = false; }
     }
-    if menu.as_ref().is_some_and(|menu| menu.open)
+    if !state.moving() && menu.as_ref().is_some_and(|menu| menu.open)
         && keyboard.as_ref().is_some_and(|keyboard| keyboard.just_pressed(KeyCode::Escape)) {
         if let Some(menu) = menu.as_deref_mut() { menu.open = false; }
         if let Some(keyboard) = keyboard.as_deref_mut() { keyboard.clear_just_pressed(KeyCode::Escape); }
@@ -175,7 +179,9 @@ pub(super) fn input(
             state.request = Some(button.0);
             // 连续调节比例半径时保留已展开的参数，不需要每次重开菜单。
             if let Some(menu) = menu.as_deref_mut() && !matches!(button.0, MeshEditAction::ToggleProportional
-                | MeshEditAction::ProportionalRadius(_) | MeshEditAction::ToggleLinearFalloff) { menu.open = false; }
+                | MeshEditAction::ProportionalRadius(_) | MeshEditAction::ToggleLinearFalloff
+                | MeshEditAction::Modifier(_) | MeshEditAction::Object(feathrise_editor_mesh_model::tools::ObjectAction::ClearOperand))
+            { menu.open = false; }
             break; // 元素和竖栏共用一个请求槽，保留本帧已冻结的首个意图。
         }
     }
@@ -252,8 +258,14 @@ pub(super) fn style(
         let editing = state.as_deref().filter(|_| active);
         let caption = match item {
             MeshEditInfo::Selection => editing.map(|state| state.selection_caption(locale)),
+            MeshEditInfo::PrecisionControls => None,
+            MeshEditInfo::PrecisionPosition => editing.filter(|s| s.precision.open).and_then(|s| precision::caption(s, locale)),
             MeshEditInfo::ModifierControls | MeshEditInfo::InspectionControls | MeshEditInfo::AdjustmentControls => None,
-            MeshEditInfo::ModifierCaption => editing.map(|s| modeling::modifier_caption(s, locale)),
+            MeshEditInfo::ModifierCaption => editing.map(|s| modeling::modifier_caption(s, locale, menu_open)),
+            MeshEditInfo::ModifierSteps => None,
+            MeshEditInfo::SolidifyCaption | MeshEditInfo::BevelCaption | MeshEditInfo::ArrayCaption =>
+                editing.filter(|_| menu_open).and_then(|s| modeling::setting(s, item, locale)),
+            MeshEditInfo::OperandCaption => editing.filter(|_| menu_open).and_then(|s| s.operand_caption(locale)),
             MeshEditInfo::InspectionCaption => editing.filter(|s| s.inspecting()).map(|s| {
                 let any = MeshIssue::ALL.into_iter().any(|i| s.issue_count(i) > 0);
                 locale.editor_label(if any { "检查结果" } else { "未发现异常" }).to_owned()
@@ -286,9 +298,12 @@ pub(super) fn style(
             MeshEditInfo::ToggleIcon(_) => None,
         };
         let visible = caption.is_some() || matches!(item, MeshEditInfo::ToggleIcon(mode) if *mode == active)
+            || matches!(item, MeshEditInfo::PrecisionControls) && !busy && editing.is_some_and(|s| s.precision.open && !s.evaluated())
             || matches!(item, MeshEditInfo::JoinControls) && join.is_some()
             || matches!(item, MeshEditInfo::ModifierControls) && !busy && editing.is_some_and(|s|
                 s.stale_modifiers() || s.modifiers().is_some() || menu_open && s.modifier_available(ModifierAction::Mirror))
+            || matches!(item, MeshEditInfo::ModifierSteps) && menu_open
+                && editing.is_some_and(|s| s.modifier_available(ModifierAction::Mirror))
             || matches!(item, MeshEditInfo::InspectionControls) && !busy && editing.is_some_and(|mesh| mesh.inspecting())
             || matches!(item, MeshEditInfo::AdjustmentControls) && editing.is_some_and(|s| s.adjustment().is_some())
             || matches!(item, MeshEditInfo::TopologyControls) && editing.is_some_and(|s| s.selected_count() > 0)
@@ -312,7 +327,9 @@ pub(super) fn style(
         if node.display != display { node.display = display; }
         let selected = state.as_ref().is_some_and(|state| active && match button.0 {
             MeshEditAction::Kind(kind) => state.display_kind() == kind,
+            MeshEditAction::Precision(action) => precision::selected(state, action),
             MeshEditAction::ToggleSymmetry => state.symmetry_x,
+            MeshEditAction::SnapTarget(kind) => state.snap_target == Some(kind),
             MeshEditAction::Modifier(ModifierAction::Mirror) => state.modifiers().is_some_and(|m| m.mirror_x),
             MeshEditAction::Modifier(ModifierAction::ToggleBase) => state.modifiers().is_some_and(|m| m.show_base),
             MeshEditAction::Sculpt(SculptAction::Toggle) => state.sculpt.active.is_some(),

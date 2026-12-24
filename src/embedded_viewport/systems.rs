@@ -640,6 +640,13 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
         }
         match event {
             Event::Progress(message) => feedback(world, &message),
+            Event::Components(identity, world_id, catalog) => {
+                // 场景可换代，注册表只属于这一工程、进程和 World。
+                if status.ready && status.world_id == world_id && runtime.identity.as_ref().is_some_and(|live|
+                    live.session == identity.session && live.project_id == identity.project_id) {
+                    world.insert_resource(catalog);
+                }
+            }
             Event::HotpatchBaseline(baseline) => super::hotpatch::baseline(runtime, baseline),
             Event::SceneTree(response) => super::scene_tree::receive(world, runtime, status, response),
             Event::Protocol(frame) => {
@@ -802,6 +809,7 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
     if active.control.cleanup_failed() || !joined {
         runtime.cleanup_failure = Some("常驻进程或管道线程退出未确认，禁止启动另一份工程实例".into());
     }
+    world.remove_resource::<feathrise_scene_content::editor_components::ComponentCatalog>();
     status.active = false;
     status.ready = false;
     status.playing = false;
@@ -1596,6 +1604,37 @@ mod tests {
             .thread
             .join()
             .unwrap();
+    }
+
+    #[test]
+    fn editor_component_catalog_belongs_to_one_project_session_and_world() {
+        use feathrise_scene_content::editor_components::ComponentCatalog;
+        let (sender, _commands) = mpsc::sync_channel(1);
+        let (events, receiver) = mpsc::sync_channel(1);
+        let (_, result) = mpsc::sync_channel(1);
+        let (release, wait) = mpsc::sync_channel(1);
+        let mut runtime = Runtime::default();
+        runtime.identity = Some(identity(2));
+        runtime.active = Some(Active {
+            control: default(), sender, receiver, result,
+            thread: thread::spawn(move || { let _ = wait.recv(); }),
+        });
+        let mut world = World::new();
+        let mut status = EmbeddedStatus { active: true, ready: true, world_id: 55, ..default() };
+        for (sender, world_id) in [
+            (SessionIdentity { session: 7, ..identity(2) }, 55),
+            (SessionIdentity { project_id: "other".into(), ..identity(2) }, 55),
+            (identity(2), 54),
+        ] {
+            events.send(Event::Components(sender, world_id, ComponentCatalog::default())).unwrap();
+            poll(&mut world, &mut runtime, &mut status);
+            assert!(!world.contains_resource::<ComponentCatalog>());
+        }
+        events.send(Event::Components(identity(2), 55, ComponentCatalog::default())).unwrap();
+        poll(&mut world, &mut runtime, &mut status);
+        assert!(world.contains_resource::<ComponentCatalog>());
+        release.send(()).unwrap();
+        runtime.active.take().unwrap().thread.join().unwrap();
     }
 
     #[test]

@@ -93,6 +93,17 @@ impl SelectionTransfer {
 }
 
 impl MeshSelection {
+    /// 分离、UV 与材质按整个编辑面操作，图元写入按原始三角号定位属性角。
+    pub fn source_triangles(&self, mesh: &WorldMesh, cancel: &AtomicBool) -> Result<Vec<(usize, usize)>, String> {
+        let mut triangles = Vec::new();
+        for face in self.iter() {
+            check_cancel(cancel)?;
+            let sources = mesh.face_sources(face).ok_or("选面已变化")?;
+            triangles.extend(sources.iter().map(|face| (face.primitive, face.triangle)));
+        }
+        Ok(triangles)
+    }
+
     pub fn downgrade(&self) -> WeakSelection {
         WeakSelection(Arc::downgrade(&self.0), self.1)
     }

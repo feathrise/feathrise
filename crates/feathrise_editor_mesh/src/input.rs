@@ -8,6 +8,7 @@ use feathrise_editor_mesh_model::{
 };
 
 mod picking;
+pub(super) use picking::pick_target;
 
 pub(super) const INPUT: InputOperations = InputOperations {
     pick: picking::pick, update_box: picking::update_box, in_box: picking::in_box,
@@ -94,6 +95,12 @@ fn adjust_parameter(movement: &mut Gesture, request: Option<MeshEditAction>) {
 /// 同一笔连续雕刻只排队最后一个坐标。参数面板变化独立于指针是否位于画布。
 fn advance(movement: &mut Gesture, input: StepInput, pending: &mut Option<Vec2>) -> Step {
     let StepInput { request, deferred_confirmation, cursor, pointer_over_viewport, control, busy } = input;
+    // 精确参数在按下「应用变换」时冻结。首次派发后等待同一笔回执，鼠标移回画布不会覆盖数值。
+    if movement.exact.is_some() {
+        if movement.last_input.is_some() { return Step::Idle; }
+        movement.last_input = Some((Vec2::ZERO, false, movement.constraint));
+        return Step::Preview { cursor: Vec2::ZERO, control: false, accumulate: false };
+    }
     let sculpting = matches!(movement.topology, Some(TopologyOperation::Sculpt(_)));
     let fixed_shape = matches!(movement.topology, Some(TopologyOperation::Shape(edit)) if edit != ShapeEdit::MergeByDistance);
     // 无拖动参数的拓扑命令只计算一次。即使指针仍在工具栏上，也可直接预览并用 Enter 确认。

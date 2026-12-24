@@ -61,6 +61,9 @@ pub(super) fn input(
         && !state.weight_rest_active()
         && context.source_matches(&state, &preview, &media, documents.asset_root());
     let available = view_available && !host.geometry_owns_viewport;
+    // 结构历史和烘焙属于中央 GLB 的原动作。侧栏预览、重定向和场景轨道不认领文件写入。
+    let rig_source = available && media.active(host.tab) && !state.retargeting()
+        && media.model_tool_target(host.tab).is_some() && media.scene_animation.is_none();
     if available
         && context
             .numeric
@@ -118,6 +121,10 @@ pub(super) fn input(
         }
         if !state.editable() || !event.changed { continue; }
         match field.field {
+            AnimationNumericField::Rig(field) => {
+                if rig_source { super::rig_controls::numeric(&mut state, field, value); }
+                continue;
+            }
             AnimationNumericField::MinAngle | AnimationNumericField::MaxAngle => {
                 change_joint_limit(&mut state, |old| {
                     let mut limit = old?;
@@ -181,6 +188,7 @@ pub(super) fn input(
     }
     for (button, click, target) in &buttons {
         if !available && button.action != AnimationAction::CloseTimeline { continue; }
+        if matches!(button.action, AnimationAction::Rig(_)) && !rig_source { continue; }
         if click.is_clicked() && button.binding == state.revision {
             // 动作管理的目标已按时间轴文档复验，只有来自文件属性的命令跟随右栏选择。
             let from_timeline = match button.action {
@@ -201,7 +209,13 @@ pub(super) fn input(
                 // 后台采样可能落后于播放头。留在当前标签编辑用户实际看到的帧。
                 state.seek(time);
             }
-            if let AnimationAction::Library(operation) = button.action {
+            if button.action == AnimationAction::Rig(RigAction::Controller) {
+                let Some((_, name)) = names.iter().find(|(kind, _)| **kind == super::clip_management::Field::ControllerName)
+                    .filter(|(_, name)| !name.is_composing()) else { continue; };
+                if let Err(error) = super::rig_controls::operate(&mut state, RigAction::Controller, &name.value().to_string(), runtime.as_deref()) {
+                    state.status = error;
+                }
+            } else if let AnimationAction::Library(operation) = button.action {
                 if let Some(library) = library.as_deref_mut() {
                     // 仅命名操作读取输入框。内存剪贴板与库中选中的条目、名称编辑互不依赖。
                     let name = if matches!(operation, LibraryAction::Save | LibraryAction::Rename) {
@@ -385,7 +399,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         Undo | Redo | InsertKey | DeleteKey | CycleInterpolation | InsertPose | PasteKeys
             | SelectPose | MovePose | RotatePose | ScalePose | TransformPose | ToggleAutoKey | ResetPose
             | ToggleIk | LockFoot | MirrorPose
-            | TogglePoseLibrary | ToggleMotionPath | Library(_)
+            | TogglePoseLibrary | ToggleMotionPath | Library(_) | Rig(_)
             | ToggleSkeletonTools | ToggleOnion | ToggleJointLimit | Hinge(_) | ClearJointLimit | KeyJointLimit
             | PreviousMorphTarget | NextMorphTarget
     ) && !state.editable()
@@ -470,6 +484,9 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
             state.changed();
         }
         Library(_) => return, // 依赖工程目录和输入框，已在控件释放时交给姿势库。
+        Rig(operation) => {
+            if let Err(error) = super::rig_controls::operate(state, operation, "", None) { state.status = error; }
+        }
         Hinge(axis) => change_joint_limit(state, |old| Some(super::data::JointLimit {
             axis, min: old.map_or(-180., |l| l.min), max: old.map_or(180., |l| l.max),
         })),
@@ -491,10 +508,12 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
                 TogglePoseLibrary => {
                     session.show_pose_library = !session.show_pose_library;
                     session.show_joint_limit = false;
+                    session.rig_controls.open = false;
                 }
                 ToggleJointLimit => {
                     session.show_joint_limit = !session.show_joint_limit;
                     session.show_pose_library = false;
+                    session.rig_controls.open = false;
                     if session.show_joint_limit { state.status = "选中关节，按静置局部轴限制姿势旋转。限制插帧只改当前帧".into(); }
                 }
                 ToggleOnion => {

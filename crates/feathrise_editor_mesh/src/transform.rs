@@ -33,7 +33,7 @@ pub(super) fn native_positions(
         ElementTransform::Rotate { axis, radians, .. } => {
             Mat3::from_quat(Quat::from_axis_angle(axis.try_normalize().ok_or("旋转轴无效")?, radians))
         }
-        ElementTransform::Scale { axes, factor, .. } => Mat3::from_diagonal(Vec3::ONE + axes * (factor - 1.0)),
+        ElementTransform::Scale { factors, .. } => Mat3::from_diagonal(factors),
     };
     // 局部方向不能从点位差猜测，尤其缩放轴垂直于基础平面时点位完全不变。
     let local_linear = if linear == Mat3::IDENTITY { Mat3::IDENTITY }
@@ -51,9 +51,9 @@ pub(super) fn native_positions(
             PreparedTransform::Rotate { origin: origin.as_dvec3(), axis, radians,
                 rotation: DQuat::from_axis_angle(axis.as_dvec3(), f64::from(radians)) }
         }
-        ElementTransform::Scale { origin, axes, factor }
-            if origin.is_finite() && axes.is_finite() && factor.is_finite() && factor > 0.0 => {
-            PreparedTransform::Scale { origin: origin.as_dvec3(), factors: DVec3::ONE + axes.as_dvec3() * f64::from(factor - 1.0) }
+        ElementTransform::Scale { origin, factors }
+            if origin.is_finite() && factors.is_finite() && factors.min_element() > 0.0 => {
+            PreparedTransform::Scale { origin: origin.as_dvec3(), factors: factors.as_dvec3() }
         }
         _ => return Err("元素变换不是有效有限值".into()),
     };
@@ -180,7 +180,7 @@ mod native_tests {
         let mesh = native_world_mesh(std::slice::from_ref(&primitive), Mat4::IDENTITY).unwrap();
         let (positions, transforms) = native_positions(std::slice::from_ref(&primitive), &mesh,
             &MeshSelection::all(3), Mat4::IDENTITY,
-            ElementTransform::Scale { origin: Vec3::ZERO, axes: Vec3::Z, factor: 2.0 }, &[], &Default::default()).unwrap();
+            ElementTransform::Scale { origin: Vec3::ZERO, factors: Vec3::new(1., 1., 2.) }, &[], &Default::default()).unwrap();
         assert_eq!(positions[0], primitive.0);
         assert_eq!(transforms[0].affected, [0, 1, 2]);
         assert_eq!(transforms[0].local_linear * Vec3::Z, Vec3::Z * 2.0);

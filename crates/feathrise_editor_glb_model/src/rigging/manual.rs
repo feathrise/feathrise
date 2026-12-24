@@ -1,7 +1,7 @@
 //! 手动关节的选择、静置变换草稿与结构操作。不会直接写入模型文档。
 use bevy::prelude::*;
 use feathrise_editor_animation_model::{data::{AnimationDocument, JointEdit, PreviewJoint}, media::AssetPreviewState};
-use super::types::{LANDMARKS, ManualAction};
+use super::types::{LANDMARKS, ManualAction, ManualText};
 use std::{path::PathBuf, sync::{Arc, Weak}};
 
 #[derive(Default)]
@@ -12,7 +12,10 @@ pub struct Tool {
     pub source: Weak<AnimationDocument>,
     pub slot: usize,
     pub pending: Option<usize>,
-    pub values: [f32; 7],
+    pub structure: bool,
+    pub refresh_names: bool,
+    /// XYZ、局部欧拉角、父序号、插入位置百分比、增量滚转角。
+    pub values: [f32; 9],
     pub refresh: bool,
     pub dragged: bool,
 }
@@ -32,12 +35,13 @@ impl Tool {
         self.slot = slot.min(joints.len().saturating_sub(1));
         self.source = Arc::downgrade(doc);
         self.refresh = true;
-        self.values = [0.;7];
+        self.refresh_names = true;
+        self.values = [0.; 9];
         if let Some(joint) = joints.get(self.slot) {
             let pose = doc.nodes[joint.node].rest_transform();
             let (x, y, z) = pose.rotation.to_euler(EulerRot::XYZ);
             self.values = [pose.translation.x, pose.translation.y, pose.translation.z,
-                x.to_degrees(), y.to_degrees(), z.to_degrees(), joint.parent.map_or(0., |p| (p + 1) as f32)];
+                x.to_degrees(), y.to_degrees(), z.to_degrees(), joint.parent.map_or(0., |p| (p + 1) as f32), 50., 0.];
         }
     }
 
@@ -73,7 +77,8 @@ impl Tool {
         }
     }
 
-    pub fn command(&self, action: ManualAction, joints: &[PreviewJoint]) -> Result<JointEdit, String> {
+    pub fn command(&self, action: ManualAction, joints: &[PreviewJoint],
+        text: impl Fn(ManualText) -> Result<String, String>) -> Result<JointEdit, String> {
         use ManualAction::*;
         if action == Root { return Ok(JointEdit::Add { parent: None, offset: Vec3::ZERO }); }
         let node = joints.get(self.slot).ok_or("当前模型尚无选中关节")?.node;
@@ -87,6 +92,14 @@ impl Tool {
                 let parent = (p as usize).checked_sub(1).map(|slot| joints[slot].node);
                 JointEdit::Reparent { node, parent }
             }
+            Rename => JointEdit::Rename { node, name: text(ManualText::Name)? },
+            RenameBranch => JointEdit::RenameBranch {
+                node, prefix: text(ManualText::Prefix)?, suffix: text(ManualText::Suffix)?,
+            },
+            Insert => JointEdit::Insert { node, factor: self.values[7] / 100. },
+            Roll => JointEdit::Roll { node, degrees: self.values[8] },
+            Dissolve => JointEdit::Dissolve { node },
+            MergeParent => JointEdit::MergeParent { node },
             Delete => JointEdit::Delete { node },
             Mirror => JointEdit::Mirror { node },
             _ => return Err("无效的关节操作".into()),

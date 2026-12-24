@@ -19,6 +19,8 @@ mod native_source; // 原生 GLB 与场景复用工作网格，仅数据读取�
 mod transform_math; // 覆盖场景、动画与网格共用手柄的世界变换、逆算和拾取。
 mod input;
 mod preview;
+mod origin;
+mod objects; // 标记第二网格，在当前文档完成分离、合并或布尔运算。
 mod render;
 mod resources;
 use feathrise_editor_mesh_model::selection;
@@ -45,7 +47,7 @@ pub(crate) use morph::MorphSource;
 pub(crate) use native_source::{NativeSurfaceCandidate, SceneNativeEntry};
 #[cfg(test)]
 pub(in crate::authoring) use native_source::main_scene_source;
-pub(in crate::authoring) use preview::EditWorld;
+pub(in crate::authoring) use preview::{EditWorld, sync_companion};
 #[cfg(any(test, feature = "validation"))]
 pub(crate) use types::SculptTip;
 pub(crate) use types::SculptAction;

@@ -447,6 +447,7 @@ impl Plugin for SceneEditorPlugin {
                             handle_gltf_browser_input, // 场景树直接选中，不切换视口工具。
                             handle_placement_transform_actions, // 使用本帧最终完整实例选择执行移动、复制或删除。
                             ui::placement_transform::animation_controller::edit,
+                            ui::placement_transform::custom_components::edit,
                             handle_apply_transform, // 在数值输入和场景树切换收口后冻结唯一完整记录。
                             handoff_gpu_blade_view,
                         )

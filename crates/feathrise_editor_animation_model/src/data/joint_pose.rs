@@ -1,6 +1,31 @@
 //! 动画采样和手工骨架编辑按同一父链计算世界坐标，静置时只缓存关节所需的父空间。
-use super::{Node, PreviewJoint};
+use super::{Channel, Node, PreviewJoint};
 use bevy::prelude::{Mat4, Quat, Transform, Vec3};
+
+/// 通道插值与 glTF 作者面板共用同一实现，防止保存值和预览值使用不同曲线规则。
+pub fn sampled_local(nodes: &[Node], channels: &[Channel], time: f32) -> Vec<Transform> {
+    let mut local: Vec<_> = nodes.iter().map(Node::rest_transform).collect();
+    for channel in channels {
+        if !matches!(channel.path.as_str(), "translation" | "scale" | "rotation") { continue; }
+        let Some(transform) = local.get_mut(channel.node) else {
+            continue;
+        };
+        sample_channel(transform, channel, time);
+    }
+    local
+}
+
+/// 轨迹只需要祖先链，完整姿势和局部采样仍使用同一通道插值与四元数规则。
+pub fn sample_channel(transform: &mut Transform, channel: &Channel, time: f32) {
+    let value = channel.sample(time);
+    if value.iter().any(|value| !value.is_finite()) { return; }
+    match (channel.path.as_str(), value.as_slice()) {
+        ("translation", [x, y, z]) => transform.translation = Vec3::new(*x, *y, *z),
+        ("scale", [x, y, z]) => transform.scale = Vec3::new(*x, *y, *z),
+        ("rotation", [x, y, z, w]) => transform.rotation = normalized_rotation([*x, *y, *z, *w]),
+        _ => {}
+    }
+}
 
 pub fn normalized_rotation(value: [f32; 4]) -> Quat {
     let quaternion = Quat::from_array(value);

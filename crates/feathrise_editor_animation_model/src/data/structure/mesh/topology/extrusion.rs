@@ -19,7 +19,7 @@ impl Extrusion {
         for (index, vertex) in edit.vertices.iter().enumerate() {
             let VertexSource::Extruded { offset, side, .. } = vertex else { continue; };
             has_extrusion = true;
-            if !offset.is_finite() || !same_offset_position(old, &weights[index], *offset, edit.positions[index]) {
+            if !super::same_offset_position(old, &weights[index], *offset, edit.positions[index]) {
                 return Err("挤出顶点与原角及明确偏移不一致".into());
             }
             if let Some(side) = side { keys.insert(side.corners); }
@@ -162,19 +162,6 @@ impl Extrusion {
         }
         Ok(())
     }
-}
-
-fn same_offset_position(old: &[Vec3], sources: &[(usize, f64)], offset: Vec3, position: Vec3) -> bool {
-    (0..3).all(|axis| {
-        let (sum, magnitude) = sources.iter().fold((offset[axis] as f64, (offset[axis] as f64).abs()),
-            |(sum, magnitude), &(index, weight)| {
-                let term = old[index][axis] as f64 * weight;
-                (sum + term, magnitude + term.abs())
-            });
-        let actual = position[axis] as f64;
-        let rounding = (magnitude + actual.abs()) * f32::EPSILON as f64 * 2.0 + f32::from_bits(1) as f64;
-        (sum - actual).abs() <= rounding
-    })
 }
 
 fn source_vec3(source: &AttributeData, weights: &[(usize, f64)]) -> Result<DVec3, String> {

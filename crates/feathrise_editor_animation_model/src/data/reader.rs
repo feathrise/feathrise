@@ -18,6 +18,11 @@ impl AnimationDocument {
         self.source.preview_joints.clone()
     }
 
+    /// 结构操作保持节点编号，但多个 skin 合并后的面板序号可能变化。复用后台构建的反查表。
+    pub fn joint_slot(&self, node: usize) -> Option<usize> {
+        self.source.joint_slots.get(&node).copied()
+    }
+
     pub fn joint_parent_world(&self, slot: usize) -> Option<Mat4> {
         self.source.rest_parents.get(slot).copied()
     }
@@ -200,6 +205,10 @@ impl AnimationDocument {
             );
         }
         let preview_joints = read_preview_joints(json, &nodes);
+        let rig = super::RigDefinition::read(json, &nodes).unwrap_or_else(|error| {
+            warnings.push(format!("骨骼约束只读保留：{error}"));
+            super::RigDefinition::default()
+        });
         let rest_parents = super::joint_pose::rest_parents(&nodes, &preview_joints);
         let mut animation_nodes = if read_only {
             Vec::new()
@@ -236,7 +245,9 @@ impl AnimationDocument {
                 buffers,
                 original_clips: clips.clone(),
                 morph_nodes,
+                joint_slots: preview_joints.iter().enumerate().map(|(i, joint)| (joint.node, i)).collect(),
                 preview_joints: preview_joints.into(),
+                rig,
                 rest_parents,
                 animation_nodes,
             }),
@@ -287,10 +298,14 @@ fn read_preview_joints(json: &Value, nodes: &[Node]) -> Vec<PreviewJoint> {
     let bound = used_skins.into_iter().flat_map(|skin| array(skin, "joints").iter().filter_map(index));
     let mut manual: Vec<_> = scene.into_iter().filter(|&i| super::is_manual_joint(&source_nodes[i])).collect();
     manual.sort_unstable();
-    preview_joint_topology(nodes, bound.chain(manual))
+    joint_topology(nodes, bound.chain(manual), |i| source_nodes[i]["extras"]["feathrise_joint_bridge"] == true)
 }
 
 pub fn preview_joint_topology(nodes: &[Node], indices: impl IntoIterator<Item = usize>) -> Vec<PreviewJoint> {
+    joint_topology(nodes, indices, |_| false)
+}
+
+fn joint_topology(nodes: &[Node], indices: impl IntoIterator<Item = usize>, bridge: impl Fn(usize) -> bool) -> Vec<PreviewJoint> {
     let mut slots = vec![None; nodes.len()];
     let mut joints = Vec::new();
     for node in indices {
@@ -302,8 +317,10 @@ pub fn preview_joint_topology(nodes: &[Node], indices: impl IntoIterator<Item = 
         }
     }
     for joint in &mut joints {
-        // 场景包装节点会参与世界姿态计算，只有骨架内的父子才连成骨段。
-        joint.parent = nodes[joint.node].parent.and_then(|parent| slots.get(parent).copied().flatten());
+        // 动作过渡节点参与实际姿态计算，骨架只连两端。普通场景包装仍断开，不跨模型连线。
+        let mut parent = nodes[joint.node].parent;
+        while let Some(i) = parent && bridge(i) { parent = nodes[i].parent; }
+        joint.parent = parent.and_then(|i| slots.get(i).copied().flatten());
     }
     joints
 }
@@ -430,7 +447,7 @@ pub(super) fn float_array<const N: usize>(
     Ok(output)
 }
 
-fn read_nodes(json: &Value) -> Result<Vec<Node>, String> {
+pub(super) fn read_nodes(json: &Value) -> Result<Vec<Node>, String> {
     let source_nodes = array(json, "nodes");
     let mut nodes = Vec::with_capacity(source_nodes.len());
     for (index, node) in source_nodes.iter().enumerate() {

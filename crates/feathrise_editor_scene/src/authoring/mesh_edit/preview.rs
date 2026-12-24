@@ -10,6 +10,27 @@ use crate::{
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_scene_content::ScenePlacementRecord;
 use feathrise_scene::ScenePlacementInstance;
+use crate::authoring::{placement_deletion, source_glbs::surface::Companion};
+
+/// 合并删除 B、分离增加新根。首次采用和撤销重做共享删除票据及作者预览所有权。
+pub(in crate::authoring) fn sync_companion(commands: &mut Commands, assets: &AssetServer, session: &mut EditorAuthoringSession,
+    index: &PlacementInstanceIndex, roots: &Query<(Entity, &ScenePlacementInstance)>, other: &Companion,
+    bounds: Rect, undoing: bool) -> Result<(), String> {
+    let map = session.draft.as_ref().ok_or("原场景已关闭")?.scene_id.clone();
+    let id = &other.record.id;
+    if other.adding(undoing) {
+        crate::ui::placement_transform::sync_placement_record_world_impl(commands, assets, session, index,
+            roots, &other.record, bounds, true, true, None, true)?;
+        placement_deletion::restore_deleted(commands, session, &map, id);
+    } else {
+        if let Some(entity) = session.placement_previews.remove(id)
+            && roots.get(entity).is_ok_and(|(_, instance)| instance.scene_id() == &map && instance.id() == id) {
+            commands.entity(entity).try_despawn();
+        }
+        placement_deletion::mark_deleted(commands, session, &map, id);
+    }
+    Ok(())
+}
 
 #[derive(SystemParam)]
 pub(in crate::authoring) struct EditWorld<'w, 's> {
@@ -56,11 +77,15 @@ impl<'w, 's> EditWorld<'w, 's> {
         let delta = change.after.surface_change_since(&change.before).ok_or("缺少场景表面改动")?;
         let draft = session.draft.as_ref().ok_or("原场景已关闭")?;
         if session.saving || session.revision != change.revision
-            || !draft.source_glb_edits.same_working_copy(&change.before)
-            || draft.placements.placements.get(delta.index) != Some(&delta.before) {
+            || !draft.source_glb_edits.same_working_copy(&change.before) {
             return Err("场景或对象已变化，请重新编辑".into());
         }
         let bounds = draft.manifest.world_bounds().ok_or("场景世界范围无效")?;
+        delta.validate_records(&draft.placements.placements, false)?;
+        if let Some(other) = &delta.companion {
+            placement_deletion::validate_deletion_write(session)?;
+            other.record.validated_transform(&draft.scene_id, bounds)?;
+        }
         crate::ui::placement_transform::sync_placement_record_world_impl(&mut self.commands,
             &self.assets, session, &self.index, &self.roots, &delta.after, bounds, true, true, None, true)?;
         if delta.before.asset_target.is_builtin_mesh()
@@ -71,9 +96,12 @@ impl<'w, 's> EditWorld<'w, 's> {
             self.commands.queue(move |world: &mut World|
                 crate::ui::asset_preview::surface_projection::handoff_placement(world, owner, &document));
         }
+        if let Some(other) = &delta.companion {
+            sync_companion(&mut self.commands, &self.assets, session, &self.index, &self.roots, other, bounds, false)?;
+        }
         let draft = session.draft.as_mut().expect("已校验场景");
-        let index = delta.index;
-        draft.placements.placements[index] = delta.after.clone();
+        let index = delta.after_index();
+        delta.apply_records(&mut draft.placements.placements, false);
         draft.motion.set_main_file(Some(delta.after_file.clone()));
         draft.source_glb_edits = change.after.clone();
         // 首笔转换和后续源编辑都从当前游标分叉。旧分支可能持有整份 GLB，随裁剪历史后台释放。

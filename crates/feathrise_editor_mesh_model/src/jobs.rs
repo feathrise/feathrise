@@ -24,10 +24,11 @@ enum Completion<T> { Hover(Option<usize>), Value(T) }
 type Work<T> = Box<dyn FnOnce(Arc<AtomicBool>) -> Pin<Box<dyn Future<Output = Result<Completion<T>, String>> + Send>> + Send + Sync>;
 type Output<T> = (u64, JobKind, Result<Completion<T>, String>);
 
-/// 候选交给历史之前仍有两类可撤回的计算。标记随任务票据换代。
+/// 候选交给历史前可以撤回的计算，标记随任务票据换代。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum CommitGuard {
     Modifier,
+    Object,
     SurfaceProjection,
 }
 

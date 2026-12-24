@@ -7,6 +7,8 @@ pub(super) fn pick(frame: Interaction, mouse: &ButtonInput<MouseButton>, intent:
         #[cfg(feature = "validation")] validation_move_key,
         #[cfg(feature = "validation")] validation_pick_press, .. } = frame;
     let Intent { requested_kind, tool_change, select_all, requested_transform, resumed_transform, .. } = intent;
+    let numeric = matches!(request, Some(MeshEditAction::Precision(feathrise_editor_mesh_model::precision::Action::Apply)));
+    let pointer_over_viewport = pointer_over_viewport && !numeric;
     let viewport_cursor = cursor.filter(|_| pointer_over_viewport);
     if intent.changes(state.kind) { super::active::apply_intent(state, intent, &mesh); }
     if tool_change.is_some() {
@@ -97,7 +99,7 @@ pub(super) fn pick(frame: Interaction, mouse: &ButtonInput<MouseButton>, intent:
         return;
     }
     let requested_tool = drag_handle.map(|handle| handle.mode()).or(requested_transform)
-        .filter(|mode| state.supports_tool(*mode));
+        .filter(|mode| numeric || state.supports_tool(*mode));
     keyboard.clear_just_pressed(KeyCode::KeyG);
     keyboard.clear_just_pressed(KeyCode::KeyR);
     keyboard.clear_just_pressed(KeyCode::KeyS);
@@ -112,16 +114,17 @@ pub(super) fn pick(frame: Interaction, mouse: &ButtonInput<MouseButton>, intent:
     if let Some(mode) = requested_tool {
         let tool = match mode {
             ViewportMode::Move => MeshEditTool::Move,
-            ViewportMode::Rotate if state.kind != MeshElementKind::Vertex || selected.len() > 1 => MeshEditTool::Rotate,
+            ViewportMode::Rotate if state.can_rotate_selection(selected.len()) => MeshEditTool::Rotate,
             ViewportMode::Scale => MeshEditTool::Scale,
             _ => return,
         };
         let geometry = state.pivot.as_ref().expect("变换已取得当前选区");
         let mask = geometry.vertices.clone();
-        let Some(origin) = geometry.origin else {
+        let Some(center) = geometry.origin else {
             *status = "请先选择需要变换的点、边或面".into();
             return;
         };
+        let origin = state.transform_origin(center);
         let start_cursor = if drag_handle.is_some() { press_cursor }
             else { resumed_transform.map_or(viewport_cursor, |start| start.cursor) };
         let before = state.target.as_ref().expect("活动网格来源").draft();
@@ -144,6 +147,8 @@ pub(super) fn pick(frame: Interaction, mouse: &ButtonInput<MouseButton>, intent:
             gesture: Gesture {
                 selected_vertices: mask,
                 selected_elements,
+                snap_target: state.snap_target.filter(|_| !numeric && tool == MeshEditTool::Move).map(Into::into),
+                exact: numeric.then(|| state.precision.transform(center, origin)),
                 symmetry_x: state.symmetry_x,
                 proportional: state.proportional,
                 origin,
@@ -159,7 +164,7 @@ pub(super) fn pick(frame: Interaction, mouse: &ButtonInput<MouseButton>, intent:
                 valid: true,
                 snapping,
                 last_input: None,
-                confirm_pending: false,
+                confirm_pending: numeric,
                 confirmation,
             },
             visual_mesh: None,
@@ -173,10 +178,11 @@ pub(super) fn pick(frame: Interaction, mouse: &ButtonInput<MouseButton>, intent:
             state.validation_move_key_started = state.validation_move_key_serial;
         }
         state.release_capture = true;
-        if !state.tool.accepts_transform(mode) {
+        if !numeric && !state.tool.accepts_transform(mode) {
             state.tool = mode;
         }
-        *status = if starting_while_waiting {
+        *status = if numeric { "正在应用精确变换，Esc 取消".into() }
+        else if starting_while_waiting {
             "正在等待网格资源校验，再开始元素变换，Esc 取消".into()
         } else {
             format!("正在{}；XYZ 约束，{}，Esc/右键取消", tool.label(),

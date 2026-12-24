@@ -443,6 +443,10 @@ impl SceneMotionDocument {
             .into_iter()
             .flat_map(|clip| clip.tracks.iter().map(Arc::as_ref))
     }
+    /// 合并将消耗来源对象，材质动画和变换动画都不能失去目标。
+    pub(crate) fn has_placement_track(&self, placement: &str) -> bool {
+        self.clips.items.iter().any(|clip| clip.track(placement).is_some())
+    }
     /// 烘焙摆放变换前检查所有片段；只有变换曲线会与烘焙冲突。
     pub fn has_transform_track(&self, placement: &str) -> bool {
         self.clips.items

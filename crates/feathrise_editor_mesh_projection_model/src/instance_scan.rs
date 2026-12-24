@@ -358,6 +358,20 @@ pub fn end_model_hierarchy_watch(world: &mut World, ticket: ModelHierarchyTicket
     true
 }
 
+/// 只有已完整发布的多图元作者预览会登记这个地址。正式实例和独立图元仍直接挂在源节点下。
+#[derive(Component, Clone, Copy)]
+pub struct PublishedMeshGroup(pub Entity);
+
+impl PublishedMeshGroup {
+    pub fn parent(world: &World, node: Entity) -> Option<Entity> {
+        let Some(&Self(group)) = world.get::<Self>(node) else { return Some(node); };
+        (world.get::<crate::NodeSurfaceGroup>(group).is_some_and(|owner| owner.node == node)
+            && world.get::<ChildOf>(group).map(ChildOf::parent) == Some(node)
+            && world.get::<Transform>(group) == Some(&Transform::IDENTITY)
+            && world.get::<Disabled>(group).is_none()).then_some(group)
+    }
+}
+
 #[derive(Clone, Copy)]
 pub enum NodeKind {
     Embedded,
@@ -469,7 +483,11 @@ impl CapturedPrimitive {
     }
 
     pub fn matches(&self, world: &World, node: Entity) -> bool {
-        self.matches_parent(world, node, true, None)
+        let parent = if matches!(self.marker, PrimitiveMarker::DirectMesh { .. }) {
+            let Some(parent) = PublishedMeshGroup::parent(world, node) else { return false; };
+            parent
+        } else { node };
+        self.matches_parent(world, parent, true, None)
     }
 
     /// 加载材质时 Bevy 可能重新标记原 Mesh3d，包围盒也可能晚于图元生成。
@@ -568,7 +586,7 @@ impl InstanceNodeScan {
         Self::new_with(watch, root, target, expected_primitives, NodeKind::Direct { node: target, primitive })
     }
 
-    /// 主场景的完整 Mesh 直接挂在摆放根下，图元索引和材质均来自正式实例标记。
+    /// 主场景完整 Mesh 挂在摆放根或其已发布组下，图元索引和材质均来自正式实例标记。
     pub fn new_direct_mesh(watch: SceneWatch, root: Entity, target: usize, expected_primitives: usize,
         materials: SceneMeshMaterials) -> Self {
         let mut scan = Self::new_with(watch, root, target, expected_primitives, NodeKind::DirectMesh { node: target });

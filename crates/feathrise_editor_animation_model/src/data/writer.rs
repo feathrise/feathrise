@@ -243,8 +243,28 @@ impl AnimationDocument {
     }
 
     pub(super) fn rebase(&self, mut saved: Self) -> Result<Self, String> {
-        saved.clips = self.clips.clone();
+        let parsed = std::mem::replace(&mut saved.clips, self.clips.clone());
         saved.clips.sort_unstable_by_key(|clip| clip.source_index);
+        // 文件按稳定片段身份排序写出。层级编辑可能换算了局部 TRS，不能用旧轴的键覆盖它。
+        // 保留会话自己的片段和通道编号，未知轨道仍由原始 JSON 保存。
+        for (clip, decoded) in saved.clips.iter_mut().zip(parsed) {
+            let mut parsed = decoded.channels.into_iter().filter(|ch| !ch.is_material());
+            for channel in &mut clip.channels {
+                if let Some(node) = saved.nodes.get(channel.node)
+                    && self.nodes.get(channel.node).is_some_and(|old| old.name != node.name) {
+                    channel.node_name.clone_from(&node.name);
+                }
+                if channel.is_material() { continue; }
+                let Some(current) = parsed.next() else { continue; };
+                if channel.source_index != current.source_index || channel.node != current.node
+                    || channel.path != current.path || channel.path == "weights" { continue; }
+                if current.interpolation == "CUBICSPLINE" { channel.keys = current.keys; }
+                else {
+                    // 切为线性或阶梯后，文件中没有编辑器为撤销保留的曲线切线。只接收现用值。
+                    for (key, parsed) in channel.keys.iter_mut().zip(current.keys) { key.value = parsed.value; }
+                }
+            }
+        }
         // 新形态目标会扩展所有共享网格的权重。同步作者曲线，保留未参与当前插值的切线和稳定通道索引。
         for channel in saved.clips.iter_mut().flat_map(|clip| &mut clip.channels).filter(|channel| channel.path == "weights") {
             let width = saved.source.morph_nodes.get(channel.node)

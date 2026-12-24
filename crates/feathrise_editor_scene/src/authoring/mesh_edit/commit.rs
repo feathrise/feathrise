@@ -182,6 +182,8 @@ impl NativeContext<'_, '_> {
                 CommitReceipt::File(_) => {}
             }
         }
+        // 任何实际提交都会更换文档版本，不能继续显示已失效的 B。取消或拒绝仍允许重试。
+        state.operand = None;
         Ok(Some("已提交网格修改，正在同步画面"))
     }
 
@@ -269,7 +271,7 @@ impl NativeContext<'_, '_> {
             .unwrap_or_else(|| SelectionTransfer::Reload(mesh.clone(), state.kind, state.selected.clone()));
         let after = after.ok_or("当前显示的网格候选已失效")?;
         let documents = self.documents.as_deref().ok_or("文件工作区不可用")?;
-        state.queue_document_edit(session, documents, MeshCommitKind::Geometry, transfer, move |_, _, _| Ok(Some(after)))?;
+        state.queue_document_edit(session, documents, MeshCommitKind::Geometry, transfer, move |_, _, _| Ok(Some((after, None))))?;
         // 候选已经显示，松手会释放整个拖动事务。沿用相同 Arc，让标记缓存也沿用这次落点。
         state.confirmed_overlay = movement.visual_mesh.take().map(|mesh| ConfirmedOverlay {
             mesh, selection: movement.result_selection.take(),

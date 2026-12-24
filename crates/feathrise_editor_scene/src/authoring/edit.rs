@@ -221,7 +221,11 @@ pub(super) fn finish_direct_mesh_preview(commands: &mut Commands, group: Entity,
         }
         let mut entity = world.entity_mut(group);
         entity.remove::<DirectMeshPreview>();
-        if group != owner { entity.insert(Visibility::Inherited); }
+        if group != owner {
+            entity.insert(Visibility::Inherited);
+            // 发布后保持逻辑源节点为摆放根，公共扫描与表面包装只接管已就绪的这一组。
+            world.entity_mut(owner).insert(crate::ui::mesh_projection::instance_scan::PublishedMeshGroup(group));
+        }
         super::placement_preview_ownership::retained::finish(world, owner);
         world.entity_mut(owner).remove::<DirectMeshPreviewPending>();
     });

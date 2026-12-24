@@ -164,59 +164,69 @@ pub(super) fn append_caps(
 ) -> Result<(), String> {
     for cap in caps {
         check_cancel(cancel)?;
-        let cap_triangles = triangulate_native(&cap, &work.points)?;
-        let first = *cap_triangles.first().ok_or("新面为空")?;
         let material = cap.iter().find_map(|vertex| boundary.get(vertex).and_then(|sources| sources.first()))
             .ok_or("新面缺少材质来源")?.primitive;
-        // 【需求设计】新面在静置画面计算，方向和 UV 的基础参考系仍来自原 POSITION。
-        let frame = first.map(|vertex| boundary_source(boundary, vertex, material).and_then(|source|
-            boundary_coordinates(source, work.points[vertex], primitives, morph_offsets).map(|(base, _)| base)));
-        let [a, b, c] = frame;
-        let frame = [a?, b?, c?];
-        if morph_offsets.is_some() && (frame[1].as_dvec3() - frame[0].as_dvec3())
-            .cross(frame[2].as_dvec3() - frame[0].as_dvec3()).try_normalize().is_none() {
-            return Err("新面的基础参考面退化，无法安全写回形态".into());
-        }
-        let part = output.get_mut(material).ok_or("新面材质图元已变化")?;
-        record_face(part, material, &cap, &cap_triangles)?;
-        for triangle in cap_triangles {
-            check_cancel(cancel)?;
-            let start = u32::try_from(part.positions.len()).map_err(|_| "顶点索引超出 GLB 范围")?;
-            let indices = [start, start.checked_add(1).ok_or("顶点索引超出 GLB 范围")?,
-                start.checked_add(2).ok_or("顶点索引超出 GLB 范围")?];
-            for (corner, vertex) in triangle.into_iter().enumerate() {
-                let origins = boundary.get(&vertex).ok_or("新面边界缺少原三角来源")?;
-                let source = boundary_source(boundary, vertex, material)?;
-                let alternatives = origins.iter().filter(|other| *other != source).cloned().collect();
-                let (position, offset) = boundary_coordinates(source, work.points[vertex], primitives, morph_offsets)?;
-                if let Some(offsets) = output_offsets.as_mut() {
-                    let values = offsets.get_mut(material).ok_or("新面形态图元已变化")?;
-                    if values.is_none() && offset != Vec3::ZERO {
-                        *values = Some(vec![Vec3::ZERO; part.positions.len()]);
-                    }
-                    if let Some(values) = values { values.push(offset); }
-                }
-                part.positions.push(position);
-                part.vertices.push(VertexSource::Beveled(Box::new(BevelCorner {
-                    source: source.clone(), alternatives, triangle: indices, corner: corner as u8, frame,
-                })));
-            }
-            part.indices.extend_from_slice(&indices);
-        }
+        append_patch(output, output_offsets, material, &cap, &work.points, primitives, morph_offsets, cancel,
+            |vertex| boundary.get(&vertex).map(|v| (v.as_slice(), Vec3::ZERO)).ok_or("新面边界缺少原三角来源"))?;
     }
     Ok(())
 }
 
-fn boundary_source(boundary: &HashMap<usize, Vec<PrimitiveVertexSource>>, vertex: usize, material: usize)
-    -> Result<&PrimitiveVertexSource, String> {
-    let origins = boundary.get(&vertex).ok_or("新面边界缺少原三角来源")?;
-    origins.iter().find(|source| source.primitive == material)
-        .or_else(|| origins.first()).ok_or_else(|| "新面边界缺少原三角来源".into())
+/// 所有新表面共用逐角写入。修改器按折边逐段交付，不另外收集整网格的侧壁副本。
+pub(super) fn append_patch<'a>(
+    output: &mut [NativePrimitiveTopology], output_offsets: &mut Option<Vec<Option<Vec<Vec3>>>>,
+    material: usize, cap: &[usize], points: &[DVec3],
+    primitives: &[(Vec<Vec3>, Vec<u32>)], morph_offsets: Option<&[Option<Vec<Vec3>>]>, cancel: &AtomicBool,
+    origins: impl Fn(usize) -> Result<(&'a [PrimitiveVertexSource], Vec3), &'static str>,
+) -> Result<(), String> {
+    let cap_triangles = triangulate_native(cap, points)?;
+    let first = *cap_triangles.first().ok_or("新面为空")?;
+    let source_at = |vertex: usize| -> Result<&'a PrimitiveVertexSource, String> {
+        let (values, _) = origins(vertex)?;
+        values.iter().find(|source| source.primitive == material)
+            .or_else(|| values.first()).ok_or_else(|| "新面边界缺少原三角来源".into())
+    };
+    // 【需求设计】新面在静置画面计算，方向和 UV 的基础参考系仍来自原 POSITION。
+    let frame = first.map(|vertex| source_at(vertex).and_then(|source|
+        boundary_coordinates(source, points[vertex], primitives, morph_offsets, origins(vertex)?.1).map(|(base, _)| base)));
+    let [a, b, c] = frame;
+    let frame = [a?, b?, c?];
+    if (frame[1].as_dvec3() - frame[0].as_dvec3())
+        .cross(frame[2].as_dvec3() - frame[0].as_dvec3()).try_normalize().is_none() {
+        return Err("新面的基础参考面退化，无法安全写回形态".into());
+    }
+    let part = output.get_mut(material).ok_or("新面材质图元已变化")?;
+    record_face(part, material, cap, &cap_triangles)?;
+    for triangle in cap_triangles {
+        check_cancel(cancel)?;
+        let start = u32::try_from(part.positions.len()).map_err(|_| "顶点索引超出 GLB 范围")?;
+        let indices = [start, start.checked_add(1).ok_or("顶点索引超出 GLB 范围")?,
+            start.checked_add(2).ok_or("顶点索引超出 GLB 范围")?];
+        for (corner, vertex) in triangle.into_iter().enumerate() {
+            let (sources, delta) = origins(vertex)?;
+            let source = source_at(vertex)?;
+            let alternatives = sources.iter().filter(|other| *other != source).cloned().collect();
+            let (position, offset) = boundary_coordinates(source, points[vertex], primitives, morph_offsets, delta)?;
+            if let Some(offsets) = output_offsets.as_mut() {
+                let values = offsets.get_mut(material).ok_or("新面形态图元已变化")?;
+                if values.is_none() && offset != Vec3::ZERO {
+                    *values = Some(vec![Vec3::ZERO; part.positions.len()]);
+                }
+                if let Some(values) = values { values.push(offset); }
+            }
+            part.positions.push(position);
+            part.vertices.push(VertexSource::Beveled(Box::new(BevelCorner {
+                source: source.clone(), alternatives, triangle: indices, corner: corner as u8, frame, offset: delta,
+            })));
+        }
+        part.indices.extend_from_slice(&indices);
+    }
+    Ok(())
 }
 
 /// 同一组来源权重分别插值基础位置与默认形态，不把静置画面写进 POSITION。
 fn boundary_coordinates(source: &PrimitiveVertexSource, displayed: DVec3,
-    primitives: &[(Vec<Vec3>, Vec<u32>)], morph_offsets: Option<&[Option<Vec<Vec3>>]>) -> Result<(Vec3, Vec3), String> {
+    primitives: &[(Vec<Vec3>, Vec<u32>)], morph_offsets: Option<&[Option<Vec<Vec3>>]>, delta: Vec3) -> Result<(Vec3, Vec3), String> {
     let Some(morph) = morph_offsets.and_then(|offsets| offsets.get(source.primitive)).and_then(Option::as_deref)
         else { return Ok((displayed.as_vec3(), Vec3::ZERO)); };
     let points = &primitives.get(source.primitive).ok_or("新面来源图元已变化")?.0;
@@ -225,7 +235,7 @@ fn boundary_coordinates(source: &PrimitiveVertexSource, displayed: DVec3,
         base += points.get(vertex).ok_or("新面来源顶点已变化")?.as_dvec3() * weight;
         offset += morph.get(vertex).ok_or("新面形态顶点已变化")?.as_dvec3() * weight;
     }
-    let (base, offset) = (base.as_vec3(), offset.as_vec3());
+    let (base, offset) = (base.as_vec3() + delta, offset.as_vec3());
     if !base.is_finite() || !offset.is_finite() { return Err("新面形态坐标无效".into()); }
     Ok((base, offset))
 }
@@ -414,7 +424,7 @@ fn point_source(mesh: &WorldMesh, parent: usize, points: &[DVec3], vertex: usize
 }
 
 /// 使用原三角的尺度归一化，避免微小模型被世界坐标阈值误判为退化。
-fn barycentric(point: DVec3, triangle: [DVec3; 3]) -> Result<[f64; 3], String> {
+pub(super) fn barycentric(point: DVec3, triangle: [DVec3; 3]) -> Result<[f64; 3], String> {
     let [a, b, c] = triangle;
     let scale = (b - a).length().max((c - a).length());
     if !scale.is_finite() || scale == 0.0 { return Err("原三角退化，不能插值属性".into()); }
@@ -436,6 +446,10 @@ fn barycentric(point: DVec3, triangle: [DVec3; 3]) -> Result<[f64; 3], String> {
     for weight in &mut weights { *weight = weight.clamp(0.0, 1.0); }
     Ok(weights)
 }
+
+#[cfg(test)]
+#[path = "modifier/tests.rs"]
+mod modifier_tests;
 
 #[cfg(test)]
 #[path = "native_morph_tests.rs"]

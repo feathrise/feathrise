@@ -220,6 +220,7 @@ pub fn install(app: &mut App) {
     app.add_observer(mesh_edit_ui::attach_tooltip);
     mesh_edit_ui::surface::install(app);
     mesh_edit_ui::join_angle::install(app);
+    mesh_edit_ui::precision::install(app);
     app.init_resource::<ViewportModeState>() // 独立编辑器启动即有安全默认模式。
         .init_resource::<mesh_edit_ui::MeshAdvancedMenuState>()
         .add_systems(Update, ui::setup.in_set(SceneEditorSystemSet::Tasks)) // 视口节点建立后只生成一次固定控件。

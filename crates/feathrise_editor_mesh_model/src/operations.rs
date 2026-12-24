@@ -43,7 +43,7 @@ type WidthEdit = fn(&Parts, &WorldMesh, Mat4, MeshElementKind, &MeshSelection, f
 pub enum ElementTransform {
     Move(Vec3),
     Rotate { origin: Vec3, axis: Vec3, radians: f32 },
-    Scale { origin: Vec3, axes: Vec3, factor: f32 },
+    Scale { origin: Vec3, factors: Vec3 },
 }
 
 /// 来源图元中实际受手势影响的顶点，以及同一个局部线性变换。
@@ -63,7 +63,22 @@ impl NativePositionTransform {
     }
 }
 
+/// 配方按固定顺序拆成单次拓扑求值，后一级读取前一级真实写出的图元与属性。
+#[derive(Clone, Copy)]
+pub enum ModifierStep {
+    Mirror,
+    Solidify { thickness: f32 },
+    Bevel { width: f32, segments: u32 },
+    Subdivision,
+    Array { count: u32, step: Vec3 },
+}
+
 pub struct TopologyOperations {
+    pub modifier: fn(&Parts, &WorldMesh, Mat4, ModifierStep, Offsets<'_>, &AtomicBool)
+        -> Result<Arc<Vec<crate::topology::NativePrimitiveTopology>>, String>,
+    /// B 预先变换到 A 的局部空间。图元顺序保持不变，空图元在求值完整后统一清除。
+    pub boolean: fn(&Parts, usize, crate::tools::BooleanOperation, &AtomicBool)
+        -> Result<Vec<crate::topology::NativePrimitiveTopology>, String>,
     pub shape: fn(&Parts, &WorldMesh, Mat4, ShapeEdit, MeshElementKind, &MeshSelection, f32, Offsets<'_>,
         &AtomicBool) -> Result<NativeSubdivision, String>,
     pub subdivide: fn(&Parts, &WorldMesh, Mat4, MeshElementKind, &MeshSelection, SubdivisionOptions,

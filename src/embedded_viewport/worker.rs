@@ -12,6 +12,7 @@ use feathrise_editor_protocol::{
     Disposition, Envelope, Message, SessionGuard, SessionIdentity,
 };
 use sha2::{Digest, Sha256};
+use feathrise_scene_content::editor_components::CATALOG_FORMAT;
 use std::{
     collections::VecDeque,
     fs::File,
@@ -235,6 +236,7 @@ pub(super) fn run(
     };
     let mut sequence = 1;
     let mut offered_capabilities: Vec<String> = CAPABILITIES.iter().map(|value| (*value).into()).collect();
+    offered_capabilities.push(CATALOG_FORMAT.into());
     if prepared.hotpatch.is_some() { offered_capabilities.push(feathrise_editor_protocol::FUNCTION_HOTPATCH_CAPABILITY.into()); }
     let mut patch_negotiated = false;
     let mut pending = Some(Envelope::new(
@@ -429,6 +431,16 @@ pub(super) fn run(
                     | Message::RequestMode { .. } => (),
                     Message::Preview { kind: feathrise_editor_protocol::PreviewKind::AuthorDomain, ref format, .. }
                         if format == super::scene_tree::RESPONSE => (),
+                    Message::Preview { kind: feathrise_editor_protocol::PreviewKind::AuthorDomain, sequence, ref scene_id, ref format }
+                        if format == CATALOG_FORMAT && Some(sequence) == world_id && scene_id == &message.identity.project_id => {
+                        // 字段说明按工程进程发布一次。解析仍在原管道线程，不把类型代码加载进编辑器。
+                        if let Some(catalog) = message.payload.as_deref().and_then(|bytes| serde_json::from_slice(bytes).ok()) {
+                            outgoing_events.push_back(Event::Components(message.identity, sequence, catalog));
+                        } else {
+                            outgoing_events.push_back(Event::Progress("工程组件字段说明无效".into()));
+                        }
+                        continue;
+                    }
                     Message::HotPatchReady { .. } | Message::CodePatchResult { .. } => (),
                     _ => {
                         failure = Some("工程执行端发送了宿主专属命令，拒绝越过通信方向边界".into());

@@ -1,5 +1,7 @@
 //! 接在蒙皮形态键重开之后，使用原片段、可见关节和移动手柄验证姿势编辑、历史及 GLB 保存。
 
+mod controls;
+
 use super::{AnimationCommand as Action, AnimationEditorState, EditorAction, Run, SceneEditorActionButton,
     capture, click, click_animation, click_entity, evidence::sha256, key, skin, workflow_validation};
 use crate::{standalone::{advance_pose_drag, joint_move_targets},
@@ -24,7 +26,7 @@ pub(super) enum Step {
     Path, Library, PoseName, TypeName, Store, Refresh, Inspect, Manage, Duplicate, Last, Apply,
     Copy, Copied, Pasted, UndoPaste, Applied, SaveClip, ReloadClip,
     Onion, EndGhost, StartGhost, Gap, Middle, Ghosts, Limit, Axis, Minimum, Key, VerifyKey,
-    HideOnion, SaveLimit, ReadLimit, Complete,
+    HideOnion, SaveLimit, ReadLimit, Rig(controls::Stage), Complete,
 }
 
 #[derive(Default)]
@@ -48,6 +50,7 @@ pub(super) struct Witness {
     end_ghost: [usize; 2],
     start_ghost: [usize; 2],
     inspector_x: f32,
+    controls: controls::Witness,
 }
 
 /// 走原生数值框的点击、输入、确认流程。后续步骤再从会话与磁盘核对实际采用值。
@@ -80,7 +83,7 @@ fn joint(world: &World, node: usize) -> Option<Vec3> {
 pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: Step) -> Result<Option<Step>, String> {
     // 发生等待时留下原控件与视口截图，便于区分布局、输入和后台发布阻塞。
     let waiting = "standalone-glb-pose-waiting.png";
-    if !matches!(step, Step::Capture | Step::Inspect) && run.stage_started.elapsed().as_secs() >= 4
+    if !matches!(step, Step::Capture | Step::Inspect | Step::Rig(controls::Stage::Image)) && run.stage_started.elapsed().as_secs() >= 4
         && !run.screenshots.contains_key(waiting) && !capture(world, run, waiting)? {
         return Ok(None);
     }
@@ -472,8 +475,12 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             let Some(disk) = check_ready(readback) else { return Ok(None); };
             run.steps.insert("standalone_glb_joint_limit".into(), json!({"disk":disk?,"save_receipt":receipt,
                 "history_commands":cursor-run.kinematics.cursor,"onion_hidden":true,"inspector_x":run.kinematics.inspector_x}));
-            Step::Complete
+            run.kinematics.readback = None;
+            if std::env::var("FEATHRISE_RIG_CONTROLS_VALIDATION").as_deref() == Ok("1") {
+                Step::Rig(controls::Stage::Open)
+            } else { Step::Complete }
         }
+        Step::Rig(stage) => return controls::advance(world, run, window, stage),
         Step::Complete => return Ok(None),
     };
     Ok(Some(next))

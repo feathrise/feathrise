@@ -7,6 +7,14 @@ use crate::{
 use bevy::{prelude::*, render::view::screenshot::{Screenshot, ScreenshotCaptured}, tasks::{IoTaskPool, Task, futures::check_ready}};
 use feathrise_scene_content::{EditableMeshGeometry, ScenePlacementAssetTarget, ScenePlacementRecord};
 
+#[cfg(feature = "validation")]
+#[path = "plane_validation/modeling.rs"]
+mod modeling;
+
+#[cfg(feature = "validation")]
+#[path = "plane_validation/precision.rs"]
+mod precision;
+
 pub(super) fn enabled() -> bool { matches!(std::env::var("FEATHRISE_PLANE_VALIDATION").as_deref(), Ok("1" | "surface")) }
 
 pub(super) fn target() -> ScenePlacementAssetTarget {
@@ -43,6 +51,9 @@ struct PlaneFixture {
     uv_click: Option<(Entity, bool)>,
     #[cfg(feature = "validation")]
     uv_step: Option<(u8, u64, usize, usize, usize, usize)>,
+    modeling: Option<serde_json::Value>,
+    #[cfg(feature = "validation")]
+    precision_before: Option<crate::authoring::mesh_edit::ValidationMesh>,
     paint_revision: u64,
     uv_revision: u64,
 }
@@ -64,6 +75,9 @@ pub(super) fn begin(world: &mut World, before: ScenePlacementRecord) {
         uv_click: None,
         #[cfg(feature = "validation")]
         uv_step: None,
+        modeling: None,
+        #[cfg(feature = "validation")]
+        precision_before: None,
         paint_revision: 0, uv_revision: 0,
     });
 }
@@ -88,6 +102,7 @@ fn proof(world: &World, state: &PlaneFixture, record: &ScenePlacementRecord) -> 
         "rgb_input":state.converted.is_some().then_some("plane-rgb.png"),
         "uv_editor":state.converted.is_some().then_some("plane-uv-editor.png"),
         "mesh_tools":state.converted.is_some().then_some(["plane-mesh-check.png", "plane-modifier.png"]),
+        "modeling":state.modeling,
         "placements_path":world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements_path(),
         "screenshot":"plane-created-subdivided.png","edit_screenshot":"plane-subdivided-edit.png","os_input_verified":false})
 }
@@ -119,6 +134,10 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
         11 | 20 | 70 if !edit.active() => enter(world, &record),
         #[cfg(feature = "validation")]
         70..=83 => modeling_tools(world, state, &record)?,
+        #[cfg(feature = "validation")]
+        94..=109 => precision::advance(world, state, &record)?,
+        #[cfg(feature = "validation")]
+        84..=93 | 110..=119 => modeling::advance(world, state, &record)?,
         11 | 20 if edit.input_ready() && !edit.surface_active() => surface(world, Op::Toggle),
         11 | 20 if ready => {
             if edit.mesh_counts() != Some([9, 12, 4]) { return Err("表面面板的建模边界不匹配".into()); }
@@ -212,7 +231,7 @@ fn surface_edit(world: &mut World, state: &mut PlaneFixture, record: ScenePlacem
                 state.phase = 26;
             } else {
                 action(world, MeshEditAction::Toggle);
-                state.phase = 31;
+                state.phase = if state.modeling.is_some() { 110 } else { 31 };
             }
         }
         26 if edit.paint_open() => { surface(world, Op::Color(5)); state.phase = 27; }
@@ -341,7 +360,9 @@ fn modeling_tools(world: &mut World, state: &mut PlaneFixture, record: &ScenePla
     let edit = world.resource::<MeshEditState>();
     if state.phase == 83 {
         if state.after.as_ref() == Some(record) && edit.input_ready() && edit.modifiers().is_none()
-            && edit.mesh_counts() == Some([9, 12, 4]) { state.phase = 11; }
+            && edit.mesh_counts() == Some([9, 12, 4]) {
+            state.phase = if std::env::var("FEATHRISE_MESH_MODELING_VALIDATION").as_deref() == Ok("1") { 84 } else { 11 };
+        }
         return Ok(());
     }
     if !edit.input_ready() || edit.releasing_mouse() { return Ok(()); }

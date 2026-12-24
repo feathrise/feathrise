@@ -195,6 +195,7 @@ fn animation_action(command: AnimationCommand) -> Control {
         AnimationCommand::ToggleMotionPath => Glb(AnimationAction::ToggleMotionPath),
         AnimationCommand::ToggleOnion => Glb(AnimationAction::ToggleOnion),
         AnimationCommand::ToggleJointLimit => Glb(AnimationAction::ToggleJointLimit),
+        AnimationCommand::Rig(action) => Glb(AnimationAction::Rig(action)),
         AnimationCommand::HingeX => Glb(AnimationAction::Hinge(0)),
         AnimationCommand::KeyJointLimit => Glb(AnimationAction::KeyJointLimit),
         AnimationCommand::CopyPose => Glb(AnimationAction::Library(LibraryAction::Copy)),
@@ -250,9 +251,19 @@ pub fn original_duplicate_button(world: &mut World) -> Option<Entity> {
 
 #[cfg(feature = "validation")]
 pub fn pose_name_input(world: &mut World) -> Option<Entity> {
+    name_input(world, super::clip_management::Field::PoseName)
+}
+
+#[cfg(feature = "validation")]
+pub fn controller_name_input(world: &mut World) -> Option<Entity> {
+    name_input(world, super::clip_management::Field::ControllerName)
+}
+
+#[cfg(feature = "validation")]
+fn name_input(world: &mut World, kind: super::clip_management::Field) -> Option<Entity> {
     world.query::<(Entity, &super::clip_management::Field, &ComputedNode, &InheritedVisibility)>()
         .iter(world).find_map(|(entity, field, layout, visible)| {
-            (*field == super::clip_management::Field::PoseName && visible.get() && !layout.is_empty()).then_some(entity)
+            (*field == kind && visible.get() && !layout.is_empty()).then_some(entity)
         })
 }
 

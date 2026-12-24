@@ -105,7 +105,7 @@ fn world_gestures_transform_base_and_default_offset_once() {
     let delta = Vec3::new(0.2, 0.4, -0.1);
     for transform in [ElementTransform::Move(delta),
         ElementTransform::Rotate { origin, axis: Vec3::Z, radians: 0.6 },
-        ElementTransform::Scale { origin, axes: Vec3::new(1.0, 0.0, 1.0), factor: 1.4 }] {
+        ElementTransform::Scale { origin, factors: Vec3::new(1.4, 1.0, 0.7) }] {
         let (positions, transforms) = (OPERATIONS.transform)(&primitives, &mesh, &selected, world,
             transform, &[], &Default::default()).unwrap();
         let preview = source.preview_mesh(Some(&source.position_change(positions.clone(), transforms.clone()).unwrap()), &Default::default()).unwrap();
@@ -116,8 +116,7 @@ fn world_gestures_transform_base_and_default_offset_once() {
                 ElementTransform::Move(delta) => before + delta,
                 ElementTransform::Rotate { origin, axis, radians } =>
                     origin + Quat::from_axis_angle(axis, radians) * (before - origin),
-                ElementTransform::Scale { origin, axes, factor } =>
-                    origin + (before - origin) * (Vec3::ONE + axes * (factor - 1.0)),
+                ElementTransform::Scale { origin, factors } => origin + (before - origin) * factors,
             };
             let after = world.transform_point3(positions[0][index] + transforms[0].local_linear * offsets[index]);
             assert!(after.abs_diff_eq(expected, 2e-5), "源角 {index}: {after:?} != {expected:?}");

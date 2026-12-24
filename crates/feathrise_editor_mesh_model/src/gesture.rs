@@ -3,6 +3,7 @@ use crate::{geometry::WorldMesh, MeshElementKind, ShapeEdit, selection::MeshSele
 use bevy::prelude::*;
 use feathrise_editor_animation_model::gizmo::{GizmoCamera, MeshEditTool, MoveConstraint, handles::{MoveCamera, MoveHandle}};
 use feathrise_editor_core::viewport::ViewportMode;
+use std::sync::{Arc, OnceLock};
 
 #[derive(Clone, Copy)]
 pub struct MoveConfirmation {
@@ -36,10 +37,24 @@ pub struct Intent {
     pub resumed_transform: Option<SelectionTransform>,
 }
 
+/// 一笔移动只绑定一个冻结网格和影响范围。预览后台任务共享对称排除集，取消的计算不发布半成品。
+#[derive(Clone)]
+pub struct SnapTarget {
+    pub kind: MeshElementKind,
+    pub exclusions: Arc<OnceLock<MeshSelection>>,
+}
+
+impl From<MeshElementKind> for SnapTarget {
+    fn from(kind: MeshElementKind) -> Self { Self { kind, exclusions: Default::default() } }
+}
+
 #[derive(Clone)]
 pub struct Gesture {
     pub selected_vertices: MeshSelection,
     pub selected_elements: MeshSelection,
+    /// 按下时冻结几何吸附目标。数值变换已有明确落点，不再受鼠标、轴键和网格步长影响。
+    pub snap_target: Option<SnapTarget>,
+    pub exact: Option<crate::ElementTransform>,
     pub symmetry_x: bool,
     pub proportional: Proportional,
     pub origin: Vec3,

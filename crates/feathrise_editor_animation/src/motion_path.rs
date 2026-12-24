@@ -11,7 +11,7 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use feathrise_editor_animation_model::skeleton::{SELECTED_LINE_WIDTH, spawn_skeleton_lines};
+use feathrise_editor_animation_model::{rig, skeleton::{SELECTED_LINE_WIDTH, spawn_skeleton_lines}};
 use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ANIMATION_SKELETON_LAYERS;
 use std::{
     collections::HashMap,
@@ -129,10 +129,14 @@ impl Display {
     }
 }
 
-/// 只采样关节至根之间的 TRS。非整帧祖先键也参与折线，密集区按时间像素合并显示。
+/// 无约束时只采样父链。受控关节还要计入目标和极向的帧间键，其他物体的键不能影响弹簧积分。
 fn build(document: &AnimationDocument, source: Source, cancel: &AtomicBool) -> Option<GizmoAsset> {
     let clip = document.clips.get(source.clip)?;
     let duration = document.clip_duration(clip);
+    let constraints = &document.rig().constraints;
+    let inputs = if !document.rig_is_baked(source.clip) && constraints.iter().any(|c| c.enabled && c.weight > 0.) {
+        Some(rig::dependencies(&document.nodes, constraints, Some(source.node)).ok()?)
+    } else { None };
     let mut chain = Vec::new();
     let mut slots = HashMap::new();
     let mut node = Some(source.node);
@@ -141,7 +145,7 @@ fn build(document: &AnimationDocument, source: Source, cancel: &AtomicBool) -> O
         if slots.insert(i, chain.len()).is_some() {
             return None;
         }
-        chain.push((current.rest_transform(), Vec::<&Channel>::new()));
+        chain.push((i, current.rest_transform(), Vec::<&Channel>::new()));
         node = current.parent;
     }
     let count = ((duration * source.fps as f32).ceil() as usize).clamp(1, source.resolution);
@@ -155,15 +159,19 @@ fn build(document: &AnimationDocument, source: Source, cancel: &AtomicBool) -> O
         if PoseProperty::from_path(&channel.path).is_none() {
             continue;
         }
-        if let Some(&slot) = slots.get(&channel.node) {
-            chain[slot].1.push(channel);
-            times.extend(channel.keys.iter().map(|k| k.time));
-        }
+        if let Some(inputs) = &inputs {
+            if !inputs.contains(&channel.node) { continue; }
+        } else if let Some(&slot) = slots.get(&channel.node) {
+            chain[slot].2.push(channel);
+        } else { continue; }
+        times.extend(channel.keys.iter().map(|k| k.time));
     }
     times.sort_unstable_by(f32::total_cmp);
     times.dedup();
     let mut points = Vec::new();
     let mut last_pixel = None;
+    let mut dynamics = Default::default();
+    let mut previous = 0.;
     for time in times {
         if cancel.load(Ordering::Relaxed) {
             return None;
@@ -174,12 +182,19 @@ fn build(document: &AnimationDocument, source: Source, cancel: &AtomicBool) -> O
             continue;
         }
         last_pixel = Some(pixel);
+        let solved = if inputs.is_some() {
+            let mut local = super::preview::sampled_local(&document.nodes, &clip.channels, time);
+            rig::solve(document, constraints, &mut local, &mut dynamics, time - previous).ok()?;
+            previous = time;
+            Some(local)
+        } else { None };
         let mut world = source.root;
-        for (rest, channels) in chain.iter().rev() {
-            let mut local = *rest;
-            for channel in channels {
-                sample_channel(&mut local, channel, time);
-            }
+        for (node, rest, channels) in chain.iter().rev() {
+            let local = if let Some(pose) = &solved { pose[*node] } else {
+                let mut local = *rest;
+                for channel in channels { sample_channel(&mut local, channel, time); }
+                local
+            };
             world *= local.to_matrix();
         }
         let position = world.transform_point3(Vec3::ZERO);
@@ -192,6 +207,34 @@ fn build(document: &AnimationDocument, source: Source, cancel: &AtomicBool) -> O
     let mut lines = GizmoAsset::default();
     lines.linestrip_gradient(points);
     Some(lines)
+}
+
+#[cfg(test)]
+#[test]
+fn constrained_path_includes_target_keys_and_matches_the_baked_pose_under_the_same_root() {
+    use super::{data::{RigEdit, RigConstraint, RigKind}, kinematics_tests::legs, preview::for_input_tests_at};
+    let cancel = AtomicBool::new(false);
+    let mut doc = legs().edit_structure(|draft| draft.edit_rig(RigEdit::Add(RigConstraint {
+        node:3, target:6, weight:0.5, enabled:true,
+        kind:RigKind::Copy { translation:true, rotation:false, scale:false },
+    })).map(drop)).unwrap();
+    // 目标在右腿，左脚的父链上没有这一帧的键。只检查受控骨祖先会漏掉折点。
+    let time = 0.413;
+    let track = doc.clips[0].channels.iter_mut().find(|c| c.node == 6 && c.path == "translation").unwrap();
+    track.insert_key(time, vec![1., -0.5, 0.3]).unwrap();
+    let copy = doc.bake_rig(0, 30., &cancel).unwrap();
+    super::resources::Edit::ClipSlot { position:1, snapshot:copy, insert_forward:true }
+        .apply(&mut doc, true).unwrap();
+    let doc = Arc::new(doc);
+    let sample = |clip| for_input_tests_at(doc.clone(), clip, time, None).published_pose.unwrap();
+    let (original, baked) = (sample(0), sample(1));
+    let left = original.world[3];
+    assert!(original.rig.error.is_none() && left.abs_diff_eq(baked.world[3], 1e-5));
+    let root = Mat4::from_translation(Vec3::new(1., 4., 3.));
+    let source = Source { node:3, clip:0, fps:30, root, resolution:1024 };
+    let path = build(&doc, source, &cancel).unwrap();
+    let expected = (root * left).transform_point3(Vec3::ZERO);
+    assert!(path.buffer().buffer().strip_positions.iter().any(|p| p.abs_diff_eq(expected, 1e-5)));
 }
 
 #[cfg(test)]

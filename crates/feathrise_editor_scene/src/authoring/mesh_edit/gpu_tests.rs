@@ -144,7 +144,7 @@ fn assert_toolbar(app: &mut App, kind: MeshElementKind) {
         labels.push(text.as_str().to_owned());
     }
     assert!(selection_caption, "正式工具栏必须回显实际元素选择计数");
-    let mut expected = vec!["返回对象 Tab", "点 1", "边 2", "面 3", "全选 A", "框选 B"];
+    let mut expected = vec!["返回对象 Tab", "点 1", "边 2", "面 3", "全选 A", "框选 B", "精确建模"];
     if kind == MeshElementKind::Face { expected.push("挤出 E"); }
     expected.extend(["UV 与材质", "更多"]);
     assert_eq!(labels, expected);

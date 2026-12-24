@@ -284,6 +284,7 @@ pub struct FootAnchor {
 }
 
 pub enum Command {
+    BakeRig { expected: Arc<super::data::AnimationDocument>, clip: usize, fps: u32, cancel: Arc<std::sync::atomic::AtomicBool> },
     GenerateMotions { expected: Arc<super::data::AnimationDocument>, request: super::motion::MotionRequest },
     ImportClips { source: Arc<super::data::AnimationDocument>, rows: Arc<[super::data::ContentSpan]>, adapt: bool },
     CreateClip,

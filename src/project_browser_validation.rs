@@ -16,6 +16,7 @@ use std::{
 const ENV: &str = "FEATHRISE_PROJECT_BROWSER_VALIDATION";
 const OWNER: &str = ".project-browser-owner.json";
 const PURPOSE: &str = "owned-project-browser-validation";
+const RIG_CONTROLS: &str = "FEATHRISE_RIG_CONTROLS_VALIDATION";
 
 pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     if !report.is_absolute() || report.exists() {
@@ -57,6 +58,9 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
             command.env_remove(key);
         }
     }
+    // 独立开关只增加同一自有夹具尾部的控制器与烘焙，不继承其他会话的验收入口。
+    let rig_controls = std::env::var(RIG_CONTROLS).as_deref() == Ok("1");
+    if rig_controls { command.env(RIG_CONTROLS, "1"); }
     command.args(["--native-editor", "--project"]).arg(&root)
         .arg("--target-dir").arg(target).env(ENV, work);
     crate::native_validation::isolate_author_command(&mut command, work)?;
@@ -338,6 +342,24 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         return Err("洋葱皮可见线带、关节限制或受限插帧保存证据不完整".into());
     }
     let skin_hash = limit["disk"]["source_after_sha256"].as_str().ok_or("限制插帧后缺少文件摘要")?;
+    let skin_hash = if rig_controls {
+        let rig = &steps["standalone_glb_rig_controls"];
+        if rig["path"] != fixture::SKIN_AUTHOR || rig["source_before_sha256"] != skin_hash
+            || rig["history_commands"] != 4 || rig["save_receipt"] != json!({"Ok":null})
+            || rig["disk"]["clips"] != 3 || rig["disk"]["keys"].as_u64().is_none_or(|n| n < 3)
+            || rig["disk"]["source_hand"] == rig["disk"]["baked_hand"] {
+            return Err("控制器创建、移动、添加约束、烘焙和保存证据不完整".into());
+        }
+        let doc = feathrise_editor_animation_model::data::AnimationDocument::load(&assets.join(fixture::SKIN_AUTHOR))?;
+        if doc.clips.len() != 3 || doc.rig().constraints.len() != 1 || doc.rig().controllers.len() != 1
+            || doc.rig().controllers[0] != doc.rig().constraints[0].target
+            || rig["controller"] != doc.rig().controllers[0] || rig["driven"] != doc.rig().constraints[0].node
+            || doc.rig_is_baked(1) || !doc.rig_is_baked(2) || rig["disk"]["name"] != doc.clips[2].name {
+            return Err("磁盘上的控制器、约束目标或烘焙动作与原窗口回执不一致".into());
+        }
+        rig["disk"]["source_after_sha256"].as_str().filter(|hash| *hash != skin_hash)
+            .ok_or("烘焙后缺少新的蒙皮模型摘要")?
+    } else { skin_hash };
     let mut final_assets = fixture::fingerprints(&assets)?;
     let authored_bytes = fs::read(assets.join(fixture::AUTHOR)).map_err(|error| error.to_string())?;
     final_assets.insert(fixture::AUTHOR.into(), sha256(&authored_bytes));
@@ -381,7 +403,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         "standalone-glb-onion.png", "standalone-glb-joint-limit.png",
         #[cfg(windows)]
         "title-fps.png",
-    ] {
+    ].into_iter().chain(rig_controls.then_some("standalone-glb-rig-controls.png")) {
         let capture = &proof["window"]["screenshots"][name];
         let bytes = fs::read(work.join(name)).map_err(|error| error.to_string())?;
         let header = bytes.get(..24).ok_or("GPU 截图缺少 PNG 文件头")?;

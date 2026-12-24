@@ -23,9 +23,9 @@ impl Bevel {
             if triangles.insert(corner.triangle, corner.frame).is_some_and(|frame| frame != corner.frame) {
                 return Err("同一倒角三角的 UV 参考系不一致".into());
             }
-            let primary = seam(glb, primitives, edits, &corner.source, edit.positions[index], &mut cache)?;
+            let primary = seam(glb, primitives, edits, &corner.source, corner.offset, edit.positions[index], &mut cache)?;
             for source in &corner.alternatives {
-                let other = seam(glb, primitives, edits, source, edit.positions[index], &mut cache)?;
+                let other = seam(glb, primitives, edits, source, corner.offset, edit.positions[index], &mut cache)?;
                 if !same_seam(&primary, &other) {
                     return Err("倒角边界的蒙皮或形态目标不一致，变形后无法保持闭合".into());
                 }
@@ -183,10 +183,10 @@ struct Seam {
 }
 
 fn seam(glb: &GlbStructure, primitives: &[Value], edits: &[PrimitiveTopologyEdit<'_>],
-    source: &PrimitiveVertexSource, point: Vec3, cache: &mut Cache) -> Result<Seam, String> {
+    source: &PrimitiveVertexSource, offset: Vec3, point: Vec3, cache: &mut Cache) -> Result<Seam, String> {
     let input = edits.iter().find(|edit| edit.primitive == source.primitive).ok_or("倒角边界缺少冻结图元")?;
     let weights = VertexSource::Interpolated(source.weights.clone()).weights(input.expected_positions.len())?;
-    if !super::same_weighted_position(input.expected_positions, &weights, point) {
+    if !super::same_offset_position(input.expected_positions, &weights, offset, point) {
         return Err("倒角边界的来源位置不一致".into());
     }
     let primitive = primitives.get(source.primitive).ok_or("倒角边界图元已改变")?;

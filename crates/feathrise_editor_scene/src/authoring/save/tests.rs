@@ -410,6 +410,29 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     assert_eq!(read_mesh(&tmp.path, &target, &combined).unwrap().1[0].0, moved);
     assert_eq!(std::fs::read(&path).unwrap(), original);
 
+    // 从同一未保存姿势分叉移动原点。重挂整份 Scene0 后不应再次叠加原有姿势差量，
+    // 撤销分支仍持有旧基线，再次改姿势则应相对新实例计算。
+    let source = open_node_fixture(&tmp.path, &combined, &target).unwrap();
+    let shifted = source.document.move_mesh_origin(node.index, Vec3::X, false, &cancel).unwrap().unwrap();
+    let origin = bevy::tasks::block_on(source.commit_document(&tmp.path, &cancel, Arc::new(shifted), MeshCommitKind::Surface)).unwrap();
+    let mounted = origin.after.version(&target.path).unwrap();
+    assert_eq!(origin.before.version(&target.path).unwrap().original_node_pose(node.index), Some(structure.node_transform(node.index).unwrap()));
+    assert!(mounted.original_node_pose(node.index).is_none());
+    let base = read_node(&tmp.path, &target, &origin.after).unwrap().0;
+    assert_eq!(base.translation, pose.transform_point(Vec3::X));
+    let (again, _) = edit(&tmp.path, &origin.after, target.clone(), SourceGlbOperation::NodeEdit {
+        expected_hash: mounted.content_hash.clone(), pose: Some(base.with_translation(Vec3::Z)), properties: None,
+    }).unwrap().unwrap();
+    assert_eq!(again.version(&target.path).unwrap().original_node_pose(node.index), Some(base));
+    let source = open_node_fixture(&tmp.path, &origin.after, &target).unwrap();
+    let (node_mesh, parts, _) = read_mesh(&tmp.path, &target, &origin.after).unwrap();
+    let corner = feathrise_editor_scene_model::source_glbs::move_test_corner(&parts[0].0, &parts[0].1, Vec3::Z);
+    let geometry = NativeChange::Positions(vec![corner].into()).edit_document(&source.document, node.index, node_mesh, &cancel).unwrap().unwrap();
+    let later = bevy::tasks::block_on(source.commit_document(&tmp.path, &cancel, geometry, MeshCommitKind::Geometry)).unwrap();
+    let latest_mount = later.after.version(&target.path).unwrap();
+    assert!(Arc::ptr_eq(latest_mount.mounted_surface.as_ref().unwrap(), mounted.mounted_surface.as_ref().unwrap()));
+    assert!(latest_mount.original_node_pose(node.index).is_none());
+
     // 细分沿用同一源草稿，保留先前位置修改并拒绝旧版本或旧拓扑。
     let (combined_mesh, primitives, _) = read_mesh(&tmp.path, &target, &combined).unwrap();
     let (old_positions, old_indices) = &primitives[0];

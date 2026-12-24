@@ -35,6 +35,29 @@ impl Mapping {
 #[derive(Clone, Copy, PartialEq)]
 enum Portion { All, Rest, Picked }
 
+/// 材质分组与选面分离共用同一角顺序。只按原图元的顶点编号复用角，
+/// 相同位置的 UV 接缝、硬边、异色顶点必须保留各自属性。
+pub(in crate::data::structure::mesh) fn append_triangles(
+    corners: &[u32], indices: &mut Vec<u32>, count: &mut usize, cancel: &AtomicBool,
+    mut take: impl FnMut(usize, usize) -> bool,
+) -> Result<Vec<usize>, String> {
+    let mut vertices = Vec::new();
+    let mut local = HashMap::new();
+    for (t, triangle) in corners.chunks_exact(3).enumerate() {
+        if t % 4096 == 0 { check_cancel(Some(cancel))?; }
+        if !take(t, indices.len() / 3) { continue; }
+        for &v in triangle {
+            let id = *local.entry(v).or_insert_with(|| {
+                vertices.push(v as usize);
+                *count += 1;
+                *count - 1
+            });
+            indices.push(u32::try_from(id).map_err(|_| "合并顶点超出 glTF 索引范围")?);
+        }
+    }
+    Ok(vertices)
+}
+
 impl GlbStructure {
     /// 比较通道语义和原始分量编码。访问器号、数量及交错步长可不同，未知图元语义则保留独立。
     fn merge_layout(&self, primitive: &Value) -> Option<Value> {
@@ -121,24 +144,13 @@ impl GlbStructure {
                     &decoded
                 };
                 mapping.first[p] = (slot, indices.len() / 3);
-                let mut vertices = Vec::new();
-                let mut local = HashMap::new();
-                for (t, triangle) in corners.chunks_exact(3).enumerate() {
-                    if t % 4096 == 0 { check_cancel(Some(cancel))?; }
+                let vertices = append_triangles(corners, &mut indices, &mut count, cancel, |t, output| {
                     if portion != All {
-                        if parts[&p].selected.contains(&t) != (portion == Picked) { continue; }
-                        mapping.splits.get_mut(&p).expect("部分拆分")[t] = (slot, indices.len() / 3);
+                        if parts[&p].selected.contains(&t) != (portion == Picked) { return false; }
+                        mapping.splits.get_mut(&p).expect("部分拆分")[t] = (slot, output);
                     }
-                    // 同源内部重用索引，跨源保留独立顶点，不能按位置焊接 UV 缝、硬边或不同蒙皮。
-                    for &v in triangle {
-                        let id = *local.entry(v).or_insert_with(|| {
-                            vertices.push(v as usize);
-                            count += 1;
-                            count - 1
-                        });
-                        indices.push(u32::try_from(id).map_err(|_| "合并顶点超出 glTF 索引范围")?);
-                    }
-                }
+                    true
+                })?;
                 sources.push((&primitives[p], vertices));
             }
             let slices = sources.iter().map(|(p, vertices)| (*p, vertices.as_slice())).collect::<Vec<_>>();

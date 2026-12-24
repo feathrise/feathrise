@@ -149,11 +149,9 @@ fn glyphs(pose: &Pose, world: &[Mat4], view: SkeletonView) -> Vec<Option<JointGl
             if active {
                 selected = Some(index);
             }
-            JointGlyph::project(
-                view.camera,
-                world[joint.node].transform_point3(Vec3::ZERO),
-                active,
-            )
+            let mut glyph = JointGlyph::project(view.camera, world[joint.node].transform_point3(Vec3::ZERO), active)?;
+            if pose.rig.controllers.contains(&joint.node) { glyph.radius *= 1.8; }
+            Some(glyph)
         })
         .collect();
     for (index, joint) in pose.skeleton.iter().enumerate() {
@@ -176,10 +174,14 @@ fn append_layer(
         for (joint, glyph) in joints.iter().zip(&glyphs[batch * batch_size..]) {
             let Some(glyph) = *glyph else { continue };
             let active = Some(joint.node) == view.selected;
-            lines[usize::from(active)].linestrip(
-                glyph.diamond(),
-                if active { SELECTED_COLOR } else { tint.unwrap_or(JOINT_COLOR) },
-            );
+            // 控制器用方框，与原菱形关节共用同一套世界投影、双缓冲和拾取半径。
+            let controller = pose.rig.controllers.contains(&joint.node);
+            let outline = if controller {
+                [Vec2::NEG_ONE, Vec2::new(1., -1.), Vec2::ONE, Vec2::new(-1., 1.), Vec2::NEG_ONE]
+                    .map(|corner| glyph.offset(corner * glyph.radius))
+            } else { glyph.diamond() };
+            let color = if controller { Color::srgb(1., 0.68, 0.14) } else { JOINT_COLOR };
+            lines[usize::from(active)].linestrip(outline, if active { SELECTED_COLOR } else { tint.unwrap_or(color) });
             if let Some(parent) = joint.parent
                 && let Some(outline) = glyphs[parent].and_then(|head| head.bone_to(glyph))
             {
@@ -211,7 +213,10 @@ pub(super) fn build(pose: &Pose, view: SkeletonView) -> SkeletonFrame {
         batch_size /= 1 + times.iter().flatten().count();
         for (time, color) in times.into_iter().zip(ONION_COLORS) {
             let Some(time) = time else { continue; };
-            let local = sampled_local(&document.nodes, &clip.channels, time);
+            let mut local = sampled_local(&document.nodes, &clip.channels, time);
+            if !document.rig_is_baked(pose.clip) && !document.rig().constraints.is_empty()
+                && feathrise_editor_animation_model::rig::solve(&document, &document.rig().constraints,
+                    &mut local, &mut Default::default(), 0.).is_err() { continue; }
             let world = world_matrices_under(&document.nodes, &local, onion.root);
             append_layer(&mut batches, pose, &world, SkeletonView { selected: None, ..view }, batch_size, Some(color));
         }
@@ -234,7 +239,8 @@ pub(super) fn pick(pose: &Pose, view: SkeletonView, at: Vec2) -> Option<usize> {
             (distance <= glyph.radius + PICK_PADDING_PX)
                 .then_some((pose.skeleton[i].node, distance))
         })
-        .min_by(|a, b| a.1.total_cmp(&b.1));
+        .min_by(|a, b| a.1.total_cmp(&b.1).then_with(||
+            pose.rig.controllers.contains(&b.0).cmp(&pose.rig.controllers.contains(&a.0))));
     joint.map(|(node, _)| node).or_else(|| {
         pose.skeleton
             .iter()
@@ -338,6 +344,23 @@ mod tests {
         motion.insert_key(1., vec![1., 0., -5.]).unwrap();
         document.clips.push(clip);
         Arc::new(document)
+    }
+
+    #[test]
+    fn newly_created_control_wins_a_pick_at_the_driven_joint() {
+        use crate::data::RigEdit;
+        let joint = Vec3::new(0., 0., -5.);
+        let doc = test_scene(&json!({
+            "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+            "nodes":[{"name":"Wrist","translation":joint.to_array(),"extras":{"feathrise_joint":true}}]
+        })).edit_structure(|draft| draft.edit_rig(RigEdit::AddController {
+            name:"WristTarget".into(), translation:joint,
+        }).map(drop)).unwrap();
+        let pose = for_input_tests_at(Arc::new(doc), 0, 0., None).published_pose.unwrap();
+        let (_, _, view, _) = renderer();
+        assert_eq!(pose.skeleton.len(), 2);
+        assert!(pose.world[0].abs_diff_eq(pose.world[1], 1e-6));
+        assert_eq!(pick(&pose, view, view.camera.project(joint).unwrap()), Some(1));
     }
 
     #[test]

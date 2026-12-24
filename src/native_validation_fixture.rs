@@ -67,7 +67,12 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
             fs::write(staging.join("scene").join(name), bytes).map_err(|e| e.to_string())?;
         }
     }
-    if scene_tree_startup {
+    if label == "常驻工程对比" && std::env::var("FEATHRISE_EMBEDDED_SCENARIO").as_deref() == Ok("project-components") {
+        let mut scene = read_sample_placements(&staging)?;
+        let model = scene.placements.iter_mut().find(|row| row.id == "sample-model").ok_or("组件夹具缺少模型摆放")?;
+        std::sync::Arc::make_mut(&mut model.editor).components.insert("validation.chest".into(), serde_json::json!({"coins": 37}));
+        write_sample_scene_glb(&staging, &scene, None)?;
+    } else if scene_tree_startup {
         // 完整场景工具链会从空目录新增预设。仅首次打开专项预置作者层。
         write_scene_tree_group(&staging, true)?;
         sources.extend(write_scene_tree_vegetation(&staging)?);

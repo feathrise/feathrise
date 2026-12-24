@@ -1,11 +1,13 @@
 //! 浮点拓扑操作只生成完整图元候选。输入、实时预览和撤销由编辑状态机统一管理。
 
 mod bevel;
+mod boolean;
 mod cuts;
 mod inset;
 mod loop_cut;
 pub(super) mod join_triangles; // 仅合并可见编辑面，保留原三角形、属性角和对角线。
 mod mesh;
+pub(super) mod modifier;
 mod native;
 mod primitive;
 mod shape;
@@ -15,6 +17,7 @@ mod subdivide;
 mod subdivision_surface;
 
 pub(super) use native::{bevel_native, inset_native, knife_native, loop_cut_native, subdivide_native};
+pub(super) use boolean::boolean_native;
 pub(super) use extrusion::{extrude_native, extrusion_normal_native};
 pub(super) use shape::shape_native_checked;
 #[cfg(test)]

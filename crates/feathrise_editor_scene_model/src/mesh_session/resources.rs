@@ -56,6 +56,9 @@ pub struct MeshEditState {
     pub request: Option<MeshEditAction>,
     pub kind: MeshElementKind,
     pub symmetry_x: bool,
+    pub precision: feathrise_editor_mesh_model::precision::Precision,
+    /// 编辑会话的目标类型独立于选区类型。关闭时完整沿用步进吸附。
+    pub snap_target: Option<MeshElementKind>,
     pub proportional: Proportional,
     pub sculpt: SculptBrush,
     // 在途笔段完成前只合并为一个最新坐标，松手时仍要处理最终落点。
@@ -331,7 +334,7 @@ impl MeshEditState {
         TransformHandles {
             mode: self.tool,
             rotate: self.supports_tool(ViewportMode::Rotate)
-                && (self.kind != MeshElementKind::Vertex || self.selected_count() > 1),
+                && self.can_rotate_selection(self.selected_count()),
             scale: self.supports_tool(ViewportMode::Scale),
         }
     }
@@ -398,6 +401,18 @@ impl MeshEditState {
             caption.push_str(" · ");
             caption.push_str(locale.editor_label("X 对称"));
         }
+        if let Some(kind) = self.snap_target {
+            let snapped = self.movement.as_ref().is_some_and(|m| m.gesture.valid && m.preview.snap_hit.is_some());
+            caption.push_str(" · ");
+            caption.push_str(locale.editor_label(match (kind, snapped) {
+                (MeshElementKind::Vertex, false) => "吸附顶点",
+                (MeshElementKind::Edge, false) => "吸附边",
+                (MeshElementKind::Face, false) => "吸附面",
+                (MeshElementKind::Vertex, true) => "已吸附顶点",
+                (MeshElementKind::Edge, true) => "已吸附边",
+                (MeshElementKind::Face, true) => "已吸附面",
+            }));
+        }
         if let Some(tip) = self.sculpt.active {
             let name = locale.editor_label(tip.label());
             return format!("{name} · {:.0} px · {}%", self.sculpt.radius, self.sculpt.strength);
@@ -419,9 +434,10 @@ impl MeshEditState {
 
     /// 手柄与线框用同一阶段的几何。绘制时只读已算好的支点，不重新遍历选区。
     pub fn display_origin(&self, mesh: &WorldMesh) -> Option<Vec3> {
-        if let Some(movement) = &self.movement { return movement.display_origin(); }
-        if let Some(overlay) = &self.confirmed_overlay { return overlay.origin; }
-        self.cached_origin(mesh)
+        let center = if let Some(movement) = &self.movement { movement.display_origin() }
+            else if let Some(overlay) = &self.confirmed_overlay { overlay.origin }
+            else { self.cached_origin(mesh) };
+        center.map(|p| self.transform_origin(p))
     }
 
     pub fn display_selection(&self) -> (MeshElementKind, &MeshSelection) {
@@ -473,6 +489,49 @@ impl MeshEditState {
         self.pivot.as_ref().filter(|cached| cached.matches(mesh, self.kind, &self.selected))?.origin
     }
 
+    pub fn can_rotate_selection(&self, count: usize) -> bool {
+        self.kind != MeshElementKind::Vertex || count > 1 || self.precision.pivot != feathrise_editor_mesh_model::precision::Pivot::Selection
+    }
+
+    /// 选区缓存始终保留几何中心。改变变换支点不触发重选，不挪动顶点或模型。
+    pub fn transform_origin(&self, center: Vec3) -> Vec3 {
+        use feathrise_editor_mesh_model::precision::Pivot;
+        match self.precision.pivot {
+            Pivot::Selection => center,
+            Pivot::World => Vec3::ZERO,
+            Pivot::Custom => self.precision.coordinates,
+            Pivot::Object => self.object_origin().unwrap_or(center),
+        }
+    }
+
+    pub fn object_origin(&self) -> Option<Vec3> {
+        let world = match self.target.as_ref()? {
+            EditTarget::Native(target) => target.world,
+            EditTarget::Scene(target) => target.source.as_ref()?.world,
+        };
+        Some(world.transform_point3(Vec3::ZERO))
+    }
+
+    pub fn precision_available(&self, action: feathrise_editor_mesh_model::precision::Action) -> bool {
+        use feathrise_editor_mesh_model::precision::{Action as A, Mode, Pivot};
+        if !self.active() || self.evaluated() || self.uv_expanded() { return false; }
+        if action == A::Toggle { return true; }
+        if !self.precision.open { return false; }
+        let coordinates = self.precision.mode == Mode::Coordinates;
+        let selected = !self.selected.is_empty();
+        let can_relocate = || self.surface_document().is_some() && self.modifiers().is_none();
+        match action {
+            A::Apply => selected && (matches!(self.precision.mode, Mode::Translate | Mode::Coordinates)
+                || self.can_rotate_selection(self.selected.len())),
+            A::OriginSelection => selected && can_relocate(),
+            A::OriginCoordinates => coordinates && can_relocate(),
+            A::ReadSelection => coordinates && selected,
+            A::ReadObject => coordinates && self.object_origin().is_some(),
+            A::Pivot(Pivot::Object) => self.object_origin().is_some(),
+            _ => true,
+        }
+    }
+
     pub fn cancel_selection(&mut self) {
         if self.jobs.waiting() == Some(JobKind::SelectionGeometry) {
             self.jobs.cancel();
@@ -517,6 +576,11 @@ impl MeshEditState {
         let current = self.modifiers();
         match action {
             ModifierAction::Subdivision(delta) if delta < 0 => current.is_some_and(|v| v.subdivisions > 0),
+            ModifierAction::Solidify(delta) => delta > 0 || current.is_some_and(|v| v.solidify_mm > 0),
+            ModifierAction::Bevel(delta) => delta > 0 || current.is_some_and(|v| v.bevel_mm > 0),
+            ModifierAction::Array(delta) => delta > 0 || current.is_some_and(|v| v.array_count > 1),
+            ModifierAction::Spacing(_) | ModifierAction::Axis => current.is_some_and(|v| v.array_count > 1),
+            ModifierAction::Segments(delta) => current.is_some_and(|v| v.bevel_mm > 0 && (delta > 0 || v.bevel_segments > 1)),
             ModifierAction::Mirror | ModifierAction::Subdivision(_) => true,
             _ => current.is_some(),
         }

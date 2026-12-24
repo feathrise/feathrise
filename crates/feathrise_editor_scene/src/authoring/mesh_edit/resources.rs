@@ -18,6 +18,7 @@ pub(crate) struct MeshEditState {
     #[deref]
     pub(super) core: feathrise_editor_scene_model::mesh_session::MeshEditState,
     pub(super) pending_entry: Option<(EntrySource, ViewportMode)>,
+    pub(super) operand: Option<super::objects::Operand>,
     pub(super) after_confirmation: Option<AfterConfirmation>,
 }
 

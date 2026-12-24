@@ -20,12 +20,12 @@ pub(super) struct MenuList;
 pub(super) enum FormKind { Rename, Trim, Scale }
 
 #[derive(Clone, Copy, PartialEq, Eq, Component)]
-pub(super) enum Field { Name, Start, End, Duration, PoseName }
+pub(super) enum Field { Name, Start, End, Duration, PoseName, ControllerName }
 
 impl Field {
     fn label(self) -> &'static str {
         match self { Self::Name => "动画名称", Self::Start => "起点（秒）", Self::End => "终点（秒）",
-            Self::Duration => "目标时长（秒）", Self::PoseName => "姿势名" }
+            Self::Duration => "目标时长（秒）", Self::PoseName => "姿势名", Self::ControllerName => "控制器名" }
     }
 }
 
@@ -99,7 +99,7 @@ fn caption(text: &'static str, color: Color) -> impl Scene {
 
 pub(super) fn field(kind: Field) -> impl Scene {
     let title = kind.label();
-    let width = match kind { Field::Name => 155, Field::PoseName => 124, _ => 78 };
+    let width = match kind { Field::Name => 155, Field::PoseName | Field::ControllerName => 124, _ => 78 };
     bsn! { Node { align_items: AlignItems::Center, column_gap: px(3) }
         Children [@caption(title, colors::TEXT_PRIMARY)--
             ~{kind} ~{Name::new(title)} EditorTextInput ~{bevy::input_focus::tab_navigation::TabIndex(0)}
@@ -303,7 +303,7 @@ pub(super) fn input(
                 if !parents.iter_ancestors(id).any(|parent| parent == row) { continue; }
                 let value: &str = match slot {
                     Field::Name => name, Field::Start => "0",
-                    Field::PoseName => continue,
+                    Field::PoseName | Field::ControllerName => continue,
                     Field::End | Field::Duration => &duration,
                 };
                 field.clear();

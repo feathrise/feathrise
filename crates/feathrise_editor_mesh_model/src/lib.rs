@@ -6,6 +6,7 @@ pub mod overlay;
 pub mod surface;
 pub mod geometry;
 pub mod gesture;
+pub mod precision;
 pub mod preview;
 pub mod tools;
 pub mod toolbar;

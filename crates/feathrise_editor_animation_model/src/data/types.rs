@@ -102,6 +102,8 @@ pub(super) struct Source {
     pub original_clips: Vec<Clip>,
     pub morph_nodes: Vec<Option<super::morph::MorphNode>>,
     pub preview_joints: Arc<[PreviewJoint]>,
+    pub joint_slots: std::collections::HashMap<usize, usize>,
+    pub rig: super::RigDefinition,
     pub rest_parents: Vec<bevy::math::Mat4>,
     pub animation_nodes: Vec<usize>,
 }

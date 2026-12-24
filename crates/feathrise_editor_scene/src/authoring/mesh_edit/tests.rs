@@ -1168,6 +1168,9 @@ mod text_focus;
 #[path = "numeric_release_tests.rs"]
 mod numeric_release;
 
+#[path = "precision_tests.rs"]
+mod precision;
+
 #[path = "face_pick_clip_tests.rs"]
 mod face_pick_clip;
 

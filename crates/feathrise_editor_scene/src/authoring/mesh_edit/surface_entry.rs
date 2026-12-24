@@ -1,6 +1,6 @@
 //! 场景内嵌网格和资产标签的来源适配。选面、面板和所有表面操作都复用同一套工具。
 
-use crate::authoring::source_glbs::surface::SurfaceSession;
+use crate::authoring::source_glbs::surface::{SurfaceSession, MainMeshChange};
 use super::*;
 use std::sync::atomic::Ordering;
 use super::super::{jobs::DocumentCommit, selection::{AssignedFaces, SelectionTransfer}};
@@ -11,7 +11,7 @@ impl MeshEditState {
     /// 所有权交给各自历史之前，共用有界任务和取消票据。空操作不会发布配方转换或选区。
     pub(in crate::authoring::mesh_edit) fn queue_document_edit(&mut self, session: &EditorAuthoringSession,
         documents: &DocumentState, kind: MeshCommitKind, transfer: SelectionTransfer,
-        edit: impl FnOnce(&AnimationDocument, usize, &AtomicBool) -> Result<Option<Arc<AnimationDocument>>, String> + Send + Sync + 'static)
+        edit: impl FnOnce(&AnimationDocument, usize, &AtomicBool) -> Result<Option<(Arc<AnimationDocument>, Option<MainMeshChange>)>, String> + Send + Sync + 'static)
         -> Result<(), String> {
         let source = self.surface_source().ok_or("网格来源已变化")?;
         let node = source.node;
@@ -29,10 +29,10 @@ impl MeshEditState {
             structure_edits::checked_source(binding, session, documents)?;
         }
         self.jobs.submit_async_cancellable(JobKind::Commit, move |cancel| async move {
-            let Some(next) = edit(&document, node, &cancel)? else { return Ok(Prepared::Commit(None)); };
+            let Some((next, change)) = edit(&document, node, &cancel)? else { return Ok(Prepared::Commit(None)); };
             if cancel.load(Ordering::Acquire) { return Err("已取消网格修改".into()); }
             let commit = if let Some(scene) = scene {
-                DocumentCommit::Scene(Box::new(scene.commit_document(&root, &cancel, next, kind).await?))
+                DocumentCommit::Scene(Box::new(scene.commit_mesh_edit(&root, &cancel, next, kind, change).await?))
             } else {
                 DocumentCommit::File { after: next, kind }
             };
@@ -56,6 +56,6 @@ impl MeshEditState {
         };
         self.queue_document_edit(session, documents, MeshCommitKind::Surface, transfer,
             move |document, node, cancel|
-                document.edit_surface_if_changed(node, |draft| edit(draft, cancel, &assigned)).map(|v| v.map(Arc::new)))
+                document.edit_surface_if_changed(node, |draft| edit(draft, cancel, &assigned)).map(|v| v.map(|doc| (Arc::new(doc), None))))
     }
 }

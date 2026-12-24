@@ -14,6 +14,8 @@ pub struct NodeSurfaces {
     direct: Option<(Entity, usize)>,
     // 普通文件没有外层场景实例的来源监听，由原组在包装时持有实际网格版本。
     watch_meshes: bool,
+    // 作者预览发布的多图元组已有完整父链。只借用并登记原件，不再套组或在退出时拆散。
+    published: bool,
     builtin: Option<builtin_source::BuiltinSource>,
     pub group: Entity,
     group_index: usize,
@@ -175,6 +177,9 @@ impl NodeSurfaces {
     }
 
     pub fn owns_group(&self, world: &World) -> bool {
+        if self.published && super::instance_scan::PublishedMeshGroup::parent(world, self.node) != Some(self.group) {
+            return false;
+        }
         world.get::<NodeSurfaceGroup>(self.group).is_some_and(|marker| marker.node == self.node)
             && world.get::<ChildOf>(self.group).map(ChildOf::parent) == Some(self.node)
             && world.get::<VisibilityPair>(self.group).map(|pair| pair.forced)
@@ -192,6 +197,11 @@ impl NodeSurfaces {
     }
 
     pub fn begin(world: &mut World, node: Entity) -> Option<Self> {
+        let group = super::instance_scan::PublishedMeshGroup::parent(world, node)?;
+        if group != node {
+            let count = world.get::<Children>(group)?.len();
+            return Some(Self { published: true, ..Self::new(node, group, count, None) });
+        }
         Self::begin_with(world, node, None)
     }
 
@@ -217,7 +227,7 @@ impl NodeSurfaces {
     }
 
     fn new(node: Entity, group: Entity, cursor: usize, direct: Option<(Entity, usize)>) -> Self {
-        Self { node, direct, watch_meshes: false, builtin: None, group, group_index: cursor, group_search: 0, cursor,
+        Self { node, direct, watch_meshes: false, published: false, builtin: None, group, group_index: cursor, group_search: 0, cursor,
             restore: LinkedList::new(), restore_invalid: false, single_visibility: None,
             forced_group: None, forced_visibility: BTreeMap::new(),
             originals: BTreeMap::new(), requires_unskinned: false }
@@ -270,11 +280,13 @@ impl NodeSurfaces {
         } else { None };
         let children = world.get::<Children>(self.group);
         let forced_children = self.forced_group.as_ref().and_then(|group| world.get::<Children>(group.entity));
+        let parent = if self.published { self.group } else { self.node };
+        let expected_count = if self.published { self.originals.len() + self.cursor } else { self.restore.len() };
         let expected = self.restore.back().map(|entry| entry.2);
         let expected_parent = expected.map(|child| if self.forced_visibility.contains_key(&child) {
             self.forced_group.as_ref().expect("强制可见图元必须有对应组").entity
         } else { self.group });
-        if children.map_or(0, |children| children.len()) + forced_children.map_or(0, |children| children.len()) != self.restore.len()
+        if children.map_or(0, |children| children.len()) + forced_children.map_or(0, |children| children.len()) != expected_count
             || expected.is_some_and(|child| expected_parent.and_then(|parent| world.get::<Children>(parent))
                 .and_then(|children| children.last()).copied() != Some(child))
         { return Err("原表面组中的图元已变化".into()); }
@@ -285,9 +297,9 @@ impl NodeSurfaces {
                 return Ok(wrapped);
             }
             self.cursor -= 1;
-            let child = world.get::<Children>(self.node).and_then(|children| children.get(self.cursor))
+            let child = world.get::<Children>(parent).and_then(|children| children.get(self.cursor))
                 .copied().ok_or("原节点层级在准备表面时变化")?;
-            if world.get::<ChildOf>(child).map(ChildOf::parent) != Some(self.node) {
+            if world.get::<ChildOf>(child).map(ChildOf::parent) != Some(parent) {
                 return Err("原节点子实体已被其他操作接管".into());
             }
             // 内置模型的图元还持有碰撞。直接把原实体认领为单图元表面组，不移动层级或复制碰撞。
@@ -326,6 +338,13 @@ impl NodeSurfaces {
                 world.entity(child).get_ref::<Visibility>()
                     .and_then(|visibility| (*visibility == Visibility::Visible).then_some(visibility.last_changed()))
             } else { None };
+            if self.published {
+                if forced_tick.is_some() { return Err("作者预览图元的显示方式已变化".into()); }
+                self.originals.insert(index, child);
+                self.requires_unskinned |= requires_unskinned;
+                group_watch::track(world, self.group, child, mesh_tick);
+                continue;
+            }
             let mut started = false;
             let result = {
                 let mut wrap = |world: &mut World| {
@@ -415,7 +434,7 @@ impl NodeSurfaces {
     pub fn unwrap_step_with(&mut self, world: &mut World,
         mut reparent: impl FnMut(&mut World, Entity, Entity) -> Result<(), String>) -> bool {
         group_watch::release(world, self.group, self.forced_group.as_ref().map(|pair| pair.entity));
-        if self.restore_invalid { return true; }
+        if self.restore_invalid || self.published { return true; }
         if world.get_entity(self.node).is_err() || world.get_entity(self.group).is_err() {
             self.restore_invalid |= !self.restore.is_empty() || self.forced_group.is_some();
             return true;

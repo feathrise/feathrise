@@ -10,6 +10,8 @@ impl MeshEditState {
         self.inspection = None;
         self.sculpt = default();
         self.sculpt_pending = None;
+        self.precision = default();
+        self.snap_target = None;
         self.symmetry_x = false; // 对称只属于当前建模会话，不传播给下一个对象或标签。
         self.proportional = default();
         self.retire_mesh(world);
