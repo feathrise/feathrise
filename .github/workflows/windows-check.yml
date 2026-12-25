@@ -1,4 +1,4 @@
-# 日常检查独立检出的编辑器；版本标签另检查 crates.io 发行来源。
+# 日常及 Git 标签检查配套 Git 源码；registry 通过手动入口单独选择。
 name: Windows editor check
 
 on:
@@ -31,16 +31,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 当前开发源码可以先于 crates.io 包更新；手动选择优先于标签默认值，发行标签仍检查两种真实来源。
-        source: ${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.sdk_source == 'both' && '["source","registry"]' || inputs.sdk_source == 'registry' && '["registry"]' || '["source"]') || startsWith(github.ref, 'refs/tags/') && '["source","registry"]' || '["source"]') }}
+        # GitHub 标签默认检查锁定源码；按需手动选择 registry 或 both。
+        source: ${{ fromJSON(github.event_name == 'workflow_dispatch' && (inputs.sdk_source == 'both' && '["source","registry"]' || inputs.sdk_source == 'registry' && '["registry"]' || '["source"]') || '["source"]') }}
         variant: [default, validation]
     env:
       # 默认使用公开检出的 Cargo 清单和锁。手动联调时才读取三仓覆盖变量。
       LOCAL_SOURCE: ${{ github.event_name == 'workflow_dispatch' && matrix.source == 'source' && (vars.FEATHRISE_SDK_REPOSITORY != '' || vars.FEATHRISE_SDK_REV != '' || vars.FEATHRISE_PATCH_REPOSITORY != '' || vars.FEATHRISE_PATCH_REV != '') }}
       FEATHRISE_SDK_REPOSITORY: ${{ vars.FEATHRISE_SDK_REPOSITORY || 'feathrise/feathrise_runtime' }}
-      FEATHRISE_SDK_REV: ${{ vars.FEATHRISE_SDK_REV || 'a0c47d5e8dfe719f411d64bc4e24dc3b7d1b2826' }}
+      FEATHRISE_SDK_REV: ${{ vars.FEATHRISE_SDK_REV || 'b831cc3e1aae2ab135c68133fffba5f38199e383' }}
       FEATHRISE_PATCH_REPOSITORY: ${{ vars.FEATHRISE_PATCH_REPOSITORY || 'feathrise/feathrise_patches' }}
-      FEATHRISE_PATCH_REV: ${{ vars.FEATHRISE_PATCH_REV || '7e03aee4a537d6c377d20144a2c18b1b730df8cc' }}
+      FEATHRISE_PATCH_REV: ${{ vars.FEATHRISE_PATCH_REV || '5ca1296316a95a607a3adbe161299d6a47774763' }}
     steps:
       - name: Require the public patch repository and full revision
         if: env.LOCAL_SOURCE == 'true'
@@ -161,7 +161,7 @@ jobs:
           if ($env:CHECK_SOURCE -eq 'registry') {
             # 在独占 Runner 检出移除宿主的 Git SDK 覆盖，实际解析 crates.io SDK。
             $manifest = Get-Content -Encoding UTF8 -Raw -LiteralPath 'Cargo.toml'
-            $gitSdkEntries = '(?m)^feathrise_[a-z0-9_]+ = \{ git = "https://github\.com/feathrise/feathrise_runtime\.git", rev = "[0-9a-f]{40}" \}\r?\n'
+            $gitSdkEntries = '(?m)^feathrise_[a-z0-9_]+ = \{ git = "https://github\.com/feathrise/feathrise_runtime\.git", (?:rev = "[0-9a-f]{40}"|tag = "[^"\r\n]+") \}\r?\n'
             $manifest -creplace $gitSdkEntries, '' | Set-Content -LiteralPath 'Cargo.toml' -Encoding utf8 -NoNewline
             # 试验来源从公开锁起步，只更新 CI 专用锁。
             New-Item -ItemType Directory -Path '.local/registry' -Force | Out-Null

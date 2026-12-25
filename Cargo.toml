@@ -1,6 +1,6 @@
 [package]
 name = "feathrise_host"
-version = "0.3.0-preview.1"
+version = "0.4.0-preview.1"
 edition = "2024"
 rust-version = "1.97.1"
 license = "MIT OR Apache-2.0"
@@ -257,34 +257,36 @@ inherits = "dev"
 
 # 公开检出使用补丁版本标签，具体提交由 Cargo.lock 固定；联调源码由本地 patch 配置覆盖。
 [patch.crates-io]
-avian3d = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
-bevy_anti_alias = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
-bevy_core_pipeline = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
-bevy_extract = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
-bevy_render = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
-dlss_wgpu = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
-feathrise_atmosphere = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_author_tools = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_billboard_text = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_editor_protocol = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_environment = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_fps_display = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_frame_generation = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_frame_generation_ui = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_fsr3 = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_fsr3_frame_generation = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_grounding = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_plugin_api = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_portal = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_raytracing = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_runtime = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_runtime_manifest = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_scene = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_scene_content = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_scene_core = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_settings = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_terrain = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_ui_widgets = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-feathrise_vegetation = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.3.0" }
-wgpu-ffx = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
-wgpu-hal = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.3.0" }
+avian3d = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.4.0" }
+bevy_anti_alias = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.4.0" }
+bevy_core_pipeline = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.4.0" }
+bevy_extract = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.4.0" }
+bevy_render = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.4.0" }
+dlss_wgpu = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.4.0" }
+feathrise_atmosphere = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_author_tools = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_billboard_text = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_cinematic = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_editor_protocol = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_environment = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_fps_display = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_frame_generation = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_frame_generation_ui = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_fsr3 = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_fsr3_frame_generation = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_grounding = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_plugin_api = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_portal = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_project_rules = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_raytracing = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_runtime = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_runtime_manifest = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_scene = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_scene_content = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_scene_core = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_settings = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_terrain = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_ui_widgets = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+feathrise_vegetation = { git = "https://github.com/feathrise/feathrise_runtime.git", tag = "0.4.0" }
+wgpu-ffx = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.4.0" }
+wgpu-hal = { git = "https://github.com/feathrise/feathrise_patches.git", tag = "0.4.0" }

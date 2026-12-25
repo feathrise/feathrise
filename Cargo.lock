@@ -461,7 +461,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 [[package]]
 name = "avian3d"
 version = "0.8.0"
-source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.3.0#7e03aee4a537d6c377d20144a2c18b1b730df8cc"
+source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.4.0#5ca1296316a95a607a3adbe161299d6a47774763"
 dependencies = [
  "approx",
  "avian_derive",
@@ -619,7 +619,7 @@ dependencies = [
 [[package]]
 name = "bevy_anti_alias"
 version = "0.20.1"
-source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.3.0#7e03aee4a537d6c377d20144a2c18b1b730df8cc"
+source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.4.0#5ca1296316a95a607a3adbe161299d6a47774763"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -823,7 +823,7 @@ dependencies = [
 [[package]]
 name = "bevy_core_pipeline"
 version = "0.20.1"
-source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.3.0#7e03aee4a537d6c377d20144a2c18b1b730df8cc"
+source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.4.0#5ca1296316a95a607a3adbe161299d6a47774763"
 dependencies = [
  "bevy_app",
  "bevy_asset",
@@ -1024,7 +1024,7 @@ dependencies = [
 [[package]]
 name = "bevy_extract"
 version = "0.20.1"
-source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.3.0#7e03aee4a537d6c377d20144a2c18b1b730df8cc"
+source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.4.0#5ca1296316a95a607a3adbe161299d6a47774763"
 dependencies = [
  "bevy_app",
  "bevy_camera",
@@ -1699,7 +1699,7 @@ dependencies = [
 [[package]]
 name = "bevy_render"
 version = "0.20.1"
-source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.3.0#7e03aee4a537d6c377d20144a2c18b1b730df8cc"
+source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.4.0#5ca1296316a95a607a3adbe161299d6a47774763"
 dependencies = [
  "async-channel",
  "bevy_app",
@@ -3146,7 +3146,7 @@ dependencies = [
 [[package]]
 name = "dlss_wgpu"
 version = "6.0.0"
-source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.3.0#7e03aee4a537d6c377d20144a2c18b1b730df8cc"
+source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.4.0#5ca1296316a95a607a3adbe161299d6a47774763"
 dependencies = [
  "ash",
  "bindgen",
@@ -3341,7 +3341,7 @@ dependencies = [
 [[package]]
 name = "feathrise_atmosphere"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
  "bevy_hanabi",
@@ -3356,7 +3356,7 @@ dependencies = [
 [[package]]
 name = "feathrise_author_tools"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "serde",
 ]
@@ -3364,14 +3364,15 @@ dependencies = [
 [[package]]
 name = "feathrise_billboard_text"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
 ]
 
 [[package]]
-name = "feathrise_cinematic_author"
+name = "feathrise_cinematic"
 version = "0.2.0"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy_ecs",
  "bevy_math",
@@ -3574,7 +3575,7 @@ name = "feathrise_editor_cinematic"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "feathrise_cinematic_author",
+ "feathrise_cinematic",
  "feathrise_editor_core",
  "feathrise_editor_documents_model",
  "feathrise_editor_domain_api",
@@ -3619,7 +3620,7 @@ name = "feathrise_editor_document_session"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "feathrise_cinematic_author",
+ "feathrise_cinematic",
  "feathrise_editor_core",
  "feathrise_editor_documents_model",
  "feathrise_editor_ui",
@@ -3649,7 +3650,7 @@ name = "feathrise_editor_documents_model"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "feathrise_cinematic_author",
+ "feathrise_cinematic",
  "feathrise_editor_assets",
  "feathrise_editor_core",
  "feathrise_editor_file_access",
@@ -3961,7 +3962,7 @@ name = "feathrise_editor_project_browser"
 version = "0.1.0"
 dependencies = [
  "bevy",
- "feathrise_cinematic_author",
+ "feathrise_cinematic",
  "feathrise_editor_animation_model",
  "feathrise_editor_assets",
  "feathrise_editor_project_browser_model",
@@ -4029,7 +4030,7 @@ dependencies = [
 [[package]]
 name = "feathrise_editor_protocol"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "feathrise_author_tools",
  "serde",
@@ -4061,7 +4062,7 @@ dependencies = [
  "feathrise_atmosphere",
  "feathrise_author_tools",
  "feathrise_billboard_text",
- "feathrise_cinematic_author",
+ "feathrise_cinematic",
  "feathrise_editor_animation",
  "feathrise_editor_animation_controller",
  "feathrise_editor_animation_model",
@@ -4500,7 +4501,7 @@ dependencies = [
 [[package]]
 name = "feathrise_environment"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
  "bevy_app",
@@ -4542,7 +4543,7 @@ checksum = "da6f530dae11f90a2819fff9abfa7c79b958b5532b89621c25fbcf24fda9b9f1"
 [[package]]
 name = "feathrise_fps_display"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "avian3d",
  "bevy",
@@ -4560,7 +4561,7 @@ dependencies = [
 [[package]]
 name = "feathrise_frame_generation"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "ash",
  "bevy",
@@ -4578,7 +4579,7 @@ dependencies = [
 [[package]]
 name = "feathrise_frame_generation_ui"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
  "feathrise_billboard_text",
@@ -4591,7 +4592,7 @@ dependencies = [
 [[package]]
 name = "feathrise_fsr3"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
  "wgpu",
@@ -4601,7 +4602,7 @@ dependencies = [
 [[package]]
 name = "feathrise_fsr3_frame_generation"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "ash",
  "bevy",
@@ -4619,7 +4620,7 @@ dependencies = [
 [[package]]
 name = "feathrise_grounding"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "avian3d",
  "bevy",
@@ -4628,7 +4629,7 @@ dependencies = [
 
 [[package]]
 name = "feathrise_host"
-version = "0.3.0-preview.1"
+version = "0.4.0-preview.1"
 dependencies = [
  "async-channel",
  "avian3d",
@@ -4640,7 +4641,7 @@ dependencies = [
  "bevy_internal",
  "cargo-config2",
  "feathrise_author_tools",
- "feathrise_cinematic_author",
+ "feathrise_cinematic",
  "feathrise_editor_animation",
  "feathrise_editor_animation_model",
  "feathrise_editor_assets",
@@ -4694,7 +4695,7 @@ dependencies = [
 [[package]]
 name = "feathrise_plugin_api"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "object",
  "serde",
@@ -4705,7 +4706,7 @@ dependencies = [
 [[package]]
 name = "feathrise_portal"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
  "feathrise_billboard_text",
@@ -4726,9 +4727,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "feathrise_project_rules"
+version = "0.2.0"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
+dependencies = [
+ "bevy_ecs",
+ "rstar",
+ "serde",
+ "serde_json",
+ "tracing",
+]
+
+[[package]]
 name = "feathrise_raytracing"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
  "bevy_solari",
@@ -4744,7 +4757,7 @@ dependencies = [
 [[package]]
 name = "feathrise_runtime"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "async-channel",
  "avian3d",
@@ -4753,6 +4766,7 @@ dependencies = [
  "bevy_hanabi",
  "feathrise_atmosphere",
  "feathrise_billboard_text",
+ "feathrise_cinematic",
  "feathrise_editor_protocol",
  "feathrise_font",
  "feathrise_frame_generation",
@@ -4760,6 +4774,7 @@ dependencies = [
  "feathrise_fsr3_frame_generation",
  "feathrise_grounding",
  "feathrise_portal",
+ "feathrise_project_rules",
  "feathrise_raytracing",
  "feathrise_scene",
  "feathrise_scene_content",
@@ -4780,12 +4795,12 @@ dependencies = [
 [[package]]
 name = "feathrise_runtime_manifest"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 
 [[package]]
 name = "feathrise_scene"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "avian3d",
  "bevy",
@@ -4808,7 +4823,7 @@ dependencies = [
 [[package]]
 name = "feathrise_scene_content"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
  "serde",
@@ -4820,7 +4835,7 @@ dependencies = [
 [[package]]
 name = "feathrise_scene_core"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
 ]
@@ -4828,7 +4843,7 @@ dependencies = [
 [[package]]
 name = "feathrise_settings"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
  "feathrise_fsr3",
@@ -4839,7 +4854,7 @@ dependencies = [
 [[package]]
 name = "feathrise_terrain"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
  "bytemuck",
@@ -4861,7 +4876,7 @@ dependencies = [
 [[package]]
 name = "feathrise_ui_widgets"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
 ]
@@ -4869,7 +4884,7 @@ dependencies = [
 [[package]]
 name = "feathrise_vegetation"
 version = "0.2.0"
-source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.3.0#fb5efcabc23b4a48b42e7b7df23e9e63d328eb71"
+source = "git+https://github.com/feathrise/feathrise_runtime.git?tag=0.4.0#b831cc3e1aae2ab135c68133fffba5f38199e383"
 dependencies = [
  "bevy",
  "bytemuck",
@@ -9004,7 +9019,7 @@ dependencies = [
 [[package]]
 name = "wgpu-ffx"
 version = "0.1.0"
-source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.3.0#7e03aee4a537d6c377d20144a2c18b1b730df8cc"
+source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.4.0#5ca1296316a95a607a3adbe161299d6a47774763"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -9023,7 +9038,7 @@ checksum = "e7188412df1ef6714a00704b21b568c67e317c2fb09fbafe59baf0bd43ec43ff"
 [[package]]
 name = "wgpu-hal"
 version = "30.0.1"
-source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.3.0#7e03aee4a537d6c377d20144a2c18b1b730df8cc"
+source = "git+https://github.com/feathrise/feathrise_patches.git?tag=0.4.0#5ca1296316a95a607a3adbe161299d6a47774763"
 dependencies = [
  "android_system_properties",
  "arrayvec",
