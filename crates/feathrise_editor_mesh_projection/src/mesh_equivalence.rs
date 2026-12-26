@@ -12,15 +12,9 @@ pub(crate) const DYNAMIC_MESH_GUIDANCE: &str =
 pub(crate) fn begin(a: &Mesh, b: &Mesh, versions: MeshVersions) -> Result<MeshEquivalence, String> {
     // 场景实例的画面证明还要求关节、逆绑定与当前姿态；完整内容比较不代替该门禁。
     for mesh in [a, b] {
-        if mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_INDEX)
-            || mesh.contains_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT)
+        if feathrise_scene_content::mesh::has_skin_or_morph_targets(mesh).map_err(|_| "网格顶点或形态数据无法读取")?
             || mesh.skinned_mesh_bounds().is_some() {
             return Err(DYNAMIC_MESH_GUIDANCE.into());
-        }
-        match mesh.try_morph_targets() {
-            Err(MeshAccessError::NotFound) => {},
-            Ok(_) => return Err(DYNAMIC_MESH_GUIDANCE.into()),
-            Err(_) => return Err("网格形态数据无法读取".into()),
         }
     }
     begin_content(a, b, versions)
@@ -209,6 +203,20 @@ mod tests {
         mesh.insert_attribute(Mesh::ATTRIBUTE_POSITION, vec![[1.0, 2.0, 3.0]; vertices]);
         mesh.insert_indices(Indices::U32((0..vertices as u32).collect()));
         mesh
+    }
+
+    #[test]
+    fn static_comparison_rejects_partial_skin_morph_and_extracted_meshes() {
+        let version = MeshVersions { original: 2, candidate: 3, barrier: 0 };
+        let original = mesh(3);
+        let mut partial = mesh(3);
+        partial.insert_attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT, vec![[1., 0., 0., 0.]; 3]);
+        let morph = mesh(3).with_morph_targets(Vec::new());
+        for dynamic in [&partial, &morph] {
+            assert_eq!(begin(&original, dynamic, version).err().as_deref(), Some(DYNAMIC_MESH_GUIDANCE));
+        }
+        partial.take_gpu_data().unwrap();
+        assert!(begin(&partial, &original, version).is_err_and(|error| error.contains("无法读取")));
     }
 
     #[test]

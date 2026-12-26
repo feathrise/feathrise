@@ -33,8 +33,9 @@ feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
 avian3d = { workspace = true, optional = true }
 
 [features]
-test-support = []
-validation = []
+# ValidationMesh 直接读取工作网格，验收诊断还需要 MeshJobs 的同名特性。
+test-support = ["feathrise_editor_mesh_model/test-support"]
+validation = ["feathrise_editor_mesh_model/validation"]
 runtime_test_support = ["dep:avian3d"]
 
 [dev-dependencies]

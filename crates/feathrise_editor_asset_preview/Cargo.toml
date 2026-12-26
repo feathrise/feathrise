@@ -7,7 +7,7 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 feathrise_scene_core = { workspace = true }
-feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
+feathrise_scene_content = { workspace = true }
 feathrise_editor_mesh_projection_model = { workspace = true }
 feathrise_editor_thumbnails_model = { workspace = true }
 bevy = { workspace = true }

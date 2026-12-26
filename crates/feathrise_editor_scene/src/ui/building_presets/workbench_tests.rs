@@ -133,6 +133,7 @@ fn page(
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
+        bevy::scene::ScenePlugin, // “从所选模型新建”位于正式场景面板，需解析 ScenePatch。
         bevy::text::TextPlugin,
         bevy::transform::TransformPlugin,
         bevy::mesh::MeshPlugin,
@@ -278,6 +279,40 @@ fn stale_action(app: &mut App, action: BuildingPresetAction) {
         .id();
     app.update();
     app.world_mut().despawn(entity);
+}
+
+#[test]
+fn create_from_model_preserves_draft_until_primitive_is_verified() {
+    use feathrise_editor_animation_model::media::{
+        AssetPreviewModelSession, AssetPreviewModelTarget, AssetPreviewPrimitiveChoice, AssetPreviewPrimitiveId,
+    };
+
+    let (mut app, _, _) = page(960., 1., 1., state(BuildingPresetSection::Basics, 0, true));
+    let world = app.world_mut();
+    world.spawn_scene(super::building_preset_panel()).unwrap();
+    let path = "gltf/house.glb";
+    world.resource_mut::<SceneEditorState>().selected_asset = Some(path.into());
+    // 目录里的静态选择尚未发布实网格。新建按钮不能据此开草稿，也不能代选整个文件。
+    let id = AssetPreviewPrimitiveId { mesh: 2, primitive: 1 };
+    let mut model = AssetPreviewModelSession::new(1, default());
+    model.target = AssetPreviewModelTarget::Primitive(id);
+    model.selected_primitive = Some(AssetPreviewPrimitiveChoice { id, material: Some(3), requires_skinning: false });
+    let mut preview = world.resource_mut::<AssetPreviewState>();
+    preview.selected_path = Some(path.into());
+    preview.model = Some(model);
+
+    press(&mut app, BuildingPresetAction::CreateFromSelectedAsset);
+    let presets = app.world().resource::<BuildingPresetEditorState>();
+    assert!(presets.status.contains("尚未完成验证"), "{}", presets.status);
+    assert_eq!(presets.tabs.len(), 1);
+    assert_eq!(active_draft(app.world()).descriptor.id, "house-a");
+
+    // 作者明确选择完整场景后，同一按钮可以立即新建。
+    app.world_mut().resource_mut::<AssetPreviewState>().model = Some(AssetPreviewModelSession::new(1, default()));
+    press(&mut app, BuildingPresetAction::CreateFromSelectedAsset);
+    let created = &active_draft(app.world()).descriptor;
+    assert_eq!(created.asset_path, path);
+    assert_eq!(created.asset_target, ScenePlacementAssetTarget::Scene0);
 }
 
 #[test]

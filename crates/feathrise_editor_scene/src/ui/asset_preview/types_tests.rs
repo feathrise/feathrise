@@ -31,7 +31,7 @@ fn scene0_and_stale_preview_keep_legacy_placement_target() {
 }
 
 #[test]
-fn selected_primitive_preserves_mesh_primitive_and_material_indices() {
+fn incomplete_primitive_identity_cannot_fall_back_to_scene0() {
     let mut state = model_state("gltf/plant.glb");
     let choice = AssetPreviewPrimitiveChoice {
         id: AssetPreviewPrimitiveId {
@@ -43,19 +43,12 @@ fn selected_primitive_preserves_mesh_primitive_and_material_indices() {
     };
     let model = state.model.as_mut().expect("测试模型会话存在");
     model.target = AssetPreviewModelTarget::Primitive(choice.id);
-    model.selected_primitive = Some(choice); // 只有目标与已发布目录选择一致时才允许持久化。
-
-    assert_eq!(
-        state
-            .placement_target_for("gltf/plant.glb")
-            .expect("合法数字标签应进入摆放记录"),
-        ScenePlacementAssetTarget::Primitive {
-            mesh: 6,
-            primitive: 2,
-            material: Some(4),
-            collision: false,
-        },
-    );
+    model.selected_primitive = Some(choice);
+    assert!(state.placement_target_for("gltf/plant.glb").is_err(), "目录选择尚未经过实网格复验");
+    state.model.as_mut().unwrap().target = AssetPreviewModelTarget::Primitive(AssetPreviewPrimitiveId { mesh: 6, primitive: 1 });
+    assert!(state.placement_target_for("gltf/plant.glb").is_err(), "目标和选择编号不符");
+    state.model.as_mut().unwrap().selected_primitive = None;
+    assert!(state.placement_target_for("gltf/plant.glb").is_err(), "不能用 Scene0 替换身份不完整的图元");
 }
 
 #[test] // 即使异常状态绕过点击入口，蒙皮primitive也不能进入场景作者数据。

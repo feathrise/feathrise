@@ -1222,7 +1222,7 @@ fn press_scene_history(world: &mut World, action: crate::types::EditorAction, pu
     true
 }
 
-fn click_control(world: &mut World, entity: Entity, frame: u8) -> Result<Option<u8>, String> {
+fn control_pointer(world: &mut World, entity: Entity) -> Result<(Entity, bevy::math::DVec2), String> {
     let (window, mut position) = pointer_context(world, entity)?;
     if world.get::<crate::ui::gltf_browser::PlacementTreeExpander>(entity).is_some()
         && let Some(node) = world.get::<ComputedNode>(entity)
@@ -1230,6 +1230,11 @@ fn click_control(world: &mut World, entity: Entity, frame: u8) -> Result<Option<
         // 实际点击离左边两像素的位置，覆盖新增的命中区。
         position.x -= f64::from((node.size().x * 0.5 - 2.0 / node.inverse_scale_factor()).max(0.0));
     }
+    Ok((window, position))
+}
+
+fn click_control(world: &mut World, entity: Entity, frame: u8) -> Result<Option<u8>, String> {
+    let (window, position) = control_pointer(world, entity)?;
     let mut pending = Some((position, frame));
     pointer_click(world, &mut pending, window, position, MouseButton::Left);
     Ok(pending.map(|(_, next)| next))

@@ -10,7 +10,7 @@ use bevy::gltf::GltfAssetLabel; // Scene0句柄与正式摆放使用同一GLTF�
 use bevy::prelude::*; // ECS、PBR材质、Transform和层级查询。
 use bevy::world_serialization::{WorldAssetRoot, WorldInstanceReady}; // 完整Scene0生成后才启动隔离扫描。
 use feathrise_scene_content::{BuildingPresetRegistry, ScenePlacementAssetTarget}; // 当前目录提供模型来源和精确子目标。
-use feathrise_scene::direct_primitive_requires_skinning; // 与正式摆放共用蒙皮primitive失败关闭规则。
+use feathrise_scene_content::mesh::has_complete_skinning_attributes;
 
 use super::preview::resolve_building_preview; // 模型、占地和箭头共用唯一候选解析。
 use super::resources::{BuildingAuthoringState, BuildingGhostMaterials, BuildingGhostPreviewState}; // 状态颜色、共享材质和唯一根生命周期。
@@ -192,12 +192,13 @@ pub(super) fn advance_building_ghost_primitive(
         state.primitive_load = Some(load); // Loaded到主世界Assets之间允许一帧采用窗口。
         return;
     };
-    if direct_primitive_requires_skinning(mesh) {
-        report_primitive_failure(
-            &mut load,   // 同一错误只发布一次。
-            &mut editor, // 状态栏说明应改用完整Scene0。
-            "建筑幽灵不能直接显示蒙皮primitive，请把建筑预设模型目标改为Scene0".to_owned(), // 与正式摆放失败关闭原因一致。
-        );
+    let failure = match has_complete_skinning_attributes(mesh) {
+        Ok(false) => None,
+        Ok(true) => Some("建筑幽灵不能直接显示蒙皮primitive，请把建筑预设模型目标改为Scene0"),
+        Err(_) => Some("建筑幽灵图元的顶点属性无法读取"),
+    };
+    if let Some(error) = failure {
+        report_primitive_failure(&mut load, &mut editor, error.to_owned());
         state.primitive_load = Some(load); // 保留句柄，使GLB热改为静态网格后可以自动恢复。
         return;
     }

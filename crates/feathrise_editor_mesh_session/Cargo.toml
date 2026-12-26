@@ -17,7 +17,6 @@ feathrise_editor_mesh_model = { workspace = true }
 feathrise_editor_scene_model = { workspace = true }
 feathrise_editor_ui = { workspace = true }
 feathrise_scene_content = { workspace = true }
-feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }

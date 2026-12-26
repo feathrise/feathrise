@@ -22,14 +22,15 @@ impl BuiltinSource {
             .ok_or("内置网格实例已失效")?.asset_target().clone();
         // 参数立方体在挂载时另写固定十二三角的 UV0。只冻结这 36 对 UV，其他属性由原配方重建。
         let uv = if matches!(target, ScenePlacementAssetTarget::Cuboid { .. }) {
+            // 顶点已移交渲染端时无法确认原件，沿用纹理坐标失效的拒绝路径。
             let Some(VertexAttributeValues::Float32x2(uv)) = world.resource::<Assets<Mesh>>().get(&handle)
-                .and_then(|mesh| mesh.attribute(Mesh::ATTRIBUTE_UV_0)).filter(|uv| uv.len() == 36)
+                .and_then(|mesh| mesh.try_attribute(Mesh::ATTRIBUTE_UV_0).ok()).filter(|uv| uv.len() == 36)
                 else { return Err("参数立方体的纹理坐标已失效".into()); };
             Some(uv.clone())
         } else { None };
         world.resource_mut::<MeshAssetVersions>().watch(handle.id());
         let building = AsyncComputeTaskPool::get().spawn(async move {
-            let mut mesh = feathrise_scene::editable_mesh_mesh(target.editable_geometry().ok_or("内置网格配方已失效")?);
+            let mut mesh = feathrise_scene_content::mesh::editable_mesh_mesh(target.editable_geometry().ok_or("内置网格配方已失效")?);
             if let Some(uv) = uv { mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv); }
             Ok(mesh)
         });
@@ -77,4 +78,25 @@ impl BuiltinSource {
         }
         Ok(true)
     }
+}
+
+#[test]
+fn extracted_cuboid_uv_cannot_be_claimed_as_an_original() {
+    use feathrise_scene_content::{SceneId, ScenePlacementRecord, mesh::editable_mesh_mesh};
+
+    let target = ScenePlacementAssetTarget::DEFAULT_CUBOID;
+    let mut mesh = editable_mesh_mesh(target.editable_geometry().unwrap());
+    mesh.take_gpu_data().unwrap();
+    let record: ScenePlacementRecord = serde_json::from_value(serde_json::json!({
+        "id": "cube", "asset_target": target,
+        "translation": [0, 0, 0], "yaw_degrees": 0, "scale": [1, 1, 1]
+    })).unwrap();
+    let mut world = World::new();
+    world.init_resource::<Assets<Mesh>>();
+    let handle = world.resource_mut::<Assets<Mesh>>().add(mesh);
+    let node = world.spawn(feathrise_scene::ScenePlacementInstance::new(
+        &SceneId("MAP-test".into()), &record,
+    )).id();
+    let primitive = world.spawn(Mesh3d(handle)).id();
+    assert!(BuiltinSource::claim(&mut world, node, primitive).is_err_and(|e| e.contains("纹理坐标")));
 }

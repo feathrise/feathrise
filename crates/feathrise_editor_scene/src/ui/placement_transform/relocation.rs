@@ -29,8 +29,8 @@ fn apply_ground_snap_hit(
         let rotation = placement_rotation(record);
         if rotation.x == 0.0 && rotation.z == 0.0 {
             // 纯 Y 轴旋转保留已有精确的高度计算顺序，避免四元数舍入漂移。
-            let min = geometry.vertices().iter().map(|point| point[1]).min().unwrap_or_default();
-            return -min as f32 * 0.0005 * record.scale[1];
+            let min = feathrise_scene_content::mesh::author_position(geometry.bounds_half_mm().0);
+            return -min.y * record.scale[1];
         }
         let up = (rotation.inverse() * Vec3::Y) * Vec3::from_array(record.scale);
         let min = geometry.vertices().iter()

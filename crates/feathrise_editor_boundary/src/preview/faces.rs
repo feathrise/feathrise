@@ -10,7 +10,7 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use feathrise_scene_content::EditableMeshGeometry;
+use feathrise_scene_content::{EditableMeshGeometry, mesh::editable_mesh_mesh};
 use std::collections::HashMap;
 
 /// 绘制中、已放置和网格手势共用同一材质，避免选择时出现另一种墙面颜色。
@@ -67,7 +67,7 @@ impl Faces<'_, '_, '_> {
         } else if geometry.vertex_count() <= 64 {
             if self.pool.prepared_this_frame >= 64 { return None; }
             self.pool.prepared_this_frame += 1;
-            let mesh = self.output.meshes.add(feathrise_scene::editable_mesh_mesh(geometry.clone()));
+            let mesh = self.output.meshes.add(editable_mesh_mesh(geometry.clone()));
             self.pool.surfaces.insert(geometry.clone(), (mesh.clone(), true));
             mesh
         } else {
@@ -75,7 +75,7 @@ impl Faces<'_, '_, '_> {
             if self.pool.preparing.is_none() {
                 let source = geometry.clone();
                 self.pool.preparing = Some((geometry.clone(), AsyncComputeTaskPool::get().spawn(async move {
-                    feathrise_scene::editable_mesh_mesh(source)
+                    editable_mesh_mesh(source)
                 })));
             }
             return None;
