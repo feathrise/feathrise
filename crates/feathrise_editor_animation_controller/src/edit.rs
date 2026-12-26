@@ -1,7 +1,7 @@
 //! 将已确认的弹框草稿变成一笔文档修订；状态、规则、引用和入口一起校验。
 
 use super::types::{GroupDraft, RuleDraft, StateDraft};
-use feathrise_scene::character_animation::{
+use feathrise_character::character_animation::{
     BlendSpace1D, Condition, ControllerDefinition, Layer, LayerKind, Parameter, State, StateGroup, Transition, Value,
 };
 

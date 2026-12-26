@@ -6,9 +6,24 @@ use feathrise_editor_documents_model::session::testing::Fixture;
 use feathrise_editor_document_session::testing::{drive_tasks, json};
 use feathrise_editor_scene_model::input::EditorAction;
 use feathrise_editor_ui::EditorButtonClick;
-use feathrise_scene::character_animation::{Condition, ControllerDefinition, LayerKind, State as AnimationState, Transition, Value};
+use feathrise_character::character_animation::{Condition, ControllerDefinition, LayerKind, State as AnimationState, Transition, Value};
 
 const PATH: &str = "角色.animation_controller.json";
+
+#[test]
+fn mapless_editor_installs_or_reuses_one_character_player() {
+    use feathrise_character::character_animation::{AnimationControllerPlugin as PlayerPlugin, ControllerAsset};
+
+    // 独立编辑器自行安装播放器，嵌入工程时复用宿主已经安装的同一个插件。
+    for host_has_player in [false, true] {
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        if host_has_player { app.add_plugins(PlayerPlugin); }
+        app.add_plugins(AnimationControllerPlugin);
+        assert_eq!(app.get_added_plugins::<PlayerPlugin>().len(), 1);
+        assert!(app.world().contains_resource::<Assets<ControllerAsset>>());
+    }
+}
 
 fn app(fixture: &Fixture, definition: &ControllerDefinition) -> App {
     fixture.write_at(PATH, serde_json::to_vec_pretty(definition).unwrap());
@@ -22,12 +37,65 @@ fn app(fixture: &Fixture, definition: &ControllerDefinition) -> App {
 }
 
 #[test]
+fn mapless_workbench_plays_the_loaded_skin_and_releases_it_on_close() {
+    use bevy::{animation::AnimatedBy, gltf::{GltfAssetLabel, GltfPlugin}, mesh::MeshPlugin,
+        world_serialization::{WorldAssetRoot, WorldInstanceReady, WorldSerializationPlugin}};
+    use feathrise_character::character_animation::{ClipRef, ControllerBinding, ControllerStatus, Layer, Mask};
+    use feathrise_editor_animation_model::media::{AssetPreviewContent, AssetPreviewPhase, AssetPreviewState};
+
+    let fixture = Fixture::new();
+    let model = "rig.glb";
+    fixture.write_at(model, include_bytes!("../../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb"));
+    let mut definition = ControllerDefinition::empty();
+    definition.preview_model = Some(model.into());
+    definition.layers.push(Layer {
+        kind: LayerKind::Base, initial: "move".into(), transitions: vec![],
+        states: vec![AnimationState {
+            id: "move".into(), name: "移动".into(), position: [0.; 2], looping: true, mask: Mask::FullBody,
+            clip: Some(ClipRef { path: model.into(), name: "FixtureMotion".into() }),
+        }],
+    });
+    fixture.write_at(PATH, serde_json::to_vec(&definition).unwrap());
+    let mut app = App::new();
+    testing::install(&mut app, fixture.root.clone(), fixture.document_at(PATH));
+    // 宿主只在 Bevy 实例真正就绪时交给预览。解析播放器、绑定、点播和释放均走工作台插件。
+    app.add_plugins((TransformPlugin, MeshPlugin, WorldSerializationPlugin, GltfPlugin::default(), AnimationPlugin))
+        .init_asset::<Image>().init_asset::<StandardMaterial>()
+        .add_observer(move |ready: On<WorldInstanceReady>, models: Query<&WorldAssetRoot>, mut commands: Commands| {
+            let root = ready.entity;
+            let handle = models.get(root).unwrap().0.clone();
+            commands.insert_resource(AssetPreviewState {
+                selected_path: Some(model.into()),
+                content: AssetPreviewContent::Model { root, handle, phase: AssetPreviewPhase::Ready },
+                ..default()
+            });
+        });
+    app.finish();
+    app.cleanup();
+    let host = app.world_mut().spawn(view::ControllerPreviewHost).id();
+    let handle = app.world().resource::<AssetServer>().load(GltfAssetLabel::Scene(0).from_asset(model));
+    let root = app.world_mut().spawn(WorldAssetRoot(handle)).id();
+    wait(&mut app, |world| world.get::<ControllerStatus>(root).is_some_and(ControllerStatus::ready));
+    let player = app.world().get::<ControllerBinding>(root).unwrap().player;
+    let world = app.world_mut();
+    let (joint, rest) = world.query::<(Entity, &Name, &AnimatedBy, &Transform)>().iter(world)
+        .find_map(|(e, name, owner, pose)| (owner.0 == player && name.as_str() == "LeftForeArm")
+            .then_some((e, pose.translation.y))).unwrap();
+    click(&mut app, view::Action::LayerPlayback(LayerKind::Base, "move".into()));
+    wait(&mut app, |world| world.get::<Transform>(joint).unwrap().translation.y != rest);
+    app.world_mut().despawn(host);
+    app.update();
+    assert!(app.world().get::<ControllerBinding>(root).is_none());
+    assert!(!app.world().resource::<DocumentState>().current().unwrap().dirty());
+}
+
+#[test]
 fn rule_filters_keep_the_selected_state_and_do_not_change_playback_or_document() {
-    use feathrise_scene::character_animation::{Layer, StateGroup, GroupMember, GroupMask, GroupBlend};
+    use feathrise_character::character_animation::{Layer, StateGroup, GroupMember, GroupMask, GroupBlend};
     use view::Action as A;
     let fixture = Fixture::new();
     let state = |id: &str| AnimationState { id: id.into(), name: id.into(), clip: None, looping: true,
-        position: [0.; 2], mask: feathrise_scene::character_animation::Mask::FullBody };
+        position: [0.; 2], mask: feathrise_character::character_animation::Mask::FullBody };
     let rule = |id: &str, from: &str, targets: &[&str]| Transition { id: id.into(), from: from.into(),
         targets: targets.iter().map(|id| (*id).into()).collect(), conditions: Vec::new(), blend_seconds: 0., exit_on_finish: false };
     let mut definition = ControllerDefinition::empty();
@@ -105,7 +173,7 @@ fn preview_rule_feedback_initializes_the_actual_text_nodes() {
 
 #[test]
 fn multi_selection_creates_independent_group_members_and_uses_original_history() {
-    use feathrise_scene::character_animation::{GroupBlend, GroupMask, Mask};
+    use feathrise_character::character_animation::{GroupBlend, GroupMask, Mask};
     use view::{Action as A, Field as F};
     let fixture = Fixture::new();
     let mut app = app(&fixture, &ControllerDefinition::empty());
@@ -165,7 +233,7 @@ fn blend_space_authoring_creates_float_and_uses_one_history_step() {
     doc.layers.truncate(1);
     doc.layers[0].transitions.clear();
     for state in &mut doc.layers[0].states {
-        state.clip = Some(feathrise_scene::character_animation::ClipRef { path: "motion.glb".into(), name: state.id.clone() });
+        state.clip = Some(feathrise_character::character_animation::ClipRef { path: "motion.glb".into(), name: state.id.clone() });
     }
     let mut app = app(&fixture, &doc);
     let original = source(&app);
@@ -253,7 +321,7 @@ fn blend_space_appending_members_avoids_conflicts_and_keeps_thresholds_on_remove
 
 #[test]
 fn blend_space_selection_keeps_legacy_rule_ids_scoped_to_their_layers() {
-    use feathrise_scene::character_animation::{BlendSpace1D, ClipRef, GroupBlend, GroupMask, GroupMember, StateGroup};
+    use feathrise_character::character_animation::{BlendSpace1D, ClipRef, GroupBlend, GroupMask, GroupMember, StateGroup};
     use view::{Action as A, Field as F};
     let fixture = Fixture::new();
     let mut doc = ControllerDefinition::humanoid_template();
@@ -310,7 +378,7 @@ fn generic_state_stores_partial_overlay_weight_without_action_layer() {
     let mut app = app(&fixture, &ControllerDefinition::empty());
     click(&mut app, view::Action::NewState);
     fields(&mut app, &[(view::Field::Name, "挥剑"), (view::Field::ActionWeight, "37")],
-        view::Action::StateMask(feathrise_scene::character_animation::Mask::UpperBody));
+        view::Action::StateMask(feathrise_character::character_animation::Mask::UpperBody));
     fields(&mut app, &[(view::Field::Name, "挥剑"), (view::Field::ActionWeight, "37"),
         (view::Field::UpperBodyRoot, "Spine")], view::Action::Confirm);
     wait(&mut app, settled);
@@ -319,7 +387,7 @@ fn generic_state_stores_partial_overlay_weight_without_action_layer() {
     assert_eq!(definition.layers[0].kind, LayerKind::Base);
     assert_eq!(definition.upper_body_root.as_deref(), Some("Spine"));
     assert_eq!(definition.layers[0].states[0].mask,
-        feathrise_scene::character_animation::Mask::UpperBodyBlend { action_percent: 37 });
+        feathrise_character::character_animation::Mask::UpperBodyBlend { action_percent: 37 });
 }
 
 #[test]

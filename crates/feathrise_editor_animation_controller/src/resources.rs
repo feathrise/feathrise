@@ -3,7 +3,7 @@
 use super::types::*;
 use bevy::prelude::*;
 use feathrise_editor_file_manager_model::types::ProjectMotionTarget;
-use feathrise_scene::character_animation::{
+use feathrise_character::character_animation::{
     ControllerAsset, ControllerDefinition, LayerKind, State as AnimationState, StateGroup, Value,
 };
 use std::{collections::HashMap, sync::Arc};
@@ -183,7 +183,7 @@ impl Studio {
         }
     }
 
-    pub(super) fn layer(&self) -> Option<&feathrise_scene::character_animation::Layer> {
+    pub(super) fn layer(&self) -> Option<&feathrise_character::character_animation::Layer> {
         self.definition.as_ref()?.layers.iter().find(|layer| layer.kind == self.layer)
     }
 
@@ -199,7 +199,7 @@ impl Studio {
         definition.state(self.layer, id).map(|state| (id, state.name.as_str()))
     }
 
-    pub(super) fn transition_visible(&self, kind: LayerKind, edge: &feathrise_scene::character_animation::Transition) -> bool {
+    pub(super) fn transition_visible(&self, kind: LayerKind, edge: &feathrise_character::character_animation::Transition) -> bool {
         if self.transition_filter == TransitionFilter::All { return true; }
         self.filter_state.as_ref().is_some_and(|(current_kind, id)| *current_kind == kind && match self.transition_filter {
             TransitionFilter::Source => edge.from == *id,

@@ -15,7 +15,7 @@ feathrise_editor_project_browser_model = { workspace = true, optional = true }
 feathrise_editor_scene_model = { workspace = true }
 feathrise_editor_thumbnails_model = { workspace = true, optional = true }
 feathrise_editor_ui = { workspace = true }
-feathrise_scene = { workspace = true }
+feathrise_character = { workspace = true }
 serde_json = { workspace = true }
 
 [features]

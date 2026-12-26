@@ -13,6 +13,7 @@ dlss_wgpu = { path = "../feathrise_patches/dlss_wgpu" }
 feathrise_atmosphere = { path = "../feathrise_runtime/crates/feathrise_atmosphere" }
 feathrise_author_tools = { path = "../feathrise_runtime/crates/feathrise_author_tools" }
 feathrise_billboard_text = { path = "../feathrise_runtime/crates/feathrise_billboard_text" }
+feathrise_character = { path = "../feathrise_runtime/crates/feathrise_character" }
 feathrise_cinematic = { path = "../feathrise_runtime/crates/feathrise_cinematic" }
 feathrise_editor_protocol = { path = "../feathrise_runtime/crates/feathrise_editor_protocol" }
 feathrise_environment = { path = "../feathrise_runtime/crates/feathrise_environment" }

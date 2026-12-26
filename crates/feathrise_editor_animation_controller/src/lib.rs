@@ -29,11 +29,7 @@ pub struct AnimationControllerPlugin;
 
 impl Plugin for AnimationControllerPlugin {
     fn build(&self, app: &mut App) {
-        // 游戏和编辑器可能已经安装了同一 SDK 插件，不能让两套系统推进同一个播放器。
-        use feathrise_scene::character_animation::AnimationControllerPlugin as PlayerPlugin;
-        if !app.is_plugin_added::<PlayerPlugin>() {
-            app.add_plugins(PlayerPlugin);
-        }
+        feathrise_character::character_animation::AnimationControllerPlugin::install(app);
         install_editing(app);
         app.add_systems(Update, (view::mount, view::present, view::present_preview_toolbar, preview::apply, view::feedback).chain()
             .after(DocumentStage::Present).in_set(SceneEditorSystemSet::Presentation));

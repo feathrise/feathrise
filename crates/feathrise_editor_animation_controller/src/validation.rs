@@ -22,7 +22,7 @@ use feathrise_editor_scene_model::{
 };
 use feathrise_editor_thumbnails_model::SceneEditorAssetRow;
 use bevy::{animation::AnimatedBy, app::AppExit, math::{Affine2, DVec2}, mesh::skinning::SkinnedMesh, text::{EditableText, TextEdit, TextLayoutInfo}, time::Real, window::PrimaryWindow};
-use feathrise_scene::character_animation::{ControllerAsset, ControllerBinding, ControllerStatus, LayerKind, LayerStatus, Transition};
+use feathrise_character::character_animation::{ControllerAsset, ControllerBinding, ControllerStatus, LayerKind, LayerStatus, Transition};
 use feathrise_editor_project_browser_model::file_operations::{FileOperationKind, path_key, platform_path};
 use serde_json::{Map, Value, json};
 use std::{path::PathBuf, sync::Arc, time::{Duration, Instant}};

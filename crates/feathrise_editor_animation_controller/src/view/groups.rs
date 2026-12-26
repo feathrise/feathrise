@@ -2,7 +2,7 @@
 
 use super::*;
 use super::super::GroupDraft;
-use feathrise_scene::character_animation::ControllerDefinition;
+use feathrise_character::character_animation::ControllerDefinition;
 
 pub(super) fn render(p: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, draft: &GroupDraft, definition: &ControllerDefinition) {
     if !draft.additions.is_empty() {

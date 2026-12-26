@@ -1,7 +1,7 @@
 //! 多选建组、成员配置、保存重开与实际播放器验收。
 use super::{player::*, *};
 use bevy::input::{ButtonState, keyboard::Key, mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase};
-use feathrise_scene::character_animation::{GroupBlend, GroupMask, StateGroup};
+use feathrise_character::character_animation::{GroupBlend, GroupMask, StateGroup};
 const NAMES: [&str; 5] = ["上下身组合", "全身权重组合", "加法组合", "自定义骨骼组合", "一维移动"];
 const AUTHOR_STEPS: usize = 18;
 const PLAY_STEPS: usize = 12;
