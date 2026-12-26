@@ -1,7 +1,7 @@
 //! 宿主只启动本轮独占工程，退出后从磁盘复核控制器和各阶段的 GPU 截图。
 
 use super::*;
-use feathrise_scene::character_animation::{Condition, ControllerDefinition, LayerKind, Mask, GroupBlend, GroupMask};
+use feathrise_runtime::character_animation::{Condition, ControllerDefinition, LayerKind, Mask, GroupBlend, GroupMask};
 
 pub(super) const SCENARIO: &str = "FEATHRISE_ANIMATION_CONTROLLER_AUTHOR_VALIDATION";
 pub(super) const MARKER: &str = ".animation-controller-fixture";
@@ -17,6 +17,39 @@ fn verify_image(work: &Path, name: &str, receipt: &Value) -> Result<(), String> 
         return Err(format!("控制器截图回执或字节不符：{name}"));
     }
     Ok(())
+}
+
+/// 只准备玩家点播的输入。混合规则仍由验收窗口逐项编辑、保存，再由新进程重开。
+fn builtin_player_fixture(work: &Path) -> Result<PathBuf, String> {
+    use feathrise_runtime::character_animation::ClipRef;
+    let source = work.join("player-source");
+    fs::create_dir(&source).map_err(|error| error.to_string())?;
+    let model = "controller-player.glb";
+    let actions = "controller-actions.glb";
+    crate::project_browser_validation::fixture::prepare_controller_model(&source.join(model), &source.join(actions))?;
+    let mut definition = ControllerDefinition::humanoid_template();
+    definition.preview_model = Some(model.into());
+    definition.layers.truncate(1);
+    let base = &mut definition.layers[0];
+    base.kind = LayerKind::Base;
+    base.transitions.retain(|edge| matches!(edge.id.as_str(), "idle-walk" | "run-walk" | "walk-run"));
+    // 同一主体层既能独占切换，也能按 Ctrl 组合。原腾空槽位用独立的抬臂片段检查上半身遮罩。
+    for state in &mut base.states {
+        let (path, name) = match state.id.as_str() {
+            "idle" => (model, "Idle"),
+            "walk" => (model, "Walk"),
+            "run" => (model, "Run"),
+            "jump" => {
+                state.id = "attack".into();
+                state.name = "普通攻击".into();
+                (actions, "抬臂")
+            }
+            other => return Err(format!("人形模板出现未知状态 {other}")),
+        };
+        state.clip = Some(ClipRef { path: path.into(), name: name.into() });
+    }
+    write_new(&source.join(DOCUMENT), &serde_json::to_vec_pretty(&definition).map_err(|e| e.to_string())?)?;
+    Ok(source)
 }
 
 fn copy_player_fixture(source: &Path, assets: &Path) -> Result<String, String> {
@@ -100,7 +133,10 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
         "../../crates/feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb"
     ))?;
     let player_digest = std::env::var_os("FEATHRISE_ANIMATION_CONTROLLER_PLAYER_ASSETS")
-        .map(|source| copy_player_fixture(Path::new(&source), &root.join("assets"))).transpose()?;
+        .map(|source| {
+            let source = if source == "@builtin" { builtin_player_fixture(work)? } else { PathBuf::from(source) };
+            copy_player_fixture(&source, &root.join("assets"))
+        }).transpose()?;
     proof["project"] = json!({"path":root,"name":project.name,"document":DOCUMENT});
     let mut child = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
     for (key, _) in std::env::vars_os() {

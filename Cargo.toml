@@ -118,6 +118,7 @@ default-members = ["."]
 
 # 独立编辑器有自己的 Cargo 工作区，默认只启动作者宿主；玩法在打开工程后后台构建。
 [workspace.dependencies]
+feathrise_character = { version = "0.2.0" } # 动画工作台与文档会话直接消费共享角色库。
 feathrise_editor_workbench = { path = "crates/feathrise_editor_workbench" }
 feathrise_editor_input = { path = "crates/feathrise_editor_input" }
 feathrise_editor_project_save = { path = "crates/feathrise_editor_project_save" }

@@ -11,7 +11,7 @@ feathrise_cinematic = { workspace = true }
 feathrise_editor_core = { workspace = true }
 feathrise_editor_documents_model = { workspace = true }
 feathrise_editor_ui = { workspace = true }
-feathrise_scene = { workspace = true }
+feathrise_character = { workspace = true }
 feathrise_scene_content = { workspace = true }
 feathrise_ui_bsn = { workspace = true }
 serde_json = { workspace = true }

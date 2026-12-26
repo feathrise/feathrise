@@ -6,7 +6,7 @@ use feathrise_editor_file_manager_model::{
 };
 use bevy::{input::mouse::AccumulatedMouseScroll, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_ui::EditorButtonClick;
-use feathrise_scene::character_animation::{ClipRef, ConditionTest, ControllerStatus, Mask, StateGroup, GroupMember, GroupMask, GroupBlend};
+use feathrise_character::character_animation::{ClipRef, ConditionTest, ControllerStatus, Mask, StateGroup, GroupMember, GroupMask, GroupBlend};
 
 fn new_id(prefix: &str) -> String {
     format!("{prefix}-{}", bevy::asset::uuid::Uuid::new_v4().simple())

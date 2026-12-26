@@ -3,7 +3,7 @@
 use super::{ControllerPreviewRequest, DocumentContext, DocumentState, Playback, Studio, owns_active_document};
 use feathrise_editor_animation_model::media::{AssetPreviewContent, AssetPreviewPhase, AssetPreviewState};
 use bevy::prelude::*;
-use feathrise_scene::character_animation::{
+use feathrise_character::character_animation::{
     ControllerAsset, ControllerBinding, ControllerInputs, ControllerStatus,
     LayerKind, LayerStatus, Value, resolve_controller_player,
 };

@@ -22,7 +22,7 @@ pub(crate) fn prepare(assets: &Path) -> Result<BTreeMap<String, String>, String>
     for (path, bytes) in [
         (HERO, model(true, false)),
         (STATIC, model(false, false)),
-        (MOTIONS, motions()),
+        (MOTIONS, motions(std::env::var(super::CHARACTER).as_deref() == Ok("retarget"))),
         ("swatch.png", include_bytes!("../../tests/fixtures/scene/albedo.png").to_vec()),
         ("beep.wav", wave()),
         ("sample.avi", video()),
@@ -67,6 +67,17 @@ pub(super) fn prepare_quads(assets: &Path) -> Result<String, String> {
     let bytes = glb.finish();
     write_new(&assets.join(QUADS), &bytes)?;
     Ok(sha256(&bytes))
+}
+
+/// 控制器只接管一个骨架播放器。网格根不写形态动画，抬臂从另一份同骨名的动作 GLB 读取。
+pub(crate) fn prepare_controller_model(path: &Path, actions: &Path) -> Result<(), String> {
+    use feathrise_editor_animation_model::data::AnimationDocument;
+    write_new(path, &model(true, false))?;
+    write_new(actions, &motions(false))?;
+    let mut document = AnimationDocument::load(path)?;
+    feathrise_editor_animation::generate_humanoid_motions(&document, Default::default())?
+        .apply(&mut document, true)?;
+    document.save(path)
 }
 
 /// 蒙皮验收单独编辑副本，不能改变目录和动作测试共享的人形素材。
@@ -289,7 +300,7 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
     glb.finish()
 }
 
-fn motions() -> Vec<u8> {
+fn motions(aliases: bool) -> Vec<u8> {
     let mut glb = Glb::default();
     let times = glb.floats([0.0, 2.0], 2, "SCALAR");
     glb.accessors[times]["min"] = json!([0.0]);
@@ -301,7 +312,7 @@ fn motions() -> Vec<u8> {
             "channels":[{"sampler":0,"target":{"node":joint,"path":"rotation"}}]})
     });
     let mut nodes = skeleton(MOTION_NODES);
-    if std::env::var(super::CHARACTER).as_deref() == Ok("retarget") {
+    if aliases {
         // 目标仍为原 Mixamo 骨架；来源无命名空间，另用常见的骨盆和左右臂命名。
         for (node, &(name, _, _)) in nodes.iter_mut().zip(&BONES) {
             node["name"] = json!(match name {

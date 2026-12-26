@@ -5,7 +5,7 @@ use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, futures::check_ready}};
 use feathrise_editor_documents_model::session::{
     DocumentContext, animation_controller::{ControllerActivity, ControllerTask, active_document, owns_document}, io,
 };
-use feathrise_scene::character_animation::{Condition, ControllerAsset, ControllerDefinition, LayerKind};
+use feathrise_character::character_animation::{Condition, ControllerAsset, ControllerDefinition, LayerKind};
 use std::sync::Arc;
 
 pub(super) fn state_conditions(definition: &ControllerDefinition) -> impl Iterator<Item = (LayerKind, &str)> {

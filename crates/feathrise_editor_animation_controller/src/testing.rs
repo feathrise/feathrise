@@ -4,26 +4,28 @@ use super::*;
 use bevy::{asset::AssetApp, input::mouse::AccumulatedMouseScroll, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_documents_model::session::types::{Document, ViewMode};
 use feathrise_editor_ui::EditorButtonClick;
-use feathrise_scene::character_animation::ControllerAsset;
+use feathrise_editor_scene_model::sidebars::SceneEditorSidebarState;
 use std::path::PathBuf;
 
 pub fn install(app: &mut App, root: PathBuf, mut document: Document) {
     document.mode = ViewMode::Preview;
+    let assets = AssetPlugin { file_path: root.display().to_string(), ..default() };
     let path = document.path.clone();
     let mut documents = DocumentState {
         root, active: Some(path.clone()), central_active: true, visible: true,
         load_ticket: document.generation, documents: vec![document], ..default()
     };
     documents.expand(path, &mut default()).unwrap();
-    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+    // 独立宿主只提供文档、资产目录和输入资源。控制器资产和播放器由正式工作台安装。
+    app.add_plugins((MinimalPlugins, assets, AnimationControllerPlugin))
         .insert_resource(documents)
-        .init_asset::<ControllerAsset>()
+        .init_asset::<Font>()
+        .init_resource::<SceneEditorSidebarState>()
         .init_resource::<ButtonInput<KeyCode>>()
         .init_resource::<InputFocus>()
         .init_resource::<AccumulatedMouseScroll>()
         .insert_resource(DocumentContext { open: true, ..default() })
         .configure_sets(Update, (SceneEditorSystemSet::Input, SceneEditorSystemSet::Tasks).chain());
-    install_editing(app);
 }
 
 pub fn wait(app: &mut App, ready: impl Fn(&World) -> bool) {

@@ -1,7 +1,7 @@
 //! 控制器的工具栏、关系行和独立弹框标记，只供本库输入、表现与显式验收使用。
 use super::types::{MixFilter, RowPlayback, RuleKind, TransitionFilter};
 use bevy::prelude::*;
-use feathrise_scene::character_animation::{GroupBlend, GroupMask, LayerKind, Mask};
+use feathrise_character::character_animation::{GroupBlend, GroupMask, LayerKind, Mask};
 
 #[derive(Component)]
 pub(super) struct Panel;

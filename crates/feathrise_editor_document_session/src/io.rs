@@ -37,7 +37,7 @@ pub fn save(
     if controller {
         let source = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
         let validation = || -> Result<(), String> {
-            let definition: feathrise_scene::character_animation::ControllerDefinition =
+            let definition: feathrise_character::character_animation::ControllerDefinition =
                 serde_json::from_slice(source).map_err(|error| error.to_string())?;
             definition.validate()
         };

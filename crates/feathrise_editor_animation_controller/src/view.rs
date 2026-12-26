@@ -14,7 +14,7 @@ use feathrise_editor_scene_model::{
 };
 use bevy::{input_focus::tab_navigation::TabGroup, prelude::*, text::{EditableText, LineBreak}, ui::{FocusPolicy, InteractionDisabled, RelativeCursorPosition}};
 use feathrise_editor_ui::{ButtonColors, InteractionButton, TextButtonStyle, UiInteraction, colors as c, localization::EditorLocale};
-use feathrise_scene::character_animation::{Condition, ConditionTest, ControllerAsset, ControllerStatus, LayerKind, LayerStatus, Mask, GroupMask, GroupBlend, Transition, Value};
+use feathrise_character::character_animation::{Condition, ConditionTest, ControllerAsset, ControllerStatus, LayerKind, LayerStatus, Mask, GroupMask, GroupBlend, Transition, Value};
 use std::collections::HashSet;
 
 #[derive(Clone, Copy)]
@@ -549,11 +549,11 @@ fn dialog_title(w: Words, dialog: &Dialog) -> &'static str {
     }
 }
 
-fn state_name(definition: &feathrise_scene::character_animation::ControllerDefinition, kind: LayerKind, id: &str) -> String {
+fn state_name(definition: &feathrise_character::character_animation::ControllerDefinition, kind: LayerKind, id: &str) -> String {
     definition.target_name(kind, id).unwrap_or(id).to_owned()
 }
 
-fn condition_label(w: Words, condition: &Condition, definition: &feathrise_scene::character_animation::ControllerDefinition) -> String {
+fn condition_label(w: Words, condition: &Condition, definition: &feathrise_character::character_animation::ControllerDefinition) -> String {
     match condition {
         Condition::State { layer, state, active } => format!("{}＝{}", state_name(definition, *layer, state), if *active { w.label("是", "Yes") } else { w.label("否", "No") }),
         Condition::Parameter { parameter, test } => {
@@ -567,7 +567,7 @@ fn condition_label(w: Words, condition: &Condition, definition: &feathrise_scene
     }
 }
 
-fn rule_summary(w: Words, edge: &Transition, definition: &feathrise_scene::character_animation::ControllerDefinition) -> String {
+fn rule_summary(w: Words, edge: &Transition, definition: &feathrise_character::character_animation::ControllerDefinition) -> String {
     let conditions = if edge.conditions.is_empty() { w.label("无条件", "No conditions").into() }
         else { edge.conditions.iter().map(|value| condition_label(w, value, definition)).collect::<Vec<_>>().join(w.label("，", ", ")) };
     let method = if edge.blend_seconds == 0. { w.label("直接切换", "Instant").into() }
@@ -720,7 +720,7 @@ pub(super) struct FeedbackKey {
     waiting_target: Option<String>, waiting_reason: Option<String>, playing: bool, adopted: bool, layer: Option<LayerKind>,
     overlays: Vec<(LayerKind, String)>,
     mixing_rules: Vec<usize>,
-    samples: Vec<feathrise_scene::character_animation::BlendSampleStatus>,
+    samples: Vec<feathrise_character::character_animation::BlendSampleStatus>,
 }
 
 struct PlaybackTrack {
@@ -744,7 +744,7 @@ fn blend_percent(layer: &LayerStatus) -> u8 {
     (layer.blend_progress.clamp(0., 1.) * 100.).floor() as u8
 }
 
-fn playback_label(w: Words, definition: &feathrise_scene::character_animation::ControllerDefinition,
+fn playback_label(w: Words, definition: &feathrise_character::character_animation::ControllerDefinition,
     layer: Option<&LayerStatus>, heading: &str, studio: &Studio) -> String
 {
     let Some(layer) = layer.filter(|layer| !layer.state.is_empty() && studio.playing && !studio.layer_stopped(layer.kind)) else {
