@@ -55,6 +55,13 @@ pub(super) struct Witness {
 
 /// 走原生数值框的点击、输入、确认流程。后续步骤再从会话与磁盘核对实际采用值。
 fn number(world: &mut World, run: &mut Run, window: Entity, field: Field, value: &'static str) -> bool {
+    let entity = world.query_filtered::<(Entity, &AnimationNumericInput, &ComputedNode, &InheritedVisibility),
+        Without<NumericInputDisabled>>().iter(world)
+        .find_map(|(id, f, area, vis)| (f.field == field && !area.is_empty() && vis.get()).then_some(id));
+    input_number(world, run, window, entity, value)
+}
+
+pub(super) fn input_number(world: &mut World, run: &mut Run, window: Entity, entity: Option<Entity>, value: &str) -> bool {
     if let Some(entity) = run.kinematics.typing {
         if world.resource::<ActiveNumericInput>().entity != Some(entity) { return false; }
         let Some(edit) = world.get::<NumericInputEditState>(entity) else { return false; };
@@ -66,9 +73,6 @@ fn number(world: &mut World, run: &mut Run, window: Entity, field: Field, value:
         run.kinematics.typing = None;
         return true;
     }
-    let entity = world.query_filtered::<(Entity, &AnimationNumericInput, &ComputedNode, &InheritedVisibility),
-        Without<NumericInputDisabled>>().iter(world)
-        .find_map(|(id, f, area, vis)| (f.field == field && !area.is_empty() && vis.get()).then_some(id));
     if click_entity(world, run, window, entity) { run.kinematics.typing = entity; }
     false
 }

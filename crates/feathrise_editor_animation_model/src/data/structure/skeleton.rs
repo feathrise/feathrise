@@ -180,8 +180,8 @@ impl GlbStructure {
             if joints.contains(&index) { entries.push(index); }
             stack.extend(indices(&nodes[index], "children")?);
         }
-        let mirror = skeleton_mirror(entries.iter().map(|&index| (
-            nodes[index]["name"].as_str().unwrap_or_default(), world[index].w_axis.truncate()
+        let mirror = skeleton_mirror(self, entries.iter().map(|&index| (
+            index, nodes[index]["name"].as_str().unwrap_or_default(), world[index].w_axis.truncate()
         )), &AtomicBool::new(false))?;
         let pairs: HashMap<_, _> = entries.iter().zip(mirror.opposite)
             .filter_map(|(&index, pair)| pair.map(|i| (index, entries[i]))).collect();

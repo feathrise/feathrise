@@ -179,6 +179,9 @@ pub(super) fn sync(
         let top = main.min.y + PANEL_INSET + row as f32 * menu_style::row_pitch() - offset;
         let (width, rows) = if action == SceneMenuAction::FillVegetation {
             (PRESET_WIDTH, catalog.map_or(1, |catalog| catalog.presets().len().max(1)))
+        } else if target.shows(SceneMenuAction::NewSocket, &context.session, true) {
+            // 名称含固定的 Socket_ 前缀；最后一行复用已有名称输入区。
+            (252., feathrise_scene_content::sockets::NAMES.len() + 1)
         } else {
             (CREATION_WIDTH, available_actions(target, &context.session, true).count())
         };
@@ -230,6 +233,8 @@ pub(super) fn sync(
     if menu.renaming && let Ok(entity) = rename_label.single() && let Ok(mut text) = texts.get_mut(entity) {
         let label = locale.editor_label(if menu.name_action == Some(SceneMenuAction::BatchMoveFolder) {
             "移动到文件夹（留空移到根目录）"
+        } else if menu.name_action == Some(SceneMenuAction::NewSocket) {
+            "挂点后缀（Socket_）"
         } else { "名称" });
         if text.0 != label { text.0 = label.into(); }
     }
@@ -274,6 +279,10 @@ pub(super) fn sync(
         for child in children {
             if let Ok(mut text) = texts.get_mut(*child) {
                 let label = target.map_or("", |target| {
+                    if let Some(SubmenuItem::Socket(name)) = side { return locale.text(name); }
+                    if action.0 == SceneMenuAction::NewGlbContent && matches!(target, MenuTarget::Asset { node: Some(_), .. }) {
+                        return locale.editor_label("新建挂点");
+                    }
                     locale.editor_label(action.0.label(target.source().map(|source| &source.object), side.is_some()))
                 });
                 if text.0 != label {

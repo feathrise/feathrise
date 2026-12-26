@@ -120,7 +120,10 @@ impl Index {
                 if let Some(mesh) = node.mesh { fields.push(("网格", format!("Mesh{mesh}"))); }
                 if let Some(skin) = node.skin { fields.push(("蒙皮", format!("Skin{skin}"))); }
                 if let Some(id) = &node.placement_id { fields.push(("摆放 ID", id.clone())); }
-                (if *kind == Kind::Joint { "骨骼" } else { "对象" }, "局部变换 · 静置", fields, format!("Node{i}"))
+                let label = if *kind == Kind::Joint { "骨骼" }
+                    else if node.name.as_deref().is_some_and(feathrise_scene_content::sockets::valid) { "挂点" }
+                    else { "对象" };
+                (label, "局部变换 · 静置", fields, format!("Node{i}"))
             }
             Kind::Mesh(count) => ("网格", "网格属性", vec![("图元", format!("{count} 个"))], format!("Mesh{i}")),
             Kind::Primitive { .. } if !published => ("图元", "图元属性", Vec::new(), String::new()),

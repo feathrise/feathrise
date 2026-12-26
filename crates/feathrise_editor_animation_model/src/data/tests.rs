@@ -121,8 +121,8 @@ fn preview_joins_skin_bones_without_linking_the_scene_root() {
             "skins": skins,
         }));
         assert_eq!(&*document.skin_preview_topology(), &[
-            PreviewJoint { node: 1, parent: None },
-            PreviewJoint { node: 2, parent: Some(0) },
+            PreviewJoint { node: 1, parent: None, socket: false },
+            PreviewJoint { node: 2, parent: Some(0), socket: false },
         ]);
     }
 }

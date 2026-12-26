@@ -11,17 +11,36 @@ use crate::{
     },
 };
 use bevy::prelude::*;
-use feathrise_editor_animation_model::{assembly::AnimationSystems, data::GlbStructure};
+use feathrise_editor_animation_model::data::GlbStructure;
+use feathrise_editor_weights_model::host::WeightStage;
 use std::sync::Arc;
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(Update, edit_file.after(SceneMenuDispatch).in_set(SceneEditorSystemSet::Input))
-        .add_systems(Update, forward_feedback.after(AnimationSystems::Drive).in_set(SceneEditorSystemSet::Tasks));
+        // 服装和权重在 PostUpdate 才核对结构历史。先让原会话读到失败或无变化的原因，再转交状态栏。
+        .add_systems(PostUpdate, forward_feedback.after(WeightStage::Poll));
 }
 
 fn forward_feedback(mut animation: ResMut<AnimationEditorState>, mut editor: ResMut<SceneEditorState>) {
     if animation.structure_feedback.is_some() {
         editor.status = animation.structure_feedback.take().unwrap();
+    }
+}
+
+#[test]
+fn garment_and_status_bar_share_the_structure_result_until_weight_poll_finishes() {
+    let mut app = App::new();
+    install(&mut app);
+    app.init_resource::<AnimationEditorState>().init_resource::<SceneEditorState>()
+        .add_systems(PostUpdate, (|animation: Res<AnimationEditorState>| {
+            assert!(animation.structure_feedback.is_some());
+        }).in_set(WeightStage::Poll));
+    for feedback in ["服装染色各通道应在 0 到 1 之间", "本次操作没有改变 GLB"] {
+        let world = app.world_mut();
+        world.resource_mut::<AnimationEditorState>().structure_feedback = Some(feedback.into());
+        world.run_schedule(PostUpdate);
+        assert_eq!(world.resource::<SceneEditorState>().status, feedback);
+        assert!(world.resource::<AnimationEditorState>().structure_feedback.is_none());
     }
 }
 
@@ -152,12 +171,23 @@ fn edit_file(
     mut editor: ResMut<SceneEditorState>,
     mut animation: ResMut<AnimationEditorState>,
 ) {
-    let Some((binding, action)) = menu.as_ref().and_then(|menu| menu.asset_ready.as_ref())
-        .filter(|(_, action)| action.is_glb_shape() || *action == SceneMenuAction::CleanUnusedMaterials) else { return; };
+    let Some(menu) = menu.as_deref() else { return; };
+    let (binding, action) = if let Some((file, _, action, _)) = &menu.socket_ready {
+        (file, action)
+    } else if let Some((file, action)) = menu.asset_ready.as_ref()
+        .filter(|(_, action)| action.is_glb_shape() || *action == SceneMenuAction::CleanUnusedMaterials)
+    { (file, action) } else { return; };
     if !editor.open || editor.close_requested || editor.scene_transition_in_progress
         || !binding.matches(documents.asset_root(), &media, workspaces.active_tab, &preview)
     { return; }
-    let result = if *action == SceneMenuAction::CleanUnusedMaterials {
+    let result = if let Some((_, index, action, name)) = &menu.socket_ready {
+        // 挂点与基础网格共用后台结构事务，撤销、保存和树目录更新均交给原活动 GLB 会话。
+        let (index, action, name) = (*index, *action, name.clone());
+        queue(&mut animation, binding, &session, &documents, move |document| {
+            if action == SceneMenuAction::DeleteSocket { document.remove_socket(index) }
+            else { document.create_socket(index, &name).map(drop) }
+        })
+    } else if *action == SceneMenuAction::CleanUnusedMaterials {
         // 清理针对当前完整草稿。没有可清理的材质时不改选区、不产生撤销记录。
         animation.document_snapshot().ok_or_else(|| "请等待 GLB 草稿加载完成".to_string())
             .and_then(|before| queue_from_if_changed(&mut animation, binding, &session, &documents, &before,

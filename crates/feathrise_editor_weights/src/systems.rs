@@ -513,19 +513,19 @@ pub(super) fn commit_weights(state: &mut WeightEditor, target: &Target, animatio
 fn poll_commit(state: &mut WeightEditor, animation: &AnimationEditorState,
     retired: &mut Vec<Arc<[feathrise_editor_glb_model::weights::VertexWeights]>>) {
     let (key, source, adopted, revision) = match state.commit.as_ref() {
-        Some(Commit::Garment { key, source, cursor, .. }) => {
-            let adopted = animation.sessions.get(&key.root.join(&key.path)).is_some_and(|model|
+        Some(Commit::Garment { key, source, cursor, binding, .. }) => {
+            let adopted = animation.sessions.get(&key.root.join(&key.path)).filter(|model|
                 model.cursor == *cursor + 1 && matches!(model.history.get(*cursor),
                     Some(Edit::Structure { before, origin: StructureOrigin::General, .. }) if Arc::ptr_eq(before, source)));
-            if adopted {
-                // 衣物追加为新节点，重开依据新文档读图元表，不把旧选区恢复到新拓扑。
-                state.refresh_selection = false;
-                state.asset_selection_source = None;
-                state.notice = "已绑定服装，正在更新模型".into();
+            if let Some(model) = adopted {
+                // 仅标记元数据时保留当前服装图元。新绑定添加了拓扑，必须重新读取图元表。
+                state.refresh_selection = !*binding;
+                state.asset_selection_source = (!*binding).then(|| Arc::downgrade(&model.document));
+                state.notice = if *binding { "已绑定服装，正在更新模型" } else { "服装部件标记已更新，请保存 GLB" }.into();
             } else if animation.busy() {
                 return;
             } else {
-                state.notice = animation.structure_feedback.clone().unwrap_or_else(|| "绑定服装已取消，模型未改变".into());
+                state.notice = animation.structure_feedback.clone().unwrap_or_else(|| "服装操作已取消，模型未改变".into());
             }
             state.commit = None;
             state.bump();
@@ -825,6 +825,7 @@ fn current_locks(session: &Session, document: &std::sync::Weak<dyn feathrise_edi
 
 pub(super) fn actions(
     operations: Res<WeightOperations>,
+    garment_inputs: super::garment::Inputs,
     mut state: ResMut<WeightEditor>,
     target: Target,
     gate: Gate,
@@ -1068,11 +1069,12 @@ pub(super) fn actions(
             session.drafts[session.surface].selection = Arc::from([]);
             state.refresh = true;
         }
-        Action::TransferSource | Action::Transfer | Action::Clean | Action::Inspect | Action::BindGarment => {
+        Action::TransferSource | Action::Transfer | Action::Clean | Action::Inspect
+        | Action::BindGarment | Action::MarkGarment | Action::UnmarkGarment => {
             if session.original || !target.projection_ready(session) || session.tool == Tool::Bone
                 || animation.as_ref().is_some_and(|animation| animation.weight_motion_active())
             { return; }
-            if let Err(error) = super::garment::apply(&mut state, &target, animation.as_deref_mut(), action, retirement.as_deref_mut()) {
+            if let Err(error) = super::garment::apply(&mut state, &target, animation.as_deref_mut(), action, &garment_inputs, retirement.as_deref_mut()) {
                 state.notice = error;
             }
         }

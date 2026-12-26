@@ -138,13 +138,7 @@ pub struct PoseGizmoFrame {
     pub cursor: Option<Vec2>,
 }
 
-/// 两节 IK 的按下帧快照。骨序为上段、中间关节、末端，parent 是上段父空间。
-#[derive(Clone, Copy, Debug)]
-pub struct PoseChain {
-    pub nodes: [usize; 3],
-    pub local: [Transform; 3],
-    pub parent: Mat4,
-}
+pub use feathrise_scene_content::two_bone::PoseChain;
 
 pub struct PoseGesture {
     pub chain: Option<PoseChain>,

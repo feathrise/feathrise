@@ -31,6 +31,12 @@ fn popup_node(creation: bool) -> Node {
 fn spawn_actions(parent: &mut ChildSpawnerCommands, font: &Handle<Font>, creation: bool, arrow: &Handle<Image>) {
     for action in SceneMenuAction::panel_actions(creation) {
         let color = if action == SceneMenuAction::DeleteGlbFile { colors::DANGER_TEXT } else { colors::TEXT_PRIMARY };
+        if action == SceneMenuAction::NewSocket {
+            for &name in feathrise_scene_content::sockets::NAMES {
+                parent.spawn((MenuButton(action), SubmenuItem::Socket(name), menu_style::item()))
+                    .with_children(|parent| label(parent, font, "", color));
+            }
+        }
         let mut item = parent.spawn((MenuButton(action), menu_style::item()));
         if creation { item.insert(SubmenuItem::GlbCreation); }
         item.with_children(|parent| {

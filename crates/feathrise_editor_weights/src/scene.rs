@@ -1,13 +1,13 @@
 //! 权重右栏的静态 BSN 结构。按钮标记由场景插件消费，动态文案由原会话回显。
 
-use bevy::{asset::HandleTemplate, prelude::*, text::FontSourceTemplate, ui::FocusPolicy};
-use feathrise_editor_core::FONT_PATH;
+use bevy::{asset::HandleTemplate, prelude::*, text::{EditableText, FontSourceTemplate}, ui::FocusPolicy};
+use feathrise_editor_core::{EditorTextInput, FONT_PATH};
 use feathrise_editor_ui::{
     ButtonColors, EditorChecked, EditorLiteralColor, InteractionButton,
     animation_timeline::icons::{Icon, icon}, check_indicator, colors, line_icon, metrics,
 };
 use feathrise_editor_weights_model::{
-    components::{Action, EditControls, Entry, Field, Label, PanelPart, Slot},
+    components::{Action, EditControls, Entry, Field, GarmentField, Label, PanelPart, Slot},
     types::{HEAT_COLORS, Tool},
 };
 
@@ -201,8 +201,36 @@ fn selection() -> impl Scene {
         @flow() Children [@parameter(Field::TransferStrength)--@parameter(Field::CleanThreshold)]--
         @flow() Children [@button(Action::Inspect)--@button(Action::Clean)]--
         @label(Label::Garment)--
-        @flow() Children [@button(Action::BindGarment)]
+        @flow() Children [@button(Action::BindGarment)]--
+        @section() ~{PanelPart::Wearable} Children [
+            @label(Label::Wearable)--
+            @label(Label::Caption("隐藏身体节点名（每行一个）", "Body nodes to hide (one per line)"))--
+            @garment_field(GarmentField::Hide)--
+            @label(Label::Caption("染色 sRGB（R,G,B,A 各 0–1，可留空）", "sRGB tint (R,G,B,A from 0 to 1, optional)"))--
+            @garment_field(GarmentField::Tint)--
+            @flow() Children [@button(Action::MarkGarment)--@button(Action::UnmarkGarment)]
+        ]
     ] }
+}
+
+fn garment_field(field: GarmentField) -> impl Scene {
+    let multiline = field == GarmentField::Hide;
+    let height = if multiline { 57. } else { 26. };
+    bsn! {
+        feathrise_editor_ui::EditorTextScrollArea
+        Node { width: percent(100), height: px(height), flex_shrink: 0., padding: UiRect::axes(px(5), px(3)),
+            border: UiRect::all(px(1)), overflow: Overflow::scroll_y() }
+        BackgroundColor(colors::INPUT_BG) BorderColor::all(colors::INPUT_ACTIVE_BORDER)
+        Children [
+            // 指针焦点请求在带有 TabIndex 的真实输入实体上停止，不能穿透到外层权重滚动栏。
+            ~{field} ~{super::garment::Source::default()} EditorTextInput ~{bevy::input_focus::tab_navigation::TabIndex(0)}
+            ~{FocusPolicy::Block} ~{EditableText { allow_newlines: multiline, ..EditableText::new("") }}
+            Node { width: percent(100), min_height: px(height - 8.) }
+            TextLayout::linebreak(bevy::text::LineBreak::AnyCharacter)
+            TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }
+            TextColor(colors::TEXT_PRIMARY)
+        ]
+    }
 }
 
 fn parameter(field: Field) -> impl Scene {

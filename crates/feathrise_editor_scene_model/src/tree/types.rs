@@ -218,10 +218,12 @@ pub enum SceneMenuAction {
     NewMotions,
     CleanLoosePlacements,
     CleanUnusedMaterials,
+    NewSocket,
+    DeleteSocket,
 }
 
 impl SceneMenuAction {
-    pub const ALL: [Self; 45] = [
+    pub const ALL: [Self; 47] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -236,6 +238,7 @@ impl SceneMenuAction {
         Self::NewGlbPlane,
         Self::NewHumanoid,
         Self::NewMotions,
+        Self::NewSocket,
         Self::NewPointLight,
         Self::NewSpotLight,
         Self::NewRectLight,
@@ -258,6 +261,7 @@ impl SceneMenuAction {
         Self::DeleteGlbFile,
         Self::Delete,
         Self::DeleteSourceFolder,
+        Self::DeleteSocket,
         Self::CleanLoosePlacements,
         Self::CleanUnusedMaterials,
         Self::Visibility,
@@ -328,7 +332,7 @@ impl SceneMenuAction {
 
     pub fn panel_actions(creation: bool) -> impl Iterator<Item = Self> {
         Self::ALL.into_iter().filter(move |action| match action {
-            Self::NewSceneAnimation | Self::NewCinematic | Self::NewGlbCuboid | Self::NewGlbPlane | Self::NewHumanoid | Self::NewMotions | Self::NewBoundary => creation,
+            Self::NewSceneAnimation | Self::NewCinematic | Self::NewGlbCuboid | Self::NewGlbPlane | Self::NewHumanoid | Self::NewMotions | Self::NewBoundary | Self::NewSocket => creation,
             // 源动画在 GLB 根行是子项，仍为独立源网格行保留原菜单入口。
             Self::NewSourceGlbAnimation => true,
             _ => action.is_effect_creation() == creation,
@@ -340,7 +344,7 @@ impl SceneMenuAction {
     }
 
     pub fn requests_name(self) -> bool {
-        matches!(self, Self::Rename | Self::RenameSourceNode | Self::NewPlacementFolder | Self::NewEmptyGlb | Self::NewSourceFolder | Self::BatchMoveFolder)
+        matches!(self, Self::Rename | Self::RenameSourceNode | Self::NewPlacementFolder | Self::NewEmptyGlb | Self::NewSourceFolder | Self::BatchMoveFolder | Self::NewSocket)
     }
 
     pub fn label(self, target: Option<&SceneObjectTarget>, creation: bool) -> &'static str {
@@ -376,6 +380,8 @@ impl SceneMenuAction {
             Self::NewGlbPlane => "平面",
             Self::NewHumanoid => "基础人形",
             Self::NewMotions => "基础动作",
+            Self::NewSocket => "自定义挂点…",
+            Self::DeleteSocket => "删除挂点",
             Self::NewPointLight => "点光源",
             Self::NewSpotLight => "聚光灯",
             Self::NewRectLight => "矩形面光源",
@@ -423,7 +429,8 @@ impl SceneObjectTarget {
             return action == SceneMenuAction::CleanUnusedMaterials;
         }
         if action.is_branch() || action.is_batch() || matches!(action, SceneMenuAction::OpenCinematic
-            | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions | SceneMenuAction::CleanUnusedMaterials) { return false; }
+            | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions | SceneMenuAction::CleanUnusedMaterials
+            | SceneMenuAction::NewSocket | SceneMenuAction::DeleteSocket) { return false; }
         if action == SceneMenuAction::CleanLoosePlacements || self.key == SceneObjectKey::LooseNodes {
             return action == SceneMenuAction::CleanLoosePlacements && self.key == SceneObjectKey::LooseNodes;
         }
@@ -551,7 +558,8 @@ impl SceneObjectTarget {
                 SceneMenuAction::ExpandDescendants | SceneMenuAction::CollapseDescendants | SceneMenuAction::CollapseOtherBranches
                 | SceneMenuAction::BatchShow | SceneMenuAction::BatchHide | SceneMenuAction::BatchLock
                 | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder | SceneMenuAction::OpenCinematic
-                | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions => false,
+                | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions
+                | SceneMenuAction::NewSocket | SceneMenuAction::DeleteSocket => false,
                 SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock | SceneMenuAction::FillVegetation
                 | SceneMenuAction::RevealGlb | SceneMenuAction::NewSceneAnimation | SceneMenuAction::NewCinematic | SceneMenuAction::NewPlacementFolder
                 | SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb | SceneMenuAction::NewGlbContent => {

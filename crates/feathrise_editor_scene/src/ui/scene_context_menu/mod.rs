@@ -41,7 +41,12 @@ pub(crate) fn queue_blender_action_for_validation(world: &mut World, id: &str) -
 #[cfg(feature = "validation")]
 pub(crate) fn visible_action_for_validation(world: &mut World, action: SceneMenuAction) -> Option<Entity> {
     visible_menu_button(world, |button, item| button.0 == action
-        && !matches!(item, Some(components::SubmenuItem::VegetationPreset(_))))
+        && !matches!(item, Some(components::SubmenuItem::VegetationPreset(_) | components::SubmenuItem::Socket(_))))
+}
+
+#[cfg(feature = "validation")]
+pub(crate) fn visible_socket_for_validation(world: &mut World, name: &str) -> Option<Entity> {
+    visible_menu_button(world, |_, item| matches!(item, Some(components::SubmenuItem::Socket(key)) if *key == name))
 }
 
 #[cfg(feature = "validation")]

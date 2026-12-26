@@ -3,6 +3,26 @@
 use super::{GlbStructure, Hierarchy, Value, index_value, indices, json, list};
 use std::collections::HashSet;
 
+/// 脱离空挂点、文件夹和回收摆放都不能让动画失去目标。材质等非节点指针不受节点脱离影响。
+pub(super) fn animation_targets(json: &Value) -> Result<HashSet<usize>, String> {
+    let mut used = HashSet::new();
+    for clip in list(json, "animations")? {
+        for channel in list(clip, "channels")? {
+            let target = &channel["target"];
+            used.extend(target.get("node").map(index_value).transpose()?);
+            if let Some(pointer) = target.pointer("/extensions/KHR_animation_pointer") {
+                let path = pointer["pointer"].as_str().filter(|path| path.starts_with('/'))
+                    .ok_or("动画指针无效，已取消清理")?;
+                if let Some(rest) = path.strip_prefix("/nodes/") {
+                    used.insert(rest.split('/').next().unwrap_or_default().parse::<usize>()
+                        .map_err(|_| "动画指向的节点无效，已取消清理")?);
+                }
+            }
+        }
+    }
+    Ok(used)
+}
+
 impl GlbStructure {
     /// 中间空位保留编号，避免改变作者网格、动画和编辑历史中仍然有效的节点地址。
     pub const EMPTY_PLACEMENT_SLOT: &'static str = "feathrise_empty_placement_slot";
@@ -14,23 +34,10 @@ impl GlbStructure {
     /// 手动清理检查全文件。联合保存只回收本次移除的摆放，不能按名称或来源路径清理同名实例。
     pub fn clean_loose_placements_matching(&mut self, removed: impl Fn(&str) -> bool) -> Result<usize, String> {
         let hierarchy = Hierarchy::read(&self.json)?;
-        let mut used = HashSet::new();
+        let mut used = animation_targets(&self.json)?;
         for skin in list(&self.json, "skins")? {
             used.extend(indices(skin, "joints")?);
             used.extend(skin.get("skeleton").map(index_value).transpose()?);
-        }
-        for clip in list(&self.json, "animations")? {
-            for channel in list(clip, "channels")? {
-                let target = &channel["target"];
-                used.extend(target.get("node").map(index_value).transpose()?);
-                if let Some(pointer) = target.pointer("/extensions/KHR_animation_pointer/pointer") {
-                    let path = pointer.as_str().ok_or("动画指针无效，已取消清理")?;
-                    if let Some(rest) = path.strip_prefix("/nodes/") {
-                        used.insert(rest.split('/').next().unwrap_or_default().parse::<usize>()
-                            .map_err(|_| "动画指向的节点无效，已取消清理")?);
-                    }
-                }
-            }
         }
         super::extensions::check_cleanup_extensions(&self.json)?;
         let Some(nodes) = self.json["nodes"].as_array_mut() else { return Ok(0); };

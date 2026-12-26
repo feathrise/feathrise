@@ -151,6 +151,7 @@ fn glyphs(pose: &Pose, world: &[Mat4], view: SkeletonView) -> Vec<Option<JointGl
             }
             let mut glyph = JointGlyph::project(view.camera, world[joint.node].transform_point3(Vec3::ZERO), active)?;
             if pose.rig.controllers.contains(&joint.node) { glyph.radius *= 1.8; }
+            else if joint.socket { glyph.radius *= 1.5; }
             Some(glyph)
         })
         .collect();
@@ -180,7 +181,8 @@ fn append_layer(
                 [Vec2::NEG_ONE, Vec2::new(1., -1.), Vec2::ONE, Vec2::new(-1., 1.), Vec2::NEG_ONE]
                     .map(|corner| glyph.offset(corner * glyph.radius))
             } else { glyph.diamond() };
-            let color = if controller { Color::srgb(1., 0.68, 0.14) } else { JOINT_COLOR };
+            let color = if controller { Color::srgb(1., 0.68, 0.14) }
+                else if joint.socket { Color::srgb(0.14, 0.96, 0.86) } else { JOINT_COLOR };
             lines[usize::from(active)].linestrip(outline, if active { SELECTED_COLOR } else { tint.unwrap_or(color) });
             if let Some(parent) = joint.parent
                 && let Some(outline) = glyphs[parent].and_then(|head| head.bone_to(glyph))
@@ -237,11 +239,13 @@ pub(super) fn pick(pose: &Pose, view: SkeletonView, at: Vec2) -> Option<usize> {
             let glyph = (*glyph)?;
             let distance = glyph.screen.distance(point);
             (distance <= glyph.radius + PICK_PADDING_PX)
-                .then_some((pose.skeleton[i].node, distance))
+                .then_some((pose.skeleton[i], distance))
         })
+        // 新建挂点与父骨骼同心时，优先拾取控制器、挂点，仍可从树独立选取父骨骼。
         .min_by(|a, b| a.1.total_cmp(&b.1).then_with(||
-            pose.rig.controllers.contains(&b.0).cmp(&pose.rig.controllers.contains(&a.0))));
-    joint.map(|(node, _)| node).or_else(|| {
+            pose.rig.controllers.contains(&b.0.node).cmp(&pose.rig.controllers.contains(&a.0.node)))
+            .then_with(|| b.0.socket.cmp(&a.0.socket)));
+    joint.map(|(joint, _)| joint.node).or_else(|| {
         pose.skeleton
             .iter()
             .enumerate()
@@ -361,6 +365,29 @@ mod tests {
         assert_eq!(pose.skeleton.len(), 2);
         assert!(pose.world[0].abs_diff_eq(pose.world[1], 1e-6));
         assert_eq!(pick(&pose, view, view.camera.project(joint).unwrap()), Some(1));
+    }
+
+    #[test]
+    fn socket_follows_animated_parent_and_is_pickable_without_skin_or_own_tracks() {
+        for joint in [true, false] {
+            let mut doc = test_scene(&json!({
+                "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+                "nodes":[{"name":"Wrist","children":[1],"translation":[0.,0.,-5.],
+                    "extras":{"feathrise_joint":joint}}, {"name":"Socket_RightHand"}]
+            }));
+            let mut clip = doc.create_clip().unwrap();
+            clip.channels.retain(|channel| channel.node == 0);
+            let motion = clip.channels.iter_mut().find(|channel| channel.path == "translation").unwrap();
+            motion.insert_key(0., vec![-1., 0., -5.]).unwrap();
+            motion.insert_key(1., vec![1., 0., -5.]).unwrap();
+            doc.clips.push(clip);
+            assert!(doc.joint_slot(1).is_none());
+            let pose = for_input_tests_at(Arc::new(doc), 0, 0.75, None).published_pose.unwrap();
+            let (_, _, view, _) = renderer();
+            let point = Vec3::new(0.5, 0., -5.);
+            assert!(pose.world[1].transform_point3(Vec3::ZERO).abs_diff_eq(point, 1e-5));
+            assert_eq!(pick(&pose, view, view.camera.project(point).unwrap()), Some(1));
+        }
     }
 
     #[test]

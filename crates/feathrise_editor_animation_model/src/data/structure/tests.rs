@@ -201,6 +201,38 @@ fn writes_real_folder_and_keeps_node_world_transform() {
 }
 
 #[test]
+fn socket_edits_round_trip_bone_and_weapon_children_without_reindexing() {
+    use feathrise_scene_content::sockets::{RIGHT_HAND, GRIP};
+    let mut glb = fixture(&json!({
+        "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0,1]}],
+        "nodes":[{"name":"手骨","translation":[1,2,3],"extras":{"feathrise_joint":true}},
+            {"name":"剑","extras":{"author":true}}]
+    }), &[]);
+    let socket = glb.create_socket(0, RIGHT_HAND).unwrap();
+    let grip = glb.create_socket(1, GRIP).unwrap();
+    assert_eq!((socket, grip), (2, 3));
+    assert_eq!(glb.json["nodes"][socket], json!({"name":RIGHT_HAND}));
+    let before = glb.json.clone();
+    assert!(glb.create_socket(1, RIGHT_HAND).is_err());
+    assert!(glb.create_socket(1, "Socket_").is_err());
+    assert!(glb.rename_node(grip, RIGHT_HAND).is_err());
+    assert!(glb.remove_socket(0).is_err());
+    assert_eq!(glb.json, before);
+    let local = Transform::from_xyz(0.125, -0.25, 0.4).with_rotation(Quat::from_rotation_y(0.5));
+    glb.set_node_transform(socket, local).unwrap();
+    glb.rename_node(grip, "Socket_剑柄").unwrap();
+    let mut saved = GlbStructure::from_bytes(&glb.encode().unwrap()).unwrap();
+    assert_eq!(saved.node_path_in_scene(0, grip).unwrap(), ["剑", "Socket_剑柄"]);
+    assert!(saved.node_world_matrix(socket).unwrap().abs_diff_eq(
+        Mat4::from_translation(Vec3::new(1., 2., 3.)) * local.to_matrix(), 1e-5));
+    assert_eq!(saved.json["nodes"][1]["extras"], json!({"author":true}));
+    saved.remove_socket(socket).unwrap();
+    assert!(saved.children(GlbParent::Node(0)).unwrap().is_empty());
+    assert_eq!(saved.node(grip).unwrap().name, "Socket_剑柄");
+    assert!(saved.create_socket(1, RIGHT_HAND).is_ok());
+}
+
+#[test]
 fn remove_empty_folder_preserves_other_nodes_and_rejects_a_parent() {
     let mut document = fixture(&json!({
         "asset": {"version": "2.0"}, "scenes": [{"nodes": [0]}], "nodes": [{"name": "已有模型"}],

@@ -73,9 +73,18 @@ fn copy_unbound_mesh_binds_to_existing_joints_and_round_trips_all_parts() {
     let garment = GlbStructure::from_bytes(&shirt()).unwrap();
     let unchanged = garment.encode().unwrap();
     let after = before.edit_structure(|draft| body_mesh.bind_garment(0, draft, &garment, 0, Path::new("."), &cancel)).unwrap();
-    let encoded = after.encode().unwrap();
+    // 装配文件仍是一份完整 GLB。两个服装图元共享节点属性和角色原关节。
+    let marker = feathrise_editor_animation_model::data::Garment {
+        hide: vec!["Body".into()], tint: Some([1., 0.5, 0.25, 1.])
+    };
+    let marked = after.edit_structure(|draft| draft.set_garment(3, Some(marker.clone())).map(drop)).unwrap();
+    let encoded = marked.encode().unwrap();
     let result = open(&encoded);
     assert_eq!(result.surfaces.len(), 3);
+    assert_eq!(result.structure.garment(3).unwrap(), Some(marker));
+    assert_eq!(result.structure.garment(result.surfaces[0].info.node).unwrap(), None);
+    assert_eq!(result.structure.json()["nodes"].as_array().unwrap().len(), after.nodes.len());
+    assert_eq!(result.structure.json()["skins"], after.source_structure().json()["skins"]);
     let json = result.structure.json();
     assert_eq!(json["nodes"][3]["name"], "衬衣");
     assert_eq!(json["nodes"][3]["weights"], json!([0.25]));

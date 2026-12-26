@@ -316,13 +316,7 @@ pub(super) fn advance(
             if path != PATH || !rows.iter().any(|row| row == ORIGINAL_NODE) { return Ok(None); }
             if rows.iter().any(|row| row == CUBE) { return Err("网格验收夹具已经含有立方体".into()); }
             let Some(root) = gltf_tree::validation_root(world) else { return Ok(None); };
-            let position = world.get::<UiGlobalTransform>(root).ok_or("独立 GLB 根缺少窗口坐标")?.translation.as_dvec2();
-            if let Some((cursor, 2)) = run.author.pointer.as_mut() {
-                // 右键按下已冻结树根和菜单锚点。释放前移出菜单，避免菜单布局碰到停留光标而直接触发悬停。
-                let window = world.get::<Window>(window).ok_or("独立 GLB 菜单缺少所属窗口")?;
-                *cursor = DVec2::new(f64::from(window.physical_width()) * 0.5, f64::from(window.physical_height().saturating_sub(1)));
-            }
-            if !right_click(world, &mut run.author.pointer, window, position) { return Ok(None); }
+            if !tree_menu(world, run, window, root)? { return Ok(None); }
             Stage::OpenNewMenu
         }
         Stage::OpenNewMenu => {
@@ -954,6 +948,16 @@ pub(super) fn advance(
         Stage::Complete => return Ok(None),
     };
     Ok(Some(next))
+}
+
+/// 树根与骨骼使用同一右键菜单。按下冻结目标后再移出菜单，避免布局碰到光标直接触发子菜单。
+pub(super) fn tree_menu(world: &mut World, run: &mut Run, window: Entity, row: Entity) -> Result<bool, String> {
+    let position = world.get::<UiGlobalTransform>(row).ok_or("独立 GLB 树行缺少窗口坐标")?.translation.as_dvec2();
+    if let Some((cursor, 2)) = run.author.pointer.as_mut() {
+        let window = world.get::<Window>(window).ok_or("独立 GLB 菜单缺少所属窗口")?;
+        *cursor = DVec2::new(f64::from(window.physical_width()) * 0.5, f64::from(window.physical_height().saturating_sub(1)));
+    }
+    Ok(right_click(world, &mut run.author.pointer, window, position))
 }
 
 pub(super) fn active_file(world: &World, path: &str) -> Option<u64> {

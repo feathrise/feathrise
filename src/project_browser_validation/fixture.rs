@@ -76,6 +76,60 @@ pub(super) fn prepare_skin_author(assets: &Path) -> Result<String, String> {
     Ok(sha256(&bytes))
 }
 
+/// 人形定义与空挂点均为节点元数据编辑，不能重编码原动画、蒙皮或网格缓冲。
+fn metadata_edit(path: &Path) -> Result<(Value, feathrise_editor_animation_model::data::AnimationDocument), String> {
+    use feathrise_editor_animation_model::data::AnimationDocument;
+    let original = model(true, true);
+    let before = bevy::gltf::gltf::Gltf::from_slice(&original).map_err(|e| e.to_string())?;
+    let after = bevy::gltf::gltf::Gltf::open(path).map_err(|e| e.to_string())?;
+    if before.blob != after.blob { return Err("节点属性编辑不应改写 GLB 二进制数据".into()); }
+    let source = AnimationDocument::from_glb_bytes(path, original)?;
+    let saved = AnimationDocument::load(path)?;
+    Ok((source.source_structure().json().clone(), saved))
+}
+
+/// 挂点必须是右手唯一新增的空子节点，原节点编号、动画目标和无关场景均不得改变。
+pub(super) fn verify_socket(path: &Path) -> Result<Value, String> {
+    let (mut expected, saved) = metadata_edit(path)?;
+    let raw = saved.source_structure().json();
+    let parent = 8;
+    let nodes = expected["nodes"].as_array_mut().ok_or("挂点夹具缺少节点")?;
+    let index = nodes.len();
+    let node = saved.nodes.get(index).ok_or("缺少新增挂点")?;
+    let socket = &raw["nodes"][index];
+    if nodes[parent]["name"] != "mixamorig:RightHand" || node.name != "Socket_RightHand"
+        || node.parent != Some(parent) || (node.translation[0] - 0.125).abs() > 1e-5
+        || node.translation[1..] != [0., 0.] || node.rotation != [0., 0., 0., 1.] || node.scale != [1.; 3]
+        || socket.as_object().is_none_or(|map| map.keys().any(|key|
+            !matches!(key.as_str(), "name" | "translation" | "rotation" | "scale"))) {
+        return Err("挂点名称、父关节、空节点属性或局部变换不符".into());
+    }
+    nodes[parent]["children"] = json!([index]);
+    nodes.push(socket.clone());
+    if raw != &expected { return Err("保存挂点改动了角色的其他数据".into()); }
+    Ok(json!({"node":index,"parent":parent,"socket":socket}))
+}
+
+/// 父进程独立核对定义。只有核心关节的角色标签允许新增，不能改动原有扩展、静置姿势和网格。
+pub(super) fn verify_humanoid(path: &Path) -> Result<Value, String> {
+    use feathrise_editor_animation_model::retarget::Plan;
+    let (mut expected, saved) = metadata_edit(path)?;
+    let raw = saved.source_structure().json();
+    let plan = Plan::definition(&saved, true)?;
+    for (index, &(role, ..)) in BONES.iter().enumerate() {
+        if !plan.rows.iter().any(|r| r.role == role && r.chosen[1] == Some(index)) {
+            return Err(format!("校正后角色 {role} 未映射到预期关节 {index}"));
+        }
+        if raw["nodes"][index]["extras"].get("feathriseJoint").is_some() {
+            expected["nodes"][index]["extras"]["feathriseJoint"] = json!(role);
+        }
+    }
+    if raw["nodes"][0]["extras"]["feathriseJoint"] != "Hips" || raw != &expected {
+        return Err("骨盆角色未持久化，或保存误改了骨架、动画或其他元数据".into());
+    }
+    Ok(json!({"roles":BONES.len(),"node":0,"extras":raw["nodes"][0]["extras"]}))
+}
+
 // 对应现有 Mixamo 重定向的最小核心骨骼，角色与纯动作共享父链及静止轴向。
 const BONES: [(&str, usize, [f32; 3]); 15] = [
     ("Hips", 0, [0.0, 0.72, 0.0]),
@@ -187,6 +241,11 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
         "baseColorFactor":[0.82,0.31,0.08,1.0],"metallicFactor":0.0,"roughnessFactor":0.8
     }}]);
     if skinned && reverse_first_triangle {
+        // 故意让独占副本缺少一个可识别的关节名。手动校正不能依赖外部来源动作。
+        if std::env::var(super::CHARACTER).as_deref() == Ok("humanoid") {
+            glb.document["nodes"][0]["name"] = json!("FixtureJoint0");
+            glb.document["nodes"][0]["extras"] = json!({"retain":"fixture"});
+        }
         // 独占蒙皮夹具用非零默认形态，并让同一动作改变它，验收才能区分恢复默认与清零。
         let morph = glb.floats((0..12).flat_map(|index| [if index < 3 { 0.1 } else { 0.0 }, 0.0, 0.0]), 12, "VEC3");
         glb.document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION":morph}]);

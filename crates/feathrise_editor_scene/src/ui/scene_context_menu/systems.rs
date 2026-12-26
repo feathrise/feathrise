@@ -192,8 +192,10 @@ pub(super) fn valid_target<F: QueryFilter>(
         MenuTarget::Cinematic { row, revision, path, stamp } => context.cinematic_enabled(editor)
             && rows.get(*row).is_ok_and(|(_, _, _, node, _)| node.display != Display::None)
             && context.cinematic_row(*row, editor) == Some((*revision, path.as_path(), *stamp)),
-        MenuTarget::Asset { row, binding, branch, focus, file, .. } => context.asset_enabled(editor)
+        MenuTarget::Asset { row, binding, branch, focus, file, node, .. } => context.asset_enabled(editor)
             && file.as_ref().is_none_or(|file| context.asset.file_binding_matches(file))
+            && node.is_none_or(|expected| context.browser.as_deref()
+                .and_then(|browser| context.asset.socket_target(browser, binding.1)) == Some(expected))
             && context.asset.menu_row(*binding) && (!branch || context.asset.menu_branch(*binding))
             && (!focus || context.asset.menu_focus(*binding))
             && rows.get(*row).is_ok_and(|(_, _, slot, node, _)| node.display != Display::None
@@ -301,8 +303,16 @@ pub(super) fn control_menu(
                 && let Ok((_, input)) = inputs.single()
                 && !input.is_composing()
             {
-                let name = input.value().to_string().trim().to_owned();
+                let mut name = input.value().to_string().trim().to_owned();
                 let action = menu.name_action.unwrap_or(SceneMenuAction::Rename);
+                if action == SceneMenuAction::NewSocket {
+                    use feathrise_scene_content::sockets;
+                    if !name.starts_with(sockets::PREFIX) { name.insert_str(0, sockets::PREFIX); }
+                    if !sockets::valid(&name) {
+                        editor.status = "请输入有效的 Socket_ 挂点名称".into();
+                        return;
+                    }
+                }
                 if name.is_empty() && !matches!(action, SceneMenuAction::Rename | SceneMenuAction::BatchMoveFolder) {
                     editor.status = "名称不能为空".into();
                     return;
@@ -351,7 +361,8 @@ pub(super) fn control_menu(
             if item.is_none() && action.opens_submenu() {
                 // 填充植被只在此处点击展开，保留右键冻结的地表作者行。
                 menu.set_submenu(Some(action));
-            } else if action.requests_name() && !matches!(target, MenuTarget::Cinematic { .. }) {
+            } else if action.requests_name() && !matches!(target, MenuTarget::Cinematic { .. })
+                && !matches!(item, Some(SubmenuItem::Socket(_))) {
                 if let Ok((entity, mut input)) = inputs.single_mut() {
                     let initial = match (action, target.source().map(|source| &source.object)) {
                         (SceneMenuAction::Rename, Some(object)) => object.name.as_str(),
@@ -369,6 +380,7 @@ pub(super) fn control_menu(
                 }
             } else {
                 let argument = match item {
+                    Some(SubmenuItem::Socket(name)) => MenuArgument::Name((*name).into()),
                     Some(SubmenuItem::VegetationPreset(Some(preset))) => MenuArgument::VegetationPreset(preset.clone()),
                     _ => MenuArgument::None,
                 };
@@ -411,10 +423,12 @@ pub(super) fn control_menu(
                     .is_some_and(|(eyes, preview)| eyes.selection_available(&context.asset, preview, selected))
             });
             let branch = context.asset.menu_branch(binding);
-            let file = context.asset.menu_file(binding.1);
+            let node = context.browser.as_deref().filter(|_| selected.is_none())
+                .and_then(|browser| context.asset.socket_target(browser, binding.1));
+            let file = if node.is_some() { context.asset.freeze_file() } else { context.asset.menu_file(binding.1) };
             let focus = context.asset.menu_focus(binding);
             return (selected.is_some() || branch || file.is_some() || focus)
-                .then_some(MenuTarget::Asset { row: entity, binding, branch, focus, selected, file });
+                .then_some(MenuTarget::Asset { row: entity, binding, branch, focus, selected, file, node });
         }
         if cinematic_enabled && let Some((revision, path, stamp)) = context.cinematic_row(entity, &editor) {
             return Some(MenuTarget::Cinematic { row: entity, revision, path: path.to_owned(), stamp });
@@ -563,7 +577,7 @@ pub(super) fn queue_tree_double_click(
             }
             TreeClickTarget::Scene(source) => menu.queue_focus(MenuTarget::Author { source, branch: None }),
             TreeClickTarget::Asset { row, binding, clip: None } => menu.queue_focus(MenuTarget::Asset {
-                row, binding, branch: false, focus: true, selected: None, file: None,
+                row, binding, branch: false, focus: true, selected: None, file: None, node: None,
             }),
         }
     } else {
@@ -602,6 +616,7 @@ pub(super) fn dispatch(
     }
     if menu.vegetation_fill_ready.is_some() { menu.vegetation_fill_ready = None; }
     if menu.asset_ready.is_some() { menu.asset_ready = None; }
+    if menu.socket_ready.is_some() { menu.socket_ready = None; }
     if menu.asset_focus_ready.is_some() { menu.asset_focus_ready = None; }
     if menu.batch_ready.is_some() { menu.batch_ready = None; }
     if menu.asset_batch_ready.is_some() { menu.asset_batch_ready = None; }
@@ -673,6 +688,10 @@ pub(super) fn dispatch(
         }
         MenuTarget::Asset { binding, focus: true, .. } if action == SceneMenuAction::Focus => {
             menu.asset_focus_ready = Some(binding);
+        }
+        MenuTarget::Asset { file: Some(file), node: Some((index, _)), .. }
+            if matches!(action, SceneMenuAction::NewSocket | SceneMenuAction::DeleteSocket) => {
+            menu.socket_ready = Some((file, index, action, name));
         }
         MenuTarget::Asset { file: Some(file), .. } if action.is_asset_creation()
             || matches!(action, SceneMenuAction::EditInBlender | SceneMenuAction::CleanUnusedMaterials) => {

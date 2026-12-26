@@ -85,6 +85,7 @@ impl Plugin for WeightEditorPlugin {
             .add_systems(Update,
                 (panel::present.in_set(WeightToolBinding).after(systems::sync_sidebar)
                     .after(feathrise_editor_animation_model::assembly::AnimationSystems::Presentation), input::present_overlay,
+                    garment::sync.after(systems::sync_sidebar),
                     fields::sync.run_if(resource_exists::<Messages<feathrise_editor_ui::NumericInputSetValue>>))
                     .in_set(WeightStage::Present).in_set(SceneEditorSystemSet::Presentation))
             .add_systems(PostUpdate, preview::update)
@@ -147,6 +148,7 @@ mod tests {
         IntoSystem::into_system(posed::capture).initialize(&mut world);
         IntoSystem::into_system(panel::present).initialize(&mut world);
         IntoSystem::into_system(fields::sync).initialize(&mut world);
+        IntoSystem::into_system(garment::sync).initialize(&mut world);
         IntoSystem::into_system(commands::receive).initialize(&mut world);
     }
 }

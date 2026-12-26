@@ -518,8 +518,8 @@ pub struct PoseHandoff {
 }
 
 pub enum Commit {
-    /// 新增服装会改变图元数量，必须按结构编辑重新打开，不能恢复旧拓扑快照。
-    Garment { key: Key, source: Arc<AnimationDocument>, cursor: usize, cancel: Arc<AtomicBool> },
+    /// 新增服装会改变图元数量；只编辑部件标记时则可保留原图元与选区。
+    Garment { key: Key, source: Arc<AnimationDocument>, cursor: usize, cancel: Arc<AtomicBool>, binding: bool },
     Asset { key: Key, source: Arc<AnimationDocument>, cursor: usize, revision: u64 },
     /// 顶栏 Undo/Redo 必须确认同一条权重历史实际被动画文档采用。
     History { key: Key, source: Arc<AnimationDocument>, cursor: usize, undo: bool,

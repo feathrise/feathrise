@@ -20,6 +20,105 @@ fn reopen(doc: &AnimationDocument) -> AnimationDocument {
 }
 
 #[test]
+fn character_definition_survives_reopen_for_motion_ik_mirror_retarget_and_weights() {
+    use feathrise_editor_animation_model::retarget::matched_joints;
+    let target = test_rig(1., 0., 0.);
+    let custom = target.edit_structure(|draft| {
+        draft.rename_node(4, "Motor_A")?;
+        draft.rename_node(7, "J_Bip_R_UpperArm")
+    }).unwrap();
+    let mut plan = Plan::definition(&custom, true).unwrap();
+    assert!(plan.joint_definition(&custom).unwrap_err().contains("LeftArm"));
+    let row = plan.rows.iter().position(|r| r.role == "LeftArm").unwrap();
+    plan.assign(row, 1, Some(7));
+    assert!(plan.joint_definition(&custom).unwrap_err().contains("RightArm"));
+    plan.assign(row, 1, Some(4));
+    let right = plan.rows.iter().position(|r| r.role == "RightArm").unwrap();
+    plan.assign(right, 1, Some(7));
+    let changes = plan.joint_definition(&custom).unwrap();
+    let mut source = reopen(&custom.edit_structure(|draft| {
+        assert!(draft.set_joint_definition(&plan.choices[1], &changes)?);
+        Ok(())
+    }).unwrap());
+    assert_eq!(source.nodes[4].name, "Motor_A");
+    assert_eq!(Plan::definition(&source, true).unwrap().joint_definition(&source).unwrap(), changes);
+    assert!(Plan::definition(&source, false).unwrap().joint_definition(&source).is_err());
+    // 原动作生成器会校验四肢的两节 IK 拓扑。原始模型和动画通道名称均保持不变。
+    crate::motion::generate(&source, Default::default()).unwrap();
+    let mut clip = source.new_imported_clip("挥臂");
+    rotate(&mut clip, &source, 4, Vec3::Z);
+    let mirrored = crate::kinematics::mirror(&source, &clip, 1., None).unwrap();
+    assert!(mirrored.get(7).unwrap().transform.rotation.abs_diff_eq(Quat::from_rotation_z(-1.), 1e-5));
+    source.clips.push(clip);
+    assert_eq!(mapping(&source, &target).unwrap().names["mixamorig:LeftArm"], 4);
+    assert_eq!(matched_joints(&source, &target).unwrap()[&4], 4);
+    assert_eq!(matched_joints(&target, &source).unwrap()[&4], 4);
+}
+
+#[test]
+fn standalone_definition_rejects_crossed_limb_chains_but_skips_helper_bones() {
+    let mut doc = test_rig(0.01, std::f32::consts::PI, -0.45);
+    // 被手臂辅助骨隔开的手腕仍属于同一条父链，判断不依赖角色朝向或站姿。
+    let mut helper = doc.nodes[6].clone();
+    helper.name = "twist".into();
+    doc.nodes[6].parent = Some(doc.nodes.len());
+    doc.nodes.push(helper);
+    for (other, index) in [("RightHand", 9), ("LeftFoot", 12)] {
+        let mut plan = Plan::definition(&doc, true).unwrap();
+        assert!(plan.joint_definition(&doc).is_ok());
+        let hand = plan.rows.iter().position(|row| row.role == "LeftHand").unwrap();
+        let swap = plan.rows.iter().position(|row| row.role == other).unwrap();
+        plan.assign(hand, 1, Some(index));
+        plan.assign(swap, 1, Some(6));
+        let error = plan.joint_definition(&doc).unwrap_err();
+        assert!(error.contains("LeftHand") && error.contains("LeftForeArm"), "{error}");
+    }
+}
+
+#[test]
+fn clearing_optional_neck_rechecks_fallback_without_persisting_the_automatic_match() {
+    use serde_json::json;
+    let mut glb = test_rig(1., 0., 0.).source_structure().json().clone();
+    glb["nodes"].as_array_mut().unwrap().push(json!({"name":"Neck"}));
+    glb["skins"][0]["joints"].as_array_mut().unwrap().push(json!(17));
+    glb["nodes"][4]["children"] = json!([5,17]); // 颈骨误在手臂下。
+    let invalid = crate::data::tests::test_scene(&glb);
+    let mut plan = Plan::definition(&invalid, true).unwrap();
+    let row = plan.rows.iter().position(|row| row.role == "Neck").unwrap();
+    plan.assign(row, 1, None);
+    assert!(plan.joint_definition(&invalid).unwrap_err().contains("Neck"));
+    glb["nodes"][4]["children"] = json!([5]);
+    glb["nodes"][2]["children"] = json!([17,4,7]);
+    glb["nodes"][17]["children"] = json!([3]);
+    let valid = crate::data::tests::test_scene(&glb);
+    let mut plan = Plan::definition(&valid, true).unwrap();
+    plan.assign(row, 1, None);
+    assert_eq!(plan.defined_joints(&valid).unwrap()["Neck"], 17);
+    assert!(!plan.joint_definition(&valid).unwrap().contains_key(&17));
+}
+
+#[test]
+fn partial_skins_preserve_custom_assignments_and_match_non_humanoid_bones() {
+    use feathrise_editor_animation_model::retarget::matched_joints;
+    let skin = |nodes: serde_json::Value| crate::data::tests::test_scene(&serde_json::json!({
+        "asset":{"version":"2.0"}, "nodes":nodes, "scenes":[{"nodes":[0,1,2]}],
+        "meshes":[{"primitives":[]}], "skins":[{"joints":[0,1]}]
+    }));
+    let a = skin(serde_json::json!([
+        {"name":"Cape.03"}, {"name":"Aux","extras":{"feathriseJoint":"LeftHandMiddle1"}}, {"mesh":0,"skin":0}
+    ]));
+    let b = skin(serde_json::json!([
+        {"name":"DEF-middle_01.L"}, {"name":"Cape.03"}, {"mesh":0,"skin":0}
+    ]));
+    for reuse in [true, false] {
+        let plan = Plan::definition(&a, reuse).unwrap();
+        assert!(plan.rows.iter().any(|r| r.role == "LeftHandMiddle1" && r.chosen[1] == Some(1)));
+        assert!(plan.joint_definition(&a).is_err());
+    }
+    assert_eq!(matched_joints(&a, &b).unwrap(), HashMap::from([(0,1), (1,0)]));
+}
+
+#[test]
 fn common_names_and_saved_manual_pair_are_shared_by_preview_and_batch_paste() {
     let mut source = test_rig(0.01, 0.8, 0.);
     let target = test_rig(1., 0., -0.45);

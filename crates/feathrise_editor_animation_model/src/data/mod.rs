@@ -6,6 +6,7 @@ mod composition;
 mod creation;
 mod events;
 pub use feathrise_scene_content::animation_events::{AnimationEventMarker, validate_events};
+pub use feathrise_scene_content::wearables::{Garment, KEY as GARMENT_KEY};
 mod curves;
 mod external;
 pub mod key_edit;

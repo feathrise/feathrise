@@ -1,13 +1,26 @@
 //! 属性页、角色试播和整批适配共用的骨架对应表。左右列保存各自文档的节点号，绝不跨文件复用序号。
-use crate::data::AnimationDocument;
-use super::{joints::Index, JointProfile};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use crate::data::{AnimationDocument, Node};
+use super::JointProfile;
+pub use feathrise_scene_content::humanoid::CORE_JOINTS;
+use feathrise_scene_content::humanoid::Index;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-pub const CORE_JOINTS: &[&str] = &[
-    "Hips", "Spine", "Head",
-    "LeftArm", "LeftForeArm", "LeftHand", "RightArm", "RightForeArm", "RightHand",
-    "LeftUpLeg", "LeftLeg", "LeftFoot", "RightUpLeg", "RightLeg", "RightFoot",
+const OPTIONAL: &[&str] = &[
+    "Spine1", "Spine2", "Neck", "LeftShoulder", "RightShoulder", "LeftToeBase", "RightToeBase",
 ];
+
+/// 人形定义与重定向都找最近的已映射祖先。只有重定向来源需要收集被跳过的辅助骨旋转。
+pub fn mapped_parent(nodes: &[Node], node: usize, mapped: impl Fn(usize) -> bool,
+    mut skipped: impl FnMut(usize)) -> Option<usize> {
+    let mut parent = nodes.get(node)?.parent;
+    for _ in 0..nodes.len() {
+        let index = parent?;
+        if mapped(index) { return Some(index); }
+        skipped(index);
+        parent = nodes.get(index)?.parent;
+    }
+    None
+}
 
 pub struct Pair {
     pub role: String,
@@ -36,13 +49,28 @@ fn candidates(doc: &AnimationDocument, is_source: bool) -> Vec<usize> {
     joints.into_iter().enumerate().filter_map(|(i, joint)| joint.then_some(i)).collect()
 }
 
+/// 角色定义、重定向和局部传权共享 SDK 的名称索引。重识别主骨架时保留手指等额外指派。
+fn joint_index<'a>(doc: &'a AnimationDocument, nodes: &[usize], reuse: bool) -> Result<(Index, BTreeSet<&'a str>), String> {
+    let mut joints = Vec::with_capacity(nodes.len());
+    let mut assigned = BTreeSet::new();
+    for &i in nodes {
+        let role = doc.source_structure().joint_role(i)?
+            .filter(|r| reuse || !CORE_JOINTS.contains(r) && !OPTIONAL.contains(r));
+        assigned.extend(role);
+        joints.push((i, doc.nodes[i].name.as_str(), role));
+    }
+    Ok((Index::with_roles(joints)?, assigned))
+}
+
 /// 权重只需要实际参与的关节，允许非人形和局部蒙皮，缺失影响由传递器在插值时拒绝。
 pub fn matched_joints(source: &AnimationDocument, target: &AnimationDocument) -> Result<HashMap<usize, usize>, String> {
     let plan = Plan::build(source, target, true, true)?;
     for (doc, choices) in [source, target].into_iter().zip(&plan.choices) {
         let nodes = &doc.source_structure().json()["nodes"];
-        if choices.iter().any(|&i| nodes[i]["name"].as_str().is_none_or(|s| s.trim().is_empty())) {
-            return Err("跨文件传递权重需要为关节命名".into());
+        for &i in choices {
+            if nodes[i]["name"].as_str().is_none_or(|s| s.trim().is_empty()) && doc.source_structure().joint_role(i)?.is_none() {
+                return Err("跨文件传递权重需要为关节命名或指定部位".into());
+            }
         }
     }
     let [from, to] = plan.resolve_pairs(false)?;
@@ -50,6 +78,59 @@ pub fn matched_joints(source: &AnimationDocument, target: &AnimationDocument) ->
 }
 
 impl Plan {
+    /// 单个角色只占用原映射表的右列。作者可先校正不完整的自动识别，提交时再核对必需项。
+    pub fn definition(doc: &AnimationDocument, reuse: bool) -> Result<Self, String> {
+        let joints = candidates(doc, false);
+        if joints.is_empty() { return Err("请打开已蒙皮的目标角色".into()); }
+        let (index, assigned) = joint_index(doc, &joints, reuse)?;
+        let mut plan = Self { choices: [Vec::new(), joints], rows: Vec::new(), key: String::new(),
+            saved: reuse && !assigned.is_empty(), omitted: HashSet::new(), taken: Default::default() };
+        let extra = assigned.into_iter().filter(|r| !CORE_JOINTS.contains(r) && !OPTIONAL.contains(r));
+        for role in CORE_JOINTS.iter().chain(OPTIONAL).copied().chain(extra) {
+            let row = plan.rows.len();
+            plan.rows.push(Pair { role: role.to_owned(), chosen: [None, None] });
+            plan.assign(row, 1, index.auto.get(role).copied().flatten());
+        }
+        Ok(plan)
+    }
+
+    pub fn joint_definition(&self, doc: &AnimationDocument) -> Result<BTreeMap<usize, String>, String> {
+        // 只写手工保留的选择。把留空后按原名识别的关节也写回，会把自动识别意外固化。
+        Ok(self.defined_joints(doc)?.into_iter().filter(|(_, node)| self.taken[1].contains_key(node))
+            .map(|(role, node)| (node, role.to_owned())).collect())
+    }
+
+    pub fn defined_joints(&self, doc: &AnimationDocument) -> Result<HashMap<&str, usize>, String> {
+        let mut names = self.resolve_side(1, true)?;
+        // 取消显式指派会恢复按骨名识别。对照重开后的真实父链验证，防止用留空绕过错误的自动匹配。
+        let unassigned = self.choices[1].iter().copied().filter(|node| !self.taken[1].contains_key(node));
+        let automatic = Index::new(unassigned.map(|i| (i, doc.nodes[i].name.as_str())))?;
+        for &role in OPTIONAL {
+            if let Some(&Some(node)) = automatic.auto.get(role) { names.entry(role).or_insert(node); }
+        }
+        let core: HashSet<_> = CORE_JOINTS.iter().map(|&role| names[role]).collect();
+        // 可选部位允许省略，腿脚交叉或模型转向也不改变左右父链。不能越过另一条肢体的主骨。
+        for chain in [
+            &["Hips", "Spine", "Spine1", "Spine2", "Neck", "Head"][..],
+            &["Spine", "LeftShoulder", "LeftArm", "LeftForeArm", "LeftHand"],
+            &["Spine", "RightShoulder", "RightArm", "RightForeArm", "RightHand"],
+            &["Hips", "LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase"],
+            &["Hips", "RightUpLeg", "RightLeg", "RightFoot", "RightToeBase"],
+        ] {
+            let mut parent = chain[0];
+            for &role in &chain[1..] {
+                let Some(&node) = names.get(role) else { continue; };
+                let expected = names[parent];
+                let found = mapped_parent(&doc.nodes, node, |i| i == expected || core.contains(&i), |_| {});
+                if found != Some(expected) {
+                    return Err(format!("人形定义中「{role}」应位于「{parent}」的骨链下"));
+                }
+                parent = role;
+            }
+        }
+        Ok(names)
+    }
+
     pub fn read(source: &AnimationDocument, target: &AnimationDocument) -> Result<Self, String> {
         Self::prepare(source, target, true)
     }
@@ -63,9 +144,7 @@ impl Plan {
         if choices[1].is_empty() { return Err("请打开已蒙皮的目标角色".into()); }
         let key = source.humanoid_key(&choices[0]);
         let saved = if reuse { target.humanoid_profile(&key)? } else { None };
-        let index = |doc: &AnimationDocument, nodes: &[usize]| Index::new(
-            nodes.iter().map(|&i| (i, doc.nodes[i].name.as_str())));
-        let indices = [index(source, &choices[0])?, index(target, &choices[1])?];
+        let indices = [joint_index(source, &choices[0], true)?.0, joint_index(target, &choices[1], true)?.0];
         if strict && saved.is_none() {
             for index in &indices { index.require_unique()?; }
         }
@@ -118,23 +197,29 @@ impl Plan {
     }
 
     fn resolve_pairs(&self, require_humanoid: bool) -> Result<[HashMap<&str, usize>; 2], String> {
-        let mut maps = [HashMap::new(), HashMap::new()];
-        let mut used = [HashSet::new(), HashSet::new()];
+        let mut source = self.resolve_side(0, require_humanoid)?;
+        let mut target = self.resolve_side(1, require_humanoid)?;
+        source.retain(|role, _| target.contains_key(role));
+        target.retain(|role, _| source.contains_key(role));
+        Ok([source, target])
+    }
+
+    fn resolve_side(&self, side: usize, require_humanoid: bool) -> Result<HashMap<&str, usize>, String> {
+        let mut roles = HashMap::new();
+        let mut used = HashSet::new();
         for row in &self.rows {
-            let [Some(source), Some(target)] = row.chosen else {
-                if require_humanoid && CORE_JOINTS.contains(&row.role.as_str()) {
-                    let side = if row.chosen[0].is_none() { "动作" } else { "角色" };
-                    return Err(format!("{side}缺少唯一的「{}」，请在「骨架映射」中指定", row.role));
-                }
-                continue;
-            };
-            for (side, index) in [source, target].into_iter().enumerate() {
-                if !used[side].insert(index) {
-                    return Err(format!("「{}」与其他部位共用关节，请检查映射", row.role));
-                }
-                maps[side].insert(row.role.as_str(), index);
+            let Some(node) = row.chosen[side] else { continue; };
+            if !used.insert(node) || roles.insert(row.role.as_str(), node).is_some() {
+                return Err(format!("「{}」的关节分配重复，请检查映射", row.role));
             }
         }
-        Ok(maps)
+        if require_humanoid && let Some(&name) = CORE_JOINTS.iter().find(|&&role| !roles.contains_key(role)) {
+            if self.key.is_empty() {
+                return Err(format!("角色缺少唯一的「{name}」，请在「人形定义」中指定"));
+            }
+            let side = if side == 0 { "动作" } else { "角色" };
+            return Err(format!("{side}缺少唯一的「{name}」，请在「骨架映射」中指定"));
+        }
+        Ok(roles)
     }
 }

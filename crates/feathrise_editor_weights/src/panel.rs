@@ -139,6 +139,9 @@ fn caption(action: Action, session: Option<&Session>, locale: EditorLocale) -> &
         Action::Transfer if session.is_some_and(|s| s.mask) => ("传递到选区", "Transfer to selection"),
         Action::Transfer => ("传递到整个图元", "Transfer to primitive"),
         Action::BindGarment => ("绑定已复制服装", "Bind copied garment"),
+        Action::MarkGarment if session.is_some_and(super::garment::marked) => ("更新部件", "Update garment"),
+        Action::MarkGarment => ("标记为服装", "Mark as garment"),
+        Action::UnmarkGarment => ("移除标记", "Remove marker"),
         Action::Inspect => ("选中微小权重", "Select weak weights"),
         Action::Clean if session.is_some_and(|s| s.mask) => ("清理选区", "Clean selection"),
         Action::Clean => ("清理整个图元", "Clean primitive"),
@@ -234,6 +237,7 @@ pub(super) fn present(
             _ if is_edit => editing,
             _ => match part.copied() {
                 Some(PanelPart::Legend) => session.is_some_and(|s| s.heat && !s.original),
+                Some(PanelPart::Wearable) => editable && editing,
                 Some(PanelPart::LockIcon(locked)) => session.is_some_and(|s| s.current_locks()[s.joint as usize] == locked),
                 Some(PanelPart::Influence(slot)) => influence(vertex, slot).is_some(),
                 Some(PanelPart::Fill(slot)) => {
@@ -276,7 +280,9 @@ pub(super) fn present(
                     (!s.mask || !s.drafts[s.surface].selection.is_empty())
                         && (*action != Action::Transfer || s.transfer_source.is_some_and(|from| from != s.surface)
                             || state.external_body(s).is_some())),
-                Action::BindGarment => editable && target.garment().is_some() && session.is_some_and(|s| !s.dirty())
+                Action::BindGarment | Action::MarkGarment | Action::UnmarkGarment => editable && editing
+                    && session.is_some_and(|s| !s.dirty() && (*action != Action::UnmarkGarment || super::garment::marked(s)))
+                    && (*action != Action::BindGarment || target.garment().is_some())
                     && animation.as_ref().is_some_and(|a| !a.busy()),
                 _ => session.is_some(),
             };
@@ -327,6 +333,12 @@ pub(super) fn present(
                 let from = body.doc.surface(body.surface);
                 format!("{}  {} · {} #{}", tr(locale, "来源快照", "Source snapshot"), body.key.path, from.name, from.primitive)
             }
+            Label::Wearable => session.map_or_else(String::new, |s| {
+                let node = s.doc.surface(s.surface).node;
+                let status = if super::garment::marked(s) { tr(locale, "已标记服装", "Garment") }
+                    else { tr(locale, "未标记服装", "Unmarked") };
+                format!("{status} · #{node} {}", s.source.nodes.get(node).map_or("", |n| n.name.as_str()))
+            }),
             Label::Garment => if let Some(copy) = target.garment() {
                 let source = copy.document.source_path().strip_prefix(&copy.root).unwrap_or(copy.document.source_path());
                 format!("{}  {} #{}", tr(locale, "服装 → 当前身体图元", "Garment → active body"), source.display(), copy.node)
@@ -470,8 +482,10 @@ mod tests {
 
     #[test]
     fn panel_separates_exclusive_tools_checkboxes_and_destructive_exit() {
+        use bevy::input_focus::{AcquireFocus, InputFocus, tab_navigation::TabNavigationPlugin};
         let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::scene::ScenePlugin))
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(), bevy::scene::ScenePlugin, TabNavigationPlugin))
+            .init_resource::<InputFocus>()
             .init_asset::<Font>()
             .init_asset::<Image>();
         let world = app.world_mut();
@@ -485,12 +499,22 @@ mod tests {
         for toggle in [Action::Visible, Action::Mirror, Action::Mask, Action::Heat, Action::Skeleton] {
             assert!(button(toggle).2);
         }
-        for command in [Action::TransferSource, Action::Transfer, Action::BindGarment, Action::Inspect, Action::Clean] {
+        for command in [Action::TransferSource, Action::Transfer, Action::BindGarment, Action::MarkGarment,
+            Action::UnmarkGarment, Action::Inspect, Action::Clean] {
             assert!(!button(command).2);
         }
         let slots = world.query::<&feathrise_editor_weights_model::components::Slot>()
             .iter(world).map(|slot| slot.0).collect::<Vec<_>>();
         assert!(slots.contains(&Field::TransferStrength) && slots.contains(&Field::CleanThreshold));
+        use feathrise_editor_weights_model::components::GarmentField;
+        let window = world.spawn(Window::default()).id();
+        let fields = world.query::<(Entity, &GarmentField, &bevy::text::EditableText)>()
+            .iter(world).map(|(id, field, text)| (id, *field, text.allow_newlines)).collect::<Vec<_>>();
+        for (kind, multiline) in [(GarmentField::Hide, true), (GarmentField::Tint, false)] {
+            let &(focused_entity, _, _) = fields.iter().find(|(_, f, m)| *f == kind && *m == multiline).unwrap();
+            world.trigger(AcquireFocus { focused_entity, window });
+            assert_eq!(world.resource::<InputFocus>().get(), Some(focused_entity));
+        }
         assert_eq!(Action::exit_for(false), Action::Close);
         assert_eq!(Action::exit_for(true), Action::Discard);
         assert_ne!(button(Action::Close).1, button(Action::Discard).1);

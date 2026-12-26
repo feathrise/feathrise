@@ -175,6 +175,7 @@ struct Run {
     skin: skin::Witness,
     kinematics: kinematics::Witness,
     character_mode: Option<String>,
+    field_step: u8,
     replacement_size: u64,
     stage: Stage,
     started: Instant,
@@ -238,6 +239,7 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
         work, assets, original_motion, author, skin, replacement_size, stage: Stage::OpenDirectory, started: now, stage_started: now,
         kinematics: Default::default(),
         character_mode: std::env::var("FEATHRISE_CHARACTER_AUTHOR_VALIDATION").ok(),
+        field_step: 0,
         click: None, first_directory_click: false, initial_tools: None,
         splitter_x: None, tab: None, inspector_view: None, picker: None, playback: None,
         motion_model_frame: None, motion_readback: None, saved_motion: None, animation_revision: None,
@@ -410,7 +412,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             }
             run.steps.insert("skeleton_nested".into(), json!(paths));
             match run.character_mode.as_deref() {
-                Some("actions" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
+                Some("actions" | "humanoid" | "socket" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
                 Some("garment") => Stage::FilterAll,
                 _ => Stage::SelectHero,
             }
@@ -1145,7 +1147,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if next == skin::Stage::Clip {
                 match run.character_mode.as_deref() {
                     Some("reopen") => return Ok(Some(Stage::Character(character::Step::Reopen))),
+                    Some("humanoid") => return Ok(Some(Stage::Character(character::Step::OpenDefinition))),
                     Some("garment") => return Ok(Some(Stage::Character(character::Step::OpenWeights))),
+                    Some("socket") => return Ok(Some(Stage::Character(character::Step::Equipment(character::equipment::Step::Hand)))),
                     _ => {}
                 }
             }

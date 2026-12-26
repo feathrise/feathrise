@@ -258,6 +258,8 @@ pub(super) enum MenuTarget {
         focus: bool,
         selected: Option<std::sync::Arc<Vec<usize>>>,
         file: Option<TreeItemBinding>,
+        /// 当前右键节点编号，及是否为空挂点。文件根和材质分组没有节点。
+        node: Option<(usize, bool)>,
     },
 }
 
@@ -289,7 +291,7 @@ impl MenuTarget {
                 !branch.is_root() || action != SceneMenuAction::CollapseOtherBranches);
         }
         if matches!(self, Self::Author { source, .. } if matches!(source.object.key, SceneObjectKey::GlbMaterials { .. }))
-            || matches!(self, Self::Asset { binding, file: Some(_), .. } if binding.1 != usize::MAX)
+            || matches!(self, Self::Asset { binding, file: Some(_), node: None, .. } if binding.1 != usize::MAX)
         {
             return !creation && action == SceneMenuAction::CleanUnusedMaterials;
         }
@@ -299,8 +301,11 @@ impl MenuTarget {
                 && source.object.menu_has(action, session),
             Self::Batch { .. } => !creation && action.is_batch(),
             Self::Cinematic { .. } => !creation && self.allows(action),
-            Self::Asset { binding, selected, file, focus, .. } => match action {
+            Self::Asset { binding, selected, file, focus, node, .. } => match action {
                 SceneMenuAction::Focus => !creation && *focus && selected.is_none(),
+                SceneMenuAction::NewGlbContent if node.is_some() => !creation && file.is_some(),
+                SceneMenuAction::NewSocket => creation && node.is_some() && file.is_some(),
+                SceneMenuAction::DeleteSocket => !creation && matches!(node, Some((_, true))) && file.is_some(),
                 SceneMenuAction::NewGlbContent | SceneMenuAction::EditInBlender =>
                     file.is_some() && binding.1 == usize::MAX && !creation,
                 action if action.is_asset_creation() => file.is_some() && binding.1 == usize::MAX && creation,

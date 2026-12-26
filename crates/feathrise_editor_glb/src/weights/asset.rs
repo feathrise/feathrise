@@ -220,6 +220,7 @@ fn nearest_joint_parents(scene: &[Option<SceneNode>], joint_nodes: &[usize], can
 }
 
 fn make_skin(
+    structure: &GlbStructure,
     source: gltf::Skin<'_>,
     scene: &[Option<SceneNode>],
     buffers: &[Arc<[u8]>],
@@ -284,8 +285,8 @@ fn make_skin(
         if !matrix.is_finite() { return Err("蒙皮矩阵包含无效数值".into()); }
         matrices.push(matrix);
     }
-    let symmetry = feathrise_editor_animation_model::data::skeleton_mirror(
-        joints.iter().map(|joint| (joint.name.as_str(), joint.rest)), cancel)?;
+    let symmetry = feathrise_editor_animation_model::data::skeleton_mirror(structure,
+        joints.iter().map(|joint| (joint.node, joint.name.as_str(), joint.rest)), cancel)?;
     for (joint, other) in joints.iter_mut().zip(symmetry.opposite) {
         joint.opposite = other;
     }
@@ -313,7 +314,7 @@ pub(super) fn garment_space(source: &GlbStructure, node: usize, cancel: &AtomicB
     let scene = scene_nodes(&doc, 0, cancel)?;
     let model = scene.get(node).copied().flatten().ok_or("所选服装不在来源场景中")?;
     let Some(skin) = doc.nodes().nth(node).and_then(|node| node.skin()) else { return Ok(model.world) };
-    let (_, transforms) = make_skin(skin, &scene, &buffers, cancel)?;
+    let (_, transforms) = make_skin(source, skin, &scene, &buffers, cancel)?;
     let first = transforms[0];
     if transforms.iter().any(|matrix| !matrix.abs_diff_eq(first, 1e-4)) {
         return Err("服装处于已变形姿势，请先将服装恢复到绑定姿势再复制".into());
@@ -368,7 +369,7 @@ pub(super) fn decode_scene(
         let skin = if let Some(skin) = source_skin {
             let index = skin.index();
             if !skins.contains_key(&index) {
-                skins.insert(index, make_skin(skin, &scene, &buffers, cancel)?);
+                skins.insert(index, make_skin(&structure, skin, &scene, &buffers, cancel)?);
             }
             Some(&skins[&index])
         } else {

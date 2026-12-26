@@ -28,6 +28,8 @@ pub enum Action {
     TransferSource,
     Transfer,
     BindGarment,
+    MarkGarment,
+    UnmarkGarment,
     Inspect,
     Clean,
     Remove,
@@ -50,6 +52,7 @@ pub enum Label {
     Surface,
     TransferSource,
     Garment,
+    Wearable,
     Joint,
     JointIndex,
     Selection,
@@ -63,6 +66,7 @@ pub enum Label {
 /// 四个槽对应标准 GLB 的四项影响。状态变化只更新现有行和条宽，不重建控件。
 #[derive(Component, Clone, Copy)]
 pub enum PanelPart {
+    Wearable,
     Influence(usize),
     Fill(usize),
     LockIcon(bool),
@@ -89,3 +93,7 @@ pub struct ParameterToolbar;
 
 #[derive(Component, Clone, Copy)]
 pub struct Slot(pub Field);
+
+/// 部件属于当前网格节点，不能为每个图元重复保存。多行文本逐行保留原始节点名。
+#[derive(Component, Clone, Copy, PartialEq, Eq)]
+pub enum GarmentField { Hide, Tint }

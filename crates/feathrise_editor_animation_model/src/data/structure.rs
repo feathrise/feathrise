@@ -23,7 +23,9 @@ mod author_mesh; // 场景作者配方沿用同一完整 GLB 草稿与历史，�
 mod morph;
 mod weights;
 mod skeleton;
+mod sockets;
 mod retarget;
+mod garment;
 pub use skeleton::{JointEdit, is_manual_joint};
 mod transfer;
 pub use mesh::{BevelCorner, ExtrusionSide, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
@@ -440,16 +442,15 @@ impl GlbStructure {
     }
 
     pub fn create_folder(&mut self, parent: GlbParent, name: &str) -> Result<usize, String> {
-        let name = checked_name(name)?;
+        self.append_node(parent, json!({
+            "name": checked_name(name)?, "extras": { "feathrise_folder": true },
+        }))
+    }
+
+    fn append_node(&mut self, parent: GlbParent, node: Value) -> Result<usize, String> {
         child_indices(&self.json, parent)?;
         let index = list(&self.json, "nodes")?.len();
-        push(
-            &mut self.json,
-            "nodes",
-            json!({
-                "name": name, "extras": { "feathrise_folder": true },
-            }),
-        );
+        push(&mut self.json, "nodes", node);
         attach(&mut self.json, parent, index);
         Ok(index)
     }
@@ -463,9 +464,15 @@ impl GlbStructure {
         {
             return Err("只能删除没有内容的源 GLB 文件夹".into());
         }
+        self.detach_empty_node(index)
+    }
+
+    fn detach_empty_node(&mut self, index: usize) -> Result<(), String> {
         check_unbound(&self.json, &HashSet::from([index]))?;
         self.check_rig_detach(|i| i == index)?;
-        check_static_ancestors(&self.json, [index])?;
+        if loose_placements::animation_targets(&self.json)?.contains(&index) {
+            return Err("此节点仍被动画引用，不能删除".into());
+        }
         let parent = Hierarchy::read(&self.json)?.parent(index)?;
         detach(&mut self.json, parent, index);
         Ok(())
@@ -474,6 +481,10 @@ impl GlbStructure {
     pub fn rename_node(&mut self, index: usize, name: &str) -> Result<(), String> {
         let name = checked_name(name)?;
         object_at(&self.json, "nodes", index)?;
+        // 旧模型的普通骨骼或网格也可能叫 Socket_*。只有新名称要成为挂点时才检查挂点约定。
+        if name.starts_with(feathrise_scene_content::sockets::PREFIX) {
+            self.check_socket_name(name, Some(index))?;
+        }
         self.json["nodes"][index]["name"] = json!(name);
         Ok(())
     }

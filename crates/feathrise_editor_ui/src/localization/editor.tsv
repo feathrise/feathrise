@@ -623,6 +623,12 @@ animation.content.source_invalid	动画来源已改变，请重新选择	The ani
 animation.content.paste	粘贴动作	Paste Clips
 animation.content.adapt	按预览适配粘贴	Paste Retargeted
 animation.content.map	骨架映射	Skeleton Mapping
+animation.content.humanoid	人形定义	Humanoid Definition
+animation.content.humanoid_loading	正在读取当前模型的人形定义	Reading this model’s humanoid definition…
+animation.content.humanoid_missing	角色缺少唯一的「{role}」，请在「人形定义」中指定	No unique joint for “{role}”. Choose one in Humanoid Definition.
+animation.content.humanoid_chain	人形定义中「{role}」应位于「{parent}」的骨链下	“{role}” must be a descendant of “{parent}” in the humanoid definition.
+animation.content.humanoid_invalid	人形定义包含已失效的关节或重复部位	A joint no longer exists or a humanoid role is assigned twice.
+animation.content.humanoid_extras	关节的 extras 不是对象，无法保留原数据并写入人形定义	Cannot write the humanoid definition without overwriting the joint’s existing extras.
 animation.content.source_joint	指定源骨	Choose Source Bone
 animation.content.target_joint	指定目标骨	Choose Target Bone
 animation.content.unassign	留空	Unassign
@@ -636,6 +642,16 @@ animation.content.garment	复制为服装	Copy as Garment
 animation.content.garment_copied	已复制服装网格，请在角色修权页选中身体图元后绑定	Garment copied. Select the body primitive in the character’s weight editor and bind the garment.
 animation.content.garment_binding	正在绑定已复制服装并传递身体权重…	Binding the copied garment and transferring body weights…
 animation.content.garment_missing	请先从 GLB 网格对象复制为服装	Select a GLB mesh and choose Copy as Garment first.
+animation.content.garment_require_skin	请选择已蒙皮的网格节点作为服装部件	Select a skinned mesh node to mark as a garment.
+animation.content.garment_input	染色请填写四个逗号分隔的 0 到 1 数值，或留空	Enter four comma-separated values from 0 to 1 for the tint, or leave it blank.
+animation.content.garment_tint	服装染色各通道应在 0 到 1 之间	Each garment tint channel must be between 0 and 1.
+animation.content.garment_hide	隐藏身体节点「{name}」为空、重复或含控制字符	Body node “{name}” is blank, repeated, or contains control characters.
+animation.content.garment_invalid	服装标记无效：{error}	Invalid garment marker. {error}
+animation.content.garment_stale	服装部件节点已变化，请重新核对设置	The active garment node changed. Check the settings again.
+animation.content.garment_composing	请先完成文字输入	Finish entering the text first.
+animation.content.garment_marking	正在更新服装部件标记…	Updating the garment marker…
+animation.content.garment_marked	服装部件标记已更新，请保存 GLB	Garment marker updated. Save the GLB to keep this change.
+animation.content.garment_cancelled	服装操作已取消，模型未改变	Garment editing was cancelled. The model is unchanged.
 animation.content.garment_source	已设为来源，可切到另一个图元或 GLB 传递权重	Source set. Switch to another primitive or GLB to transfer weights.
 animation.content.export	所选另存为…	Save Selection As…
 animation.content.confirm	保存副本	Save Copy
@@ -1097,6 +1113,23 @@ scene.tree.branch_collapse	全部折叠	Collapse All
 scene.tree.branch_collapse_others	收起其他分支	Collapse Other Branches
 scene.tree.clean_loose_placements	清理未引用的摆放节点	Clean Up Unreferenced Placement Nodes
 scene.tree.clean_unused_materials	清理未使用材质	Clean Up Unused Materials
+scene.tree.socket_new	新建挂点	Add Socket
+scene.tree.socket_custom	自定义挂点…	Custom Socket…
+scene.tree.socket_suffix	挂点后缀（Socket_）	Socket suffix (Socket_)
+scene.tree.socket_delete	删除挂点	Delete Socket
+scene.tree.socket_invalid	请输入有效的 Socket_ 挂点名称	Enter a valid socket name beginning with Socket_.
+scene.tree.socket_duplicate	此 GLB 中已有同名挂点	A socket with this name already exists in this GLB.
+scene.tree.socket_protected	只能删除没有内容的空挂点	Only empty sockets can be deleted.
+scene.tree.socket_animated	此节点仍被动画引用，不能删除	An animation still references this node. Remove the reference before deleting it.
+scene.tree.socket_label	挂点	Socket
+Socket_RightHand	右手 · Socket_RightHand	Right hand · Socket_RightHand
+Socket_LeftHand	左手 · Socket_LeftHand	Left hand · Socket_LeftHand
+Socket_Waist	腰部 · Socket_Waist	Waist · Socket_Waist
+Socket_Back	背部 · Socket_Back	Back · Socket_Back
+Socket_Scabbard	剑鞘 · Socket_Scabbard	Scabbard · Socket_Scabbard
+Socket_Grip	握把 · Socket_Grip	Grip · Socket_Grip
+Socket_OffHand	副手 · Socket_OffHand	Off hand · Socket_OffHand
+Socket_Tip	尖端 · Socket_Tip	Tip · Socket_Tip
 scene.tree.batch_show	显示所选	Show Selected
 scene.tree.batch_hide	隐藏所选	Hide Selected
 scene.tree.batch_lock	锁定所选	Lock Selected

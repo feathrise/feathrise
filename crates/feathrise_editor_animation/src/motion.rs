@@ -8,7 +8,7 @@ use super::{
     data::AnimationDocument,
     editing, kinematics,
     resources::Edit,
-    retarget::{RestFrame, lateral, named_bones},
+    retarget::{Plan, RestFrame, lateral},
     types::{PoseChain, PoseDraft, PoseProperty},
 };
 use bevy::prelude::*;
@@ -37,25 +37,14 @@ impl Rig {
         if !doc.can_create_clip() || doc.skin_preview_topology().is_empty() {
             return Err("请先打开可写的已绑骨人形 GLB".into());
         }
-        let (skin, _) = doc.scene_skin();
-        let names = named_bones(&doc.nodes, |i| skin[i])?;
+        let definition = Plan::definition(doc, true)?;
+        let names = definition.defined_joints(doc)?;
         let rest = RestFrame::new(&doc.nodes);
         let left = lateral(&rest, &names).ok_or("无法从双肩确定人形朝向")?;
         let hips = names["Hips"];
         let torso = names["Spine"];
         let head = names["Head"];
-        // 躯干允许包含静置辅助关节；手脚由公共两节 IK 直接驱动，不能猜测跨层关节。
-        let below = |mut node: usize, parent: usize| -> Result<(), String> {
-            while let Some(i) = doc.nodes[node].parent {
-                if i == parent {
-                    return Ok(());
-                }
-                node = i;
-            }
-            Err("躯干与四肢不属于同一人形骨架".to_owned())
-        };
-        below(torso, hips)?;
-        below(head, torso)?;
+        // 定义已校验四肢与躯干的父链。动作生成还要求两节 IK 能直接驱动所选手脚。
         let side = |prefix: &str, sign| -> Result<Side, String> {
             let limb = |parts: [&str; 3]| -> Result<PoseChain, String> {
                 let nodes = parts.map(|part| names[format!("{prefix}{part}").as_str()]);
@@ -74,8 +63,6 @@ impl Rig {
             };
             let arm = limb(["Arm", "ForeArm", "Hand"])?;
             let leg = limb(["UpLeg", "Leg", "Foot"])?;
-            below(arm.nodes[0], torso)?;
-            below(leg.nodes[0], hips)?;
             let [a, b, c] = leg.nodes.map(|n| rest.position(n));
             Ok(Side {
                 arm,

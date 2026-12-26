@@ -1,7 +1,6 @@
 //! 外部动作按人形部位映射，校正静置姿势和局部轴，保留角色比例并原地播放。
 
 pub(crate) use feathrise_editor_animation_model::retarget::Plan;
-use feathrise_editor_animation_model::retarget::CORE_JOINTS;
 #[cfg(test)]
 mod import_tests;
 
@@ -10,7 +9,7 @@ use super::{
     preview::world_matrices,
     types::SkeletonMapping,
 };
-use feathrise_editor_animation_model::{media::AssetPreviewModelBounds, retarget::{JointCorrection, RetargetTarget, RigRetarget}};
+use feathrise_editor_animation_model::{media::AssetPreviewModelBounds, retarget::{JointCorrection, RetargetTarget, RigRetarget, mapped_parent}};
 use bevy::prelude::*;
 use std::{collections::HashMap, sync::Arc};
 
@@ -76,21 +75,6 @@ impl RestFrame {
     }
 }
 
-pub(super) fn named_bones(
-    nodes: &[Node],
-    include: impl Fn(usize) -> bool,
-) -> Result<HashMap<String, usize>, String> {
-    let names = feathrise_editor_animation_model::retarget::joint_map(
-        nodes.iter().enumerate().filter(|(i, _)| include(*i)).map(|(i, n)| (i, n.name.as_str()))
-    )?;
-    for name in CORE_JOINTS {
-        if !names.contains_key(*name) {
-            return Err(format!("当前人形骨架缺少 {name}"));
-        }
-    }
-    Ok(names)
-}
-
 pub(super) fn lateral<K: std::borrow::Borrow<str> + Eq + std::hash::Hash>(
     rest: &RestFrame, names: &HashMap<K, usize>,
 ) -> Option<Vec3> {
@@ -139,15 +123,8 @@ pub(super) fn mapped(source: &AnimationDocument, target: &AnimationDocument, pla
     let mut bridges = vec![Vec::new(); source.nodes.len()];
     for (&name, &index) in &source_names {
         let target_index = target_names[name];
-        let mut parent = source.nodes[index].parent;
-        while let Some(i) = parent.filter(|&i| source_to_target[i].is_none()) {
-            bridges[index].push(i);
-            parent = source.nodes[i].parent;
-        }
-        let mut target_parent = target.nodes[target_index].parent;
-        while let Some(i) = target_parent.filter(|&i| !matched_target[i]) {
-            target_parent = target.nodes[i].parent;
-        }
+        let parent = mapped_parent(&source.nodes, index, |i| source_to_target[i].is_some(), |i| bridges[index].push(i));
+        let target_parent = mapped_parent(&target.nodes, target_index, |i| matched_target[i], |_| {});
         if parent.and_then(|p| source_to_target[p]) != target_parent {
             return Err(format!("关节 {name} 的父级与动作骨架不兼容"));
         }

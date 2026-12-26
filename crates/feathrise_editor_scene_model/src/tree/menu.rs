@@ -21,6 +21,7 @@ pub struct MenuButton(pub SceneMenuAction);
 #[derive(Component)]
 pub enum SubmenuItem {
     GlbCreation,
+    Socket(&'static str),
     VegetationPreset(Option<FillVegetationPreset>),
 }
 #[derive(Component)]

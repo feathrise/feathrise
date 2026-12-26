@@ -84,8 +84,9 @@ fn wanted(world: &World) -> Option<Key> {
 fn prepare(assets: PathBuf, payload: serde_json::Value) -> Result<Arc<AuthorPrefabPreview>, String> {
     let preview: AuthorPrefabPreview = serde_json::from_value(payload).map_err(|error| error.to_string())?;
     preview.validate()?;
-    // 最多一个身体、32个附件和一个动作；IO与链接包含关系检查均留在唯一后台槽。
+    // 身体、服装、附件和动作的 IO 与链接包含关系检查均留在唯一后台槽。
     for path in preview.prefab.model.iter()
+        .chain(&preview.prefab.garments)
         .chain(preview.prefab.attachments.iter().map(|attachment| &attachment.model))
         .chain(preview.prefab.idle.iter().map(|animation| &animation.asset))
     {

@@ -74,8 +74,8 @@ pub(super) fn mirror(document: &AnimationDocument, clip: &Clip, time: f32,
     let joints = document.skin_preview_topology();
     let indices: Vec<_> = if joints.is_empty() { (0..nodes.len()).collect() }
         else { joints.iter().map(|joint| joint.node).collect() };
-    let pairs = skeleton_mirror(indices.iter().map(|&i|
-        (nodes[i].name.as_str(), bind[i].transform_point3(Vec3::ZERO))), &AtomicBool::new(false))?;
+    let pairs = skeleton_mirror(document.source_structure(), indices.iter().map(|&i|
+        (i, nodes[i].name.as_str(), bind[i].transform_point3(Vec3::ZERO))), &AtomicBool::new(false))?;
     let (center, axis) = pairs.plane.ok_or("未找到可配对的左右骨骼，请检查 Left/Right 或 .L/.R 名称")?;
     let reflect = |v: Vec3| v - 2. * axis.dot(v) * axis;
     let parent = |node: usize| nodes[node].parent.map_or(Mat4::IDENTITY, |p| bind[p]);

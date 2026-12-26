@@ -1,9 +1,8 @@
 //! 已核对的动作重定向结果与运行时采样输入。
 
-mod joints;
-pub use joints::{joint_key, joint_map};
+pub use feathrise_scene_content::humanoid::{joint_key, joint_map};
 mod plan;
-pub use plan::{CORE_JOINTS, Plan, matched_joints};
+pub use plan::{CORE_JOINTS, Plan, mapped_parent, matched_joints};
 
 /// 人形部位 → [动作骨名, 模型骨名]。只保存名称，在每次采用时重新核对关节与层级。
 pub type JointProfile = std::collections::BTreeMap<String, [String; 2]>;

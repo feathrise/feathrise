@@ -1683,7 +1683,15 @@ impl AnimationEditorState {
         owner: ModelEditOwner,
         edit: impl FnOnce(&mut GlbStructure) -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
-        self.queue_structure_edit_checked(source, Some(expected), Some(owner), move |structure| { edit(structure)?; Ok(true) })
+        self.queue_model_structure_edit_if_changed(source, expected, owner, move |structure| { edit(structure)?; Ok(true) })
+    }
+
+    /// 同一模型代次下只提交实际改变的属性，重复应用部件设置不能制造空的撤销记录。
+    pub fn queue_model_structure_edit_if_changed(
+        &mut self, source: &Path, expected: &Arc<AnimationDocument>, owner: ModelEditOwner,
+        edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
+    ) -> Result<(), String> {
+        self.queue_structure_edit_checked(source, Some(expected), Some(owner), edit)
     }
 
     /// 权重和其他结构编辑共用原单槽与历史，来源标记只用于安全识别自己的撤销重做。

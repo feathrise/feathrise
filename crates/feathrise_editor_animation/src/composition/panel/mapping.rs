@@ -1,4 +1,4 @@
-//! 复用动作剪贴板与角色属性栏，分页显示来源和目标骨。只有「应用方案」会进入目标模型的结构历史。
+//! 角色自身的人形定义和跨文件映射共用选骨、分页和结构历史。前者只编辑当前模型一列。
 use super::{view::{button, wrap}, *};
 use crate::retarget::{self, Plan};
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
@@ -9,8 +9,11 @@ const ROWS: usize = 5;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Action {
-    Toggle, Row(usize), Prev, Next, Pick(usize), Clear, Back, Auto, Apply,
+    Toggle, Definition, Row(usize), Prev, Next, Pick(usize), Clear, Back, Auto, Apply,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode { Profile, Definition }
 
 #[derive(Component, Default, Clone, Copy)]
 pub(super) struct Pane;
@@ -46,7 +49,7 @@ pub(super) fn scene() -> impl Scene {
 
 #[derive(Default)]
 pub(super) struct Editor {
-    open: bool,
+    mode: Option<Mode>,
     task: Option<Task<Result<Plan, String>>>,
     plan: Option<Arc<Plan>>,
     row: usize,
@@ -55,11 +58,11 @@ pub(super) struct Editor {
 }
 
 impl Editor {
-    pub(super) fn open(&self) -> bool { self.open }
+    pub(super) fn open(&self) -> bool { self.mode.is_some() }
 
     pub(super) fn close(&mut self) {
         // 关闭或换标签时旧任务仍占用工作槽，直到实际完成。
-        self.open = false;
+        self.mode = None;
         self.pick = None;
         self.page = 0;
         self.row = 0;
@@ -69,10 +72,14 @@ impl Editor {
         self.pick.map_or(plan.rows.len(), |side| plan.choices[side].len())
     }
 
-    pub(super) fn button(&self, action: Action, can_paste: bool) -> (bool, bool) {
+    pub(super) fn button(&self, action: Action, can_paste: bool, can_define: bool) -> (bool, bool) {
         use Action::*;
-        if action == Toggle { return (can_paste, self.open); }
-        let Some(plan) = self.plan.as_ref().filter(|_| can_paste && self.open) else { return (false, false); };
+        let defining = self.mode == Some(Mode::Definition);
+        if action == Toggle { return (can_paste && !defining, self.mode == Some(Mode::Profile)); }
+        if action == Definition { return (can_define && self.mode != Some(Mode::Profile), defining); }
+        let enabled = if defining { can_define } else { can_paste };
+        let Some(plan) = self.plan.as_ref().filter(|_| enabled && self.open() && self.task.is_none())
+            else { return (false, false); };
         let offset = self.page * ROWS;
         let count = self.count(plan);
         match action {
@@ -81,6 +88,7 @@ impl Editor {
             Prev => (offset > 0, false),
             Next => (offset + ROWS < count, false),
             Clear | Back => (self.pick.is_some(), false),
+            Pick(0) if defining => (false, false),
             _ => (self.pick.is_none(), false),
         }
     }
@@ -89,28 +97,41 @@ impl Editor {
 pub(super) fn input(action: Action, panel: &mut State, state: &mut AnimationEditorState,
     target: &Arc<AnimationDocument>) -> Result<(), String> {
     use Action::*;
-    let source = panel.copied.as_ref().filter(|copy| copy.root == panel.root)
-        .ok_or("请先复制来源文件的动作")?.document.clone();
     let edit = &mut panel.mapping;
-    if action == Toggle && edit.open {
+    if matches!(action, Toggle | Definition) && edit.open() {
         edit.close();
         state.status.clear();
         return Ok(());
     }
-    if matches!(action, Toggle | Auto) {
+    let mode = match action {
+        Definition => Mode::Definition,
+        Toggle => Mode::Profile,
+        _ => {
+            if !edit.button(action, true, true).0 { return Ok(()); }
+            edit.mode.ok_or("映射面板已关闭")?
+        }
+    };
+    let source = if mode == Mode::Definition { None } else {
+        Some(panel.copied.as_ref().filter(|copy| copy.root == panel.root)
+            .ok_or("请先复制来源文件的动作")?.document.clone())
+    };
+    if matches!(action, Toggle | Definition | Auto) {
         if edit.task.is_some() { return Err("正在完成上一份映射，请稍候".into()); }
         edit.close();
-        edit.open = true;
-        let old = edit.plan.take();
+        edit.mode = Some(mode);
+        // 重新匹配失败时仍允许继续修改原草稿。重新打开则不接续已关闭的文档或模式。
+        let old = if action == Auto { None } else { edit.plan.take() };
         let target = target.clone();
         edit.task = Some(AsyncComputeTaskPool::get().spawn(async move {
             drop(old);
-            Plan::prepare(&source, &target, action != Auto)
+            match source {
+                Some(source) => Plan::prepare(&source, &target, action != Auto),
+                None => Plan::definition(&target, action != Auto),
+            }
         }));
-        state.status = "正在核对来源与目标骨架".into();
+        state.status = if mode == Mode::Definition { "正在读取当前模型的人形定义" } else { "正在核对来源与目标骨架" }.into();
         return Ok(());
     }
-    if !edit.open || !edit.button(action, true).0 { return Ok(()); }
     let plan = edit.plan.as_mut().ok_or("映射加载中")?;
     match action {
         Row(slot) => {
@@ -142,12 +163,15 @@ pub(super) fn input(action: Action, panel: &mut State, state: &mut AnimationEdit
             let frozen = target.clone();
             state.stop_rig_preview();
             state.queue_structure_edit_if_changed(target.source_path(), target, move |draft| {
-                // 与试播、粘贴用相同的关节、层级和姿势校验，失败时保留未提交的对应表。
-                retarget::mapped(&source, &frozen, &plan)?;
-                draft.set_humanoid_profile(&plan.key, &plan.profile(&source, &frozen))
+                if let Some(source) = source {
+                    retarget::mapped(&source, &frozen, &plan)?;
+                    draft.set_humanoid_profile(&plan.key, &plan.profile(&source, &frozen))
+                } else {
+                    draft.set_joint_definition(&plan.choices[1], &plan.joint_definition(&frozen)?)
+                }
             })?;
         }
-        Toggle | Auto => {}
+        Toggle | Definition | Auto => {}
     }
     Ok(())
 }
@@ -157,16 +181,19 @@ pub(super) fn poll(mut panel: ResMut<State>, mut state: ResMut<AnimationEditorSt
     if let Some(result) = panel.bypass_change_detection().mapping.task.as_mut().and_then(check_ready) {
         panel.mapping.task = None;
         match result {
-            Ok(plan) => panel.mapping.plan = Some(Arc::new(plan)),
-            Err(error) if panel.mapping.open => {
-                panel.mapping.close();
+            Ok(plan) => {
+                if panel.mapping.open() { state.status.clear(); }
+                let old = panel.mapping.plan.replace(Arc::new(plan));
+                if let Some(retire) = retire.as_deref_mut() { retire.push(old); }
+            }
+            Err(error) if panel.mapping.open() => {
+                if panel.mapping.plan.is_none() { panel.mapping.close(); }
                 state.status = error;
             }
             Err(_) => {}
         }
-        if panel.mapping.open { state.status.clear(); }
     }
-    if !panel.mapping.open && panel.mapping.plan.is_some() {
+    if !panel.mapping.open() && panel.mapping.plan.is_some() {
         let plan = panel.mapping.plan.take();
         if let Some(retire) = retire.as_deref_mut() { retire.push(plan); }
     }
@@ -177,15 +204,21 @@ pub(super) fn labels(panel: Res<State>, selection: Res<GlbTreeSelection>, locale
     if !panel.is_changed() && !selection.is_changed() && !locale.as_ref().is_some_and(|l| l.is_changed()) { return; }
     let english = locale.as_deref() == Some(&EditorLocale::English);
     let edit = &panel.mapping;
-    let visible = edit.open && edit.plan.is_some() && view::clip_context(&selection, panel.path.as_deref());
+    let defining = edit.mode == Some(Mode::Definition);
+    let visible = edit.open() && edit.plan.is_some() && edit.task.is_none()
+        && (defining || view::clip_context(&selection, panel.path.as_deref()));
     for mut node in &mut pane { node.display = if visible { Display::Flex } else { Display::None }; }
-    let (Some(plan), Some(copy), Some(target)) = (&edit.plan, &panel.copied, &panel.shown) else { return; };
+    let (Some(plan), Some(target)) = (&edit.plan, &panel.shown) else { return; };
     if !visible { return; }
-    let docs = [&copy.document, target];
+    let docs = [panel.copied.as_ref().map_or(target, |c| &c.document), target];
     let pages = edit.count(plan).div_ceil(ROWS);
     let page = edit.page + 1;
     for (caption, mut text) in &mut captions {
         let value = match (caption.0, edit.pick) {
+            (None, None) if defining && english => format!("{} · Humanoid  {page}/{pages}\nSelect a role, then a target bone. * Required. Clearing an optional role restores name matching. Apply and save the GLB.",
+                if plan.saved { "Saved" } else { "Auto match" }),
+            (None, None) if defining => format!("{} · 人形定义  {page}/{pages}\n先选部位再指定目标骨。* 为必需项，可选项留空时按骨名匹配。应用后保存 GLB。",
+                if plan.saved { "已加载定义" } else { "自动匹配" }),
             (None, None) if english => format!("{} · Motion → Character  {page}/{pages}\nIn-place rotation preserves bone length. Applying skips unpaired ends. Save the GLB to reuse.",
                 if plan.saved { "Saved map" } else { "Auto match" }),
             (None, None) => format!("{} · 动作 → 角色  {page}/{pages}\n原地旋转，保留角色骨长。应用时忽略未配对的末端骨，保存 GLB 后复用。",
@@ -201,11 +234,18 @@ pub(super) fn labels(panel: Res<State>, selection: Res<GlbTreeSelection>, locale
             (Some(slot), None) => {
                 let Some(pair) = plan.rows.get(edit.page * ROWS + slot) else { continue };
                 let empty = if english { "Unassigned" } else { "未指定" };
-                let [from, to] = [0, 1].map(|side| pair.chosen[side].map_or(empty, |i| docs[side].nodes[i].name.as_str()));
-                if from == to { format!("{} · {from}", pair.role) }
-                else { format!("{} · {from} → {to}", pair.role) }
+                let bone = |side: usize| pair.chosen[side].map_or(empty, |i| docs[side].nodes[i].name.as_str());
+                let to = bone(1);
+                if defining {
+                    let required = feathrise_editor_animation_model::retarget::CORE_JOINTS.contains(&pair.role.as_str());
+                    format!("{}{} · {to}", if required { "* " } else { "" }, pair.role)
+                } else if bone(0) == to { format!("{} · {to}", pair.role) }
+                else { format!("{} · {} → {to}", pair.role, bone(0)) }
             }
         };
         if text.as_str() != value { **text = value; }
     }
 }
+
+#[cfg(test)]
+mod tests;

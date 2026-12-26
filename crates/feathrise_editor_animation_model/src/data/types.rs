@@ -88,6 +88,7 @@ pub struct Node {
 pub struct PreviewJoint {
     pub node: usize,
     pub parent: Option<usize>,
+    pub socket: bool,
 }
 
 #[derive(Debug)]
@@ -104,6 +105,8 @@ pub(super) struct Source {
     pub original_clips: Vec<Clip>,
     pub morph_nodes: Vec<Option<super::morph::MorphNode>>,
     pub preview_joints: Arc<[PreviewJoint]>,
+    /// 动画预览可拾取挂点，但权重、IK 和骨骼编号只使用 preview_joints。
+    pub preview_markers: Arc<[PreviewJoint]>,
     pub joint_slots: std::collections::HashMap<usize, usize>,
     pub rig: super::RigDefinition,
     pub rest_parents: Vec<bevy::math::Mat4>,

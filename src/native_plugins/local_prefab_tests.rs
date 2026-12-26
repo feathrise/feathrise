@@ -9,7 +9,7 @@ fn source() -> AuthorPrefabPreview {
     AuthorPrefabPreview {
         prefab: AuthorPrefab { model: None, transform: AuthorPose {
             translation: [0.; 3], rotation: [0., 0., 0., 1.], scale: [1.; 3],
-        }, attachments: vec![], idle: None },
+        }, garments: vec![], attachments: vec![], idle: None },
         playing: false, speed: 0.5,
     }
 }

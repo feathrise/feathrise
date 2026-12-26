@@ -155,6 +155,25 @@ fn animated_dissolve_keeps_transform_bridge_and_unweighted_nonterminal_slot_can_
 }
 
 #[test]
+fn removing_a_joint_drops_its_humanoid_role_but_protects_unknown_extras() {
+    let with_role = |animated| source(false, animated).edit_structure(|draft| {
+        draft.set_node_extra(1, "feathriseJoint", Some(json!("LeftArm")))
+    }).unwrap();
+    let doc = with_role(true);
+    let dissolved = edit(&doc, Dissolve {node:1});
+    assert_eq!(dissolved.source_structure().joint_role(1).unwrap(), None);
+    assert_eq!(dissolved.source_structure().json()["nodes"][1]["extras"]["feathrise_joint_bridge"], true);
+    unchanged(&doc, &dissolved);
+    let moved = edit(&with_role(false), Reparent {node:2, parent:Some(0)});
+    let removed = edit(&moved, Delete {node:1});
+    assert_eq!(removed.source_structure().joint_role(1).unwrap(), None);
+    for (key, value) in [("foreign", json!(42)), ("feathriseJoint", json!(false))] {
+        let protected = moved.edit_structure(|draft| draft.set_node_extra(1, key, Some(value))).unwrap();
+        rejected(&protected, [Delete {node:1}]);
+    }
+}
+
+#[test]
 fn rename_updates_track_labels_and_failed_edits_do_not_replace_the_document() {
     let doc = source(true, true);
     let single = edit(&doc, Rename {node:2, name:"Hand".into()});

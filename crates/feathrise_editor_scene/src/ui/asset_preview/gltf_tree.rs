@@ -373,6 +373,19 @@ impl TreeView<'_> {
         self.freeze_file()
     }
 
+    /// 挂点只能创建在实际场景的节点行。冻结右键行的 GLB 编号，不借用上一次左键选区。
+    pub(in crate::ui) fn socket_target(&self, browser: &crate::ui::gltf_browser::EditorGltfBrowserState,
+        raw: usize) -> Option<(usize, bool)> {
+        let index = self.ready_index(browser)?;
+        let row = index.get(raw)?;
+        if !index.is_scene_zero_row(raw) || !matches!(row.kind, data::Kind::Node | data::Kind::Joint)
+            || index.is_source_folder(row.index)
+        { return None; }
+        let removable = row.kind == data::Kind::Node && !index.has_children(raw)
+            && feathrise_scene_content::sockets::valid(&row.name);
+        Some((row.index, removable))
+    }
+
     pub(crate) fn root_selected(&self, editor: &SceneEditorState) -> bool {
         let Some(path) = self.path().filter(|path| editor.selected_asset.as_deref() == Some(*path)) else { return false; };
         if self.sidebar.as_ref().is_some_and(|sidebar| sidebar.right == EditorRightSidebarTab::Weights)

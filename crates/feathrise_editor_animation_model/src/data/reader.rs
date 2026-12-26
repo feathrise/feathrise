@@ -18,6 +18,22 @@ impl AnimationDocument {
         self.source.preview_joints.clone()
     }
 
+    /// 有骨架时直接使用后台加载时准备的轮廓。纯动作仍由片段决定骨段，挂点无需先插帧。
+    pub fn animation_preview_topology(&self, channels: &[Channel]) -> Arc<[PreviewJoint]> {
+        if !self.source.preview_joints.is_empty() { return self.source.preview_markers.clone(); }
+        let sockets = self.source.preview_markers.iter().map(|joint| joint.node);
+        let mut joints = preview_joint_topology(&self.nodes, channels.iter().map(|channel| channel.node).chain(sockets));
+        if !self.source.preview_markers.is_empty() {
+            for joint in &mut joints {
+                if feathrise_scene_content::sockets::valid(&self.nodes[joint.node].name) {
+                    joint.socket = true;
+                    joint.parent = None;
+                }
+            }
+        }
+        joints.into()
+    }
+
     /// 结构操作保持节点编号，但多个 skin 合并后的面板序号可能变化。复用后台构建的反查表。
     pub fn joint_slot(&self, node: usize) -> Option<usize> {
         self.source.joint_slots.get(&node).copied()
@@ -205,7 +221,7 @@ impl AnimationDocument {
                 "此文件不是可写的 GLB，仅支持查看".into(),
             );
         }
-        let preview_joints = read_preview_joints(json, &nodes);
+        let (preview_joints, preview_markers) = read_preview_joints(json, &nodes);
         let rig = super::RigDefinition::read(json, &nodes).unwrap_or_else(|error| {
             warnings.push(format!("骨骼约束只读保留：{error}"));
             super::RigDefinition::default()
@@ -247,7 +263,8 @@ impl AnimationDocument {
                 original_clips: clips.clone(),
                 morph_nodes,
                 joint_slots: preview_joints.iter().enumerate().map(|(i, joint)| (joint.node, i)).collect(),
-                preview_joints: preview_joints.into(),
+                preview_joints,
+                preview_markers,
                 rig,
                 rest_parents,
                 animation_nodes,
@@ -281,7 +298,7 @@ fn scene0_node_indices(json: &Value) -> Vec<usize> {
     indices
 }
 
-fn read_preview_joints(json: &Value, nodes: &[Node]) -> Vec<PreviewJoint> {
+fn read_preview_joints(json: &Value, nodes: &[Node]) -> (Arc<[PreviewJoint]>, Arc<[PreviewJoint]>) {
     let skins = array(json, "skins");
     let index = |value: &Value| usize::try_from(value.as_u64()?).ok();
     let source_nodes = array(json, "nodes");
@@ -298,9 +315,17 @@ fn read_preview_joints(json: &Value, nodes: &[Node]) -> Vec<PreviewJoint> {
     };
     // 未蒙皮的作者骨骼仍是实际节点，重开时可继续挤出和制作动作。已绑定的节点沿用原有槽序。
     let bound = used_skins.into_iter().flat_map(|skin| array(skin, "joints").iter().filter_map(index));
-    let mut manual: Vec<_> = scene.into_iter().filter(|&i| super::is_manual_joint(&source_nodes[i])).collect();
+    let mut manual: Vec<_> = scene.iter().copied().filter(|&i| super::is_manual_joint(&source_nodes[i])).collect();
     manual.sort_unstable();
-    joint_topology(nodes, bound.chain(manual), |i| source_nodes[i]["extras"]["feathrise_joint_bridge"] == true)
+    let joints: Arc<[_]> = joint_topology(nodes, bound.chain(manual),
+        |i| source_nodes[i]["extras"]["feathrise_joint_bridge"] == true).into();
+    let mut sockets = scene.into_iter().filter(|&i| feathrise_scene_content::sockets::valid(&nodes[i].name)).peekable();
+    if sockets.peek().is_none() { return (joints.clone(), joints); }
+    // 复用骨架的渲染与选中，保留手工桥接的骨段。独立挂点不参与父骨段拾取。
+    let bound: std::collections::HashSet<_> = joints.iter().map(|joint| joint.node).collect();
+    let markers = joints.iter().copied().chain(sockets.filter(|i| !bound.contains(i))
+        .map(|node| PreviewJoint { node, parent: None, socket: true })).collect();
+    (joints, markers)
 }
 
 pub fn preview_joint_topology(nodes: &[Node], indices: impl IntoIterator<Item = usize>) -> Vec<PreviewJoint> {
@@ -315,7 +340,7 @@ fn joint_topology(nodes: &[Node], indices: impl IntoIterator<Item = usize>, brid
             && slot.is_none()
         {
             *slot = Some(joints.len());
-            joints.push(PreviewJoint { node, parent: None });
+            joints.push(PreviewJoint { node, parent: None, socket: false });
         }
     }
     for joint in &mut joints {

@@ -52,6 +52,7 @@ pub(crate) fn scene() -> impl Scene {
         Children [
             ~{wrap()} Children [@button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
                 @button(Button::Map(mapping::Action::Toggle), "骨架映射")--
+                @button(Button::Map(mapping::Action::Definition), "人形定义")--
                 @button(Button::CopyGarment, "复制为服装")-- @button(Button::Export, "所选另存为…")]--
             @mapping::scene()--
             ClipboardInfo Text("") Pickable::IGNORE Node { display: Display::None, width: percent(100), min_width: px(0) }
@@ -157,9 +158,11 @@ pub(super) fn sync(
     let bound = selection.path == panel.path;
     let item = selection.item.filter(|_| bound);
     let can_paste = clip_context(&selection, panel.path.as_deref()) && panel.copied.is_some() && state.can_create_clip();
+    // 文件本身即可定义角色；只读目录长度，不为显示按钮在每帧遍历关节。
+    let can_define = current.is_some_and(|doc| !doc.read_only && doc.content_count(ContentKind::Skin) > 0);
     let can_export = bound && selection.has_items() && current.is_some_and(|doc| !doc.read_only);
     for mut n in &mut body {
-        n.display = display(current.is_some() && (item.is_some() || panel.copied.is_some() || panel.exporting || panel.show_feedback));
+        n.display = display(current.is_some() && (can_define || item.is_some() || panel.copied.is_some() || panel.exporting || panel.show_feedback));
     }
     for mut n in &mut out {
         n.display = display(panel.export);
@@ -172,7 +175,7 @@ pub(super) fn sync(
                 i.kind == ContentKind::Node && current.is_some_and(|d| d.material_slot_count(i.id) > 0)), false),
             Button::Export => (can_export, false),
             Button::Paste | Button::Adapt => (can_paste && !panel.mapping.open(), false),
-            Button::Map(action) => panel.mapping.button(action, can_paste),
+            Button::Map(action) => panel.mapping.button(action, can_paste, can_define),
             Button::Overwrite => (confirming, false),
             Button::Confirm => (!confirming, false),
             Button::Slots => (true, panel.slots_open), // 宿主按当前源节点和材质可用性显隐整组控件。

@@ -1,5 +1,6 @@
 //! 原节点地址和同级顺序保持稳定；插骨、溶解只在已核实的父链上替换一条边。
 use super::*;
+use feathrise_scene_content::humanoid;
 
 fn bone_parent(tree: &Hierarchy, joints: &HashSet<usize>, node: usize) -> Result<usize, String> {
     let parent = tree.parent(node)?;
@@ -75,9 +76,11 @@ impl GlbStructure {
         let original = &self.json["nodes"][node];
         let children = indices(original, "children")?;
         if leaf_only && !children.is_empty() { return Err("仅能删除末端关节，中间骨请使用溶解或合并到父级".into()); }
+        // 只有已识别的部位指派可以随关节一同删除，损坏定义与第三方属性仍须保留。
+        self.joint_role(node)?;
         if ["mesh", "camera", "skin", "weights", "extensions"].iter().any(|key| original.get(key).is_some())
             || original.get("extras").is_some_and(|extras| !extras.as_object().is_some_and(|o|
-                o.keys().all(|k| matches!(k.as_str(), "feathrise_joint" | "feathriseJointLimit")))) {
+                o.keys().all(|k| matches!(k.as_str(), "feathrise_joint" | "feathriseJointLimit" | humanoid::KEY)))) {
             return Err("关节带有附件或额外数据，无法安全删除".into());
         }
         if list(&self.json, "skins")?.iter().any(|s| s["skeleton"].as_u64() == Some(node as u64)) {
@@ -98,6 +101,7 @@ impl GlbStructure {
             if animated {
                 if merge { return Err("带有独立动画的关节无法无损合并权重，请先调权再溶解".into()); }
                 self.set_node_extra(node, "feathrise_joint", None)?;
+                self.set_node_extra(node, humanoid::KEY, None)?;
                 self.set_node_extra(node, "feathrise_joint_bridge", Some(json!(true)))?;
                 return Ok(Some(parent));
             }

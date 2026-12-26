@@ -66,7 +66,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         .arg("--target-dir").arg(target).env(ENV, work);
     crate::native_validation::isolate_author_command(&mut command, work)?;
     if let Ok(mode) = std::env::var(CHARACTER) {
-        if !matches!(mode.as_str(), "actions" | "retarget" | "garment") {
+        if !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid") {
             return Err(format!("未知角色制作验收模式 {mode}"));
         }
         command.env(CHARACTER, &mode);
@@ -454,6 +454,12 @@ fn verify_character(
     let digest = |path: &Path| fs::read(path).map(|b| sha256(&b)).map_err(|e| e.to_string());
     let saved = digest(&source)?;
     let steps = &proof["window"]["steps"];
+    // 绑定后标记和新建后移位都应是两次独立编辑。撤销后草稿仍有第一笔修改。
+    if matches!(mode, "garment" | "socket") && (steps[mode]["save"] != json!({"Ok":null})
+        || steps[format!("{mode}_edit")] != 2 || steps[format!("{mode}_undo")] != 1
+        || steps[format!("{mode}_redo")] != 2) {
+        return Err(format!("{mode} 未收到两次独立编辑的历史与保存回执"));
+    }
     match mode {
         "retarget" => {
             if steps["second_clip"]["clip_index"] != 1 {
@@ -485,8 +491,21 @@ fn verify_character(
         }
         "garment" => {
             verify_capture(work, proof, "garment.png")?;
-            if steps["garment"]["save"] != json!({"Ok":null}) { return Err("未收到服装保存回执".into()); }
+            verify_capture(work, proof, "garment-marked.png")?;
             proof["clothing"] = verify_clothing(assets, &source)?;
+        }
+        "socket" => {
+            verify_capture(work, proof, "socket-menu.png")?;
+            verify_capture(work, proof, "socket.png")?;
+            proof["socket"] = fixture::verify_socket(&source)?;
+        }
+        "humanoid" => {
+            for name in ["humanoid-before.png", "humanoid-mapped.png"] { verify_capture(work, proof, name)?; }
+            if steps["humanoid"]["save"] != json!({"Ok":null}) || steps["humanoid_edit"] != 1
+                || steps["humanoid_undo"] != 0 || steps["humanoid_redo"] != 1 {
+                return Err("人形定义未形成独立、可撤销的已保存历史".into());
+            }
+            proof["humanoid"] = fixture::verify_humanoid(&source)?;
         }
         _ => unreachable!(),
     }
@@ -499,6 +518,17 @@ fn verify_character(
         proof["reopen"] = json!({});
         run_window(&command, &output, &mut proof["reopen"])?;
         verify_capture(&output, &proof["reopen"], "reopen.png")?;
+        if mode == "humanoid" && proof["reopen"]["window"]["steps"]["humanoid_row"] != proof["window"]["steps"]["humanoid_row"] {
+            return Err("重开人形定义后骨盆角色与原窗口不符".into());
+        }
+        let reopened = &proof["reopen"]["window"]["steps"];
+        if mode == "garment" && (reopened["hide"] != "HeroMesh" || reopened["tint"] != "1,0.5,0.25,1") {
+            return Err("重开服装的权重页后隐藏节点和染色字段未恢复".into());
+        }
+        if mode == "socket" && (reopened["socket_position"]["parent"] != 8
+            || reopened["socket_position"] != proof["window"]["steps"]["socket_position"]) {
+            return Err("右手挂点重开后父级或局部位置发生变化".into());
+        }
     }
     for (path, before) in &original {
         let expected = if path == fixture::SKIN_AUTHOR && mode != "retarget" { &saved } else { before };
@@ -520,6 +550,13 @@ fn verify_clothing(assets: &Path, saved: &Path) -> Result<Value, String> {
     let joints = |node: &bevy::gltf::gltf::Node<'_>| node.skin().unwrap().joints().map(|j| j.index()).collect::<Vec<_>>();
     let bones = joints(&body);
     if nodes.next().is_some() || bones != joints(&garment) { return Err("角色和服装没有共用关节".into()); }
+    let doc = feathrise_editor_animation_model::data::AnimationDocument::load(saved)?;
+    let metadata = doc.source_structure();
+    let marker = metadata.garment(garment.index())?.ok_or("服装节点没有保存部件标记")?;
+    if marker.hide != ["HeroMesh"] || marker.tint != Some([1., 0.5, 0.25, 1.])
+        || metadata.garment(body.index())?.is_some() {
+        return Err("部件隐藏或染色数据不符，或误标记了身体".into());
+    }
     let src = source.meshes().next().and_then(|m| m.primitives().next()).ok_or("缺少来源网格")?;
     let dst = garment.mesh().and_then(|m| m.primitives().next()).ok_or("缺少服装网格")?;
     let original = src.reader(|_| source.blob.as_deref());
@@ -538,7 +575,7 @@ fn verify_clothing(assets: &Path, saved: &Path) -> Result<Value, String> {
             || j.iter().any(|&i| usize::from(i) >= bones.len())) {
         return Err("服装关节索引、行数或归一化权重不正确".into());
     }
-    Ok(json!({"joints":bones.len(),"vertices":count,"node":garment.index()}))
+    Ok(json!({"joints":bones.len(),"vertices":count,"node":garment.index(),"marker":marker}))
 }
 
 pub(crate) fn preflight(project: &Project) -> Result<Option<PathBuf>, String> {

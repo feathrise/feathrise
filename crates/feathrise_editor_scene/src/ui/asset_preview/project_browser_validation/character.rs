@@ -1,9 +1,10 @@
-//! 独占蒙皮夹具上的跨文件服装与动作制作。窗口只点击原工具，保存后由宿主另开进程复读。
+//! 独占蒙皮夹具上的人形定义、跨文件服装与动作制作。窗口只点击原工具，保存后由宿主另开进程复读。
 use super::*;
 use feathrise_editor_animation::{self as animation, AnimationAction, AnimationButton, MixAction};
-use feathrise_editor_animation_model::preview::PreviewRuntime;
+use feathrise_editor_animation_model::{preview::PreviewRuntime, resources::Session};
 use feathrise_editor_weights_model::{WeightEditor, components::Action as Weight};
 use workflow_validation as bridge;
+pub(super) mod equipment;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
@@ -11,6 +12,8 @@ pub(super) enum Step {
     Manage, Event, Confirm, EventImage, Undo, Redo, VerifyRedo,
     Mix, AddLayer, Preview, MixImage, Bake, Baked,
     OpenClothing(bool), SelectClothing, Copy, OpenWeights, EditWeights, Bind, Bound,
+    Equipment(equipment::Step),
+    OpenDefinition, MissingHip, PickTarget, PickHip, MappedHip, ApplyDefinition,
     Save, Saved, Reopen,
 }
 
@@ -24,29 +27,78 @@ fn click_control(world: &mut World, run: &mut Run, window: Entity, entity: Optio
     click_entity(world, run, window, entity)
 }
 
+fn click_weight(world: &mut World, run: &mut Run, window: Entity, action: Weight) -> bool {
+    let button = visible(world, |button: &Weight| *button == action);
+    click_control(world, run, window, button)
+}
+
 pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: Step) -> Result<Option<Stage>, String> {
     use Step::*;
     let waiting = "character-waiting.png";
     if run.stage_started.elapsed() > Duration::from_secs(4) && !run.screenshots.contains_key(waiting)
-        && !matches!(step, RotationImage | EventImage | MixImage | Bound | Reopen)
+        && !matches!(step, RotationImage | EventImage | MixImage | Bound | MissingHip | MappedHip | Reopen
+            | Equipment(equipment::Step::Marked | equipment::Step::Moved | equipment::Step::Create))
         && !capture(world, run, waiting)? {
         return Ok(None);
     }
     let source = run.assets.join(skin::PATH);
     let state = world.resource::<AnimationEditorState>();
     let current = state.sessions.get(&source);
+    let humanoid = run.character_mode.as_deref() == Some("humanoid");
+    let history = match run.character_mode.as_deref() {
+        Some("humanoid") => "humanoid",
+        Some("garment") => "garment",
+        Some("socket") => "socket",
+        _ => "event",
+    };
+    let has_hip = |s: &Session| s.document.source_structure().json()["nodes"][0]["extras"]["feathriseJoint"] == "Hips";
+    let edited = |s: &Session| match history {
+        "humanoid" => has_hip(s),
+        "garment" => equipment::marked(s),
+        "socket" => equipment::socket_at(s, 0.125),
+        _ => s.document.clips[0].events.len() == 1,
+    };
     let click_mix = |world: &mut World, run: &mut Run, action| {
         let button = visible(world, |button: &AnimationButton| button.action == AnimationAction::Mix(action));
-        click_control(world, run, window, button)
-    };
-    let click_weight = |world: &mut World, run: &mut Run, action| {
-        let button = visible(world, |button: &Weight| *button == action);
         click_control(world, run, window, button)
     };
     let action = |world: &mut World, run: &mut Run, action| {
         click(world, run, window, |button: &SceneEditorActionButton| button.0 == action)
     };
     let next = match step {
+        OpenDefinition | PickTarget | ApplyDefinition => {
+            let (button, next) = match step {
+                OpenDefinition => ("humanoid", if humanoid { MissingHip } else { MappedHip }),
+                PickTarget => ("mapping-target", PickHip),
+                _ => ("mapping-apply", Undo),
+            };
+            let entity = bridge::composition_button(world, button);
+            if !click_control(world, run, window, entity) { return Ok(None); }
+            next
+        }
+        MissingHip | PickHip | MappedHip => {
+            // 角色页与关节选择页共用槽位。读实际文字再点击，不能把上一页的可见按钮当成新一页。
+            let Some(row) = bridge::composition_button(world, "mapping-row-0") else { return Ok(None); };
+            if run.click.is_none() && !crate::ui::file_manager_validation::reveal_rules_control(world, window, row, &mut None) {
+                return Ok(None);
+            }
+            let Some(label) = world.get::<Children>(row).and_then(|children|
+                children.iter().find_map(|child| world.get::<Text>(child))).map(|text| text.0.clone())
+                else { return Ok(None); };
+            if step == PickHip {
+                if label != "0 · FixtureJoint0" || !click_entity(world, run, window, Some(row)) { return Ok(None); }
+                MappedHip
+            } else {
+                let missing = step == MissingHip;
+                let valid = if missing { label.contains("未指定") || label.contains("Unassigned") }
+                    else { label.contains("FixtureJoint0") };
+                let filename = if missing { "humanoid-before.png" } else if humanoid { "humanoid-mapped.png" } else { "reopen.png" };
+                if !label.contains("Hips") || !valid || !capture(world, run, filename)? { return Ok(None); }
+                run.steps.insert(if missing { "unassigned" } else { "humanoid_row" }.into(), json!(label));
+                if !humanoid { return Ok(Some(Stage::Complete)); }
+                if missing { PickTarget } else { ApplyDefinition }
+            }
+        }
         OpenClothing(second) => {
             let row = asset_row(world, author::PATH);
             if !click_entity(world, run, window, row) { return Ok(None); }
@@ -67,17 +119,18 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             return Ok(Some(Stage::SkinAuthor(skin::Stage::Assets)));
         }
         OpenWeights => {
-            if !click_weight(world, run, Weight::Open) { return Ok(None); }
+            if !click_weight(world, run, window, Weight::Open) { return Ok(None); }
             EditWeights
         }
         EditWeights => {
+            let reopen = run.character_mode.as_deref() == Some("reopen");
             if !world.resource::<WeightEditor>().session.as_ref()
-                .is_some_and(|s| s.key.path == skin::PATH && s.doc.surface_count() == 1)
-                || !click_weight(world, run, Weight::Edit) { return Ok(None); }
-            Bind
+                .is_some_and(|s| s.key.path == skin::PATH && s.doc.surface_count() == if reopen { 2 } else { 1 })
+                || !click_weight(world, run, window, Weight::Edit) { return Ok(None); }
+            if reopen { Equipment(equipment::Step::Surface) } else { Bind }
         }
         Bind => {
-            if !click_weight(world, run, Weight::BindGarment) { return Ok(None); }
+            if !click_weight(world, run, window, Weight::BindGarment) { return Ok(None); }
             Bound
         }
         Bound => {
@@ -85,8 +138,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 || !world.resource::<WeightEditor>().session.as_ref().is_some_and(|s|
                     s.key.path == skin::PATH && s.doc.surface_count() == 2)
                 || !capture(world, run, "garment.png")? { return Ok(None); }
-            Save
+            Equipment(equipment::Step::Surface)
         }
+        Equipment(step) => return equipment::advance(world, run, window, step),
         Edit => {
             if !state.visible() || state.busy() || state.source() != Some(&source) { return Ok(None); }
             if !state.editable() && !click_animation(world, run, window, AnimationCommand::ToggleEditing) {
@@ -121,9 +175,10 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         }
         Manage | VerifyRedo => {
             if step == VerifyRedo {
-                let Some(s) = current.filter(|s| !state.busy() && s.document.clips[0].events.len() == 1)
+                let Some(s) = current.filter(|s| !state.busy() && s.dirty() && edited(s))
                     else { return Ok(None); };
-                run.steps.insert("event_redo".into(), json!(s.cursor));
+                run.steps.insert(format!("{history}_redo"), json!(s.cursor));
+                if history != "event" { return Ok(Some(Stage::Character(Save))); }
             }
             let button = bridge::original_manage_button(world);
             if !click_entity(world, run, window, button) { return Ok(None); }
@@ -140,16 +195,23 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             Undo
         }
         Undo => {
-            let Some(cursor) = current.map(|s| s.cursor) else { return Ok(None); };
+            let Some(cursor) = current.filter(|s| !state.busy() && s.dirty() && edited(s)).map(|s| s.cursor)
+                else { return Ok(None); };
             if !action(world, run, EditorAction::Undo) { return Ok(None); }
-            run.steps.insert("event_edit".into(), json!(cursor));
+            run.steps.insert(format!("{history}_edit"), json!(cursor));
             Redo
         }
         Redo => {
-            let Some(cursor) = current.filter(|s| !state.busy() && s.document.clips[0].events.is_empty()).map(|s| s.cursor)
+            // 服装绑定和挂点新建各自保留第一条修改，仅撤销标记或局部坐标。
+            let Some(cursor) = current.filter(|s| !state.busy() && match history {
+                "garment" => s.dirty() && s.document.nodes.len() == 52
+                    && matches!(s.document.source_structure().garment(51), Ok(None)),
+                "socket" => s.dirty() && equipment::socket_at(s, 0.),
+                _ => !s.dirty() && !edited(s),
+            }).map(|s| s.cursor)
                 else { return Ok(None); };
             if !action(world, run, EditorAction::Redo) { return Ok(None); }
-            run.steps.insert("event_undo".into(), json!(cursor));
+            run.steps.insert(format!("{history}_undo"), json!(cursor));
             VerifyRedo
         }
         Mix => {
@@ -207,10 +269,14 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         }
         Reopen => {
             let Some(s) = current.filter(|s| !state.busy() && !s.dirty()) else { return Ok(None); };
+            if has_hip(s) { return Ok(Some(Stage::Character(OpenDefinition))); }
+            if equipment::marked(s) { return Ok(Some(Stage::Character(OpenWeights))); }
+            if equipment::socket_at(s, 0.125) {
+                return Ok(Some(Stage::Character(Equipment(equipment::Step::SelectSocket))));
+            }
             let doc = &s.document;
             let ok = match doc.clips.as_slice() {
                 [base, _, baked] => base.events.len() == 1 && baked.events == base.events,
-                [_] => doc.nodes.len() == 52,
                 _ => false,
             };
             if !ok { return Err("新进程打开的片段、事件或衣物数量不符".into()); }

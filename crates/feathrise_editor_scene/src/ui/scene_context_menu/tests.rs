@@ -32,7 +32,7 @@ fn standalone_glb_menu_separates_file_commands_from_material_cleanup() {
     use crate::ui::asset_preview::gltf_tree::TreeItemBinding;
     let session = EditorAuthoringSession::default();
     let target = |raw, with_file: bool| MenuTarget::Asset {
-        row: Entity::PLACEHOLDER, binding: (7, raw), branch: true, focus: false, selected: None,
+        row: Entity::PLACEHOLDER, binding: (7, raw), branch: true, focus: false, selected: None, node: None,
         file: with_file.then(|| TreeItemBinding {
             asset_root: "assets".into(), path: "Cube.glb".into(), tab: 1, revision: 7, generation: 2,
         }),
@@ -49,6 +49,19 @@ fn standalone_glb_menu_separates_file_commands_from_material_cleanup() {
     assert!(materials.shows(SceneMenuAction::CleanUnusedMaterials, &session, false));
     assert!(!root.shows(SceneMenuAction::CleanUnusedMaterials, &session, false));
     assert!(!other.shows(SceneMenuAction::CleanUnusedMaterials, &session, false));
+    let mut bone = target(8, true);
+    for empty_socket in [false, true] {
+        if let MenuTarget::Asset { node, .. } = &mut bone { *node = Some((3, empty_socket)); }
+        assert!(bone.shows(SceneMenuAction::NewGlbContent, &session, false));
+        assert!(bone.shows(SceneMenuAction::NewSocket, &session, true));
+        assert_eq!(bone.shows(SceneMenuAction::DeleteSocket, &session, false), empty_socket);
+        assert!(!bone.shows(SceneMenuAction::NewGlbCuboid, &session, true));
+        assert!(!bone.shows(SceneMenuAction::CleanUnusedMaterials, &session, false));
+    }
+    for target in [root, materials, other] {
+        assert!(!target.shows(SceneMenuAction::NewSocket, &session, true));
+        assert!(!target.shows(SceneMenuAction::DeleteSocket, &session, false));
+    }
 }
 
 #[test]
@@ -59,7 +72,7 @@ fn mounted_and_standalone_branches_offer_the_same_navigation_without_author_perm
         let scene = MenuTarget::BranchOnly { row: Entity::PLACEHOLDER,
             branch: BranchSubject::Scene { revision: 1, entries: 7, index } };
         let asset = MenuTarget::Asset { row: Entity::PLACEHOLDER, binding: (7, index.unwrap_or(usize::MAX)),
-            branch: true, focus: false, selected: None, file: None };
+            branch: true, focus: false, selected: None, file: None, node: None };
         for (action, expected) in [(SceneMenuAction::ExpandDescendants, true), (SceneMenuAction::CollapseDescendants, true),
             (SceneMenuAction::CollapseOtherBranches, index.is_some()), (SceneMenuAction::CleanUnusedMaterials, false),
             (SceneMenuAction::Delete, false)] {

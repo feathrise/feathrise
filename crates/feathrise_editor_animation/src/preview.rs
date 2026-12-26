@@ -6,7 +6,7 @@
 use feathrise_editor_animation_model::{assembly::AnimationSystems, host::AnimationHost, media::*};
 pub(super) use feathrise_editor_animation_model::preview::*;
 use super::{
-    data::{AnimationDocument, Channel, Node, preview_joint_topology},
+    data::{AnimationDocument, Channel, Node},
     resources::{AnimationEditorState, BindingState},
     skeleton::{self, SkeletonPresentation},
     types::PoseDraft,
@@ -184,11 +184,7 @@ fn prepare_placed_pose(
         minimum = Vec3::splat(-0.5);
         maximum = Vec3::splat(0.5);
     }
-    let mut skeleton = document.skin_preview_topology();
-    if skeleton.is_empty() {
-        // 无蒙皮声明的动作仍可编辑，使用当前片段的节点关系。
-        skeleton = preview_joint_topology(&document.nodes, channels.iter().map(|channel| channel.node)).into();
-    }
+    let skeleton = document.animation_preview_topology(channels);
     // 保留原取景留白，轮廓本身改为相机投影的固定像素尺寸。
     let padding = Vec3::splat(((maximum - minimum).max_element() * 0.03).max(0.02));
     Pose {
