@@ -4,7 +4,8 @@ use bevy::tasks::Task;
 use feathrise_scene_content::{
     SceneId, SceneTerrainCollection, SceneTerrainKind, TerrainId,
 };
-pub(crate) use feathrise_editor_scene_model::terrain::{Mutation, TerrainRequest};
+pub(crate) use feathrise_editor_scene_model::terrain::Mutation;
+pub(crate) use feathrise_editor_scene_queries::terrain::TerrainRequest;
 pub(super) use feathrise_editor_scene_model::terrain::Prepared;
 
 /// 创建面板的来源与放置方式只影响下一次添加，不借用当前所选对象的类型。

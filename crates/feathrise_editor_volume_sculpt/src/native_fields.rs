@@ -4,7 +4,7 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool},
 };
-use feathrise_editor_scene_model::volume_sculpt::NativeFieldInput;
+use feathrise_editor_scene_queries::volume_sculpt::NativeFieldInput;
 use feathrise_scene_content::*;
 use feathrise_terrain::volume::sparse::paged::*;
 use std::path::PathBuf;

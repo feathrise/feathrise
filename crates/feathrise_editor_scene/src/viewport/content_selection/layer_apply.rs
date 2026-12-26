@@ -45,11 +45,7 @@ pub(crate) fn sync_sidebar_layer_selection(
             state.selected = Some(LayerTarget::Placement(id.clone())); // 保持所有类型只有一个正式目标。
             if let Some(selection) = browser.selection.as_ref() {
                 state.selected_placement_hit = Some(super::placement::PlacementViewportHit::SceneMesh(selection.clone()));
-                state.placement_hits.insert(
-                    id.clone(),
-                    super::placement::PlacementViewportHit::SceneMesh(selection.clone()),
-                ); // 侧栏精确网格仍可供统一覆盖读取。
-            }
+            } // 树选择只属于正式目标，不伪造带射线凭据的候选。
             return; // 作者工具记忆不能覆盖本次场景树选择。
         }
     }
@@ -194,9 +190,12 @@ pub(crate) fn apply_layer_candidate(
         Option<ResMut<crate::authoring::terrain_documents::TerrainDocumentTask>>,
         crate::ui::water_feature_list::WaterSourceSelectionGuard,
         Option<Res<crate::ui::scene_objects::SceneObjectState>>,
+        super::placement::PickPlacements,
+        feathrise_editor_scene_queries::layer_query::PickGround,
+        super::subscenes::PickActivity,
     ), // 来源切换作为一个SystemParam组合，保持Bevy的16项系统参数预算。
 ) {
-    let (mut terrains, mut documents, mut source_guard, objects) = sources;
+    let (mut terrains, mut documents, mut source_guard, objects, placements, ground, activity) = sources;
     // 与贴地推进同属Tasks但不是同一串行链；poll之后、apply之前的派生换代也须撤销旧空命中。
     state.invalidate_derived_pose(&session, domain.observed_generation, modes.selection_filter(&editor));
     if editor.suppress_world_pick_this_frame {
@@ -210,6 +209,41 @@ pub(crate) fn apply_layer_candidate(
         state.hover_author_index = None;
         state.clear_objects = false;
     } // 进入变换同帧也要拒绝旧选层/空命中，正式目标与场景树网格保持不变。
+    // 先只读核对待切换的来源。切源本身被拒绝时保留已确认行、画布和卡片，不给旧行换发凭据。
+    let pending = state.apply.take();
+    let candidate_index = state.apply_candidate_index.take();
+    let (mut author_index, switch_canvas) = if let (Some(index), Some(target)) = (candidate_index, pending.as_ref()) {
+        let Some(candidate) = state.candidates.get(index).filter(|candidate| &candidate.target == target) else { return; };
+        (candidate.author_index, state.candidate_uses_canvas(target))
+    } else { (state.selected_author_index, false) };
+    if switch_canvas && let Some(target) = pending.as_ref() {
+        let valid_identity = session.draft.as_ref().is_some_and(|draft| state.identity.as_ref().is_some_and(|identity|
+            editor.selected_scene_id.as_ref() == Some(&draft.scene_id)
+                && identity.scene_id == draft.scene_id && identity.revision == session.revision
+                && identity.domain_hash == draft.adopted_domain_hash() && identity.generation == domain.observed_generation
+                && identity.filter == modes.selection_filter(&editor)));
+        if !valid_identity {
+            editor.status = "候选来源已变化，请重新点击视口".into();
+            return;
+        }
+        if matches!(target, LayerTarget::TerrainObject(id) if state.candidate_canvas.as_ref()
+            .is_some_and(|source| source.id.as_str() == id && editor.terrain_hidden.contains(&source.id))) {
+            editor.status = "目标已隐藏；请在场景树管理保护状态".into();
+            return;
+        }
+        if let Err(error) = state.validate_candidate_source(session.draft.as_ref().unwrap(), target, author_index) {
+            editor.status = error;
+            return;
+        }
+    }
+    // 轮询后仍可能换代。切源写入、空命中清选和隔帧确认都先核对整次射线。
+    if let Some(ticket) = &state.candidate_ticket
+        && state.identity.as_ref().is_none_or(|key|
+            !super::layer_query::current_pick(key, ticket, &session, &editor, &ground, &placements)
+            || !ticket.subscenes_current(&key.scene_id, &activity)) {
+        state.discard_candidates();
+        if candidate_index.is_some() { return; } // 树上直选独立于旧射线，继续走统一出口。
+    }
     // 所有变更仅影响编辑器资源。
     domain.suppress_layer_highlight = modes.mode == ViewportMode::Select
         && !matches!(
@@ -247,45 +281,19 @@ pub(crate) fn apply_layer_candidate(
         editor.status = "此处没有符合筛选的作者层".to_owned();
         state.clear_objects = false;
     } // 完整空命中是明确取消，不保留旧对象高亮。
-    let Some(mut target) = state.apply.take() else {
-        state.apply_candidate_index = None;
-        return;
-    }; // 稳定帧不扫描数据或修改选择。
-    let candidate_index = state.apply_candidate_index.take();
+    let Some(mut target) = pending else { return; };
     if candidate_index.is_some() && state.identity.as_ref().is_none_or(|identity|
         identity.placement_derived_pose_revision != session.placement_derived_pose_revision) {
         editor.status = "候选姿态已变化，请重新点击视口".into();
         return; // 所有候选行都依赖点击姿态，普通资产也不能绕过画布类型门确认旧命中。
     }
-    let mut author_index = if let Some(index) = candidate_index {
-        let Some(candidate) = state.candidates.get(index).filter(|candidate| candidate.target == target) else { return; };
-        candidate.author_index
-    } else { state.selected_author_index };
     if state.additive && !matches!(target, LayerTarget::Placement(_))
         && let Some(selection) = multi_selection.as_ref().filter(|selection| !selection.members.is_empty()) {
         crate::viewport::multi_select::publish_primary(selection, &mut browser, &mut state);
         editor.status = "Shift增减选择只适用于普通摆放资产".into();
         return; // 来源恢复之前即拒绝跨类别增减，不能让保留的正式资产选集被动换槽。
     }
-    if state.candidate_uses_canvas(&target) && candidate_index.is_some() {
-        let valid_identity = session.draft.as_ref().is_some_and(|draft| state.identity.as_ref().is_some_and(|identity|
-            editor.selected_scene_id.as_ref() == Some(&draft.scene_id)
-                && identity.scene_id == draft.scene_id && identity.revision == session.revision
-                && identity.domain_hash == draft.adopted_domain_hash() && identity.generation == domain.observed_generation
-                && identity.filter == modes.selection_filter(&editor)));
-        if !valid_identity {
-            editor.status = "候选来源已变化，请重新点击视口".into();
-            return;
-        }
-        if matches!(&target, LayerTarget::TerrainObject(id) if state.candidate_canvas.as_ref()
-            .is_some_and(|source| source.id.as_str() == id && editor.terrain_hidden.contains(&source.id))) {
-            editor.status = "目标已隐藏；请在场景树管理保护状态".into();
-            return;
-        }
-        if let Err(error) = state.validate_candidate_source(session.draft.as_ref().unwrap(), &target, author_index) {
-            editor.status = error;
-            return;
-        }
+    if switch_canvas {
         let terrain = state.candidate_terrain(&target).cloned();
         let before_revision = session.revision;
         let busy = source_guard.busy(&session);
@@ -312,6 +320,11 @@ pub(crate) fn apply_layer_candidate(
     }
     let previous_tool = editor.tool; // 全局选择模式必须保持Inspect输入门。
     if let LayerTarget::Placement(id) = &target {
+        if candidate_index.is_some() && !placements.current(&draft.scene_id, id, state.placement_hits.get(id)) {
+            state.discard_candidates(); // 卡片可跨多帧停留，先复核再改多选、场景树或正式选中项。
+            editor.status = "摆放实例已变化，请重新点击视口".into();
+            return;
+        }
         let allowed = browser.placement_record_index(id, session.placement_structure_revision)
             .and_then(|index| draft.placements.placements.get(index))
             .is_some_and(|record| record.id == *id
@@ -420,8 +433,10 @@ pub(crate) fn apply_layer_candidate(
                 state.selected_placement_hit.as_ref().filter(|hit| match hit {
                     super::placement::PlacementViewportHit::SceneMesh(selection) => selection.placement_id == *id,
                     super::placement::PlacementViewportHit::Primitive { placement_id, .. } => placement_id == id,
-                }).cloned().or_else(|| state.placement_hits.get(id).cloned())
-            } else { state.placement_hits.get(id).cloned() };
+                }).cloned()
+            } else if candidate_index.is_some() {
+                state.placement_hits.get(id).map(|hit| hit.hit.clone())
+            } else { None };
             if let Some(hit) = hit {
                 confirmed_placement_hit = Some(hit.clone());
                 super::placement::select_placement_hit(

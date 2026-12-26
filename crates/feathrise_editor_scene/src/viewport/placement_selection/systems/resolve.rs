@@ -3,7 +3,6 @@ use bevy::prelude::*;
 use feathrise_editor_scene_model::placement::selection::{
     LookupSources, LookupTarget, PlacementLookup,
 };
-use feathrise_scene::ScenePlacementInstance;
 
 use super::super::{
     PlacementMeshResolution, SelectedPlacementViewportState, selected_placement_mesh_info,
@@ -12,7 +11,7 @@ use crate::authoring::EditorAuthoringSession; // 当前草稿和未保存精确�
 use crate::resources::SceneEditorState; // 关闭F12时撤销解析与定位请求。
 use crate::types::EditorTool; // 只在选择模式应用候选悬停。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 读取右栏公开稳定网格选择。
-use crate::ui::placement_instances::PlacementInstanceIndex;
+use crate::ui::placement_instances::{PlacementInstanceIndex, PlacementRoots, for_each_active_root};
 use crate::viewport::content_selection::LayerCandidateState; // 高亮解析消费统一候选的只读身份。 // 正式根按场景和稳定ID O(1)定位小集合。
 
 /// 优先采用当前作者会话的未保存精确预览；否则只接受唯一活动正式根。
@@ -21,19 +20,17 @@ pub(crate) fn resolve_active_root(
     placement_id: &str,
     session: &EditorAuthoringSession,
     root_index: &PlacementInstanceIndex,
-    roots: &Query<(Entity, &ScenePlacementInstance)>,
+    roots: &PlacementRoots,
 ) -> Result<Option<(Entity, bool)>, String> {
     if let Some(entity) = session.placement_previews.get(placement_id).copied()
-        && roots.get(entity).is_ok_and(|(_, instance)| {
-            instance.scene_id() == scene_id && instance.id() == placement_id && instance.is_active()
-        })
+        && roots.is_active(entity, scene_id, placement_id)
     {
         return Ok(Some((entity, true))); // 未保存作者预览与当前草稿一一对应，优先于旧正式版本。
     }
 
     let mut found = None; // 同图同ID正常情况下只存在一个活动正式根。
     let mut ambiguous = false; // 多个活动根时绝不猜测高亮哪一个空间实例。
-    root_index.for_each_active_root(scene_id, placement_id, roots, |entity| {
+    for_each_active_root(root_index, scene_id, placement_id, roots, |entity| {
         if found.replace(entity).is_some() {
             ambiguous = true; // 索引小集合内第二个活动根即构成运行时身份歧义。
         }
@@ -57,7 +54,7 @@ pub(crate) fn resolve_selected_placement_mesh(
     sources: LookupSources,
     mut state: ResMut<SelectedPlacementViewportState>,
     pending: Query<(), With<crate::authoring::DirectMeshPreviewPending>>,
-    roots: Query<(Entity, &ScenePlacementInstance)>,
+    roots: PlacementRoots,
 ) {
     state.previewing = editor.open
         && editor.tool == EditorTool::Inspect

@@ -18,7 +18,7 @@ pub(super) struct NativeFieldGesture {
 }
 
 pub(super) fn input(
-    tools: Option<Res<feathrise_editor_scene_model::terrain::TerrainTools>>,
+    tools: Option<Res<feathrise_editor_scene_queries::terrain::TerrainTools>>,
     volume_tools: Option<Res<super::types::VolumeSculptTools>>,
     mut editor: ResMut<SceneEditorState>,
     cursor_hit: Res<SceneCursorHit>,

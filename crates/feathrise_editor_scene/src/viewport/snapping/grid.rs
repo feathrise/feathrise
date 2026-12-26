@@ -9,7 +9,8 @@ use crate::{
     viewport::{multi_select::PlacementSelectionSet, placement_move::PlacementMoveState},
 };
 use bevy::prelude::*;
-use feathrise_editor_scene_model::selection::snapping::{EditorGridGizmos, EditorGridOutlineGizmos, GridMarker, SnapOperations};
+use feathrise_editor_scene_model::selection::snapping::{EditorGridGizmos, EditorGridOutlineGizmos, GridMarker};
+use feathrise_editor_scene_queries::snapping::SnapOperations;
 use feathrise_editor_core::EditorSettings;
 #[cfg(test)]
 use feathrise_editor_core::{EditorSnapMode, viewport::EditorView};

@@ -9,7 +9,7 @@ use feathrise_scene::{
 };
 
 use super::super::resources::{EditorAuthoringSession, WaterBrushStroke, WaterPreviewState};
-use feathrise_editor_scene_model::water::WaterPreviewInput;
+use feathrise_editor_scene_queries::water::WaterPreviewInput;
 use crate::resources::SceneEditorState;
 
 /// 当前联合修订没有在途、已采用或已失败结果时，提交一次全层后台构建。

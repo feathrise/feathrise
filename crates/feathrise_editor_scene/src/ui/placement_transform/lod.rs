@@ -1,11 +1,10 @@
 //! 摆放网格的对象LOD策略；显示与碰撞分别覆盖全局，沿完整记录事务保存和撤销。
 
 use bevy::prelude::*;
-use feathrise_scene::ScenePlacementInstance;
 use feathrise_scene_content::{MeshLodMode, MeshLodPolicy, ScenePlacementRecord};
 use super::{PlacementTransformAction as Action, PlacementTransformField as Field, PlacementTransformTarget};
 use crate::{authoring::{EditorAuthoringSession, EditorCommand}, resources::SceneEditorState,
-    ui::placement_instances::PlacementInstanceIndex};
+    ui::placement_instances::{PlacementInstanceIndex, PlacementRoots}};
 
 pub(super) fn is_action(action: Action) -> bool {
     matches!(action, Action::DisplayLodInherit | Action::DisplayLodOriginal | Action::DisplayLodCustom
@@ -66,7 +65,7 @@ pub(super) fn set_field_value(field: Field, record: &mut ScenePlacementRecord, v
 pub(super) fn apply(
     action: Action, target: &PlacementTransformTarget, before: ScenePlacementRecord,
     commands: &mut Commands, server: &AssetServer, session: &mut EditorAuthoringSession,
-    index: &PlacementInstanceIndex, roots: &Query<(Entity, &ScenePlacementInstance)>,
+    index: &PlacementInstanceIndex, roots: &PlacementRoots,
     editor: &mut SceneEditorState, terrain: &feathrise_scene::TerrainObjectQueries,
 ) -> Result<(), String> {
     if before.terrain_patch.is_some() { return Err("三维地形请使用地形属性中的LOD设置".into()); }

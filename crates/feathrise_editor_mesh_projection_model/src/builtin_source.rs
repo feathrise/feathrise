@@ -1,11 +1,12 @@
 //! 内置原件在首次候选创建前已经可交互，认领时就要冻结真实图元和资产。
 use super::{
-    COMPARISON_BYTES_PER_FRAME,
+    BuiltinProjection, COMPARISON_BYTES_PER_FRAME,
     mesh_asset_versions::MeshAssetVersions,
     mesh_equivalence::{MeshEquivalence, MeshVersions},
 };
 use bevy::{mesh::VertexAttributeValues, prelude::*, tasks::{AsyncComputeTaskPool, Task, futures::check_ready}};
 use feathrise_scene_content::ScenePlacementAssetTarget;
+use feathrise_scene_core::placement::ScenePlacementPrimitiveVisual;
 
 pub(super) struct BuiltinSource {
     handle: Handle<Mesh>,
@@ -16,10 +17,9 @@ pub(super) struct BuiltinSource {
 }
 
 impl BuiltinSource {
-    pub(super) fn claim(world: &mut World, node: Entity, primitive: Entity) -> Result<Self, String> {
+    pub(super) fn claim(world: &mut World, target: ScenePlacementAssetTarget, primitive: Entity) -> Result<Self, String> {
         let handle = world.get::<Mesh3d>(primitive).ok_or("内置原图元缺少网格")?.0.clone();
-        let target = world.get::<feathrise_scene::ScenePlacementInstance>(node)
-            .ok_or("内置网格实例已失效")?.asset_target().clone();
+        let generate = world.resource::<BuiltinProjection>().generate;
         // 参数立方体在挂载时另写固定十二三角的 UV0。只冻结这 36 对 UV，其他属性由原配方重建。
         let uv = if matches!(target, ScenePlacementAssetTarget::Cuboid { .. }) {
             let Some(VertexAttributeValues::Float32x2(uv)) = world.resource::<Assets<Mesh>>().get(&handle)
@@ -29,7 +29,7 @@ impl BuiltinSource {
         } else { None };
         world.resource_mut::<MeshAssetVersions>().watch(handle.id());
         let building = AsyncComputeTaskPool::get().spawn(async move {
-            let mut mesh = feathrise_scene::editable_mesh_mesh(target.editable_geometry().ok_or("内置网格配方已失效")?);
+            let mut mesh = generate(target.editable_geometry().ok_or("内置网格配方已失效")?);
             if let Some(uv) = uv { mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv); }
             Ok(mesh)
         });
@@ -42,7 +42,7 @@ impl BuiltinSource {
 
     fn observed(&self, world: &World, primitive: Entity) -> Result<Option<MeshVersions>, String> {
         if world.get::<Mesh3d>(primitive).is_none_or(|mesh| mesh.0 != self.handle)
-            || world.get::<feathrise_scene::ScenePlacementPrimitiveVisual>(primitive).is_none()
+            || world.get::<ScenePlacementPrimitiveVisual>(primitive).is_none()
             || world.get::<Transform>(primitive) != Some(&Transform::IDENTITY) {
             return Err("内置网格的原始图元已变化".into());
         }
@@ -77,4 +77,17 @@ impl BuiltinSource {
         }
         Ok(true)
     }
+}
+
+#[test]
+fn builtin_without_placement_adapter_cannot_be_wrapped_as_a_glb() {
+    let mut world = World::new();
+    let root = world.spawn_empty().id();
+    let primitive = world.spawn((ScenePlacementPrimitiveVisual, Mesh3d::default(),
+        Transform::IDENTITY, Visibility::Inherited, ChildOf(root))).id();
+    let mut base = super::NodeSurfaces::begin(&mut world, root).unwrap();
+    assert_eq!(base.wrap_step(&mut world).unwrap_err(), "内置网格实例或投影接口不可用");
+    assert!(base.unwrap_step(&mut world));
+    assert_eq!(world.get::<ChildOf>(primitive).unwrap().parent(), root);
+    assert!(world.get::<super::NodeSurfaceGroup>(primitive).is_none());
 }

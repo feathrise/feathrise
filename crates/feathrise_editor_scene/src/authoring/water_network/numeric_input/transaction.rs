@@ -7,7 +7,7 @@ use super::{
     target_value,
 }; // 稳定点身份与单字段读写共用生产路径。
 use crate::authoring::resources::EditorAuthoringSession; // ECS包装只定位当前草稿。
-use feathrise_editor_scene_model::water::WaterNetwork;
+use feathrise_editor_scene_queries::water::WaterNetwork;
 
 /// 只在同场景、同稳定点的当前字段仍等于latest时恢复before。
 fn rollback_owned_water_field(

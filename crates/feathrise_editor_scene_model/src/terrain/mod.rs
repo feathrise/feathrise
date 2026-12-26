@@ -11,8 +11,8 @@ mod resources;
 pub use brush::ObjectBrushInput;
 pub use canvas::{author_folder, TerrainCanvas, TerrainDocumentIdentity};
 pub use ground::{GroundHit, GroundRay};
-pub use objects::{Mutation, Prepared, TerrainRequest};
-pub use resources::{TerrainTools, LoadVegetation};
+pub use objects::{Mutation, Prepared};
+pub use resources::LoadVegetation;
 
 /// 清单、脏画布和已保存对象须由同一批预检产生；提交失败时场景不清除任何画布的脏责任。
 pub struct TerrainSavePlan {

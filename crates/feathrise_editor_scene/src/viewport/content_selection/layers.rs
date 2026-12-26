@@ -4,7 +4,9 @@ use super::super::modes::SelectionFilter;
 use bevy::{prelude::*, tasks::Task}; // 会话数据与非阻塞任务句柄。
 use feathrise_scene_content::{SceneId, TerrainId}; // 防止跨场景、同名作者层串选。
 
-pub(crate) use feathrise_editor_scene_model::selection::query::{Identity, LayerCandidate, LayerTarget, Request, ViewportTreeSelection};
+pub(crate) use feathrise_editor_scene_model::selection::query::{Identity, LayerCandidate, LayerTarget, ViewportTreeSelection};
+pub(crate) use feathrise_editor_scene_queries::layer_query::Request;
+use feathrise_editor_scene_queries::layer_query::{GroundStamp, PickTicket};
 
 pub(super) struct CanvasWait {
     pub request: Request,
@@ -15,7 +17,7 @@ pub(super) struct CanvasWait {
 pub struct LayerCandidateState {
     pub(crate) additive: bool, // 与完整候选同票据采用，候选列表确认也沿用这次增减语义。
     pub(super) placement_hits:
-        std::collections::HashMap<String, super::placement::PlacementViewportHit>, // 与候选结果原子采用的精确网格身份。
+        std::collections::HashMap<String, feathrise_editor_scene_queries::layer_query::PlacementHit>, // 与候选结果原子采用的精确网格身份。
     pub(super) selected_placement_hit: Option<super::placement::PlacementViewportHit>, // 正式确认只保留一项；新候选采用不能提前覆盖原子网格。
     pub(super) confirmed_viewport_selection: bool, // 正式来源独立于临时列表；派生失效后仍保留原选择范围。
     pub(crate) selected: Option<LayerTarget>, // 正式选中的作者层。
@@ -30,6 +32,7 @@ pub struct LayerCandidateState {
     pub(super) task: Option<Task<(Identity, Request, Vec<LayerCandidate>)>>, // 一个实际在途worker。
     pub(super) task_identity: Option<Identity>, // 只允许正式画布采用显式转接修订，其他作者换代仍拒收。
     pub(super) waiting_canvas: Option<CanvasWait>, // 同次点击等待最近网格的完整画布，不要求再点一次。
+    pub(super) candidate_ticket: Option<PickTicket>, // 正式确认前再次核验，包括空命中和跨帧保留的候选卡。
     pub(super) canvas_terrain: Option<feathrise_scene_content::TerrainId>, // 当前正式选择的作者画布归属。
     pub(super) candidate_canvas: Option<std::sync::Arc<feathrise_scene_content::SceneTerrainObject>>, // 同批普通作者候选的原画布；RootWater另属根，切源不改写本字段。
     pub(super) candidate_water_canvas: Option<std::sync::Arc<feathrise_scene_content::SceneTerrainObject>>, // 普通Water沿用输入时的私有源，不借地表查询后来采用的另一画布。
@@ -201,20 +204,7 @@ impl LayerCandidateState {
             } else { self.identity = None; }
             // 场景级正式目标只续接作者修订，旧点击失效后表单仍有身份；派生代次留给原失效门核对。
             // 私有作者层不借此分支续接，避免跨画布的同名水、地表或植被获得编辑权限。
-            self.candidates.clear();
-            self.placement_hits.clear();
-            self.candidate_canvas = None;
-            self.candidate_water_canvas = None;
-            self.hover = None;
-            self.hover_author_index = None;
-            self.pixel = None;
-            self.apply = None;
-            self.apply_candidate_index = None;
-            self.clear_objects = false;
-            self.index = 0;
-            self.page = 0;
-            self.pointer_over_ui = false;
-            self.ui_revision = self.ui_revision.wrapping_add(1);
+            self.discard_candidates();
             // 仅淘汰旧候选表现与待采用副作用；不能用freeze换票据取消合法续接，或重盖旧请求的派生姿态。
             // 正式selected、独立精确命中与视口来源仍归上一确认所有，在途Task继续占用唯一槽。
             return; // 新单击仍在查询时，旧画布完成不得取消它；结果必须再次核对实际作者画布。
@@ -224,8 +214,7 @@ impl LayerCandidateState {
                 self.clear(); // 非本次点击触发的换槽，不能把旧网格同名草、表层或水域留在新画布上。
             } else if let Some(identity) = self.identity.as_mut().filter(|key| key.revision == before_revision) {
                 identity.revision = revision; // 场景级角色/资产的明确选择不被无关画布完成抢走。
-                self.candidates.clear();
-                self.ui_revision = self.ui_revision.wrapping_add(1);
+                self.discard_candidates();
             }
             return; // 用户已经改选其他对象时，旧网格画布不能抢回属性栏。
         }
@@ -282,7 +271,7 @@ impl LayerCandidateState {
                     super::placement::PlacementViewportHit::Primitive { placement_id, .. } => placement_id == id,
                 }
         }); // 悬停读取本次候选；正式选择读取独立确认值，不能借同ID的新子网格覆盖原路径。
-        match confirmed.or_else(|| self.placement_hits.get(id))? {
+        match confirmed.or_else(|| self.placement_hits.get(id).map(|hit| &hit.hit))? {
             super::placement::PlacementViewportHit::SceneMesh(selection) => Some(selection), // 悬停借用同一完整结果的网格身份。
             super::placement::PlacementViewportHit::Primitive { .. } => None, // 子资产不能伪造Scene0节点路径。
         }
@@ -319,7 +308,7 @@ impl LayerCandidateState {
         ray: Ray3d,
         world: Option<Vec3>,
         pixel: Vec2,
-        _size: Vec2, // 侧栏卡片不再依赖视口尺寸。
+        ground_stamp: GroundStamp, // 必须在射线采样时冻结，等待后台槽或画布期间不能续借新地面。
         radius: f32,
         preferred: Option<(u64, Vec3, f32)>,
     ) {
@@ -330,7 +319,8 @@ impl LayerCandidateState {
         self.waiting_canvas = None; // 新点击永久取消旧画布等待，不借后续载入重新获权。
         self.request = Some(Request {
             canvas_terrain: None, canvas_definition: None, water_canvas_definition: None, hit_terrain: None,
-            terrain_ground: None, terrain_objects: Default::default(), hidden_terrains: Default::default(),
+            ground_stamp, placement_stamp: None, terrain_ground: None, incomplete: None,
+            terrain_objects: Default::default(), hidden_terrains: Default::default(),
             subscenes: Default::default(),
             additive: false,
             gameplay: Default::default(), // 只冻结本次票据的玩法作者数据。
@@ -349,6 +339,35 @@ impl LayerCandidateState {
             placement_hits: Default::default(), // 不继承上次点击的精确网格。
             ticket: self.ticket,
         }); // 不克隆场景。
+    }
+
+    /// 只撤销已公布的候选，保留已确认的精确网格和独立在途的新点击。
+    pub(super) fn discard_candidates(&mut self) {
+        self.candidates.clear();
+        self.candidate_ticket = None;
+        self.placement_hits.clear();
+        self.candidate_canvas = None;
+        self.candidate_water_canvas = None;
+        self.hover = None;
+        self.hover_author_index = None;
+        self.pixel = None;
+        self.apply = None;
+        self.apply_candidate_index = None;
+        self.clear_objects = false;
+        self.index = 0;
+        self.page = 0;
+        self.pointer_over_ui = false;
+        self.ui_revision = self.ui_revision.wrapping_add(1);
+    }
+
+    /// 休眠时任务轮询会暂停。同一驻留场景恢复后也不能再采用切换前的点击。
+    pub(crate) fn suspend_pending(&mut self) {
+        if self.request.is_some() || self.task_identity.is_some() || self.waiting_canvas.is_some()
+            || self.apply.is_some() || self.clear_objects {
+            self.freeze_selection();
+        }
+        // 正式选择保留，已经显示但尚可二次确认的卡片也必须随驻留挂起失效。
+        if self.candidate_ticket.is_some() { self.discard_candidates(); }
     }
 
     /// 进入变换时只取消未确认的点击/悬停；保留正式目标、作者下标和精确网格缓存。
@@ -390,17 +409,11 @@ impl LayerCandidateState {
             && request.identity.placement_derived_pose_revision == session.placement_derived_pose_revision);
         let explicit_apply = self.apply_candidate_index.is_none().then(|| self.apply.take()).flatten();
         self.freeze_selection(); // 在途Task仍占原槽；旧候选、空命中和后台结果一并失去采用票据。
+        self.discard_candidates();
         self.apply = explicit_apply; // 场景树等无候选行的明确目标不依赖旧距离快照。
-        self.candidates.clear();
-        self.placement_hits.clear(); // 候选命中表可以全部失效，正式精确身份由独立单项保留。
-        self.candidate_canvas = None;
-        self.candidate_water_canvas = None;
-        self.index = 0;
-        self.page = 0;
         if let Some(identity) = self.identity.as_mut() {
             identity.placement_derived_pose_revision = session.placement_derived_pose_revision;
         }
-        self.ui_revision = self.ui_revision.wrapping_add(1);
         if let Some(mut request) = pending {
             request.ticket = self.ticket;
             request.identity.ticket = self.ticket;
@@ -415,6 +428,7 @@ impl LayerCandidateState {
         self.waiting_canvas = None;
         self.task_identity = None;
         self.canvas_terrain = None;
+        self.candidate_ticket = None;
         self.candidate_canvas = None;
         self.candidate_water_canvas = None;
         self.identity = None; // 相同名字也不能跨代继承。

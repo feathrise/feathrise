@@ -5,6 +5,7 @@ use super::{
     transaction::MoveWorld,
 };
 use crate::authoring::{EditorAuthoringSession, placement_record_bounds};
+use crate::ui::placement_instances::for_each_active_root;
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, ScenePlacementRecord, TerrainObjectTransform};
 
@@ -35,14 +36,13 @@ impl MoveWorld<'_, '_> {
         if drag.phase != super::group_types::GroupPhase::Preparing
             || session.placement_previews.get(&member.id) != Some(&pending)
             || self.group_roots.get(pending).is_err()
-            || !self.roots.get(pending).is_ok_and(|(_, instance)| instance.scene_id() == &drag.scene_id
-                && instance.id() == member.id && instance.is_active()) {
+            || !self.roots.is_active(pending, &drag.scene_id, &member.id) {
             return false;
         }
         if epoch == drag.root_epoch { return true; }
         if epoch != drag.root_epoch.wrapping_add(1) { return false; }
         let mut registered = false;
-        self.index.for_each_active_root(&drag.scene_id, &member.id, &self.roots, |entity| registered |= entity == pending);
+        for_each_active_root(&self.index, &drag.scene_id, &member.id, &self.roots, |entity| registered |= entity == pending);
         registered // 差值恰为一次且新地址确已登记，不能把同帧外部Add/Remove误当作自己的补生。
     }
 
@@ -60,8 +60,7 @@ impl MoveWorld<'_, '_> {
         let map = &session.draft.as_ref().ok_or("场景已离开")?.scene_id;
         let mut entities = Vec::new();
         let preview = session.placement_previews.get(&record.id).copied().filter(|entity|
-            self.group_roots.get(*entity).is_ok() && self.roots.get(*entity).is_ok_and(|(_, instance)|
-                instance.scene_id() == map && instance.id() == record.id && instance.is_active()));
+            self.group_roots.get(*entity).is_ok() && self.roots.is_active(*entity, map, &record.id));
         if let Some(entity) = preview {
             entities.push(entity);
         } else {
@@ -78,9 +77,7 @@ impl MoveWorld<'_, '_> {
             let Ok((transform, parent)) = self.group_roots.get(entity) else {
                 return Err("选中资产的运行时根已失效".into());
             };
-            if self.roots.get(entity).is_ok_and(|(_, instance)| {
-                !instance.is_active() || instance.scene_id() != map || instance.id() != record.id
-            }) {
+            if !self.roots.is_active(entity, map, &record.id) {
                 return Err("选中资产根已换代".into());
             }
             let parent = parent.map(ChildOf::parent);

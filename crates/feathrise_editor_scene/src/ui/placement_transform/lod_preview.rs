@@ -2,12 +2,12 @@
 
 use bevy::prelude::*;
 use feathrise_editor_ui::localization::EditorLocale;
-use feathrise_scene::{MeshLodInspection, MeshLodInspectionRequest, ScenePlacementInstance};
+use feathrise_scene::{MeshLodInspection, MeshLodInspectionRequest};
 use feathrise_scene_content::SceneId;
 
 use super::{PlacementTransformAction as Action, PlacementTransformInputState, PlacementTransformTarget, selected_target};
 use crate::{authoring::{EditorAuthoringSession, mesh_edit::MeshEditState}, resources::SceneEditorState,
-    types::EditorTool, ui::{gltf_browser::EditorGltfBrowserState, placement_instances::PlacementInstanceIndex}};
+    types::EditorTool, ui::{gltf_browser::EditorGltfBrowserState, placement_instances::{PlacementInstanceIndex, PlacementRoots}}};
 
 #[derive(Component, Clone, Copy, Default)]
 pub(crate) struct LodPreviewSummary;
@@ -60,7 +60,8 @@ pub(crate) fn sync_lod_preview_request(
     selected: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
     view: (Option<Res<feathrise_editor_core::ProjectLaunchSettings>>, Option<Res<crate::viewport::modes::ViewportModeState>>),
     index: Res<PlacementInstanceIndex>,
-    roots: Query<(&ScenePlacementInstance, Option<&Visibility>)>,
+    roots: PlacementRoots,
+    visibility: Query<&Visibility>,
     mut transform_state: ResMut<PlacementTransformInputState>,
     mut inspection: ResMut<MeshLodInspection>,
     locale: Option<Res<EditorLocale>>,
@@ -85,11 +86,9 @@ pub(crate) fn sync_lod_preview_request(
     }
     let preview = transform_state.lod_preview.as_ref();
     let request = preview.and_then(|preview| {
-        let active = |entity| roots.get(entity).is_ok_and(|(instance, visibility)| {
-            instance.is_active() && !instance.is_terrain_patch()
-                && instance.scene_id() == &preview.scene && instance.id() == preview.placement
-                && visibility != Some(&Visibility::Hidden)
-        });
+        let active = |entity| roots.active_instance(entity, &preview.scene, &preview.placement)
+            .is_some_and(|instance| !instance.is_terrain_patch())
+            && visibility.get(entity).ok() != Some(&Visibility::Hidden);
         let root = session.placement_previews.get(&preview.placement).copied().filter(|&entity| active(entity))
             .or_else(|| index.roots_for(&preview.scene, &preview.placement).iter().copied().find(|&entity| active(entity)))?;
         Some(MeshLodInspectionRequest { root, original: preview.original, triangles: preview.triangles })

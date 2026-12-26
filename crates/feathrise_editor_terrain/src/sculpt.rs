@@ -1,7 +1,8 @@
 //! 高度地形只编辑Clipmap分页源；体积地形使用自己的密度作者源。
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, IoTaskPool}};
 use feathrise_scene_content::*;
-use feathrise_editor_scene_model::{EditorTool, terrain::ObjectBrushInput, volume_sculpt::ObjectEdit};
+use feathrise_editor_scene_model::{EditorTool, terrain::ObjectBrushInput};
+use feathrise_editor_scene_queries::volume_sculpt::ObjectEdit;
 
 pub async fn edit(root: std::path::PathBuf, owner: SceneId, mut object: SceneTerrainObject,
     input: ObjectBrushInput, version: String, edit_voxel: Option<ObjectEdit<ObjectBrushInput>>) -> Result<SceneTerrainObject, String> {

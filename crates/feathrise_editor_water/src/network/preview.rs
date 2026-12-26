@@ -1,6 +1,6 @@
 //! 仅在原水域后台槽构建静水、河流和瀑布，任一失败都不发布部分几何。
 use super::validation::validate_intermediate_water;
-use feathrise_editor_scene_model::water::WaterPreviewInput;
+use feathrise_editor_scene_queries::water::WaterPreviewInput;
 use feathrise_scene::{
     BuiltWaterSurface, PaintedWaterTerrainInput, chunk_water_surfaces,
     build_painted_water_mesh_with_depth, build_river_water_surface, build_waterfall_water_surface,

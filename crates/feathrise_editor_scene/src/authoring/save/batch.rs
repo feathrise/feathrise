@@ -92,7 +92,7 @@ struct PreparedDraftWrites<'a> {
 
 pub(super) async fn save_draft_with_volumes(
     io: SceneIo,
-    terrain: feathrise_editor_scene_model::terrain::TerrainTools,
+    terrain: feathrise_editor_scene_queries::terrain::TerrainTools,
     draft: EditorSceneDraft,
     global_environment: Option<&WorldEnvironmentAsset>,
     volumes: super::volume::FrozenVolumes,

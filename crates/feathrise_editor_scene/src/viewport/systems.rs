@@ -171,9 +171,8 @@ pub(crate) fn sync_editor_viewport_camera(
     if editor.tool == crate::types::EditorTool::Water && editor.water_level_from_cursor_requested.is_none() {
         return; // 静水随后由水位平面发布；普通绘制不等待网格LOD或启动地形射线任务。
     }
-    let legacy_hidden = !editor.terrain_hidden.is_empty()
-        && session.draft.as_ref().is_some_and(|draft| draft.manifest.terrains.is_none())
-        && editor.terrain_hidden.contains(&feathrise_scene_content::TerrainId::legacy());
+    let legacy_hidden = session.draft.as_ref().is_some_and(|draft|
+        feathrise_editor_scene_queries::layer_query::legacy_hidden(&draft.manifest, &editor.terrain_hidden));
     if !lod.ready() || legacy_hidden {
         return; // 隐藏的旧主地形和等待恢复的 LOD 均不能遮挡或进入拾取。
     }

@@ -1,5 +1,6 @@
 //! 跨地形笔划共享同一份几何快照、姿态和作者源。遮挡或缺页时整笔保留原输入。
-use crate::{terrain::{TerrainCanvas, TerrainDocumentIdentity, LoadVegetation}, terrain_ground::TerrainGroundSnapshot};
+use crate::terrain_ground::TerrainGroundSnapshot;
+use feathrise_editor_scene_model::terrain::{TerrainCanvas, TerrainDocumentIdentity, LoadVegetation};
 use bevy::{prelude::*, tasks::Task};
 use feathrise_editor_surface_model::vegetation::{CompiledDensityImage, CompiledDensityStats};
 use feathrise_scene_content::{SceneId, SceneVegetationAsset, SceneVegetationPaintGroup, TerrainId};

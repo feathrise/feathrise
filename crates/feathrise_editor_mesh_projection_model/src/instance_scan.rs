@@ -8,7 +8,7 @@ use bevy::{camera::{primitives::Aabb, visibility::{DynamicSkinnedMeshBounds, NoF
     world_serialization::{InstanceId, WorldAsset, WorldInstanceSpawner}};
 use bevy::ecs::entity_disabling::Disabled;
 use feathrise_editor_animation_model::types::{EmbeddedNodeIndex, EmbeddedPrimitive};
-use feathrise_scene::ScenePlacementPrimitiveVisual;
+use feathrise_scene_core::placement::ScenePlacementPrimitiveVisual;
 use feathrise_scene_content::SceneMeshMaterials;
 use crate::NodeSurfaces;
 

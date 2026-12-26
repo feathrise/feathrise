@@ -1,7 +1,7 @@
 //! 当前玩法场景等待正式物理回执，其他场景只等待本份作者文档的空气墙校验。
 
 use crate::{authoring::EditorSceneDraft, resources::SceneEditorState};
-use feathrise_editor_scene_model::boundary::{BoundaryCheck, BoundaryValidation};
+use feathrise_editor_scene_queries::boundary::{BoundaryCheck, BoundaryValidation};
 use feathrise_scene_content::{ActiveDynamicScene, SceneId};
 use feathrise_scene::DynamicSceneBoundaryOverride;
 use feathrise_scene_core::state::ScenePhase;

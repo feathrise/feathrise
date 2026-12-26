@@ -1,7 +1,7 @@
 //! 实例组件替换、外层归属与加载代次变化时，定向撤销该根的几何与选中凭据。
 use bevy::{
     prelude::*,
-    world_serialization::{WorldAssetRoot, WorldInstanceReady},
+    world_serialization::{WorldAssetRoot, WorldInstance, WorldInstanceReady},
 }; // 场景实例来源与加载代次共同撤销旧票据。
 use feathrise_editor_scene_model::placement::instances::PlacementInstanceIndex;
 use feathrise_scene::{ScenePlacementInstance, SubsceneActive, SubsceneInstance}; // 外层活动批次和实例身份与根共同决定可编辑性。
@@ -72,7 +72,7 @@ pub fn observe_placement_asset_inserted(
     let Ok(instance) = roots.get(insert.entity) else {
         return;
     };
-    index.replace_root(insert.entity, instance);
+    index.replace_root(insert.entity, instance.scene_id(), instance.id(), instance.asset_path());
 }
 
 /// WorldAssetRoot 被替换时，旧场景层级和图元不得借用原先的来源证明。
@@ -93,7 +93,10 @@ pub fn observe_placement_world_removed(
 /// 热重载可能复用同一个根和实例 ID，完成事件也必须使旧的几何认领失效。
 pub fn observe_placement_world_ready(
     ready: On<WorldInstanceReady>,
+    instances: Query<&WorldInstance>,
     mut index: ResMut<PlacementInstanceIndex>,
 ) {
+    // 同一实体可能已由另一个 World 接管。只丢弃明确来自旧实例的回执，同 ID 热重载仍撤销凭据。
+    if instances.get(ready.entity).is_ok_and(|instance| **instance != ready.instance_id) { return; }
     index.invalidate_root(ready.entity);
 }

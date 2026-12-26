@@ -17,6 +17,7 @@ pub use selection::LOOKUP;
 
 use bevy::prelude::*;
 use feathrise_editor_core::SceneEditorSystemSet;
+use feathrise_editor_mesh_projection_model::BuiltinProjection;
 use feathrise_editor_scene_model::placement::{
     BasicShapePreview, SampleBasicShape, transform::TransformOperations,
 };
@@ -26,12 +27,20 @@ pub const TRANSFORMS: TransformOperations = TransformOperations {
     bake: apply_transform::bake,
 };
 
+/// 直接读取运行时的摆放根，投影不缓存第二份实例或另行实现几何生成。
+pub const BUILTIN_PROJECTION: BuiltinProjection = BuiltinProjection {
+    asset_target: |world, root| world.get::<feathrise_scene::ScenePlacementInstance>(root)
+        .map(feathrise_scene::ScenePlacementInstance::asset_target),
+    generate: feathrise_scene::editable_mesh_mesh,
+};
+
 pub struct PlacementPlugin;
 
 impl Plugin for PlacementPlugin {
     fn build(&self, app: &mut App) {
         instances::install(app);
         app.insert_resource(BATCH)
+            .insert_resource(BUILTIN_PROJECTION)
             .insert_resource(TRANSFORMS)
             .insert_resource(GROUNDING)
             .insert_resource(GUIDES)

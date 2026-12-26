@@ -141,7 +141,7 @@ fn click(app: &mut App, index: usize) -> LayerTarget {
         ray,
         None,
         Vec2::splat(index as f32 * 100.0),
-        Vec2::splat(1000.0),
+        default(),
         1.0,
         None,
     );
@@ -303,7 +303,7 @@ fn late_empty_pick_cannot_clear_selection_after_canvas_switch() {
             Ray3d::new(Vec3::Y, Dir3::NEG_Y),
             None,
             Vec2::ZERO,
-            Vec2::splat(1000.0),
+            default(),
             1.0,
             None,
         );

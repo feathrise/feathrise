@@ -1,7 +1,6 @@
 //! 每个驻留场景独立保留植被上传进度。场景会话只借出同一代的只读画布。
 use bevy::{prelude::*, tasks::Task};
 use feathrise_editor_surface_model::vegetation::PreparedDensityImages;
-use feathrise_scene::DynamicBladeDraft;
 use feathrise_scene_content::{SceneId, SceneVegetationAsset, TerrainId};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -32,17 +31,6 @@ pub enum PreviewFrame<'a> {
         planar: bool,
     },
     Fixed(DensityView<'a>),
-}
-
-#[derive(Resource)]
-pub struct VegetationPublisher {
-    pub sync: fn(
-        &mut LiveBladeDensityState,
-        PreviewFrame<'_>,
-        &AssetServer,
-        &mut Assets<Image>,
-        &mut DynamicBladeDraft,
-    ),
 }
 
 /// 单个正式Blade输出的强句柄与已同步修订。

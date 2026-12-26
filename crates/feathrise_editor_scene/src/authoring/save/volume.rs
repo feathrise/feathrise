@@ -2,7 +2,7 @@
 use super::{super::resources::EditorSceneDraft, transaction::PreparedWrite};
 use crate::authoring::volume_sculpt::VolumeSaveFile;
 use bevy::tasks::AsyncComputeTaskPool;
-use feathrise_editor_scene_model::volume_sculpt::{VerifiedVolume, VolumeSculptTools};
+use feathrise_editor_scene_queries::volume_sculpt::{VerifiedVolume, VolumeSculptTools};
 use std::path::Path;
 
 pub(super) struct FrozenVolumes {

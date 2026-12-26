@@ -1,12 +1,12 @@
 //! 同一播放头驱动场景中的已插帧对象。预览会在切页时按原根身份还原临时变换。
 
-use bevy::prelude::*;
+use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_scene::{SceneMotionMaterialOverrides, ScenePlacementInstance};
 use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget, ScenePlacementRecord};
 use crate::{
     authoring::{EditorAuthoringSession, placement_pose::placement_rotation, scene_motion::{SceneMotionCollider, SceneMotionTrack}},
     components::SceneEditorCamera, resources::SceneEditorState,
-    ui::placement_instances::PlacementInstanceIndex,
+    ui::placement_instances::{PlacementInstanceIndex, PlacementRoots},
     viewport::SelectedPlacementViewportState,
 };
 use super::{Context, SceneAnimationFramePose, Target, Workbench};
@@ -20,10 +20,14 @@ pub(in crate::ui) struct PreviewPose {
     material: bool,
 }
 
-pub(in crate::ui) type Roots<'w, 's> = Query<'w, 's, (
-    &'static ScenePlacementInstance, &'static mut Transform, Option<&'static ChildOf>,
-    Option<&'static InheritedVisibility>,
-), Without<SceneEditorCamera>>;
+/// 动画与演出共用摆放的实时活动门。恢复仍只归还原父节点上由本次试播写过的分量。
+#[derive(SystemParam)]
+pub(in crate::ui) struct Roots<'w, 's> {
+    pub(in crate::ui) placements: PlacementRoots<'w, 's>,
+    pub(in crate::ui) poses: Query<'w, 's, (
+        &'static mut Transform, Option<&'static ChildOf>, Option<&'static InheritedVisibility>,
+    ), (With<ScenePlacementInstance>, Without<SceneEditorCamera>)>,
+}
 
 impl PreviewPose {
     pub(in crate::ui) fn absolute(
@@ -36,7 +40,7 @@ impl PreviewPose {
 
     pub(in crate::ui) fn restore(self, roots: &mut Roots, materials: &mut SceneMotionMaterialOverrides) {
         if self.material { materials.apply(self.entity, default()); }
-        if let Ok((_, mut transform, parent, _)) = roots.get_mut(self.entity)
+        if let Ok((mut transform, parent, _)) = roots.poses.get_mut(self.entity)
             && parent.map(ChildOf::parent) == self.parent
         {
             // 各分量独立归还，保留协作热更新或作者系统已经接管的值。
@@ -104,9 +108,10 @@ pub(in crate::ui) fn root_for(
     index: &PlacementInstanceIndex, roots: &Roots,
 ) -> Option<Entity> {
     session.placement_previews.get(&record.id).copied().into_iter()
-        .chain(index.roots_for(scene, &record.id).iter().copied()).find(|&entity| roots.get(entity).is_ok_and(
-            |(instance, _, _, inherited)| instance.is_active() && instance.scene_id() == scene
-                && instance.id() == record.id && inherited.is_none_or(|visible| visible.get())))
+        .chain(index.roots_for(scene, &record.id).iter().copied()).find(|&entity| {
+            roots.placements.is_active(entity, scene, &record.id)
+                && roots.poses.get(entity).is_ok_and(|(_, _, inherited)| inherited.is_none_or(|visible| visible.get()))
+        })
 }
 
 /// 场景动画工作台和演出试播共用摆放姿态与材质的写入。原父节点保持不变。
@@ -114,7 +119,7 @@ pub(in crate::ui) fn publish_animation(
     record: &ScenePlacementRecord, pose: SceneAnimationFramePose, root: Entity,
     previous: Option<PreviewPose>, roots: &mut Roots, materials: &mut SceneMotionMaterialOverrides,
 ) -> Option<PreviewPose> {
-    let (_, mut transform, parent, _) = roots.get_mut(root).ok()?;
+    let (mut transform, parent, _) = roots.poses.get_mut(root).ok()?;
     let parent = parent.map(ChildOf::parent);
     let mut source = *transform;
     if let Some(previous) = previous.filter(|pose| pose.parent == parent) {
@@ -268,6 +273,30 @@ mod tests {
         app.world_mut().run_system_once(apply).unwrap();
         assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::new(2.0, 4.0, 4.0));
         (app, root, scene, clip)
+    }
+
+    #[test]
+    fn scene_motion_rejects_retired_outer_batch_before_visibility_propagates() {
+        use feathrise_scene::{SubsceneActive, SubsceneInstance};
+        use feathrise_scene_core::residency::SceneInstanceOwner;
+        let (mut app, root, scene, _) = fixture();
+        let world = app.world_mut();
+        let batch = world.spawn_empty().id();
+        let owner = world.spawn(SubsceneInstance {
+            path: feathrise_scene_content::SceneInstancePath::root(scene.clone()),
+            source_scene_id: scene, generation: 1, batch,
+        }).id();
+        world.entity_mut(root).insert(SceneInstanceOwner(owner));
+        // 内层门和上一帧的可见性均为真。外层未采用时归还旧姿态，正式采用后才重新写入。
+        world.run_system_once(apply).unwrap();
+        assert_eq!(world.get::<Transform>(root).unwrap().translation, Vec3::ZERO);
+        world.entity_mut(batch).insert(SubsceneActive);
+        world.run_system_once(apply).unwrap();
+        assert_eq!(world.get::<Transform>(root).unwrap().translation, Vec3::new(2.0, 4.0, 4.0));
+        world.entity_mut(batch).remove::<SubsceneActive>();
+        world.run_system_once(apply).unwrap();
+        assert_eq!(world.get::<Transform>(root).unwrap().translation, Vec3::ZERO);
+        assert!(world.resource::<Workbench>().previews.is_empty());
     }
 
     #[test]

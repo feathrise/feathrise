@@ -17,7 +17,7 @@ use crate::{
         candidate_asset::{MeshCandidateAsset, PreparedMeshAsset},
         candidate_lifecycle::{CandidateLifecycle, CandidateSlot},
         mesh_asset_versions::{self, MeshAssetVersions, MeshGroupVersion, MeshWatchGroup}, mesh_equivalence::{MeshEquivalence, MeshVersions}},
-        placement_instances::PlacementInstanceIndex},
+        placement_instances::{OuterActivity, PlacementInstanceIndex, outer_activity_revision}},
 };
 use super::instance_batch::{CapturedInstance, InstanceBatch};
 use crate::ui::mesh_projection::group_watch::Check;
@@ -201,7 +201,7 @@ struct Job {
     watch: SceneWatch,
     entry: SceneNativeEntry,
     root_revision: u64,
-    outer_activity_revision: u64,
+    outer_activity_revision: OuterActivity,
     gate_ticket: ScenePlacementGateTicket,
     phase: Phase,
     cancel: Arc<AtomicBool>,
@@ -420,7 +420,7 @@ struct WrappedNode {
 fn roots_current(world: &World, job: &Job) -> bool {
     world.get_resource::<PlacementInstanceIndex>().is_some_and(|index|
         index.root_revision(job.entry.root) == Some(job.root_revision)
-            && index.outer_activity_revision(world, job.entry.root) == Some(job.outer_activity_revision))
+            && outer_activity_revision(index, world, job.entry.root) == Some(job.outer_activity_revision))
         && world.get_resource::<ScenePlacementGateEpoch>()
             .is_some_and(|epoch| epoch.ticket() == job.gate_ticket)
 }
@@ -1460,7 +1460,7 @@ fn new_job(world: &mut World, entry: SceneNativeEntry, watch: SceneWatch) -> Opt
     }
     let index = world.get_resource::<PlacementInstanceIndex>()?;
     let root_revision = index.root_revision(entry.root)?;
-    let outer_activity_revision = index.outer_activity_revision(world, entry.root)?;
+    let outer_activity_revision = outer_activity_revision(index, world, entry.root)?;
     let gate_ticket = world.get_resource::<ScenePlacementGateEpoch>()?.ticket();
     acquire_primitive_watch(world);
     let asset_group = world.resource_mut::<MeshAssetVersions>().new_group();
@@ -2065,7 +2065,7 @@ mod tests {
         app.update(); // 真实 AssetEventSystems 发布初次加载，之后才开始监听比较。
         let index = app.world().resource::<PlacementInstanceIndex>();
         let root_revision = index.root_revision(root).unwrap();
-        let outer_activity_revision = index.outer_activity_revision(app.world(), root).unwrap();
+        let outer_activity_revision = outer_activity_revision(index, app.world(), root).unwrap();
         let gate_ticket = app.world().resource::<ScenePlacementGateEpoch>().ticket();
         let asset_group = {
             let mut versions = app.world_mut().resource_mut::<MeshAssetVersions>();
@@ -2306,7 +2306,7 @@ mod tests {
             entity, world: Mat4::IDENTITY,
         };
         Job { watch: SceneWatch::Foreground, entry, root_revision: 1, cancel: Arc::default(),
-            outer_activity_revision: 0, gate_ticket: ScenePlacementGateEpoch::default().ticket(),
+            outer_activity_revision: OuterActivity::Main, gate_ticket: ScenePlacementGateEpoch::default().ticket(),
             phase: Phase::Compared(LinkedList::new()), frozen: None, asset: None, draft: None, watched: LinkedList::new(),
             displayed_watch: BTreeMap::new(), transfer: None, source_mesh: None, source_check: None, asset_group, asset_barrier: None, primitive_count: None,
             wrapping: None, wrapped: LinkedList::new(), visual_watch: false,

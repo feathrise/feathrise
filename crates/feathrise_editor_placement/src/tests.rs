@@ -52,6 +52,33 @@ fn preview_consumes_the_current_sample_and_hides_on_a_miss() {
 }
 
 #[test]
+fn builtin_projection_reads_the_runtime_root_and_shared_visual_marker() {
+    let mut app = App::new();
+    app.add_plugins(PlacementPlugin);
+    let scene = SceneId("SCENE-projection".into());
+    let mut source = record();
+    let world = app.world_mut();
+    let root = world.spawn(ScenePlacementInstance::new(&scene, &source)).id();
+    let child = world.spawn((feathrise_scene::ScenePlacementPrimitiveVisual, ChildOf(root))).id();
+    assert!(world.get::<feathrise_scene_core::placement::ScenePlacementPrimitiveVisual>(child).is_some());
+    // 即使出现额外的 GLB 标记，内置根下不完整的图元也不能按 GLB 表面认领。
+    world.entity_mut(child).insert(feathrise_editor_animation_model::types::EmbeddedPrimitive {
+        index: 0, material: None, inverted: false,
+    });
+    let mut base = feathrise_editor_mesh_projection_model::NodeSurfaces::begin(world, root).unwrap();
+    assert_eq!(base.wrap_step(world).unwrap_err(), "内置网格的原始表面已变化");
+    assert!(base.unwrap_step(world));
+    let read = world.resource::<BuiltinProjection>().asset_target;
+    assert_eq!(read(world, root), Some(source.asset_target.clone()));
+    // 相同实体、相同摆放 ID，替换配方后投影必须读到新值。
+    source.asset_target = ScenePlacementAssetTarget::DEFAULT_CUBOID;
+    world.entity_mut(root).insert(ScenePlacementInstance::new(&scene, &source));
+    assert_eq!(read(world, root), Some(source.asset_target));
+    world.despawn(root);
+    assert_eq!(read(world, root), None);
+}
+
+#[test]
 fn root_replacement_and_removal_revoke_only_the_old_identity() {
     let mut app = App::new();
     app.add_plugins(PlacementPlugin);

@@ -9,7 +9,7 @@ use feathrise_scene_content::{
 }; // 正式点数预算、最短段与冻结数据结构。
 use feathrise_scene::ClipmapGroundHit; // Clipmap新增点只消费所选对象已采用的真实三角面。
 
-use feathrise_editor_scene_model::water::WaterNetwork;
+use feathrise_editor_scene_queries::water::WaterNetwork;
 use super::helpers::{
     DEFAULT_POINT_DEPTH, DEFAULT_POINT_SPEED, DEFAULT_POINT_WIDTH, POINT_PICK_RADIUS_PIXELS,
     active_feature_identity, active_points, active_points_mut, allocate_water_id,

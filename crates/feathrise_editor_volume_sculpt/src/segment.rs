@@ -1,7 +1,7 @@
 //! 以单一工作槽调度鼠标段、三维字段和确认式空间路径，所有版本都经共同采用门。
 use super::jobs;
 use bevy::{prelude::*, tasks::IoTaskPool};
-use feathrise_editor_scene_model::volume_sculpt::*;
+use feathrise_editor_scene_queries::volume_sculpt::*;
 use feathrise_scene_content::ScenePlacementRecord;
 use feathrise_terrain::volume::sparse::{SPARSE_CHUNK_CELLS, VolumeSource};
 

@@ -8,7 +8,7 @@ use bevy::{
 use feathrise_editor_animation_model::types::EmbeddedPrimitive;
 use feathrise_editor_core::retirement::AuthoringRetirement;
 use feathrise_editor_mesh_projection_model::instance_scan::*;
-use feathrise_scene::ScenePlacementPrimitiveVisual;
+use feathrise_scene_core::placement::ScenePlacementPrimitiveVisual;
 
 fn observe_parent_insert(event: On<Insert<ChildOf>>,
     parents: Query<&ChildOf, bevy::ecs::query::Allow<Disabled>>, mut watch: ResMut<HierarchyWatch>) {

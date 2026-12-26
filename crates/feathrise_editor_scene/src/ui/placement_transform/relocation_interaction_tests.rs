@@ -9,6 +9,7 @@ use crate::{
     ui::{asset_preview::AssetPreviewState, numeric_scrub_mouse_guard::update_scene_editor_numeric_scrub_mouse_guard},
     viewport::{modes::{ViewportMode, ViewportModeState}, snapping::{MeshSnapCursor, update_mesh_cursor}},
 };
+use feathrise_scene::ScenePlacementInstance;
 use feathrise_scene_content::{SceneTerrainDescriptor, TerrainId, TerrainObjectTransform};
 use feathrise_editor_core::EditorSettings;
 use std::{sync::Arc, time::{Duration, Instant}};
@@ -49,6 +50,29 @@ fn identity(app: &App) -> CursorIdentity {
     }
 }
 
+fn relocation_collider() -> avian3d::prelude::Collider {
+    avian3d::prelude::Collider::trimesh(
+        vec![Vec3::new(0.0, 2.0, 0.0), Vec3::new(10.0, 2.0, 0.0),
+            Vec3::new(10.0, 2.0, 10.0), Vec3::new(0.0, 2.0, 10.0)],
+        vec![[0, 2, 1], [0, 3, 2]],
+    )
+}
+
+/// 夹具也先建立正式活动批次，再以它的地面身份冻结碰撞快照。
+fn install_patch_terrain(app: &mut App, map: &feathrise_scene_content::SceneId,
+    objects: &[feathrise_scene_content::SceneTerrainObject]) -> (Vec<Entity>, Arc<TerrainGroundSnapshot>) {
+    use bevy::ecs::system::RunSystemOnce;
+    let world = app.world_mut();
+    let parents = feathrise_scene::runtime_test_support::install_active_terrain_instances(world, map, objects);
+    let owner = map.clone();
+    let epoch = world.run_system_once(move |queries: feathrise_scene::TerrainObjectQueries|
+        queries.ground_epoch(&owner)).unwrap().unwrap();
+    let mut ground = TerrainGroundSnapshot::test_meshes(map.clone(), objects, relocation_collider());
+    Arc::get_mut(&mut ground).unwrap().epoch = epoch;
+    world.resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().terrain_ground = Some(ground.clone());
+    (parents, ground)
+}
+
 fn fixture(enabled: bool) -> (App, Entity, TerrainId) {
     let (mut app, root, _) = crate::viewport::placement_move::interaction_tests::app();
     let terrain = TerrainId::parse("relocation-real-island").unwrap();
@@ -61,13 +85,8 @@ fn fixture(enabled: bool) -> (App, Entity, TerrainId) {
         draft.manifest.terrains = Some(Arc::from([object]));
         draft.manifest.terrain = SceneTerrainDescriptor::empty();
         draft.terrain_mesh = None; draft.terrain_editing_index = None; draft.heights = None;
-        let collider = avian3d::prelude::Collider::trimesh(
-            vec![Vec3::new(0.0, 2.0, 0.0), Vec3::new(10.0, 2.0, 0.0),
-                Vec3::new(10.0, 2.0, 10.0), Vec3::new(0.0, 2.0, 10.0)],
-            vec![[0, 2, 1], [0, 3, 2]],
-        );
         draft.terrain_ground = Some(TerrainGroundSnapshot::test_mesh(
-            draft.scene_id.clone(), terrain.clone(), TerrainObjectTransform::default(), collider));
+            draft.scene_id.clone(), terrain.clone(), TerrainObjectTransform::default(), relocation_collider()));
         let mut other = draft.placements.placements[0].clone();
         other.id = "same-pose-other".into();
         draft.placements.placements.push(other); // 已存在的另一记录位置相同，目标身份不能只靠origin区分。
@@ -141,19 +160,13 @@ fn terrain_patch_relocation_uses_real_click_in_source_space_without_ordinary_bin
         source.terrain.kind = feathrise_scene_content::SceneTerrainKind::SparseClipmap;
         source.world_min = [-20.0; 2]; source.world_max = [20.0; 2];
         let object = source.clone();
-        let collider = avian3d::prelude::Collider::trimesh(
-            vec![Vec3::new(0.0, 2.0, 0.0), Vec3::new(10.0, 2.0, 0.0),
-                Vec3::new(10.0, 2.0, 10.0), Vec3::new(0.0, 2.0, 10.0)],
-            vec![[0, 2, 1], [0, 3, 2]],
-        );
-        draft.terrain_ground = Some(TerrainGroundSnapshot::test_mesh(draft.scene_id.clone(), terrain.clone(), frame, collider));
         let record = &mut draft.placements.placements[0];
         record.translation = [2.0, 3.0, 2.0];
         record.terrain_binding = None;
         record.terrain_patch = Some(feathrise_scene_content::ScenePlacementTerrainPatch { terrain_id: Some(terrain.clone()), ..Default::default() });
         (draft.scene_id.clone(), object, record.clone())
     };
-    let parent = feathrise_scene::runtime_test_support::install_active_terrain_instances(app.world_mut(), &map, &[object])[0];
+    let parent = install_patch_terrain(&mut app, &map, &[object]).0[0];
     let local = |record: &ScenePlacementRecord| Transform::from_translation(record.translation.into())
         .with_rotation(Quat::from_rotation_y(record.yaw_degrees.to_radians())).with_scale(record.scale.into());
     app.world_mut().entity_mut(root).insert((ScenePlacementInstance::new(&map, &before), local(&before), ChildOf(parent)));
@@ -202,7 +215,7 @@ fn terrain_patch_relocation_rejects_retired_source_after_real_click_freezes() {
         let (mut app, root, source_id) = fixture(false);
         app.add_plugins(bevy::transform::TransformPlugin);
         let target_id = TerrainId::parse("relocation-ready-target").unwrap();
-        let (map, objects, before, ground) = {
+        let (map, objects, before) = {
             let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
             let draft = session.draft.as_mut().unwrap();
             let mut source = draft.manifest.terrains.as_ref().unwrap()[0].clone();
@@ -213,20 +226,13 @@ fn terrain_patch_relocation_rejects_retired_source_after_real_click_freezes() {
             target.id = target_id.clone(); target.transform = TerrainObjectTransform::default();
             let objects = [source, target];
             draft.manifest.terrains = Some(Arc::from(objects.clone()));
-            let collider = avian3d::prelude::Collider::trimesh(
-                vec![Vec3::new(0.0, 2.0, 0.0), Vec3::new(10.0, 2.0, 0.0),
-                    Vec3::new(10.0, 2.0, 10.0), Vec3::new(0.0, 2.0, 10.0)],
-                vec![[0, 2, 1], [0, 3, 2]],
-            );
-            let ground = TerrainGroundSnapshot::test_meshes(draft.scene_id.clone(), &objects, collider);
-            draft.terrain_ground = Some(ground.clone());
             let record = &mut draft.placements.placements[0];
             record.translation = [2.0, 3.0, 2.0];
             record.terrain_binding = None;
             record.terrain_patch = Some(feathrise_scene_content::ScenePlacementTerrainPatch { terrain_id: Some(source_id.clone()), ..Default::default() });
-            (draft.scene_id.clone(), objects, record.clone(), ground)
+            (draft.scene_id.clone(), objects, record.clone())
         };
-        let parents = feathrise_scene::runtime_test_support::install_active_terrain_instances(app.world_mut(), &map, &objects);
+        let (parents, ground) = install_patch_terrain(&mut app, &map, &objects);
         let transform = Transform::from_translation(before.translation.into())
             .with_rotation(Quat::from_rotation_y(before.yaw_degrees.to_radians())).with_scale(before.scale.into());
         let path = feathrise_scene_content::SceneInstancePath::root(map.clone()).terrain(source_id.clone());

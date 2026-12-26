@@ -173,7 +173,7 @@ fn latest_request_replaces_pending_and_freezes_mesh_sample_identity() {
         ray,
         Some(Vec3::ZERO),
         Vec2::ONE,
-        Vec2::splat(100.0),
+        default(),
         1.0,
         None,
     ); // 第一击。
@@ -182,7 +182,7 @@ fn latest_request_replaces_pending_and_freezes_mesh_sample_identity() {
         ray,
         Some(Vec3::ZERO),
         Vec2::splat(20.0),
-        Vec2::splat(100.0),
+        default(),
         1.0,
         Some((23, Vec3::new(3.0, 8.0, 9.0), 92.0)),
     ); // 第二击替换未启动输入。

@@ -6,7 +6,7 @@ mod native_fields;
 mod spatial;
 use crate::SceneEditorSystemSet;
 use bevy::prelude::*;
-use feathrise_editor_scene_model::volume_sculpt as types;
+use feathrise_editor_scene_queries::volume_sculpt as types;
 pub(crate) use types::{VolumeAuthoringState, VolumeSaveFile, VolumeSculptChange};
 
 #[cfg(test)]

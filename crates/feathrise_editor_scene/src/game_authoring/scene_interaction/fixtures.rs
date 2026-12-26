@@ -16,7 +16,7 @@ static OPS: SceneDomainDocumentOps = SceneDomainDocumentOps {
     prepare: |_, _| Ok(None),
     register: |_, _| Ok(()),
     saved: |value, _| Arc::new(value.downcast_ref::<FixtureDocument>().unwrap().clone()),
-    follow_terrain: |value, _| Ok(Arc::new(value.downcast_ref::<FixtureDocument>().unwrap().clone())),
+    follow_terrain: |value, _, _| Ok(Arc::new(value.downcast_ref::<FixtureDocument>().unwrap().clone())),
 };
 
 pub(crate) fn document(hash: &str) -> SceneDomainDocument {

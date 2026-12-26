@@ -119,7 +119,7 @@ pub(in crate::authoring::mesh_edit) struct SessionView<'w, 's> {
     scene: SourceNodeLookup<'w, 's>,
     selected: Option<Res<'w, crate::SelectedPlacementViewportState>>,
     root_index: Option<Res<'w, crate::ui::placement_instances::PlacementInstanceIndex>>,
-    roots: Query<'w, 's, (Entity, &'static feathrise_scene::ScenePlacementInstance)>,
+    roots: crate::ui::placement_instances::PlacementRoots<'w, 's>,
     direct: Query<'w, 's, (&'static ChildOf, &'static Mesh3d), With<feathrise_scene::ScenePlacementPrimitiveVisual>>,
     surface_groups: Query<'w, 's, (&'static crate::ui::mesh_projection::NodeSurfaceGroup, Option<&'static ChildOf>)>,
 }

@@ -74,7 +74,9 @@ mod tests {
             paint: Some(crate::types::EditorTool::Surface),
             previous: Some((owner.clone(), from)),
         };
-        let hit = (feathrise_editor_terrain::TERRAIN_TOOLS.trace)(ground, hidden, ray).unwrap();
+        let trace = (feathrise_editor_terrain::TERRAIN_TOOLS.trace)(ground, hidden, ray);
+        trace.complete.unwrap();
+        let hit = trace.visible.unwrap();
         assert!(hit.point.distance(to) < 0.001);
         hit.paint_from
     }

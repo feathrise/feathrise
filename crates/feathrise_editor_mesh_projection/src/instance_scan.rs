@@ -5,7 +5,7 @@ use bevy::{asset::LoadContext, ecs::{entity_disabling::Disabled, storage::Sparse
     mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh}, prelude::*};
 use feathrise_editor_animation_model::types::{EmbeddedNodeIndex, EmbeddedPrimitive};
 use feathrise_editor_mesh_projection_model::{SceneMember, instance_scan::*};
-use feathrise_scene::ScenePlacementPrimitiveVisual;
+use feathrise_scene_core::placement::ScenePlacementPrimitiveVisual;
 
 /// 标准 Bevy 只公开实例成员迭代器。在加载线程登记源实体，实例化时由 WorldAsset 的真实映射填写目标。
 struct RecordSceneMembers;
@@ -527,6 +527,8 @@ mod tests {
         world.increment_change_tick();
         world.entity_mut(primitive).remove::<ScenePlacementPrimitiveVisual>();
         assert!(!captured.primitives.get(&3).unwrap().matches(&world, root));
+        world.entity_mut(primitive).insert(ScenePlacementPrimitiveVisual);
+        assert!(!captured.primitives[&3].matches(&world, root), "同实体重新挂载标记不能复活旧凭据");
     }
 
     #[test]

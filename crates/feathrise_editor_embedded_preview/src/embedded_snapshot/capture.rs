@@ -5,8 +5,8 @@ use feathrise_editor_scene_model::{
     environment::GlobalEnvironmentAuthoringState,
     source_glbs::SourceGlbEdits,
     terrain::TerrainCanvas,
-    volume_sculpt::VolumeAuthoringState,
 };
+use feathrise_editor_scene_queries::volume_sculpt::VolumeAuthoringState;
 use bevy::prelude::*;
 use feathrise_scene_content::*;
 use std::{

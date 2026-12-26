@@ -65,7 +65,7 @@ fn stale_building_is_rejected_before_installing_any_page() {
         move |mut commands: Commands,
               assets: Res<AssetServer>,
               index: Res<PlacementInstanceIndex>,
-              roots: Query<(Entity, &ScenePlacementInstance)>,
+              roots: PlacementRoots,
               mut editor: ResMut<SceneEditorState>,
               mut session: ResMut<EditorAuthoringSession>,
               mut sparse: ResMut<SparseTerrainAuthoringState>,

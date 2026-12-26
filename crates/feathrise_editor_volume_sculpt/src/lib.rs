@@ -17,7 +17,7 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, IoTaskPool},
 };
 use feathrise_editor_core::SceneEditorSystemSet;
-use feathrise_editor_scene_model::volume_sculpt::{VolumeAuthoringState, VolumeSculptTools};
+use feathrise_editor_scene_queries::volume_sculpt::{VolumeAuthoringState, VolumeSculptTools};
 
 pub struct VolumeSculptPlugin;
 

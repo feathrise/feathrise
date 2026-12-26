@@ -2,16 +2,17 @@
 //! 命中从生产append入口交付，后续使用真实请求、worker和采用；不模拟窗口射线或GLB加载。
 
 use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_scene_queries::layer_query::PickGround;
 use super::*;
-use bevy::ecs::system::RunSystemOnce;
+use bevy::ecs::system::{RunSystemOnce, SystemState};
 use crate::authoring::{PlacementTerrainFollowState, TerrainBrushStroke, WaterBrushStroke};
 use crate::ui::gltf_browser::EditorGltfMeshSelection;
-use crate::ui::placement_instances::{PlacementInstanceIndex, register_placement_instance_root, unregister_placement_instance_root};
+use crate::ui::placement_instances::{PlacementInstanceIndex, observe_placement_world_ready, register_placement_instance_root, unregister_placement_instance_root};
 use crate::viewport::content_selection::{layer_apply::apply_layer_candidate, layer_query::poll_layer_candidates,
     layer_ui::{CandidateAction, layer_candidate_interactions},
-    placement::{PlacementViewportHit, append_placement_candidate}};
+    placement::{PickPlacements, PlacementViewportHit, append_placement_candidate}};
 use feathrise_scene_content::ScenePlacementHeightMode;
-use feathrise_scene::ScenePlacementInstance;
+use feathrise_scene::{ScenePlacementGateEpoch, ScenePlacementInstance};
 use std::time::{Duration, Instant};
 
 fn precise(id: &str) -> EditorGltfMeshSelection {
@@ -21,6 +22,9 @@ fn precise(id: &str) -> EditorGltfMeshSelection {
 
 /// 冻结本次输入的稳定网格命中；任务结果由真实poll计算，不能手填已完成的Task。
 fn queue_click(app: &mut App, ids: &[&str], pixel: Vec2) {
+    let mut queries = SystemState::<(PickPlacements, PickGround)>::new(app.world_mut());
+    let (placements, pick_ground) = queries.get(app.world()).unwrap();
+    let placement_stamp = placements.stamp();
     let session = app.world().resource::<EditorAuthoringSession>();
     let records = &session.draft.as_ref().unwrap().placements.placements;
     let ray_y = ids.first().and_then(|id| records.iter().find(|record| record.id == *id))
@@ -29,10 +33,12 @@ fn queue_click(app: &mut App, ids: &[&str], pixel: Vec2) {
     let mut hits = std::collections::HashMap::new();
     for id in ids {
         let distance = records.iter().find(|record| record.id == *id).unwrap().translation[0];
-        append_placement_candidate(PlacementViewportHit::SceneMesh(precise(id)), distance,
-            &mut candidates, &mut hits);
+        let hit = placements.capture(session.placement_previews[*id], PlacementViewportHit::SceneMesh(precise(id))).unwrap();
+        append_placement_candidate(hit, distance, &mut candidates, &mut hits);
     }
     let draft = session.draft.as_ref().unwrap();
+    let hidden = app.world().resource::<SceneEditorState>().terrain_hidden.clone();
+    let ground_stamp = pick_ground.stamp(&draft.manifest, &hidden, false).unwrap();
     let ground = draft.terrain_ground.clone().filter(|ground| ground.revision == session.terrain_revision);
     let objects = draft.manifest.terrains.clone().unwrap_or_default();
     let key = Identity {
@@ -46,10 +52,12 @@ fn queue_click(app: &mut App, ids: &[&str], pixel: Vec2) {
     }; // 与生产输入入口一样冻结当前元数据，不能给旧请求重盖新派生代次。
     let mut state = app.world_mut().resource_mut::<LayerCandidateState>();
     state.request(key, Ray3d::new(Vec3::new(0.0, ray_y, 5.0), Dir3::X), None,
-        pixel, Vec2::splat(128.0), 1.0, None);
+        pixel, ground_stamp, 1.0, None);
     let request = state.request.as_mut().unwrap();
     request.terrain_ground = ground;
     request.terrain_objects = objects;
+    request.hidden_terrains = hidden;
+    request.placement_stamp = Some(placement_stamp);
     request.placement_candidates = candidates;
     request.placement_hits = hits;
 }
@@ -74,11 +82,13 @@ fn fixture_with_canvas(with_canvas: bool) -> (App, Vec<Entity>, EditorGltfMeshSe
     app.add_plugins(bevy::transform::TransformPlugin)
         .init_asset::<bevy::world_serialization::WorldAsset>()
         .init_resource::<PlacementInstanceIndex>()
+        .init_resource::<ScenePlacementGateEpoch>()
         .init_resource::<TerrainBrushStroke>()
         .init_resource::<WaterBrushStroke>()
         .insert_resource(feathrise_editor_placement::GROUNDING)
         .init_resource::<PlacementTerrainFollowState>()
         .add_observer(register_placement_instance_root)
+        .add_observer(observe_placement_world_ready)
         .add_observer(unregister_placement_instance_root)
         .add_systems(Update, (poll_layer_candidates, apply_layer_candidate).chain());
     if with_canvas {
@@ -252,6 +262,85 @@ fn assert_old_click_is_rejected(started: bool, empty_hit: bool) {
     assert_fresh_b_click(&mut app, confirmations);
 }
 
+fn replace_ground(app: &mut App) {
+    use crate::authoring::terrain_ground::TerrainGroundSnapshot;
+    // 同场景、同一份作者清单和修订，仅替换实际承托碰撞面。
+    let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+    let revision = session.terrain_revision;
+    let draft = session.draft.as_mut().unwrap();
+    let mut next = TerrainGroundSnapshot::test_meshes(draft.scene_id.clone(), draft.manifest.terrains.as_deref().unwrap(),
+        avian3d::prelude::Collider::cuboid(20.0, 2.0, 20.0));
+    Arc::get_mut(&mut next).unwrap().revision = revision;
+    draft.terrain_ground = Some(next);
+}
+
+#[test]
+fn same_author_revision_ground_change_rejects_inflight_and_published_hits_and_misses() {
+    for published in [false, true] {
+        for ids in [&["asset-b"][..], &[][..]] {
+            let (mut app, _, precise, confirmations, index) = fixture();
+            queue_click(&mut app, ids, Vec2::splat(80.0));
+            if published {
+                poll_without_apply(&mut app, false);
+            } else {
+                app.world_mut().run_system_once(poll_layer_candidates).unwrap();
+                assert!(app.world().resource::<LayerCandidateState>().task.is_some());
+            }
+            replace_ground(&mut app);
+            if published { app.world_mut().run_system_once(apply_layer_candidate).unwrap(); }
+            else { finish_query(&mut app); }
+            assert_confirmed_a(&app, &precise, confirmations, index);
+            assert_old_candidates_invalid(&app);
+            assert_fresh_b_click(&mut app, confirmations);
+        }
+    }
+}
+
+#[test]
+fn same_author_revision_ground_change_rejects_a_later_candidate_card() {
+    let (mut app, _, precise, confirmations, index) = fixture();
+    replace_ground(&mut app);
+    confirm_stale_ground_card(&mut app);
+    assert_confirmed_a(&app, &precise, confirmations, index);
+}
+
+#[test]
+fn same_revision_manifest_change_rejects_card_before_old_index_is_withdrawn() {
+    let (mut app, _, precise, confirmations, index) = fixture();
+    {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let draft = session.draft.as_mut().unwrap();
+        Arc::make_mut(draft.manifest.terrains.as_mut().unwrap())[0].transform.translation[1] += 5.;
+    }
+    confirm_stale_ground_card(&mut app);
+    assert_confirmed_a(&app, &precise, confirmations, index);
+}
+
+fn confirm_stale_ground_card(app: &mut App) {
+    app.world_mut().spawn((UiInteraction::Pressed, feathrise_editor_ui::EditorButtonClick::triggered(),
+        CandidateAction::Select(1), BackgroundColor::default()));
+    app.world_mut().run_system_once(layer_candidate_interactions).unwrap();
+    assert_eq!(app.world().resource::<LayerCandidateState>().apply_candidate_index, Some(1));
+    app.world_mut().run_system_once(apply_layer_candidate).unwrap();
+    assert_old_candidates_invalid(app);
+}
+
+#[test]
+fn glb_mesh_is_still_selectable_without_any_terrain() {
+    let (mut app, _, _, _, _) = fixture();
+    {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let draft = session.draft.as_mut().unwrap();
+        draft.manifest.terrains = Some(Arc::from([]));
+        draft.terrain_ground = None;
+    }
+    queue_click(&mut app, &["asset-b"], Vec2::splat(80.0));
+    finish_query(&mut app);
+    let state = app.world().resource::<LayerCandidateState>();
+    assert_eq!(state.selected, Some(LayerTarget::Placement("asset-b".into())));
+    assert_eq!(state.placement_mesh_selection("asset-b"), Some(&precise("asset-b")));
+}
+
 #[test]
 fn derived_click_queued_hit_and_empty_requests_keep_confirmed_precise_mesh() {
     for empty_hit in [false, true] { assert_old_click_is_rejected(false, empty_hit); }
@@ -268,6 +357,93 @@ fn derived_click_stable_confirmation_keeps_precise_mesh_and_invalidates_old_cycl
     apply_real_follow(&mut app, &roots);
     app.update();
     assert_confirmed_a(&app, &precise, confirmations, author_index);
+    assert_old_candidates_invalid(&app);
+    assert_fresh_b_click(&mut app, confirmations);
+}
+
+fn prepare_world_reload(app: &mut App, root: Entity) -> impl Fn(&mut App) + use<> {
+    use bevy::world_serialization::{WorldAssetRoot, WorldInstance, WorldInstanceReady, WorldInstanceSpawner, world_instance_spawner};
+    app.init_resource::<WorldInstanceSpawner>();
+    app.world_mut().entity_mut(root).insert(WorldAssetRoot(Handle::default()));
+    app.world_mut().run_system_once(world_instance_spawner).unwrap();
+    let instance_id = **app.world().get::<WorldInstance>(root).unwrap();
+    move |app: &mut App| {
+        let revision = |app: &App| app.world().resource::<PlacementInstanceIndex>().root_revision(root).unwrap();
+        let before = revision(app);
+        app.world_mut().trigger(WorldInstanceReady { entity: root, instance_id });
+        assert_ne!(revision(app), before);
+    }
+}
+
+#[test]
+fn reload_of_second_hit_rejects_entire_inflight_list() {
+    let (mut app, roots, mesh, confirmations, index) = fixture();
+    let reload_b = prepare_world_reload(&mut app, roots[1]);
+    queue_click(&mut app, &["asset-a", "asset-b"], Vec2::splat(60.0));
+    app.world_mut().run_system_once(poll_layer_candidates).unwrap();
+    assert!(app.world().resource::<LayerCandidateState>().task.is_some());
+    reload_b(&mut app); // 仍应选到的第一行 A 完全没变，第二行 B 已不能发布。
+    finish_query(&mut app);
+    assert_confirmed_a(&app, &mesh, confirmations, index);
+    assert_old_candidates_invalid(&app);
+    assert_fresh_b_click(&mut app, confirmations);
+}
+
+#[test]
+fn same_world_reload_rejects_inflight_hit_and_later_candidate_confirmation() {
+    let (mut app, roots, mesh, confirmations, index) = fixture();
+    let reload = prepare_world_reload(&mut app, roots[1]);
+
+    // 实体、实例 ID、作者修订都不变。后台结果连待确认列表也不能覆盖。
+    queue_click(&mut app, &["asset-b"], Vec2::splat(60.0));
+    app.world_mut().run_system_once(poll_layer_candidates).unwrap();
+    assert!(app.world().resource::<LayerCandidateState>().task.is_some());
+    reload(&mut app);
+    finish_query(&mut app);
+    assert_confirmed_a(&app, &mesh, confirmations, index);
+    assert_old_candidates_invalid(&app);
+
+    // 重新点出 A、B 的有效卡片，再让 B 热重载一次。直接按行，不能依赖 poll 提前清卡。
+    queue_click(&mut app, &["asset-a", "asset-b"], Vec2::splat(70.0));
+    finish_query(&mut app);
+    assert_confirmed_a(&app, &mesh, confirmations + 1, index);
+    reload(&mut app);
+    let row = app.world_mut().spawn((UiInteraction::Pressed, feathrise_editor_ui::EditorButtonClick::triggered(),
+        CandidateAction::Select(1), BackgroundColor::default())).id();
+    app.world_mut().run_system_once(layer_candidate_interactions).unwrap();
+    assert_eq!(app.world().resource::<LayerCandidateState>().apply_candidate_index, Some(1));
+    app.world_mut().run_system_once(apply_layer_candidate).unwrap();
+    assert_confirmed_a(&app, &mesh, confirmations + 1, index);
+    assert_old_candidates_invalid(&app);
+    app.world_mut().despawn(row);
+    assert_fresh_b_click(&mut app, confirmations + 1);
+}
+
+#[test]
+fn placement_gate_reactivation_cannot_revive_a_frozen_mesh() {
+    assert_gate_reactivation_rejected(&["asset-b"]);
+}
+
+#[test]
+fn placement_gate_reactivation_after_poll_cannot_clear_selection_on_empty_ray() {
+    assert_gate_reactivation_rejected(&[]);
+}
+
+fn assert_gate_reactivation_rejected(ids: &[&str]) {
+    let (mut app, roots, mesh, confirmations, index) = fixture();
+    let session = app.world().resource::<EditorAuthoringSession>();
+    let draft = session.draft.as_ref().unwrap();
+    let (instance, gate) = feathrise_scene::runtime_test_support::pending_placement_instance_with_epoch(
+        &draft.scene_id, &draft.placements.placements[1], app.world().resource::<ScenePlacementGateEpoch>());
+    app.world_mut().entity_mut(roots[1]).insert(instance);
+    gate.activate();
+    queue_click(&mut app, ids, Vec2::splat(60.0));
+    poll_without_apply(&mut app, false);
+    assert_eq!(app.world().resource::<LayerCandidateState>().clear_objects, ids.is_empty());
+    gate.retire();
+    gate.activate(); // 旧票据已失效，即使复核时根仍然活动。
+    app.world_mut().run_system_once(apply_layer_candidate).unwrap();
+    assert_confirmed_a(&app, &mesh, confirmations, index);
     assert_old_candidates_invalid(&app);
     assert_fresh_b_click(&mut app, confirmations);
 }
@@ -345,7 +521,7 @@ fn assert_polled_result_cannot_replace_confirmation(ids: &[&str], replace_mesh: 
         changed.node_path = vec!["模型".into(), "另一片".into()];
         changed.mesh_name = "另一片网格".into(); changed.mesh_index = Some(2);
         app.world_mut().resource_mut::<LayerCandidateState>().request.as_mut().unwrap()
-            .placement_hits.insert("asset-a".into(), PlacementViewportHit::SceneMesh(changed));
+            .placement_hits.get_mut("asset-a").unwrap().hit = PlacementViewportHit::SceneMesh(changed);
     } // 同实例的另一个精确命中也属于未确认点击，不能提前覆盖正式叶片。
     poll_without_apply(&mut app, false);
     apply_real_follow(&mut app, &roots);
@@ -455,7 +631,7 @@ fn derived_click_viewport_source_node_keeps_precise_mesh_with_and_without_candid
     mesh.node_index = Some(3);
     queue_click(&mut app, &["asset-a", "asset-b"], Vec2::splat(60.0));
     app.world_mut().resource_mut::<LayerCandidateState>().request.as_mut().unwrap()
-        .placement_hits.insert(mesh.placement_id.clone(), PlacementViewportHit::SceneMesh(mesh.clone()));
+        .placement_hits.get_mut(&mesh.placement_id).unwrap().hit = PlacementViewportHit::SceneMesh(mesh.clone());
     finish_query(&mut app);
     assert!(app.world().resource::<LayerCandidateState>().has_viewport_candidates());
     assert_precise_mesh(&app, &mesh);

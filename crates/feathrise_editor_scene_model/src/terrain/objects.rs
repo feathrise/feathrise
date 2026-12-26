@@ -1,6 +1,4 @@
-//! 单次对象集合事务冻结请求类型、目标身份和所需的体素计算入口。
-use super::ObjectBrushInput;
-use crate::volume_sculpt::{NativeFieldInput, ObjectEdit};
+//! 单次地形对象事务的目标、编辑意图和作者结果。
 use feathrise_scene_content::*;
 use std::sync::Arc;
 
@@ -28,26 +26,4 @@ pub struct Prepared {
     pub objects: Arc<[SceneTerrainObject]>,
     pub selected: Option<TerrainId>,
     pub selected_index: Option<usize>,
-}
-
-/// 雕刻和体素场输入含运行时查询快照，地形后台事务只调用本次输入冻结的体素实现。
-pub enum TerrainRequest {
-    Edit(Mutation),
-    Brush(
-        TerrainId,
-        ObjectBrushInput,
-        Option<ObjectEdit<ObjectBrushInput>>,
-    ),
-    /// 独立体素的材质、种植和积水沿用同一来源版本与整笔历史，不开第二个IO槽。
-    Field(
-        TerrainId,
-        NativeFieldInput,
-        ObjectEdit<NativeFieldInput>,
-    ),
-}
-
-impl From<Mutation> for TerrainRequest {
-    fn from(mutation: Mutation) -> Self {
-        Self::Edit(mutation)
-    }
 }

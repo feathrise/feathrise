@@ -5,16 +5,15 @@ use super::{resources::MeshEditState, types::SceneTarget};
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand},
     resources::SceneEditorState,
-    ui::{placement_transform::sync_placement_record_world, placement_instances::PlacementInstanceIndex},
+    ui::{placement_transform::sync_placement_record_world, placement_instances::{PlacementInstanceIndex, PlacementRoots}},
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_scene_content::ScenePlacementRecord;
-use feathrise_scene::ScenePlacementInstance;
 use crate::authoring::{placement_deletion, source_glbs::surface::Companion};
 
 /// 合并删除 B、分离增加新根。首次采用和撤销重做共享删除票据及作者预览所有权。
 pub(in crate::authoring) fn sync_companion(commands: &mut Commands, assets: &AssetServer, session: &mut EditorAuthoringSession,
-    index: &PlacementInstanceIndex, roots: &Query<(Entity, &ScenePlacementInstance)>, other: &Companion,
+    index: &PlacementInstanceIndex, roots: &PlacementRoots, other: &Companion,
     bounds: Rect, undoing: bool) -> Result<(), String> {
     let map = session.draft.as_ref().ok_or("原场景已关闭")?.scene_id.clone();
     let id = &other.record.id;
@@ -37,7 +36,7 @@ pub(in crate::authoring) struct EditWorld<'w, 's> {
     pub commands: Commands<'w, 's>,
     assets: Res<'w, AssetServer>,
     index: Res<'w, PlacementInstanceIndex>,
-    roots: Query<'w, 's, (Entity, &'static ScenePlacementInstance)>,
+    roots: PlacementRoots<'w, 's>,
     meshes: Option<ResMut<'w, Assets<Mesh>>>,
 }
 

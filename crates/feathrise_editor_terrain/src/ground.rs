@@ -1,61 +1,31 @@
-//! 后台承托快照重建、笔触连续性和地形关联解析，不读取场景可变状态。
+//! 后台笔触连续性和地形关联解析，不读取场景可变状态。
 use bevy::prelude::*;
-use feathrise_editor_scene_model::{
-    EditorTool,
-    terrain::{GroundHit, GroundRay},
-    terrain_ground::{TerrainGroundSnapshot, SurfaceInput},
-};
+use feathrise_editor_scene_model::terrain::{GroundHit, GroundRay};
+use feathrise_editor_scene_queries::terrain::GroundTrace;
+use feathrise_editor_scene_queries::terrain_ground::TerrainGroundSnapshot;
 use feathrise_scene::{ClipmapGroundHit, TerrainObjectRaySnapshot};
-use feathrise_scene_content::{SceneId, ScenePortalRecord, SceneTerrainObject, TerrainId, TerrainObjectTransform};
-use std::{collections::BTreeSet, sync::Arc};
-
-/// 仅页缓存换代时保留代次，真实几何变化必须重新校核关联对象。
-pub(crate) fn refresh(
-    current: Option<Arc<TerrainGroundSnapshot>>,
-    scene_id: SceneId,
-    revision: u64,
-    objects: Arc<[SceneTerrainObject]>,
-    inputs: Vec<SurfaceInput>,
-) -> Result<Arc<TerrainGroundSnapshot>, String> {
-    let mut generation = 1;
-    if let Some(current) = current.filter(|old| old.scene_id == scene_id) {
-        let same_size = current.versions.len() == inputs.len();
-        if current.revision == revision && same_size && current.versions.iter()
-            .zip(&inputs).all(|(version, (_, _, other))| version == other)
-        {
-            return Ok(current);
-        }
-        let same_content = same_size && current.versions.iter()
-            .zip(&inputs).all(|(version, (_, _, other))| version.same_content(other));
-        generation = if same_content { current.generation } else { current.generation.wrapping_add(1) };
-    }
-    let mut result = TerrainGroundSnapshot::build(scene_id, revision, objects, inputs)?;
-    Arc::get_mut(&mut result).unwrap().generation = generation;
-    Ok(result)
-}
+use feathrise_scene_content::{ScenePortalRecord, TerrainId, TerrainObjectTransform};
+use std::collections::BTreeSet;
 
 /// 输入只保留已校验同会话、同笔、同相机的前一点。下层与体积命中仍须在当前快照重新计算。
 pub(crate) fn trace(
     ground: &TerrainGroundSnapshot,
     hidden: &BTreeSet<TerrainId>,
     ray: GroundRay,
-) -> Option<GroundHit> {
-    let (visible, paint_visible) = if matches!(ray.paint, Some(EditorTool::Vegetation | EditorTool::Surface)) {
-        // 冷页或另一对象换代时重新核对整条射线。候选缺页只允许保留悬停，不能写入可能被挡住的下层。
-        match ground.ray_visible_checked(ray.origin, ray.direction, hidden) {
-            Ok(visible) => (visible, true),
-            Err(_) => (ground.ray_visible(ray.origin, ray.direction, hidden), false),
-        }
-    } else {
-        (ground.ray_visible(ray.origin, ray.direction, hidden), ray.paint.is_some())
-    };
-    let (terrain, point) = visible?;
+) -> GroundTrace {
+    let (visible, complete) = ground.ray_visibility(ray.origin, ray.direction, hidden);
+    // 冷页时保留悬停，遮挡候选未完成前禁止向下层写入。
+    let paint_visible = ray.paint.is_some() && complete.is_ok();
+    let Some((terrain, point)) = visible else { return GroundTrace { visible: None, complete }; };
     let lower_layer = ground.support(point.x, point.z, None).is_none_or(|top| (top - point.y).abs() > 0.01);
     let volume_surface = ground.object_query(&terrain).is_some_and(|query|
         query.ray_hit_is_three_dimensional(ray.origin, ray.direction, point));
     let paint_point = paint_visible.then(|| author_point(ground, &terrain, point, volume_surface)).flatten();
     let paint_from = paint_point.and_then(|point| connected_from(ground, hidden, &terrain, point, &ray));
-    Some(GroundHit { terrain, point, lower_layer, volume_surface, paint_point, paint_from })
+    GroundTrace {
+        visible: Some(GroundHit { terrain, point, lower_layer, volume_surface, paint_point, paint_from }),
+        complete,
+    }
 }
 
 fn author_point(

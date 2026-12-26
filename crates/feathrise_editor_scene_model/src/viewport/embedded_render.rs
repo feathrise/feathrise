@@ -2,7 +2,9 @@
 
 use super::{SceneEditorViewportState, author_wind_preview_playing};
 use bevy::prelude::*;
-use feathrise_scene::author_view::{GridView, ShadingView};
+use feathrise_scene_core::author_view::{
+    GridView, ShadingView, TerrainBackfacesPreview, TerrainGridPreview, TerrainShadingPreview,
+};
 
 /// 固定小型显示投影；作者库不依赖进程协议，宿主只转换纯值。
 pub struct EmbeddedRenderView {
@@ -32,13 +34,13 @@ pub fn capture_render(world: &World) -> Option<EmbeddedRenderView> {
             ]
         }),
         terrain_flat: world
-            .get_resource::<feathrise_scene::TerrainShadingPreview>()
+            .get_resource::<TerrainShadingPreview>()
             .is_some_and(|view| view.flat),
         terrain_grid: world
-            .get_resource::<feathrise_scene::TerrainGridPreview>()
+            .get_resource::<TerrainGridPreview>()
             .is_some_and(|view| view.visible),
         terrain_backfaces: world
-            .get_resource::<feathrise_scene::TerrainBackfacesPreview>()
+            .get_resource::<TerrainBackfacesPreview>()
             .is_some_and(|view| view.enabled),
         physics_debug: world
             .get_resource::<feathrise_editor_core::EditorSettings>()

@@ -2,7 +2,8 @@
 use super::objects::NewSource;
 use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task};
 use feathrise_editor_assets::files::{atomic_write, safe_asset_path};
-use feathrise_editor_scene_model::terrain::{Mutation, Prepared, TerrainRequest};
+use feathrise_editor_scene_model::terrain::{Mutation, Prepared};
+use feathrise_editor_scene_queries::terrain::TerrainRequest;
 use feathrise_scene_content::*;
 use std::path::PathBuf;
 use std::sync::Arc;

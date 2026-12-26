@@ -68,8 +68,63 @@ fn capture_root(world: &World, scan: &SourceInstanceScan) -> Result<Option<Curre
         }
         _ => return Err("同源实例不是可认领的原生图元".into()),
     };
-    let identity = RootIdentity { entity: root, scene: placement.scene_id().clone(),
-        placement: placement.id().to_owned(), author: placement.authoring_version(),
-        kind, active: placement.is_active(), pending: placement.is_pending() };
+    // 只为成功认领的根捕获一次 SDK 作者票据。逐帧复核读取真实组件，不克隆整个根或按 tick 猜测换代。
+    let author = placement.authoring_version();
+    let identity = RootIdentity {
+        entity: root, scene: placement.scene_id().clone(), placement: placement.id().to_owned(),
+        kind, active: placement.is_active(), pending: placement.is_pending(),
+        current_target: Box::new(move |world, identity, path| {
+            let current = world.get::<ScenePlacementInstance>(identity.entity)?;
+            (current.scene_id() == &identity.scene && current.id() == identity.placement
+                && current.asset_path() == path && current.authoring_version() == author
+                && current.is_active() == identity.active && current.is_pending() == identity.pending)
+                .then(|| current.asset_target())
+        }),
+    };
     Ok(Some(CurrentRoot { identity, scanner }))
+}
+
+#[test]
+fn captured_root_rejects_a_new_author_version_on_the_same_entity() {
+    use feathrise_editor_mesh_projection_model::instance_scan::SceneWatch;
+    use feathrise_editor_scene_model::{
+        source_glbs::SourceNodeAddress,
+        tree::{content, main_file::MainFile, mounted::MountedFile},
+    };
+    use feathrise_scene_content::{SceneId, ScenePlacementRecord};
+    use serde_json::json;
+
+    let mut world = World::new();
+    let scene = SceneId("MAP-source".into());
+    let mut record: ScenePlacementRecord = serde_json::from_value(json!({
+        "id": "original", "asset_path": "scene.glb",
+        "asset_target": ScenePlacementAssetTarget::Primitive { mesh: 0, primitive: 0, material: None, collision: false },
+        "translation": [0, 0, 0], "yaw_degrees": 0, "scale": [1, 1, 1]
+    })).unwrap();
+    let root = world.spawn(ScenePlacementInstance::new(&scene, &record)).id();
+    let index = content::from_json(&json!({
+        "scenes": [{"nodes": [0]}], "nodes": [{"name": "Mesh", "mesh": 0}], "meshes": [{"primitives": [{}]}]
+    }), None, &Default::default()).unwrap();
+    let file = MainFile::new(MountedFile::scene(record.asset_path.clone().into(), index.into()), &[(0, record.id.clone())].into());
+    let node = file.scene_node(&record.id).unwrap();
+    let main = MainContext {
+        scene: scene.clone(), hash: String::new(), baseline_content: String::new(),
+        source: SourceNodeAddress { scene: node.scene, index: node.index, path: node.path.clone(), mesh: node.mesh },
+        file, current: |_, _, id, node, main| main.file.scene_node(id) == Some(node),
+    };
+    let scan = SourceInstanceScan { watch: SceneWatch::Foreground, scene, path: record.asset_path.clone(),
+        node: 0, primitive_count: 1, selected_root: root, selected_node: root, main: Some(main), current: None };
+    let before = capture_root(&world, &scan).unwrap().unwrap().identity;
+    assert!(before.matches(&world, &scan.path));
+    assert!(!before.matches(&world, "other.glb"));
+
+    // 同一帧热改变换，场景、摆放、活动门和源网格都不变，旧证明仍须失效。
+    record.translation[0] = 1.0;
+    let updated = world.get::<ScenePlacementInstance>(root).unwrap().with_updated_transform_record(&record).unwrap();
+    world.entity_mut(root).insert(updated);
+    assert!(!before.matches(&world, &scan.path));
+    let after = capture_root(&world, &scan).unwrap().unwrap().identity;
+    assert!(after.matches(&world, &scan.path));
+    world.despawn(root);
+    assert!(!after.matches(&world, &scan.path));
 }

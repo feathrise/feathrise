@@ -1,9 +1,9 @@
 //! 后台加载并在源坐标刷印各成员，真实表面与遮挡过滤后才登记惰性作者层。
 use feathrise_editor_core::brush::{interpolated_dab_count, brush_path_dab_count, MAX_INTERPOLATED_DABS_PER_FRAME};
 use feathrise_editor_scene_model::{
-    io::vegetation_defaults, terrain::{TerrainCanvas, LoadVegetation}, terrain_ground::TerrainGroundSnapshot,
-    vegetation::scope::*,
+    io::vegetation_defaults, terrain::{TerrainCanvas, LoadVegetation},
 };
+use feathrise_editor_scene_queries::{scope::*, terrain_ground::TerrainGroundSnapshot};
 use feathrise_editor_surface_model::vegetation::paint_density_neighborhood_with_flow;
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, IoTaskPool, Task}};
 use feathrise_scene_content::*;

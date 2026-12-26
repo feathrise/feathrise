@@ -4,7 +4,7 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool},
 };
-use feathrise_editor_scene_model::volume_sculpt::*;
+use feathrise_editor_scene_queries::volume_sculpt::*;
 use feathrise_scene_content::ScenePlacementRecord;
 use feathrise_terrain::volume::{
     VolumeBrushBatches,

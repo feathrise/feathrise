@@ -1,6 +1,7 @@
 //! 在共享不可变作者数据上计算跨类型命中；大场景角色搜索不进入点击帧。
 
 use super::layers::*; // 完整请求与结果身份。
+use super::subscenes::Progress;
 use feathrise_editor_surface_model::vegetation::VegetationCompiler;
 use crate::authoring::{EditorAuthoringSession, layer_categories};
 use crate::game_authoring::scene_interaction::SceneInteractionState; // 外部作者层选择端口。
@@ -11,8 +12,19 @@ use bevy::{
     prelude::*,
     tasks::futures::check_ready,
 }; // 有界后台与非阻塞轮询。
-use std::sync::Arc;
-use feathrise_editor_domain_api::layer_query::{LayerQuery, PickBatch};
+use feathrise_editor_scene_queries::layer_query::{LayerQuery, PickBatch, PickGround, PickTicket};
+use feathrise_scene::ClipmapGroundHit;
+
+/// 排队、画布续接、结果发布与正式确认复用整次点击的凭据，空命中也不能跳过。
+pub(super) fn current_pick(identity: &Identity, ticket: &PickTicket, session: &EditorAuthoringSession,
+    editor: &SceneEditorState, ground: &PickGround, placements: &super::placement::PickPlacements) -> bool {
+    let Some(draft) = session.draft.as_ref() else { return false; };
+    draft.scene_id == identity.scene_id && draft.manifest.id == draft.scene_id
+        && ticket.placements.as_ref().is_none_or(|stamp| *stamp == placements.stamp())
+        && ground.current(ticket, &draft.manifest,
+            draft.terrain_ground.as_deref().filter(|snapshot| snapshot.revision == session.terrain_revision),
+            &editor.terrain_hidden)
+}
 
 fn identity(
     session: &EditorAuthoringSession,
@@ -49,7 +61,7 @@ pub(crate) fn poll_layer_candidates(
     subscenes: super::subscenes::PickInputs,
     mut terrains: Option<ResMut<crate::ui::terrain_objects::TerrainObjectsEditorState>>,
     documents: Option<Res<crate::authoring::terrain_documents::TerrainDocumentTask>>,
-    (compiler, query): (Option<Res<VegetationCompiler>>, Res<LayerQuery>),
+    (compiler, query, ground, placements): (Option<Res<VegetationCompiler>>, Res<LayerQuery>, PickGround, super::placement::PickPlacements),
 ) {
     // 唯一single-flight调度出口。
     let filter = modes.selection_filter(&editor); // 保留选择时使用的类别身份。
@@ -65,10 +77,14 @@ pub(crate) fn poll_layer_candidates(
     if *vegetation_visibility_revision != visible_revision || category_changed {
         *vegetation_visibility_revision = visible_revision;
         state.freeze_selection();
-        state.candidates.clear();
-        state.ui_revision = state.ui_revision.wrapping_add(1);
+        state.discard_candidates();
     } // 眼睛变化立即撤销尚未确认的命中，保留正式的场景树选择。
-    let ready = state.task.as_mut().and_then(check_ready); // 关闭也回收完成任务。
+    let ready = state.task.as_mut().and_then(check_ready).or_else(|| {
+        // 复核和新输入共用唯一请求槽。新点击直接覆盖旧结果，无需额外的等待队列。
+        let candidates = state.request.as_mut()?.subscenes.deferred.take()?;
+        let request = state.request.take()?;
+        Some((request.identity.clone(), request, candidates))
+    }); // 关闭也回收完成任务。
     let ready_identity = ready.as_ref().and_then(|_| state.task_identity.take());
     if ready.is_some() {
         state.task = None;
@@ -129,8 +145,7 @@ pub(crate) fn poll_layer_candidates(
         let valid = waiting_identity.as_ref() == Some(&wait.request.identity)
             && wait.request.hit_terrain.as_ref().is_some_and(|(id, index)| terrains.as_ref().is_some_and(|terrain|
                 terrain.selected.as_ref() == Some(id) && terrain.selected_index == Some(*index)))
-            && (Arc::ptr_eq(&wait.request.hidden_terrains, &editor.terrain_hidden)
-                || wait.request.hidden_terrains.is_empty() && editor.terrain_hidden.is_empty());
+            && current_pick(&wait.request.identity, &wait.request.pick_ticket(), &session, &editor, &ground, &placements);
         let loading = documents.as_ref().is_some_and(|documents|
             wait.request.hit_terrain.as_ref().is_some_and(|(id, index)| documents.loading_for(
                 &wait.request.identity.scene_id, id, *index, wait.request.identity.revision)));
@@ -158,9 +173,27 @@ pub(crate) fn poll_layer_candidates(
             if comparable == rebound { key = rebound; request.identity = key.clone(); }
         } // 只有正式画布采用的显式修订转接可以继续；旧worker仍必须真实完成才归还槽位。
         // 只发布完整结果。
+        let ticket = request.pick_ticket();
         if identity(&session, &domain, state.ticket, filter).as_ref() == Some(&key)
-            && (Arc::ptr_eq(&request.hidden_terrains, &editor.terrain_hidden)
-                || request.hidden_terrains.is_empty() && editor.terrain_hidden.is_empty()) {
+            && current_pick(&key, &ticket, &session, &editor, &ground, &placements) {
+            // 空命中同样可能来自已退役批次，完整复核前不能清除原选择或触发切换画布。
+            match subscenes.review(&key.scene_id, &mut request.subscenes) {
+                Progress::Stale => return,
+                Progress::More => {
+                    request.subscenes.deferred = Some(candidates);
+                    state.request = Some(request);
+                    return;
+                }
+                Progress::Current => {}
+            }
+            if let Some(reason) = request.incomplete {
+                // 冷页或失败不能公布半套候选，也不能对冻结的旧页无限重试。
+                editor.status = match reason {
+                    ClipmapGroundHit::WaitingForHeight => "地面高度尚未就绪，请稍后重新点选",
+                    _ => "地面查询失败，已保留当前选择",
+                }.into();
+                return;
+            }
             let active = session.draft.as_ref().and_then(|draft| draft.terrain_documents.active.as_ref())
                 .map(|active| &active.definition.id);
             if super::layer_canvas::needs_author_canvas(filter)
@@ -194,8 +227,13 @@ pub(crate) fn poll_layer_candidates(
             } else {
                 0
             }; // 新点默认第一项。
+            if let Some(LayerTarget::Placement(id)) = candidates.get(index).map(|item| &item.target)
+                && !placements.current(&key.scene_id, id, request.placement_hits.get(id)) {
+                return; // 后台期间同 ID 的 World 已换代，不能发布旧网格或抢走原选择。
+            }
             state.pixel = Some(request.pixel); // 下一次同点检测。
             state.identity = Some(key); // 与结果原子采用。
+            state.candidate_ticket = Some(ticket);
             state.candidate_canvas = request.canvas_definition;
             state.candidate_water_canvas = request.water_canvas_definition;
             state.candidates = candidates; // UI下一次只构建八行。
@@ -221,16 +259,18 @@ pub(crate) fn poll_layer_candidates(
     let Some(key) = identity(&session, &domain, request.ticket, filter) else {
         return;
     }; // 冻结实际草稿身份。
-    if key != request.identity {
+    if key != request.identity || !current_pick(&key, &request.pick_ticket(), &session, &editor, &ground, &placements) {
         return;
     } // 等待期间切换场景/换代的点击失败关闭。
     // Clipmap 后台命中不走 Bevy 的可见性过滤，隐藏时不采集子场景来源。
-    if !subscenes_hidden && matches!(filter, SelectionFilter::All | SelectionFilter::Placements)
-        && !subscenes.capture(&key.scene_id, &mut request.subscenes) {
-        state.request = Some(request); return;
+    if !subscenes_hidden && matches!(filter, SelectionFilter::All | SelectionFilter::Placements) {
+        match subscenes.capture(&key.scene_id, &mut request.subscenes) {
+            Progress::Stale => return,
+            Progress::More => { state.request = Some(request); return; }
+            Progress::Current => {}
+        }
     }
     let draft = session.draft.as_ref().expect("身份已校验草稿"); // 与key来自同一借用。
-    request.hidden_terrains = editor.terrain_hidden.clone();
     if matches!(
         filter,
         SelectionFilter::All | SelectionFilter::Gameplay
@@ -252,3 +292,7 @@ pub(crate) fn poll_layer_candidates(
     let compiler = compiler.as_deref().copied(); // 只把地形画布的计算契约随当前拾取票据交给后台。
     state.task = Some((query.0)(PickBatch { key, request, canvas, hidden_vegetation, asset, compiler }));
 }
+
+#[cfg(test)]
+#[path = "subscene_pick_tests.rs"]
+mod subscene_pick_tests;

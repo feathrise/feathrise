@@ -1,4 +1,4 @@
-//! 吸附后的真实承托层补查；只在后台使用BVH/Clipmap，洞内落点不回到外部高度。
+//! 光标与批量摆放共享吸附后的真实承托层补查；只在后台使用BVH/Clipmap，洞内落点不回到外部高度。
 use super::TerrainHeight;
 use bevy::prelude::*;
 use feathrise_terrain::{TerrainEditingIndex, TerrainMeshInput};

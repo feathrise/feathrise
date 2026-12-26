@@ -174,7 +174,7 @@ pub struct EditorAuthoringSession {
     /// 只在传送点增删、目标修改或草稿换代时递增，双列表稳定帧不扫描完整传送图。
     pub(crate) portal_revision: u64,
     pub(crate) history: Option<feathrise_editor_scene_model::history::SceneHistory>,
-    pub(crate) water_network: Option<feathrise_editor_scene_model::water::WaterNetwork>,
+    pub(crate) water_network: Option<feathrise_editor_scene_queries::water::WaterNetwork>,
     pub(crate) undo: super::HistoryStack,
     pub(crate) redo: super::HistoryStack,
     pub(crate) placement_previews: BTreeMap<String, Entity>,
@@ -254,7 +254,7 @@ impl EditorAuthoringSession {
         std::mem::replace(self, Self { history: self.history, water_network: self.water_network, ..Default::default() })
     }
 
-    pub(crate) fn water_network(&self) -> feathrise_editor_scene_model::water::WaterNetwork {
+    pub(crate) fn water_network(&self) -> feathrise_editor_scene_queries::water::WaterNetwork {
         #[cfg(test)]
         if self.water_network.is_none() { return feathrise_editor_water::NETWORK; }
         self.water_network.expect("作者会话需要安装 WaterEditorPlugin")

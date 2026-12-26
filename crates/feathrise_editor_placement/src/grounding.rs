@@ -1,7 +1,6 @@
 //! 在冻结的承托面上批量恢复跟随姿态。遇到缺页只交付已完成前缀，保留首个未完成下标。
-use feathrise_editor_scene_model::{
-    placement::grounding::*, terrain_ground::TerrainGroundSnapshot,
-};
+use feathrise_editor_scene_model::placement::grounding::*;
+use feathrise_editor_scene_queries::{grounding::*, terrain_ground::TerrainGroundSnapshot};
 use feathrise_scene::ClipmapGroundHit;
 
 use bevy::tasks::{AsyncComputeTaskPool, futures::check_ready};

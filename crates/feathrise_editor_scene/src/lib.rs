@@ -15,6 +15,7 @@ mod resources; // 编辑会话、资产目录和后台任务槽。
 mod types; // 工具、视图、动作和后台结果普通类型。
 mod ui; // BSN静态布局、固定动态行池与交互系统。
 pub use feathrise_editor_domain_api::OpenAnimationController;
+pub use feathrise_editor_scene_queries::terrain_ground; // F12 领域工具与独立编辑器读取同一个对象快照。
 pub use feathrise_editor_preset_workspace::collision::OpenCollisionSettings;
 pub use ui::sidebars::{SceneEditorSidebarState, SceneTreeOption, SceneTreeSettings};
 mod viewport; // 独立RTT相机与透视/正交CAD式导航。
@@ -157,7 +158,7 @@ impl Plugin for SceneEditorPlugin {
         // 已有标签或工作台可预置任务和草稿，装配时只绑定当前 App 的实现。
         app.init_resource::<SceneCreationTask>().init_resource::<EditorAuthoringSession>();
         app.world_mut().resource_mut::<SceneCreationTask>().io = Some(io);
-        let network = *app.world().resource::<feathrise_editor_scene_model::water::WaterNetwork>();
+        let network = *app.world().resource::<feathrise_editor_scene_queries::water::WaterNetwork>();
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         session.history = Some(history);
         session.water_network = Some(network);
@@ -500,6 +501,9 @@ impl Plugin for SceneEditorPlugin {
                         .run_if(scene_editor_numeric_scrub_mouse_available)
                         .run_if(scene_browser_general_input_available), // 院落框选与原视口入口共用模态和拖动鼠标门。
                     select_editor_viewport_content
+                        // 帧初仍使用上次传播的世界姿态。先完成旧结果采用和本次点击取证，再让 SDK 换批或移动根。
+                        // 本帧有改动时活动标记会撤销点击，防止旧网格命中借用刚发布的新姿态。
+                        .before(feathrise_scene_content::SceneInstanceGraphPublishSet)
                         .run_if(scene_editor_numeric_scrub_mouse_available)
                         .run_if(scene_browser_general_input_available), // 相机发布真实射线后，查看工具只在左键边沿解析对象或植被整层。
                     sync_scene_editor_custom_cursor.in_set(game_authoring::EditorCursorPresentation), // 应用落点采用后才隐藏系统鼠标，且保持CursorGrabMode::None。

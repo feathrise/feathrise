@@ -13,6 +13,7 @@ validation = []
 bevy = { workspace = true }
 feathrise_editor_assets = { workspace = true }
 feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_scene_queries = { workspace = true }
 feathrise_editor_surface_model = { workspace = true }
 feathrise_scene_content = { workspace = true }
 feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }

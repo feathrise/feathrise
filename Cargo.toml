@@ -153,6 +153,7 @@ feathrise_editor_collision_layers = { path = "crates/feathrise_editor_collision_
 feathrise_editor_scene = { path = "crates/feathrise_editor_scene" }
 feathrise_editor_embedded_preview = { path = "crates/feathrise_editor_embedded_preview" }
 feathrise_editor_scene_model = { path = "crates/feathrise_editor_scene_model" }
+feathrise_editor_scene_queries = { path = "crates/feathrise_editor_scene_queries" }
 feathrise_editor_domain_api = { path = "crates/feathrise_editor_domain_api" }
 feathrise_editor_native_domain = { path = "crates/feathrise_editor_native_domain" }
 feathrise_editor_file_access = { path = "crates/feathrise_editor_file_access" }

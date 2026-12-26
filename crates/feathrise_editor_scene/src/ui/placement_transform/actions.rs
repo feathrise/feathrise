@@ -17,7 +17,7 @@ use crate::authoring::{
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 数值手势占用、工具与状态栏。
 use crate::types::EditorTool; // 吸附模式切到Inspect避免同时触发笔刷或新资产放置。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 完整实例选择和结构O(1)索引。
-use crate::ui::placement_instances::PlacementInstanceIndex; // 稳定ID只命中少量活动、候选和预览根。
+use crate::ui::placement_instances::{PlacementInstanceIndex, PlacementRoots, for_each_active_root}; // 稳定ID只命中少量活动、候选和预览根。
 
 /// 把一条已经写入草稿的完整记录定向应用到独立作者预览，正式批次只承担显隐遮蔽。
 ///
@@ -28,7 +28,7 @@ pub(crate) fn sync_placement_record_world(
     asset_server: &AssetServer, // 根尚未生成时按正式Scene0路径建立作者预览。
     session: &mut EditorAuthoringSession, // 精确预览所有权表避免扫描全部作者根。
     root_index: &PlacementInstanceIndex, // 正式根按稳定ID定向查找。
-    roots: &Query<(Entity, &ScenePlacementInstance)>, // 每个候选仍复核SceneId、ID和活动门。
+    roots: &PlacementRoots, // 每个候选仍复核SceneId、ID和活动门。
     record: &ScenePlacementRecord, // 当前草稿中的完整权威记录。
     world_bounds: Rect,         // 公共校验使用当前清单XZ边界。
     visible: bool,              // 撤销删除恢复Inherited，删除本身写Hidden。
@@ -42,7 +42,7 @@ pub(crate) fn sync_placement_record_world(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_placement_record_world_with_terrain(
     commands: &mut Commands, asset_server: &AssetServer, session: &mut EditorAuthoringSession,
-    root_index: &PlacementInstanceIndex, roots: &Query<(Entity, &ScenePlacementInstance)>,
+    root_index: &PlacementInstanceIndex, roots: &PlacementRoots,
     record: &ScenePlacementRecord, world_bounds: Rect, visible: bool, spawn_when_missing: bool,
     terrain_queries: &feathrise_scene::TerrainObjectQueries,
 ) -> Result<usize, String> {
@@ -54,7 +54,7 @@ pub(crate) fn sync_placement_record_world_with_terrain(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_placement_record_world_impl(
     commands: &mut Commands, asset_server: &AssetServer, session: &mut EditorAuthoringSession,
-    root_index: &PlacementInstanceIndex, roots: &Query<(Entity, &ScenePlacementInstance)>,
+    root_index: &PlacementInstanceIndex, roots: &PlacementRoots,
     record: &ScenePlacementRecord, world_bounds: Rect, visible: bool, spawn_when_missing: bool,
     terrain_queries: Option<&feathrise_scene::TerrainObjectQueries>,
     refresh_surface: bool, // UV 改动可能保留同一 mesh 和材质编号，仍须重建该实例的可见表面。
@@ -113,8 +113,8 @@ pub(crate) fn sync_placement_record_world_impl(
         }
         claim_preview(commands, &draft_scene_id, &record.id, entity);
     };
-    let author_preview = session.placement_previews.get(&record.id).copied().filter(|entity|
-        roots.get(*entity).is_ok_and(|(_, instance)| instance.scene_id() == &draft_scene_id && instance.id() == record.id));
+    let author_preview = session.placement_previews.get(&record.id).copied()
+        .filter(|entity| roots.is_active(*entity, &draft_scene_id, &record.id));
     if let Some(entity) = author_preview {
         let (_, instance) = roots.get(entity).expect("已核对作者预览归属");
         let previous_target = instance.asset_target();
@@ -162,7 +162,7 @@ pub(crate) fn sync_placement_record_world_impl(
         matches!(commands.get_spawned_entity(*entity), Err(bevy::ecs::entity::EntityNotSpawnedError::ValidButNotSpawned(_))));
     let mut updated = 0usize;
     if record.building_preset_id.is_some() {
-        root_index.for_each_active_root(&draft_scene_id, &record.id, roots, |entity| {
+        for_each_active_root(root_index, &draft_scene_id, &record.id, roots, |entity| {
             // 建筑复用正式碰撞根；只更新LOD元数据，保留原批次的采用/退役门，避免退役后仍冒充活动根。
             let instance = roots.get(entity).expect("活动根索引已经复核实例").1
                 .with_author_preview_mesh_lod_policy(record.mesh_lod).expect("完整记录已经校验LOD策略");
@@ -177,7 +177,7 @@ pub(crate) fn sync_placement_record_world_impl(
     }
     if let Some(old) = queued { retained::retire_replaced(commands, old, &draft_scene_id, &record.id); }
     if updated > 0 { return Ok(updated); }
-    root_index.for_each_active_root(&draft_scene_id, &record.id, roots, |entity| {
+    for_each_active_root(root_index, &draft_scene_id, &record.id, roots, |entity| {
         commands.entity(entity).insert(visibility); // 删除或无自有预览的取消只改显隐，不取得正式姿态/记录写权限。
         if record.asset_target.is_builtin() {
             feathrise_scene::set_builtin_placement_collision_enabled(commands, entity, visible);
@@ -216,7 +216,7 @@ pub(crate) fn handle_placement_transform_actions(
     numeric_mouse: Res<SceneEditorNumericScrubMouseGuard>, // 数值拖动和弦期间拒绝按钮穿透。
     asset_server: Res<AssetServer>,
     root_index: Res<PlacementInstanceIndex>,
-    roots: Query<(Entity, &ScenePlacementInstance)>,       // 根索引返回后复核活动身份。
+    roots: PlacementRoots,       // 根索引返回后复核活动身份。
     browser: Res<EditorGltfBrowserState>,
     mut transform_state: ResMut<PlacementTransformInputState>, // 吸附模式与旧焦点统一收口。
     mut editor: ResMut<SceneEditorState>,                  // 生命周期、工具、dirty和用户状态。

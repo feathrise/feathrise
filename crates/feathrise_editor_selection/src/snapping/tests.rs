@@ -1,7 +1,8 @@
 //! 选取冻结身份、单一任务和真实地形承托。
 use bevy::prelude::*;
 use feathrise_editor_core::{EditorSnapMode, EditorSnapSettings};
-use feathrise_editor_scene_model::selection::snapping::{GroundCursorTarget, MeshSnapCursor, MeshSnapKey, ObjectSnapIdentity, surface};
+use feathrise_editor_scene_model::selection::snapping::{GroundCursorTarget, MeshSnapKey, ObjectSnapIdentity};
+use feathrise_editor_scene_queries::snapping::{MeshSnapCursor, surface};
 use feathrise_scene::ClipmapGroundHit;
 
 fn key() -> MeshSnapKey {

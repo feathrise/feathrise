@@ -73,7 +73,7 @@ fn projection(canvas: &TerrainCanvas) -> Result<EditorSceneDraft, String> {
 
 pub(super) async fn prepare(
     draft: &EditorSceneDraft,
-    tools: feathrise_editor_scene_model::terrain::TerrainTools,
+    tools: feathrise_editor_scene_queries::terrain::TerrainTools,
 ) -> Result<
     (
         Option<SceneManifestAsset>,

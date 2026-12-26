@@ -9,13 +9,12 @@ mod sculpt;
 pub mod test_support;
 
 use bevy::prelude::*;
-use feathrise_editor_scene_model::terrain::TerrainTools;
+use feathrise_editor_scene_queries::terrain::TerrainTools;
 #[cfg(feature = "test-support")]
 pub use sculpt::edit;
 
 pub const TERRAIN_TOOLS: TerrainTools = TerrainTools {
     height: height::start,
-    refresh_ground: ground::refresh,
     trace: ground::trace,
     follow_portals: ground::follow_portals,
     prepare: jobs::prepare,

@@ -1,6 +1,6 @@
 //! 作者候选的网格、洞口和碰撞同时排队，候选保持隐藏直到 SDK 正式发布。
 use bevy::prelude::*;
-use feathrise_editor_scene_model::volume_sculpt::{PreparedVolume, VolumeSnapshot};
+use feathrise_editor_scene_queries::volume_sculpt::{PreparedVolume, VolumeSnapshot};
 use feathrise_scene::{
     DeferredTerrainPreviewCollider, ScenePlacementInstance, TerrainVolumePreviewTarget,
     terrain_placement_collision,

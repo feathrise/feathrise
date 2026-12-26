@@ -3,7 +3,8 @@ mod input;
 mod resources;
 #[cfg(test)]
 mod tests;
-pub(crate) use feathrise_editor_scene_model::{terrain::ObjectBrushInput, volume_sculpt::NativeFieldInput};
+pub(crate) use feathrise_editor_scene_model::terrain::ObjectBrushInput;
+pub(crate) use feathrise_editor_scene_queries::volume_sculpt::NativeFieldInput;
 pub(crate) fn install(app: &mut bevy::prelude::App) {
     use bevy::prelude::*;
     app.init_resource::<resources::BrushGesture>().add_systems(

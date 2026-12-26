@@ -19,7 +19,6 @@ feathrise_editor_core = { workspace = true }
 feathrise_editor_glb_model = { workspace = true }
 feathrise_editor_mesh_model = { workspace = true }
 feathrise_editor_mesh_projection_model = { workspace = true }
-feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
 feathrise_scene_content = { workspace = true }
 feathrise_scene_core = { workspace = true }
 feathrise_editor_glb = { workspace = true, optional = true }

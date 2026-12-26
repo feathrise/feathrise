@@ -1,8 +1,7 @@
 //! 建筑稀疏联合历史：后台保留原作者源，完整页候选与建筑一起原子恢复。
 use super::*;
 use crate::authoring::sparse_terrain::types::SparseBuildingHistoryRequest;
-use crate::ui::placement_instances::PlacementInstanceIndex;
-use feathrise_scene::ScenePlacementInstance;
+use crate::ui::placement_instances::{PlacementInstanceIndex, PlacementRoots};
 
 pub(super) fn start(
     worker: HeightWorker,
@@ -20,7 +19,7 @@ pub(super) fn start(
 pub(crate) fn poll_sparse_building_history(
     mut commands: Commands,
     assets: Res<AssetServer>,
-    roots: Query<(Entity, &ScenePlacementInstance)>,
+    roots: PlacementRoots,
     root_index: Res<PlacementInstanceIndex>,
     mut sparse: ResMut<SparseTerrainAuthoringState>,
     mut session: ResMut<EditorAuthoringSession>,

@@ -1,6 +1,5 @@
 //! 数据落盘后等待正式资产接替，场景保存与传送预览共用同一批次。
 use bevy::prelude::*;
-use feathrise_scene::{ScenePortalRuntimePhase, ScenePortalRuntimeStatus};
 use feathrise_scene_content::SceneId;
 use std::collections::BTreeMap;
 
@@ -48,18 +47,14 @@ impl PortalPreviewHandoff {
     /// 新正式图完整Ready或玩法已切到另一张Ready场景后，取得需要回收的精确实体批次。
     pub fn take_cleanup_entities(
         &mut self,                       // 成功时一次性消费pending，禁止重复回收。
-        status: &ScenePortalRuntimeStatus, // 数据驱动传送运行时公开的原子采用证据。
+        ready: Option<(&SceneId, u64, usize)>, // 执行层仅在正式图已采用时提供同一份场景、修订与点数。
     ) -> Option<(SceneId, Vec<Entity>, bool)> {
         let pending = self.pending.as_ref()?; // 稳定无交接帧保持常数时间返回。
-        let adopted = status.phase == ScenePortalRuntimePhase::Ready
-            && status.scene_id.as_ref() == Some(&pending.scene_id)
-            && status.revision > pending.baseline_revision
-            && status.portal_count == pending.expected_portal_count; // 同图、严格新修订和完整点数缺一不可。
-        let switched_away = status.phase == ScenePortalRuntimePhase::Ready
-            && status.scene_id.is_some()
-            && status.scene_id.as_ref() != Some(&pending.scene_id); // 切换场景后旧预览即使已被场景清理也应释放资源身份。
-        if !adopted && !switched_away {
-            return None; // Waiting或Failed继续保留预览，画面不得先消失。
+        let (scene_id, revision, portal_count) = ready?;
+        let adopted = scene_id == &pending.scene_id;
+        // 同图必须严格更新且点数完整。另一张图已就绪时只回收旧预览，不记为成功接替。
+        if adopted && (revision <= pending.baseline_revision || portal_count != pending.expected_portal_count) {
+            return None;
         }
         let pending = self
             .pending

@@ -27,7 +27,7 @@ pub(crate) use layers::{LayerTarget, ViewportTreeSelection}; // 场景树复用�
 
 pub(crate) use systems::select_editor_viewport_content; // 插件在相机发布本帧光标落点后执行选择。
 
-use feathrise_editor_scene_model::selection::subscenes;
+use feathrise_editor_scene_queries::subscenes;
 #[cfg(test)]
 mod layer_tests;
 #[cfg(test)]

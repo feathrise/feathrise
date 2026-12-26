@@ -1,10 +1,18 @@
 //! 网格投影跨库操作。按扫描批次、完整比较、表面或回收批次派发，状态随所属文档保存。
 
 use bevy::{camera::primitives::Aabb, prelude::*};
+use feathrise_scene_content::{EditableMeshGeometry, ScenePlacementAssetTarget};
 use super::{CandidateSurface, NodeSurfaces, candidate_asset::MeshCandidateAsset,
     instance_scan::{CapturedNode, InstanceNodeScan}, mesh_equivalence::{MeshEquivalence, MeshVersions}};
 
 type CompareMeshes = fn(&Mesh, &Mesh, MeshVersions) -> Result<MeshEquivalence, String>;
+
+/// 仅场景摆放安装。主线程读取当前根的配方，后台任务只接收冻结值和同一个网格生成函数。
+#[derive(Resource)]
+pub struct BuiltinProjection {
+    pub asset_target: fn(&World, Entity) -> Option<ScenePlacementAssetTarget>,
+    pub generate: fn(EditableMeshGeometry) -> Mesh,
+}
 
 #[derive(Resource)]
 pub struct MeshProjection {

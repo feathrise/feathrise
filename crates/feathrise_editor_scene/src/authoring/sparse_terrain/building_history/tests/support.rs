@@ -99,7 +99,7 @@ pub(super) fn apply(
             move |mut commands: Commands,
                   assets: Res<AssetServer>,
                   index: Res<PlacementInstanceIndex>,
-                  roots: Query<(Entity, &ScenePlacementInstance)>,
+                  roots: PlacementRoots,
                   mut editor: ResMut<SceneEditorState>,
                   mut session: ResMut<EditorAuthoringSession>,
                   mut sparse: ResMut<SparseTerrainAuthoringState>,

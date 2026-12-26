@@ -416,6 +416,52 @@ fn queue_object_click_behind_hover(app: &mut App, control: bool) -> std::sync::m
 }
 
 #[test]
+fn object_click_keeps_hover_but_cannot_place_behind_a_cold_height_page() {
+    use crate::authoring::terrain_ground::{CursorGroundSnapshot, CursorRay, TerrainGroundCursor,
+        TerrainGroundSnapshot, cursor_for_tests, cursor_validation_snapshot};
+    use feathrise_scene::{TerrainObjectRaySnapshot, runtime_test_support};
+    use feathrise_scene_content::{TerrainId, TerrainObjectTransform};
+    use feathrise_scene_core::residency::SceneSourceFrame;
+
+    for rear_visible in [true, false] {
+        let (mut app, back) = object_click_app(false);
+        let map = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
+        let ready = runtime_test_support::clipmap_height_query_fixture(map.clone(), 1);
+        let mut cold = ready.clone();
+        cold.ready = false;
+        let layer = |id, y, snapshot| {
+            let pose = TerrainObjectTransform { translation: [0., y, 0.], ..default() };
+            let frame = SceneSourceFrame::from_transform(pose.as_transform());
+            (id, pose, TerrainObjectRaySnapshot::Clipmap(snapshot, frame), [1; 32])
+        };
+        let mut layers = vec![layer(TerrainId::parse("front").unwrap(), 3., cold)];
+        if rear_visible { layers.push(layer(back, 0., ready)); }
+        let ground = TerrainGroundSnapshot::test_queries(map, 1, layers);
+        let mut cursor = app.world_mut().resource_mut::<TerrainGroundCursor>();
+        cursor.identity.as_mut().unwrap().ground_snapshot = Some(CursorGroundSnapshot::capture(&ground));
+        cursor.ray = Some(CursorRay { origin: Vec3::new(47., 64., 31.), direction: Vec3::NEG_Y, epoch: 1 });
+        app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().terrain_ground = Some(ground);
+        start_object_click(&mut app, false);
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            cursor_for_tests(app.world_mut());
+            assert!(app.world().resource::<SceneCursorHit>().ground_click_world.is_none());
+            if cursor_validation_snapshot(app.world())["running"] == false { break; }
+            assert!(std::time::Instant::now() < limit);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let cursor = app.world().resource::<TerrainGroundCursor>();
+        assert_eq!(cursor.display_hit().is_some(), rear_visible);
+        assert!(cursor.terrain.is_none() && cursor.volume_ray.is_none());
+        let hit = app.world().resource::<SceneCursorHit>();
+        assert!(hit.cursor_world.is_none() && hit.brush_cursor_world.is_none() && hit.brush_terrain_id.is_none());
+        assert!(app.world().resource::<SceneEditorState>().status.contains("高度页"));
+        step(&mut app);
+        assert_author_unchanged(&app);
+    }
+}
+
+#[test]
 fn queued_object_click_finishes_once_after_hover_without_ground_change() {
     use crate::authoring::terrain_ground::cursor_for_tests;
     for control in [false, true] {

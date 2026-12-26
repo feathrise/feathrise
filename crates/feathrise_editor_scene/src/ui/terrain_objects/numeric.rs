@@ -172,7 +172,7 @@ pub(super) fn freeze(
 }
 
 pub(super) fn input(
-    tools: Option<Res<feathrise_editor_scene_model::terrain::TerrainTools>>,
+    tools: Option<Res<feathrise_editor_scene_queries::terrain::TerrainTools>>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut state: ResMut<TerrainObjectsEditorState>,

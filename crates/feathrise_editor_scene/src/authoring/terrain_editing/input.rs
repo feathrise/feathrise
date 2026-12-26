@@ -5,8 +5,8 @@ use crate::{authoring::{EditorAuthoringSession, terrain_documents}, resources::{
     viewport::{modes::{ViewportMode, ViewportModeState}, placement_move::MoveInputContext}};
 use super::{ObjectBrushInput, resources::BrushGesture};
 pub(super) fn brush(mut editor: ResMut<SceneEditorState>,
-    terrain: (Option<Res<feathrise_editor_scene_model::terrain::TerrainTools>>,
-        Option<Res<feathrise_editor_scene_model::volume_sculpt::VolumeSculptTools>>),
+    terrain: (Option<Res<feathrise_editor_scene_queries::terrain::TerrainTools>>,
+        Option<Res<feathrise_editor_scene_queries::volume_sculpt::VolumeSculptTools>>),
     cursor_hit: Res<SceneCursorHit>, mut session: ResMut<EditorAuthoringSession>,
     mut selection: ResMut<TerrainObjectsEditorState>, mut gesture: ResMut<BrushGesture>,
     modes: Res<ViewportModeState>, context: MoveInputContext,

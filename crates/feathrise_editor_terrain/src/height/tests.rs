@@ -184,7 +184,8 @@ fn cursor_prefetch_keeps_a_bounded_clean_author_cache() {
 #[test]
 fn real_plugin_returns_the_same_dirty_pages_after_rejected_history_and_rollback() {
     use bevy::{prelude::*, tasks::block_on};
-    use feathrise_editor_scene_model::terrain::{TerrainTools, height::{HeightRequest, SparseTerrainTaskSuccess}};
+    use feathrise_editor_scene_model::terrain::height::{HeightRequest, SparseTerrainTaskSuccess};
+    use feathrise_editor_scene_queries::terrain::TerrainTools;
     use std::sync::Arc;
     let mut app = App::new();
     app.add_plugins((MinimalPlugins, crate::TerrainEditorPlugin));

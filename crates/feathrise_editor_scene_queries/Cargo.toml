@@ -1,0 +1,28 @@
+# 只有消费真实地形、场景查询与运行预览的执行端依赖这里。
+[package]
+name = "feathrise_editor_scene_queries"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_domain_api = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_surface_model = { workspace = true }
+feathrise_scene = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_scene_core = { workspace = true }
+feathrise_terrain = { workspace = true }
+serde_json = { workspace = true }
+avian3d = { workspace = true, optional = true }
+
+[features]
+validation = []
+test-support = []
+runtime_test_support = ["dep:avian3d"]
+
+[dev-dependencies]
+avian3d = { workspace = true }
+feathrise_scene = { workspace = true, features = ["runtime_test_support"] }

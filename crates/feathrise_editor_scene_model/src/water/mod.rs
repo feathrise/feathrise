@@ -1,8 +1,6 @@
 //! 水域会话与静水、河流、瀑布共用的输入和派生操作。每个标签只保存一份水域与掩膜。
-use bevy::prelude::{Component, Resource};
-use feathrise_scene::{BuiltWaterSurface, WaterSurfaceDescriptor};
-use feathrise_scene_content::{SceneId, SceneWaterAsset, SceneWaterEndpoint, SceneWaterLayer};
-use std::sync::Arc;
+use bevy::prelude::Component;
+use feathrise_scene_content::SceneId;
 
 /// 中央视口左上角当前静水体身份徽标；绝对定位且完全穿透鼠标。
 #[derive(Component, Clone, Copy, Default)]
@@ -30,27 +28,4 @@ pub struct WaterLevelSetRequest {
     pub target: WaterLevelInputTarget,
     /// 已通过有限性和编辑器业务范围校验的世界Y米数。
     pub water_level: f32,
-}
-
-/// 主世界冻结已解析的材质和同代高度，像素只借用共享快照。后台不查询 ECS。
-pub struct WaterPreviewInput {
-    pub scene_id: SceneId,
-    pub water: Option<SceneWaterAsset>,
-    pub layers: Result<Vec<(SceneWaterLayer, Arc<Vec<u8>>, WaterSurfaceDescriptor)>, String>,
-    pub heights: Option<Arc<Vec<u16>>>,
-    pub terrain_resolution: [u32; 2],
-    pub world_min: [f32; 2],
-    pub world_max: [f32; 2],
-    pub base_height: f32,
-    pub height_scale: f32,
-}
-
-/// 直接输入、实时拖动、撤销与预览必须采用相同的连接规则，不能各自推导端点。
-#[derive(Resource, Clone, Copy)]
-pub struct WaterNetwork {
-    pub sync: fn(&mut SceneWaterAsset),
-    pub validate: fn(&SceneWaterAsset, &SceneId) -> Result<(), String>,
-    pub endpoint_height: fn(&SceneWaterAsset, &SceneWaterEndpoint) -> Option<f32>,
-    pub set_level: fn(&mut SceneWaterAsset, &WaterLevelSetRequest) -> Result<(String, f32, f32), String>,
-    pub build_preview: fn(WaterPreviewInput) -> Result<Vec<BuiltWaterSurface>, String>,
 }

@@ -1,9 +1,7 @@
 //! 自动 GLB 先核验作者源与实际网格，再在联合事务持锁时核对摆放、目录、流送对象和字节身份。
 use feathrise_editor_assets::files::safe_asset_path;
-use feathrise_editor_scene_model::{
-    terrain::author_folder,
-    volume_sculpt::{VerifiedVolume, VolumeSaveFile},
-};
+use feathrise_editor_scene_model::terrain::author_folder;
+use feathrise_editor_scene_queries::volume_sculpt::{VerifiedVolume, VolumeSaveFile};
 use feathrise_scene_content::{
     SceneManifestAsset, ScenePlacementsAsset, SceneTerrainKind, TerrainId, authoring_io,
     authoring_transaction::PreparedWrite,

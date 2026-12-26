@@ -101,6 +101,7 @@ fn scene_app(project: SaveTransactionTestDirectory, initial: Option<ScenePlaceme
     crate::authoring::install_direct_mesh_previews(&mut app);
     crate::ui::scene_source_glb::install_mesh_edit(&mut app);
     app.insert_resource(feathrise_editor_placement::LOOKUP)
+        .insert_resource(feathrise_editor_placement::BUILTIN_PROJECTION)
         .init_resource::<crate::SelectedPlacementViewportState>()
         .init_resource::<feathrise_scene::ScenePlacementGateEpoch>()
         .add_systems(Update, (crate::ui::gltf_browser::refresh_gltf_browser_cache,

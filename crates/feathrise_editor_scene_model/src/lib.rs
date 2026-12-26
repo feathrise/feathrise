@@ -30,9 +30,7 @@ pub mod placement_folders;
 pub mod mesh_session;
 pub mod sidebars;
 pub mod terrain;
-pub mod volume_sculpt;
 pub mod vegetation;
-pub mod terrain_ground;
 
 /// 编辑器当前笔刷或放置工具。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

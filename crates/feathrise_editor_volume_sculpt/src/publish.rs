@@ -1,6 +1,6 @@
 //! 一个完整候选一次发布。所有权和历史由场景在联合采用前后核验，洞口和索引由本域维护。
 use bevy::prelude::*;
-use feathrise_editor_scene_model::volume_sculpt::{Adoption, VolumeAuthoringState, VolumeSaveFile};
+use feathrise_editor_scene_queries::volume_sculpt::{Adoption, VolumeAuthoringState, VolumeSaveFile};
 use feathrise_scene_content::ScenePlacementsAsset;
 
 pub(super) fn publish(

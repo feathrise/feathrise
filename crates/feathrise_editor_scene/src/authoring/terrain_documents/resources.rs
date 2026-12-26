@@ -1,5 +1,5 @@
 //! 对象画布加载仅一份在途任务；完成值冻结对象定义、场景修订与请求票据。
-use feathrise_editor_scene_model::terrain::TerrainTools;
+use feathrise_editor_scene_queries::terrain::TerrainTools;
 use super::TerrainCanvas;
 use bevy::{prelude::*, tasks::Task};
 use feathrise_scene_content::{SceneId, SceneSurfaceAsset, SceneTerrainObject, SceneVegetationAsset, TerrainId};

@@ -1,5 +1,5 @@
 //! 密度源历史只浅共享；派生网格和文件字节不进入撤销栈。
-use crate::EditorTool;
+use feathrise_editor_scene_model::EditorTool;
 use bevy::prelude::*;
 use bevy::tasks::Task;
 use feathrise_scene::TerrainVolumePreviewTarget;
@@ -106,7 +106,7 @@ pub struct Stroke {
         Vec3,
         Vec3,
     )>,
-    pub tool: crate::EditorTool,
+    pub tool: feathrise_editor_scene_model::EditorTool,
     pub revision: u64,
     pub before: Option<VolumeSnapshot>,
     pub index: usize,

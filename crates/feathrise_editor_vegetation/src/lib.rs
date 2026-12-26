@@ -19,7 +19,7 @@ pub mod test_support {
 pub use preset::VEGETATION_PRESETS;
 
 use bevy::prelude::*;
-use feathrise_editor_scene_model::vegetation::preview::VegetationPublisher;
+use feathrise_editor_scene_queries::vegetation::VegetationPublisher;
 use feathrise_editor_surface_model::vegetation::VegetationCompiler;
 
 pub struct VegetationEditorPlugin;
