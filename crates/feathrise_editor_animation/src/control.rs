@@ -104,7 +104,7 @@ pub(super) fn input(
             let Some(session) = state.current().filter(|s| s.pose.is_none()) else { continue; };
             let Some(clip) = session.document.clips.get(session.clip) else { continue; };
             let time = (f64::from(value).round() / f64::from(state.fps)) as f32;
-            let duration = session.metadata.durations[session.clip];
+            let duration = state.playback_duration();
             match range {
                 ClipFrameField::Frame => {
                     state.playing = false;
@@ -121,6 +121,10 @@ pub(super) fn input(
         }
         if !state.editable() || !event.changed { continue; }
         match field.field {
+            AnimationNumericField::Mix(field) => {
+                super::mix::numeric(&mut state, field, value);
+                continue;
+            }
             AnimationNumericField::Rig(field) => {
                 if rig_source { super::rig_controls::numeric(&mut state, field, value); }
                 continue;
@@ -438,6 +442,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
     }
     match action {
         CreateMorphTrack => {} // 需要被冻结的场景树选区，由 input 核对后提交。
+        Mix(operation) => super::mix::operate(state, operation),
         PreviousMorphTarget | NextMorphTarget => {
             if let Some(morph) = morph_selection(state) {
                 let index = if action == PreviousMorphTarget {

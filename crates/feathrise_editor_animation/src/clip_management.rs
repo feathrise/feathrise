@@ -6,8 +6,17 @@ use feathrise_editor_animation_model::{assembly::{SceneClipCommand, SceneTimelin
 use feathrise_editor_core::{EditorTextInput, FONT_PATH, SceneEditorPresetWorkspaceScroll};
 use feathrise_editor_ui::{animation_timeline::icons::{Icon, icon}, colors, localization::label_scene, metrics, EditorButtonClick, InteractionButton};
 
+mod events;
+#[cfg(feature = "validation")]
+pub use events::{event_buttons, event_fields};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Action { Toggle, Open(FormKind), Duplicate, Delete, Confirm, Cancel }
+enum Action { Toggle, Open(FormKind), Duplicate, Delete, Confirm, Cancel, Mix, StepEvent(bool), RemoveEvent }
+
+#[cfg(feature = "validation")]
+pub fn mix_menu_button(world: &mut World) -> Option<Entity> {
+    find_button(world, Action::Mix)
+}
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct ClipMenu;
@@ -17,14 +26,15 @@ pub(super) struct Backdrop;
 pub(super) struct MenuList;
 
 #[derive(Clone, Copy, PartialEq, Eq, Component)]
-pub(super) enum FormKind { Rename, Trim, Scale }
+pub(super) enum FormKind { Rename, Trim, Scale, Event }
 
 #[derive(Clone, Copy, PartialEq, Eq, Component)]
-pub(super) enum Field { Name, Start, End, Duration, PoseName, ControllerName }
+pub(super) enum Field { Name, Start, End, Duration, PoseName, ControllerName, EventName, EventParams }
 
 impl Field {
     fn label(self) -> &'static str {
         match self { Self::Name => "动画名称", Self::Start => "起点（秒）", Self::End => "终点（秒）",
+            Self::EventName => "事件名", Self::EventParams => "参数 (JSON)",
             Self::Duration => "目标时长（秒）", Self::PoseName => "姿势名", Self::ControllerName => "控制器名" }
     }
 }
@@ -46,16 +56,29 @@ struct Form {
     row: Entity,
     first: Entity,
     end: Option<Entity>,
+    event: Option<events::Fields>,
     error: String,
+}
+
+impl Form {
+    fn owns(&self, id: Entity) -> bool {
+        id == self.first || Some(id) == self.end || self.event.as_ref().is_some_and(|e| id == e.start || id == e.params)
+    }
 }
 
 #[derive(Resource, Default)]
 pub(super) struct ClipManagement {
     menu: Option<ClipTarget>,
     form: Option<Form>,
+    event_request: Option<(ClipTarget, usize, std::sync::Weak<crate::data::AnimationDocument>)>,
 }
 
 impl ClipManagement {
+    pub(super) fn request_event(&mut self, state: &AnimationEditorState, slot: usize) {
+        self.event_request = target(state, None).zip(state.current())
+            .map(|(t, s)| (t, slot, std::sync::Arc::downgrade(&s.document)));
+    }
+
     pub(super) fn open(&self) -> bool {
         self.menu.is_some() || self.form.is_some()
     }
@@ -73,7 +96,7 @@ fn target(state: &AnimationEditorState, scene: Option<&SceneTimelineHost>) -> Op
 }
 
 fn button(action: Action, text: &'static str) -> impl Scene {
-    let danger = action == Action::Delete;
+    let danger = matches!(action, Action::Delete | Action::RemoveEvent);
     let background = if danger { colors::DANGER_BG } else { colors::SLOT_BG };
     let border = if danger { colors::DANGER_BORDER } else { colors::COPPER_BORDER_WEAK };
     let foreground = if danger { colors::DANGER_TEXT } else { colors::TEXT_PRIMARY };
@@ -99,7 +122,8 @@ fn caption(text: &'static str, color: Color) -> impl Scene {
 
 pub(super) fn field(kind: Field) -> impl Scene {
     let title = kind.label();
-    let width = match kind { Field::Name => 155, Field::PoseName | Field::ControllerName => 124, _ => 78 };
+    let width = match kind { Field::Name | Field::EventName => 155, Field::EventParams => 220,
+        Field::PoseName | Field::ControllerName => 124, _ => 78 };
     bsn! { Node { align_items: AlignItems::Center, column_gap: px(3) }
         Children [@caption(title, colors::TEXT_PRIMARY)--
             ~{kind} ~{Name::new(title)} EditorTextInput ~{bevy::input_focus::tab_navigation::TabIndex(0)}
@@ -147,15 +171,18 @@ pub(super) fn scene() -> impl Scene {
             Children [
                 @button(Action::Open(FormKind::Rename), "重命名动画")--
                 @button(Action::Duplicate, "复制动画")--
+                ~{AnimationWriteControls::ModelClipMenu} @button(Action::Open(FormKind::Event), "添加事件")--
                 @button(Action::Open(FormKind::Trim), "裁剪动画")--
                 @button(Action::Open(FormKind::Scale), "缩放时长")--
+                ~{AnimationWriteControls::ModelClipMenu} @button(Action::Mix, "组合动作")--
                 super::components::AnimationDirectSourceControls @super::scene::button("重载动作", AnimationAction::Reload)--
                 Node { height: px(1), margin: UiRect::vertical(px(2)) } BackgroundColor(colors::COPPER_BORDER_WEAK)--
                 @button(Action::Delete, "删除动画")
             ]--
             @form_row(FormKind::Rename, bsn! { Children [@field(Field::Name)] })--
             @form_row(FormKind::Trim, bsn! { Children [@caption("裁剪为新片段", colors::TEXT_MUTED)-- @field(Field::Start)-- @field(Field::End)] })--
-            @form_row(FormKind::Scale, bsn! { Children [@field(Field::Duration)] })
+            @form_row(FormKind::Scale, bsn! { Children [@field(Field::Duration)] })--
+            @form_row(FormKind::Event, events::inputs())
         ]
     }
 }
@@ -174,6 +201,7 @@ fn apply_form(
     let (name, duration) = clip_fields(state, scene.as_deref());
     let seconds = |text: &str| text.trim().parse::<f32>().ok().filter(|v| v.is_finite()).ok_or("请输入有效的秒数");
     let command = match form.kind {
+        FormKind::Event => return Err("动画事件需要确认事件参数".into()),
         FormKind::Rename => {
             let first = first.trim();
             if first.is_empty() { return Err("动画名称不能为空".into()); }
@@ -243,13 +271,20 @@ pub(super) fn input(
     let selected = (scene.is_some() || same_source).then(|| target(&state, scene.as_deref())).flatten();
     let revision = scene.as_deref().map_or(state.revision, |scene| scene.button_binding());
     let mut focus = context.p1();
+    // 公共时间轴在按下时上报标记。释放保护结束前保留原请求，文档或动作一旦换代则取消。
+    if management.event_request.as_ref().is_some_and(|(target, _, source)| Some(*target) != selected
+        || state.current().is_none_or(|s| !source.ptr_eq(&std::sync::Arc::downgrade(&s.document)))) {
+        management.event_request = None;
+    }
     if management.menu.is_some_and(|target| selected != Some(target))
         || management.form.as_ref().is_some_and(|form| selected != Some(form.target)
+        || form.event.as_ref().is_some_and(|e| !e.matches(&state))
         || fields.get(form.first).is_err() || form.end.is_some_and(|e| fields.get(e).is_err())) {
         close(&mut management, focus.as_deref_mut());
     }
     let Some(selected) = selected else { return; };
     if !accepts_input { return; }
+    let requested = management.event_request.take().map(|(_, slot, _)| slot);
     // 浮层展开时由遮罩阻止穿透，仅在关闭帧占用全局释放门，避免挡住菜单自身的下一次按下。
     if management.open() && !composing && (dismiss.iter().any(|click| click.is_clicked())
         || keys.as_ref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape))) {
@@ -260,25 +295,46 @@ pub(super) fn input(
     let clicked = buttons.iter().find_map(|(button, click, parent)|
         (click.is_clicked() && button.revision == revision).then_some((button.action, parent.parent())));
     if let Some(form) = management.form.as_mut() {
-        let hit = clicked.filter(|(_, parent)| *parent == form.row).map(|(action, _)| action);
-        let keyboard = focus.as_deref().and_then(|focus| focus.get()).is_some_and(|id| id == form.first || Some(id) == form.end)
+        let hit = clicked.filter(|(_, parent)| *parent == form.row || parents.iter_ancestors(*parent).any(|id| id == form.row))
+            .map(|(action, _)| action);
+        let keyboard = focus.as_deref().and_then(|focus| focus.get()).is_some_and(|id| form.owns(id))
             .then_some(keys.as_deref()).flatten();
         if hit == Some(Action::Cancel) {
             close(&mut management, focus.as_deref_mut());
             state.mouse_owned = true;
-        } else if !composing && (hit == Some(Action::Confirm) || keyboard.is_some_and(|keys|
+        } else if !composing && let Some(Action::StepEvent(next)) = hit {
+            events::step(form, next, &mut state, &mut fields);
+            state.mouse_owned = true;
+        } else if !composing && (matches!(hit, Some(Action::Confirm | Action::RemoveEvent)) || keyboard.is_some_and(|keys|
             keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter))) {
             let Ok((_, first, _)) = fields.get(form.first) else { return; };
             let end = form.end.and_then(|id| fields.get(id).ok()).map(|(_, field, _)| field);
             if first.is_composing() || end.is_some_and(|field| field.is_composing()) { return; }
             let first = first.value().to_string();
             let end = end.map(|field| field.value().to_string());
-            match apply_form(form, &mut state, scene.as_deref_mut(), &first, end.as_deref()) {
+            let result = if let Some(event) = &form.event {
+                event.apply(&mut state, &fields, &first, end.as_deref(), hit == Some(Action::RemoveEvent))
+            } else {
+                apply_form(form, &mut state, scene.as_deref_mut(), &first, end.as_deref())
+            };
+            match result {
                 Ok(()) => close(&mut management, focus.as_deref_mut()),
                 Err(error) => form.error = error,
             }
             state.mouse_owned = true;
         }
+        return;
+    }
+    if requested.is_some() || clicked.is_some_and(|(action, _)| action == Action::Open(FormKind::Event))
+        && management.menu == Some(selected) {
+        let Some((row, _, _)) = rows.iter().find(|(_, mode, _)| **mode == FormKind::Event) else { return; };
+        let Some(form) = events::open(selected, row, requested, &mut state, &parents, &mut fields) else { return; };
+        if let Some(focus) = focus.as_deref_mut() { focus.set(form.first, FocusCause::Navigated); }
+        management.menu = None;
+        management.form = Some(form);
+        state.playing = false;
+        state.mouse_owned = true;
+        state.changed();
         return;
     }
     let Some((action, controls)) = clicked else { return; };
@@ -292,6 +348,11 @@ pub(super) fn input(
     let model = if let ClipTarget::Model { id, .. } = selected { id } else { None };
     if model.is_none() && scene.is_none() { return; }
     let command = match action {
+        Action::Mix if model.is_some() && scene.is_none() => {
+            super::mix::open(&mut state);
+            None
+        }
+        Action::Mix | Action::Open(FormKind::Event) => return,
         Action::Open(kind) => {
             let Ok(menu) = parents.get(controls) else { return; };
             let Some((row, _, _)) = rows.iter().find(|(_, mode, parent)| **mode == kind && parent.parent() == menu.parent()) else { return; };
@@ -303,7 +364,7 @@ pub(super) fn input(
                 if !parents.iter_ancestors(id).any(|parent| parent == row) { continue; }
                 let value: &str = match slot {
                     Field::Name => name, Field::Start => "0",
-                    Field::PoseName | Field::ControllerName => continue,
+                    Field::PoseName | Field::ControllerName | Field::EventName | Field::EventParams => continue,
                     Field::End | Field::Duration => &duration,
                 };
                 field.clear();
@@ -314,7 +375,7 @@ pub(super) fn input(
                 }
             }
             let Some(first) = first else { return; };
-            management.form = Some(Form { target: selected, kind, row, first, end, error: String::new() });
+            management.form = Some(Form { target: selected, kind, row, first, end, event: None, error: String::new() });
             if let Some(focus) = focus.as_deref_mut() { focus.set(first, FocusCause::Navigated); }
             None
         }
@@ -326,7 +387,7 @@ pub(super) fn input(
                 model.map(|id| if action == Action::Duplicate { Command::DuplicateClip { id } } else { Command::DeleteClip { id } })
             }
         }
-        Action::Toggle | Action::Confirm | Action::Cancel => return,
+        Action::Toggle | Action::Confirm | Action::Cancel | Action::StepEvent(_) | Action::RemoveEvent => return,
     };
     management.menu = None;
     if scene.is_some() { return; }
@@ -338,8 +399,9 @@ pub(super) fn input(
 
 fn close(management: &mut ClipManagement, focus: Option<&mut InputFocus>) {
     management.menu = None;
+    management.event_request = None;
     if let Some(form) = management.form.take()
-        && let Some(focus) = focus.filter(|focus| focus.get().is_some_and(|id| id == form.first || Some(id) == form.end))
+        && let Some(focus) = focus.filter(|focus| focus.get().is_some_and(|id| form.owns(id)))
     {
         focus.clear();
     }
@@ -356,6 +418,7 @@ pub(super) fn sync(
     parents: Query<&ChildOf>,
     dock: Query<&ComputedNode, With<super::timeline_dock::Body>>,
     mut errors: Query<(&ChildOf, &mut Text), With<FormError>>,
+    mut event_tools: Query<&mut Node, (With<events::Tools>, Without<FormKind>, Without<MenuList>, Without<ClipMenu>, Without<Backdrop>)>,
     mut buttons: Query<(Entity, &mut ClipButton, Has<InteractionDisabled>, Option<&mut EditorButtonClick>)>,
 ) {
     // 停靠区会裁切子节点。把透明遮罩挂到编辑器根，层级沿用文件菜单，实际菜单仍随时间轴移动。
@@ -379,6 +442,11 @@ pub(super) fn sync(
             if panel.max_height != px(height) { panel.max_height = px(height); }
         }
     }
+    let editing_event = management.form.as_ref().and_then(|form| form.event.as_ref()).is_some_and(|event| event.slot.is_some());
+    for mut node in &mut event_tools {
+        let display = if editing_event { Display::Flex } else { Display::None };
+        if node.display != display { node.display = display; }
+    }
     for (entity, mut row) in &mut rows {
         let show = management.form.as_ref().is_some_and(|form| form.row == entity);
         let desired = if show { Display::Flex } else { Display::None };
@@ -393,7 +461,8 @@ pub(super) fn sync(
     let revision = scene.map_or(state.revision, |scene| scene.button_binding());
     for (entity, mut button, disabled, click) in &mut buttons {
         let lock = selected.is_none_or(|target| matches!(target, ClipTarget::Model { id: None, .. }) && button.action != Action::Toggle)
-            || (management.form.is_some() && !matches!(button.action, Action::Confirm | Action::Cancel));
+            || management.form.is_some() && !matches!(button.action, Action::Confirm | Action::Cancel)
+                && !(editing_event && matches!(button.action, Action::StepEvent(_) | Action::RemoveEvent));
         if lock != disabled {
             if lock { commands.entity(entity).insert(InteractionDisabled); }
             else { commands.entity(entity).remove::<InteractionDisabled>(); }
@@ -407,10 +476,14 @@ pub(super) fn sync(
 
 #[cfg(feature = "validation")]
 pub(super) fn original_button(world: &mut World, manage: bool) -> Option<Entity> {
+    find_button(world, if manage { Action::Toggle } else { Action::Duplicate })
+}
+
+#[cfg(feature = "validation")]
+fn find_button(world: &mut World, action: Action) -> Option<Entity> {
     use bevy::ui::ComputedNode;
 
     let binding = world.resource::<AnimationEditorState>().revision;
-    let action = if manage { Action::Toggle } else { Action::Duplicate };
     world.query_filtered::<(Entity, &ClipButton, &ComputedNode, &InheritedVisibility), Without<InteractionDisabled>>()
         .iter(world)
         .find_map(|(entity, button, layout, visibility)| {
@@ -449,7 +522,7 @@ fn clip_forms_use_the_current_duration_and_write_only_the_target_clip() {
     let mut scene = SceneTimelineHost { open: true, editing: true, identity: Some(7), ..default() };
     scene.view.duration = 4.0;
     let mut form = Form { target: ClipTarget::Scene(7), kind: FormKind::Trim, row: Entity::PLACEHOLDER,
-        first: Entity::PLACEHOLDER, end: None, error: String::new() };
+        first: Entity::PLACEHOLDER, end: None, event: None, error: String::new() };
     assert!(apply_form(&form, &mut state, Some(&mut scene), "1", Some("5")).is_err());
     assert!(scene.command.is_none());
     apply_form(&form, &mut state, Some(&mut scene), "1", Some("3")).unwrap();

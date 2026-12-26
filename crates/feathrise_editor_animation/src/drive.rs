@@ -153,7 +153,9 @@ pub(super) fn drive(
     // 形态工具暂时接管输入，保留原动作绑定，退回时沿用已加载的双容器。
     state.visible = state.source().is_some() && context.view_available(&preview, &media);
     if state.composition_ticket.is_some() && (!host.open || host.closing || host.switching_scene
-        || host.weights_own_viewport || !media.active(host.tab)) {
+        || host.weights_own_viewport || !media.active(host.tab)
+        || state.composition_output.is_none() && state.rig_bake.is_none()
+            && keyboard.as_deref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape))) {
         state.composition_ticket = None;
     }
     if !state.visible || host.geometry_owns_viewport {
@@ -271,7 +273,8 @@ pub(super) fn drive(
                 }
                 if !reserved_read { state.failed = None; }
                 if is_current && !reserved_read {
-                    state.status = if cancelled_bake { "已取消约束烘焙" }
+                    state.status = if cancelled_bake && bake.as_ref().is_some_and(|b| b.mixing) { "已取消动作组合" }
+                        else if cancelled_bake { "已取消约束烘焙" }
                         else if !pose_current { "动作帧已变化，权重草稿仍保留" }
                         else if replaced_document { "GLB 草稿已变化，本次编辑未采用" }
                         else if stale_source { "GLB 来源已更新，正在复验磁盘文件" }
@@ -287,6 +290,7 @@ pub(super) fn drive(
         if let Some(completed) = completed {
             match completed {
                 TaskResult::ModelEdit { .. } => unreachable!("模型任务已经拆开并验证画布身份"),
+                TaskResult::MixPreview { snapshot, duration, events } => super::mix::publish(&mut state, snapshot, duration, events),
                 TaskResult::Exported(result) => {
                     if is_current {
                         state.selection_written = matches!(result, Ok(SelectionOutput::Written(_)));
@@ -437,7 +441,8 @@ pub(super) fn drive(
                                     });
                                 }
                             }
-                            let renamed_clip = matches!(applied_edit, Some(Edit::RenameClip { .. }));
+                            let clip_metadata = matches!(applied_edit, Some(Edit::RenameClip { .. } | Edit::Event { .. }));
+                            let events_changed = matches!(applied_edit, Some(Edit::Event { .. }));
                             let joint_limit = matches!(applied_edit, Some(Edit::JointLimit { .. }));
                             let pose_bone = session.selected_node.filter(|_| session.clip == target.0
                                 && matches!(applied_edit, Some(Edit::Channels { preserve_pose_bone: true, .. })));
@@ -490,9 +495,12 @@ pub(super) fn drive(
                             // 旧树的折叠索引随旧文档在后台释放，不在采用帧清空大容器。
                             let previous_tree = (clips_changed || channels_changed || structure)
                                 .then(|| session.reset_channel_tree());
-                            if clips_changed || (renamed_clip || resized.is_some()) && session.clip != target.0 {
+                            if clips_changed || (clip_metadata || resized.is_some()) && session.clip != target.0 {
                                 // 删除后选列表中相邻的片段，撤销删除直接选中还原的身份。
                                 session.select_clip(target.0);
+                            } else if events_changed {
+                                // 新建或撤销事件后露出事件行，不清空骨骼与关键帧选区。
+                                session.page = 0;
                             } else if let Some((from, to, rescale)) = resized {
                                 if rescale {
                                     super::timeline::rescale_view(session, from, to, fps);
@@ -515,7 +523,7 @@ pub(super) fn drive(
                                     session.selected.0.clear();
                                 }
                                 session.position = session.position.min(session.metadata.durations[session.clip]);
-                            } else if !renamed_clip && !asset_edit && !joint_limit {
+                            } else if !clip_metadata && !asset_edit && !joint_limit {
                                 let channels = &session.document.clips[target.0].channels;
                                 let clip_changed = session.clip != target.0;
                                 session.clip = target.0;
@@ -672,6 +680,9 @@ pub(super) fn drive(
             state.changed();
         }
     }
+    if state.mix.is_some() && state.mix_draft().is_none() && !state.busy() {
+        super::mix::dismiss(&mut state);
+    }
     super::request::advance_directory_pick(&mut state, &context, &media, documents.asset_root());
     if state.work.is_none() && state.retired.is_some() {
         // 释放占用原作者工作槽，不 detach GC；旧结果完整归还前不再启动下一份大文档工作。
@@ -773,8 +784,8 @@ pub(super) fn drive(
     {
         let delta = time.delta_secs_f64().min(0.1) * f64::from(state.speed);
         let mode = state.playback;
+        let duration = state.playback_duration();
         if let Some(session) = state.current_mut() {
-            let duration = session.metadata.durations.get(session.clip).copied().unwrap_or_default();
             let (position, ended) = mode.advance(&mut session.elapsed, delta, duration);
             session.position = position as f32;
             if ended { state.playing = false; }
@@ -866,16 +877,19 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
         .map(|(_, generation)| *generation);
     if let PendingAction::Command(command) = action {
         state.playing = false;
-        if let super::editing::Command::BakeRig { expected, clip, cancel, .. } = &command {
+        use super::types::{BakeTarget, Command};
+        let preview_mix = matches!(&command, Command::Bake { target: BakeTarget::PreviewMix(_), .. });
+        if let Command::Bake { expected, clip, cancel, target, .. } = &command {
             if !Arc::ptr_eq(expected, &snapshot) || *clip != session.clip || session.pose.is_some() {
                 state.status = "动作已变化，请重新烘焙".into();
                 return;
             }
             state.rig_bake = Some(RigBake {
                 version: AnimationDocumentVersion::capture(session), clip: *clip, cancel: cancel.clone(),
+                mixing: !matches!(target, BakeTarget::Rig),
             });
             state.composition_ticket = Some(Arc::new(()));
-        } else if matches!(command, super::editing::Command::ImportClips { .. } | super::editing::Command::GenerateMotions { .. }) {
+        } else if matches!(command, super::editing::Command::GenerateMotions { .. }) {
             state.composition_ticket = Some(Arc::new(()));
         }
         state.work = Some(Work {
@@ -898,6 +912,9 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                 // 按合并后的键恢复选区，原区间直接平移会把沿途未移动的键也选中。
                 let mut selected = super::types::KeySelection::default();
                 match super::editing::build_with_selection(&snapshot, command, &mut selected) {
+                    // 试播只向视口交付完整的候选，不复制或替换作者文档，也不产生历史。
+                    Ok(Edit::ClipSlot { snapshot, .. }) if preview_mix =>
+                        TaskResult::MixPreview { duration: snapshot.clip.duration(), events: EventSlot::ordered(&snapshot.clip.events), snapshot },
                     Ok(edit) => {
                         let mut document = (*snapshot).clone();
                         let result = edit.apply(&mut document, true).map(|_| {

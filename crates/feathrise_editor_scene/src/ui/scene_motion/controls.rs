@@ -207,7 +207,7 @@ pub(super) fn project(
                 let count = if channel == Channel::MaterialRoughness { 1 } else { 3 };
                 host.view.key_values.extend_from_slice(&value[..count]);
             }
-            if matches!(channel, Channel::Position | Channel::Scale)
+            if !channel.is_material()
                 && let Some(track) = track
             {
                 host.curve = Some(SceneCurve { row, path: channel.path(), key_time: host.view.key_time,

@@ -377,19 +377,21 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
                     if let Some((kind, id)) = &studio.filter_state && let Some(definition) = studio.definition.as_deref() {
                         caption(p, &h, format!("{}：{}", w.label("当前", "Current"), state_name(definition, *kind, id)), c::TEXT_MUTED);
                     }
-                    let selected = studio.definition.as_ref().is_some_and(|doc| if mixing {
-                        doc.groups.iter().any(|rule| studio.mix_visible(rule) && matches!(&studio.selected, Some(Selection::Mix(id)) if *id == rule.id))
-                    } else {
+                    let mix = studio.selected_mix().filter(|(_, rule)| studio.mix_visible(rule));
+                    let selected = if mixing { mix.is_some() } else { studio.definition.as_ref().is_some_and(|doc| {
                         doc.layers.iter().filter(|layer| layer.kind == studio.layer).flat_map(|layer| &layer.transitions)
                             .any(|rule| studio.transition_visible(studio.layer, rule) && matches!(&studio.selected, Some(Selection::Edge(id)) if *id == rule.id))
-                    });
+                    }) };
                     management_actions(p, &h, w, w.label("规则", "Rules"),
                         [Action::NewRule, Action::EditRule, Action::DeleteRule], if mixing { !studio.selected_states.is_empty() } else { studio.author_state().is_some() }, selected);
                     if mixing {
-                        let index = studio.definition.as_ref().and_then(|doc| doc.groups.iter().position(|rule| studio.mix_visible(rule) && matches!(&studio.selected, Some(Selection::Mix(id)) if *id == rule.id)));
+                        let index = mix.map(|(index, _)| index);
                         p.spawn(row()).with_children(|p| {
                             action_button(p, &h, w.label("上移", "Move up"), Action::MoveMix(true), index.is_some_and(|index| index > 0), None);
                             action_button(p, &h, w.label("下移", "Move down"), Action::MoveMix(false), index.is_some_and(|index| studio.definition.as_ref().is_some_and(|doc| index + 1 < doc.groups.len())), None);
+                            if mix.is_some_and(|(_, rule)| rule.blend_space.is_some()) {
+                                button(p, &h, w.label("联播成员", "Play members"), Action::PlayMembers);
+                            }
                             caption(p, &h, w.label("靠上优先", "Top first"), c::TEXT_MUTED);
                         });
                     }
@@ -512,7 +514,7 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
 // 文本框自身保留正在输入的文本；播放器回执不重建模态草稿节点。
 fn dialog_signature(dialog: &Dialog) -> String {
     match dialog {
-        Dialog::Group(draft) => format!("group:{}:{:?}", draft.id,
+        Dialog::Group(draft) => format!("group:{:?}:{}:{}:{}:{:?}", draft.kind, draft.id, draft.linear, draft.parameter,
             draft.members.iter().map(|member| (&member.member.state, &member.member.mask, member.member.blend, member.member.looping)).collect::<Vec<_>>()),
         Dialog::State(draft) => format!("state:{}:{:?}:{}:{}:{:?}:{:?}", draft.id, draft.kind, draft.looping, draft.initial, draft.clip, draft.mask),
         Dialog::Rule(draft) => {
@@ -717,7 +719,8 @@ pub(super) struct FeedbackKey {
     revision: u64, playback_revision: u64, english: bool, tracks: [Option<PlaybackTrack>; 2],
     waiting_target: Option<String>, waiting_reason: Option<String>, playing: bool, adopted: bool, layer: Option<LayerKind>,
     overlays: Vec<(LayerKind, String)>,
-    mixing_rules: Vec<String>,
+    mixing_rules: Vec<usize>,
+    samples: Vec<feathrise_scene::character_animation::BlendSampleStatus>,
 }
 
 struct PlaybackTrack {
@@ -779,7 +782,10 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
     });
     let tracks = [find_track(false), find_track(true)];
     let overlays = adopted_status.map_or(&[][..], |status| status.overlays.as_slice());
-    let mixing_rules = adopted_status.map_or(&[][..], |status| status.active_mixing_rules.as_slice());
+    // 旧文档的同名 ID 可能分属不同层。只用已采用定义上的实际贡献索引显示生效规则。
+    let playing = adopted_status.filter(|_| studio.playing);
+    let mixing_rules = playing.map_or(&[][..], |status| status.active_mixing_rule_indices.as_slice());
+    let samples = playing.map_or(&[][..], |status| status.blend_samples.as_slice());
     let live_track = |kind| tracks.into_iter().flatten().find(|layer| layer.kind == kind);
     let current = live_track(studio.preview_layer);
     let english = matches!(locale.as_deref(), Some(EditorLocale::English));
@@ -819,14 +825,14 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
         })
         || key.waiting_target.as_deref() != waiting_target || key.waiting_reason.as_deref() != waiting_reason
         || key.overlays.len() != overlays.len() || key.overlays.iter().zip(overlays).any(|((kind, state), now)| *kind != now.kind || *state != now.state)
-        || key.mixing_rules != mixing_rules
+        || key.mixing_rules != mixing_rules || key.samples != samples
         || key.playing != studio.playing || key.adopted != adopted
         || key.layer != Some(studio.preview_layer));
     if changed {
         *painted = Some(FeedbackKey { revision: studio.visual_revision, playback_revision: studio.playback_revision, english,
             tracks: tracks.map(|layer| layer.map(PlaybackTrack::from_status)),
             overlays: overlays.iter().map(|item| (item.kind, item.state.clone())).collect(),
-            mixing_rules: mixing_rules.to_vec(),
+            mixing_rules: mixing_rules.to_vec(), samples: samples.to_vec(),
             waiting_target: waiting_target.map(str::to_owned), waiting_reason: waiting_reason.map(str::to_owned),
             playing: studio.playing, adopted, layer: Some(studio.preview_layer) });
         // 主体与 Ctrl 加入的状态都读取播放器回执，不把作者选择冒充正在播放。
@@ -841,7 +847,7 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
                     } else { studio.layer == *kind && studio.source.as_deref() == Some(id) }, Color::NONE)
                 }
                 Action::Edge(kind, id) => (false, if blending_edge(*kind, id) { c::COPPER_BORDER } else { c::COPPER_BORDER_WEAK }),
-                Action::Mix(id) => (matches!(&studio.selected, Some(Selection::Mix(selected)) if selected == id), Color::NONE),
+                Action::Mix(kind, id) => (matches!(&studio.selected, Some(Selection::Mix(layer, selected)) if layer == kind && selected == id), Color::NONE),
                 _ => continue,
             };
             background.set_if_neq(BackgroundColor(if selected { c::TAB_ACTIVE_BG } else { c::SLOT_BG }));
@@ -890,8 +896,8 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
                 label.push_str(&format!("\n{}：{name}\n{reason}", w.label("等待", "Waiting")));
             }
             let none = w.label("无", "None");
-            let mixing = if studio.playing { mixing_rules.iter().filter_map(|id| definition.groups.iter().find(|rule| rule.id == *id))
-                .map(|rule| rule.name.as_str()).collect::<Vec<_>>() } else { Vec::new() };
+            let mixing = mixing_rules.iter().filter_map(|&index| definition.groups.get(index))
+                .map(|rule| rule.name.as_str()).collect::<Vec<_>>();
             // 播放器已保留最近一次规则；交接完成后继续显示，避免短过渡只闪一下。
             let transitions = tracks.into_iter().flatten().filter(|layer| studio.playing && !studio.layer_stopped(layer.kind))
                 .filter_map(|layer| {
@@ -902,8 +908,19 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
                     Some(format!("{} → {} · {phase}", state_name(definition, layer.kind, &edge.from),
                         state_name(definition, layer.kind, &layer.state)))
                 }).collect::<Vec<_>>();
-            let rules = format!("{}：{}\n{}：{}", w.label("混合规则", "Mixing rules"), if mixing.is_empty() { none.to_owned() } else { mixing.join("、") },
+            let mut rules = format!("{}：{}\n{}：{}", w.label("混合规则", "Mixing rules"), if mixing.is_empty() { none.to_owned() } else { mixing.join("、") },
                 w.label("切换规则", "Transition rules"), if transitions.is_empty() { none.to_owned() } else { transitions.join("、") });
+            // 只显示 SDK 实际写入的权重，重复的骨骼分区不重复列出相同结果。
+            let mut shown = HashSet::new();
+            for sample in samples {
+                if !shown.insert((sample.rule, sample.member, sample.weight.to_bits())) { continue; }
+                let Some(rule) = definition.groups.get(sample.rule) else { continue; };
+                let Some(member) = rule.members.get(sample.member) else { continue; };
+                if let Some(axis) = &rule.blend_space {
+                    rules.push_str(&format!("\n{} = {} · {} {:.1}%", axis.parameter, sample.value,
+                        state_name(definition, member.layer, &member.state), sample.weight * 100.));
+                }
+            }
             for (mut text, active_rules) in &mut current_status { text.set_if_neq(Text::new(if active_rules { rules.clone() } else { label.clone() })); }
         }
     }

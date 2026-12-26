@@ -17,7 +17,7 @@ use bevy::{
 use feathrise_editor_animation_model::{
     assembly::AnimationSystems,
     media::{AssetPreviewState, AssetPreviewWorkspace},
-    request::{GlbTreeRow, GlbTreeSelection},
+    request::{GarmentClipboard, GarmentCopy, GlbTreeRow, GlbTreeSelection},
 };
 use feathrise_editor_core::{EditorTextInput, FONT_PATH, SceneEditorSystemSet};
 use feathrise_editor_ui::{
@@ -28,6 +28,7 @@ use std::{
     sync::Arc,
 };
 mod drag;
+mod mapping;
 mod material;
 mod material_preview;
 mod output;
@@ -47,8 +48,10 @@ struct OutputName;
 enum Button {
     OpenClip,
     Copy,
+    CopyGarment,
     Paste,
     Adapt,
+    Map(mapping::Action),
     Export,
     Confirm,
     Overwrite,
@@ -89,6 +92,7 @@ pub(super) struct State {
     show_feedback: bool,
     copied: Option<Copied>,
     copied_info: Option<CopyInfo>,
+    mapping: mapping::Editor,
     drag: Option<Copied>,
     pending_drop: Option<(PathBuf, Copied)>,
     slots_open: bool,
@@ -101,7 +105,7 @@ pub(super) struct State {
 }
 
 pub(crate) fn install(app: &mut App) {
-    app.init_resource::<State>().init_resource::<GlbTreeSelection>()
+    app.init_resource::<State>().init_resource::<GlbTreeSelection>().init_resource::<GarmentClipboard>()
         .add_systems(
             Update,
             input
@@ -110,7 +114,7 @@ pub(crate) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            (sync, material::sync, view::feedback)
+            (mapping::poll, sync, mapping::labels, material::sync, view::feedback)
                 .chain()
                 .in_set(AnimationSystems::Presentation)
                 .in_set(SceneEditorSystemSet::Presentation),
@@ -129,7 +133,11 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
     }
     let button = match action {
         "copy" => Button::Copy,
+        "copy-garment" => Button::CopyGarment,
         "paste" => Button::Paste,
+        "mapping" => Button::Map(mapping::Action::Toggle),
+        "mapping-apply" => Button::Map(mapping::Action::Apply),
+        "adapt" => Button::Adapt,
         "export" => Button::Export,
         "confirm" => Button::Confirm,
         "slots" => Button::Slots,
@@ -206,6 +214,7 @@ fn queue_paste(
         source: source.document,
         rows: source.spans,
         adapt,
+        ticket: Arc::downgrade(state.composition_ticket.insert(Arc::new(()))),
     }));
     state.playing = false;
     state.changed();
@@ -220,6 +229,8 @@ fn input(
     media: Res<AssetPreviewWorkspace>,
     buttons: Query<(&Button, &EditorButtonClick), Changed<EditorButtonClick>>,
     mut selection: ResMut<GlbTreeSelection>,
+    mut garment: ResMut<GarmentClipboard>,
+    mut retirement: Option<ResMut<feathrise_editor_core::retirement::AuthoringRetirement>>,
     tree_rows: Query<(&GlbTreeRow, &RelativeCursorPosition, &InheritedVisibility)>,
     body: Query<&RelativeCursorPosition, With<Body>>,
     mut fields: Query<(Entity, &mut EditableText), With<OutputName>>,
@@ -269,7 +280,8 @@ fn input(
     let tree_bound = selection.path.as_deref() == Some(path.as_path());
     let item = selection.item.filter(|_| tree_bound);
     let updated = panel.selection_revision != Some(selection.revision);
-    let open = updated && tree_bound && selection.open;
+    // 打开是一次性请求。编辑事件后属性刷新也会推进选区修订，不能据此再次打开只读时间轴。
+    let open = updated && tree_bound && std::mem::take(&mut selection.open);
     if updated {
         panel.selection_revision = Some(selection.revision);
         panel.show_feedback = false;
@@ -309,6 +321,7 @@ fn input(
     if matches!(
         action,
         Button::Copy
+            | Button::CopyGarment
             | Button::Paste
             | Button::Adapt
             | Button::Export
@@ -318,6 +331,18 @@ fn input(
         panel.show_feedback = true;
     }
     match action {
+        Button::CopyGarment => {
+            let Some(item) = selection.single_item().filter(|item| tree_bound && !updated
+                && item.kind == ContentKind::Node && doc.material_slot_count(item.id) > 0) else { return };
+            if state.sessions.get(&path).is_none_or(|s| s.source_changed || s.pose.is_some()) {
+                state.status = "请先处理来源更新或未插帧的临时姿势".into();
+            } else {
+                // 与动作剪贴板一样只捕获作者所见的版本，切换目标后不会重新读取来源文件。
+                let previous = garment.0.replace(GarmentCopy { document: doc.clone(), node: item.id, root: panel.root.clone() });
+                if let Some(retirement) = retirement.as_deref_mut() { retirement.push(previous); }
+                state.status = "已复制服装网格，请在角色修权页选中身体图元后绑定".into();
+            }
+        }
         Button::OpenClip => {
             let row = item.filter(|i| i.kind == ContentKind::Animation)
                 .and_then(|i| doc.clip_position(i.id));
@@ -335,13 +360,21 @@ fn input(
             }
         Button::Copy => match panel.freeze(&selection) {
             Some(copied) => {
+                panel.mapping.close();
                 panel.copied_info = Some(copy_info(&copied, state.sessions.get(&path).is_some_and(|session| session.dirty())));
                 panel.copied = Some(copied);
                 state.status = "已复制所选动画，打开目标 GLB 后粘贴".into();
             }
             None => state.status = "请先选择一个或多个动画片段".into(),
         },
+        Button::Map(action) => {
+            panel.show_feedback = true;
+            if let Err(error) = mapping::input(action, &mut panel, &mut state, &doc) {
+                state.status = error;
+            }
+        }
         Button::Paste | Button::Adapt => {
+            if panel.mapping.open() { state.status = "请先应用或关闭骨架映射".into(); return; }
             let result = panel
                 .copied
                 .clone()

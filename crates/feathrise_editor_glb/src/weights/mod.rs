@@ -3,6 +3,7 @@
 mod asset;
 mod edit;
 mod file;
+mod garment;
 mod influences;
 mod posed;
 mod skin_morph;
@@ -78,6 +79,12 @@ impl WeightDocument for Document {
 
     fn prepare(&self, request: EditRequest, cancel: &AtomicBool) -> Result<Prepared, String> {
         edit::prepare(self, request, cancel)
+    }
+
+    fn bind_garment(&self, body: usize, target: &mut feathrise_editor_animation_model::data::GlbStructure,
+        garment: &feathrise_editor_animation_model::data::GlbStructure, node: usize,
+        root: &std::path::Path, cancel: &AtomicBool) -> Result<(), String> {
+        garment::bind(self, body, target, garment, node, root, cancel)
     }
 
     fn encode_bytes(&self, draft: &[Arc<[VertexWeights]>], cancel: &AtomicBool) -> Result<Arc<Vec<u8>>, String> {

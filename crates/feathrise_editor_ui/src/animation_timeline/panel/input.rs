@@ -270,18 +270,21 @@ pub(super) fn interact(
             let row = &panel.rows[slot];
             let key = row.keys.as_ref().and_then(|keys| {
                 // 持续条、动作标签和分镜可以直接命中已显示的标记，仍核对当前行与数据身份。
-                let drawn = if cinematic { hit.filter(|marker| marker.row_id == Some(row.id))
+                let drawn = if cinematic || row.id == RowId::Events { hit.filter(|marker| marker.row_id == Some(row.id))
                     .and_then(|marker| marker.index.filter(|&i| i < keys.len() && marker.time == Some(keys.time(i)))) }
                     else { None };
-                let i = drawn.or_else(|| keys.nearest(time, 8.0 / size.x * panel.viewport.span))?;
+                // 已画出的文字优先，再按原轨道找最近锚点。区间中部可从空白处点入。
+                let i = drawn.or_else(|| keys.nearest(time, 8.0 / size.x * panel.viewport.span))
+                    .or_else(|| if row.id == RowId::Events { keys.overlapping(time) } else { None })?;
                 Some((i, keys.time(i), keys.selected(i)))
             });
             if let Some((index, time, selected)) = key {
                 let additive = ctrl && !cinematic;
                 send(Command::PickKey { row: row.id, index, time, additive });
                 // Ctrl 减选后仍占有该次鼠标，但拖开不能带走留在选区的其他键。
-                if additive && selected { Gesture::Deselect } else { Gesture::Move }
-            } else if cinematic {
+                // 通知编辑交给宿主表单，不能把既有骨骼选区随事件一起拖走。
+                if row.id == RowId::Events || additive && selected { Gesture::Deselect } else { Gesture::Move }
+            } else if cinematic || row.id == RowId::Events {
                 Gesture::Scrub
             } else {
                 if panel.playing { send(Command::Seek(panel.position)); }

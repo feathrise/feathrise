@@ -111,15 +111,18 @@ impl SceneTimeline<'_, '_> {
             ScaleDuration(to) if self.workbench.draft.is_empty() => {
                 keys::start(self.worker, self.workbench, self.session, keys::Operation::ScaleDuration(to));
             }
-            CycleInterpolation | SetTangent { .. } if self.workbench.draft.is_empty() => {
+            KeyBatch(tool) if self.workbench.draft.is_empty() => {
+                keys::start(self.worker, self.workbench, self.session, keys::Operation::KeyBatch(tool));
+            }
+            CycleInterpolation | SetCurveKey { .. } if self.workbench.draft.is_empty() => {
                 let Some((_, record)) = self.context.record(self.editor, self.session) else { return; };
                 let Some(channel) = self.workbench.active_channel(record).filter(|channel| !channel.is_material()) else { return; };
                 if self.current.is_none_or(|track| channel.keys(track).is_empty()) { return; }
-                let tangent = if let SetTangent { time, axis, outgoing, slope } = *command {
+                let edit = if let SetCurveKey { time, ref key } = *command {
                     if self.workbench.selected_key_time(record) != Some(time) { return; }
-                    Some(keys::Tangent { time, axis, outgoing, slope })
+                    Some((time, key.clone()))
                 } else { None };
-                let op = keys::Operation::Curve { placement: record.id.clone(), channel, tangent };
+                let op = keys::Operation::Curve { placement: record.id.clone(), channel, edit };
                 keys::start(self.worker, self.workbench, self.session, op);
             }
             InsertPose => self.insert(true),
@@ -321,7 +324,7 @@ pub(super) fn input(
     let command = host.and_then(|scene| {
         let command = scene.command.take()?;
         if matches!(command, SceneClipCommand::SetMaterial(..) | SceneClipCommand::SetKeyFrame(_)
-            | SceneClipCommand::CycleInterpolation | SceneClipCommand::SetTangent { .. }) {
+            | SceneClipCommand::CycleInterpolation | SceneClipCommand::SetCurveKey { .. }) {
             // 失焦与点选另一行可能同帧发生。控件核对的是投影时的目标，这里再核对已生效的场景选区。
             let row = scene.view.selected_channel?;
             let (record, channel) = tree::record_for_row(&context, &session, RowId::Track(row))?;

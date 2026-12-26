@@ -2,6 +2,7 @@
 
 use crate::GlbTask;
 use bevy::prelude::*;
+use feathrise_editor_animation_model::data::AnimationDocument;
 use feathrise_editor_core::view_projection::ViewProjection;
 use std::{collections::HashMap, sync::{Arc, Weak, atomic::{AtomicBool, Ordering}}};
 
@@ -150,6 +151,13 @@ pub struct Selection {
     pub visible: bool,
 }
 
+/// 跨模型时在后台读取两份冻结作者文档的骨骼映射，几何与实际权重仍使用修权草稿。
+pub struct ExternalTransfer {
+    pub body: Arc<dyn WeightDocument>,
+    pub source: Arc<AnimationDocument>,
+    pub target: Arc<AnimationDocument>,
+}
+
 pub enum Operation {
     Refresh,
     Select(Selection, Option<Vec<PoseSample>>),
@@ -165,8 +173,13 @@ pub enum Operation {
         amount: f32,
         locks: Arc<Vec<bool>>,
     },
-    /// 在同一 GLB 的静置空间内采样来源图元，目标沿用当前草稿与骨骼锁。
-    Transfer { source: usize, weights: Arc<[VertexWeights]>, locks: Arc<Vec<bool>> },
+    /// 本文件实时读取身体草稿，跨文件只读取点「设为来源」时冻结的身体快照。
+    Transfer {
+        source: usize, external: Option<ExternalTransfer>, weights: Arc<[VertexWeights]>,
+        locks: Arc<Vec<bool>>, selection_only: bool, strength: f32,
+    },
+    /// 检查只选点，清理只移除可释放的微小影响，二者沿用相同阈值和锁表。
+    Clean { threshold: f32, locks: Arc<Vec<bool>>, selection_only: bool, inspect: bool },
     History(Arc<[VertexWeights]>),
 }
 
@@ -211,6 +224,11 @@ pub trait WeightDocument: Send + Sync {
     fn rest_positions(&self, surface: usize) -> &[Vec3];
     fn rest_visible(&self, ray: Ray3d, point: Vec3, bias: f32) -> bool;
     fn prepare(&self, request: EditRequest, cancel: &AtomicBool) -> Result<Prepared, String>;
+    /// 把已复制的服装网格加入目标角色草稿。写盘和历史仍由原模型作者会话处理。
+    fn bind_garment(&self, _body: usize, _target: &mut feathrise_editor_animation_model::data::GlbStructure,
+        _garment: &feathrise_editor_animation_model::data::GlbStructure, _node: usize,
+        _root: &std::path::Path, _cancel: &AtomicBool) -> Result<(), String>
+    { Err("当前蒙皮来源不支持绑定服装".into()) }
     /// 在后台生成完整 GLB 字节，交由宿主统一核对来源并纳入原有撤销与保存事务。
     fn encode_bytes(&self, draft: &[Arc<[VertexWeights]>], cancel: &AtomicBool) -> Result<Arc<Vec<u8>>, String>;
 }

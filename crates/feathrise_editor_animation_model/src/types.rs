@@ -283,10 +283,20 @@ pub struct FootAnchor {
     pub document: Arc<super::data::AnimationDocument>,
 }
 
+/// 分层试播先产出只读候选，确认复用原候选，不在后台重新采样另一份动作。
+pub enum BakeTarget {
+    Rig,
+    PreviewMix(Arc<Vec<super::data::MixLayer>>),
+    ConfirmMix(super::data::ClipSnapshot),
+}
+
 pub enum Command {
-    BakeRig { expected: Arc<super::data::AnimationDocument>, clip: usize, fps: u32, cancel: Arc<std::sync::atomic::AtomicBool> },
+    Bake { expected: Arc<super::data::AnimationDocument>, clip: usize, fps: u32, cancel: Arc<std::sync::atomic::AtomicBool>, target: BakeTarget },
     GenerateMotions { expected: Arc<super::data::AnimationDocument>, request: super::motion::MotionRequest },
-    ImportClips { source: Arc<super::data::AnimationDocument>, rows: Arc<[super::data::ContentSpan]>, adapt: bool },
+    ImportClips {
+        source: Arc<super::data::AnimationDocument>, rows: Arc<[super::data::ContentSpan]>, adapt: bool,
+        ticket: std::sync::Weak<()>,
+    },
     CreateClip,
     CreateMorphTrack { clip: usize, node: usize },
     RenameClip { id: usize, name: String },
@@ -311,6 +321,7 @@ pub enum Command {
         selection: KeySelection,
         delta: f32,
     },
+    KeyBatch { clip: usize, selection: KeySelection, tool: super::data::key_edit::KeyBatch },
     Delete {
         clip: usize,
         selection: KeySelection,

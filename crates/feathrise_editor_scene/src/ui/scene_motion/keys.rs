@@ -78,7 +78,11 @@ pub(super) fn start(worker: &KeyWorker, state: &mut Workbench, session: &EditorA
     };
     let pose = match &op { Operation::Insert { values, .. } => state.target.clone().map(|t| (t, state.seconds, *values)), _ => None };
     state.pending_keys = Some(Pending {
-        pose, targets, seek_to: if let Operation::SetTime(time) = &op { Some(*time) } else { None },
+        pose, targets, seek_to: match &op {
+            Operation::SetTime(time) => Some(*time),
+            Operation::Curve { edit: Some((time, key)), .. } if *time != key.time => Some(key.time),
+            _ => None,
+        },
         duration: if let Operation::ScaleDuration(to) = &op { Some((duration, *to)) } else { None },
         scene: draft.scene_id.clone(), clip: clip.to_owned(), revision: session.revision,
         source: motion.source.clone(), before,

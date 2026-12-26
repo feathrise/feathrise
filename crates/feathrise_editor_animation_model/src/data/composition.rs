@@ -156,6 +156,7 @@ impl AnimationDocument {
     pub fn new_imported_clip(&self, name: &str) -> Clip {
         Clip {
             name: name.into(),
+            events: Default::default(),
             channels: Vec::new(),
             source_index: self.next_clip_index(),
         }
@@ -256,6 +257,7 @@ impl DirectClipMapping<'_> {
         let source = self.source;
         let mapped = &mut self.mapped;
         let mut result = self.target.new_imported_clip(&clip.name);
+        result.events = clip.events.clone();
         for channel in &clip.channels {
             if channel.is_material() {
                 if channel.keys.is_empty() { continue; }
@@ -275,6 +277,11 @@ impl DirectClipMapping<'_> {
             channel.node = index;
             channel.node_name.clone_from(&self.target.nodes[index].name);
             result.push_existing_channel(channel)?;
+        }
+        // 同骨架直接粘贴只需一条曲线延伸至显式结束帧，其余键值和切线原样保留。
+        let duration = source.clip_duration(clip);
+        if duration > result.duration() && let Some(channel) = result.channels.first_mut() {
+            channel.hold_until(duration);
         }
         Ok(result)
     }

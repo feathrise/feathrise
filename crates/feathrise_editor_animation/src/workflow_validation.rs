@@ -21,7 +21,9 @@ pub fn pose_world_at(document: &AnimationDocument, clip: usize, time: f32) -> Op
 
 fn enabled() -> bool {
     #[cfg(feature = "validation")]
-    if std::env::var_os("FEATHRISE_ANIMATION_WORKSPACES_PROBE_DIR").is_some() {
+    if std::env::var_os("FEATHRISE_ANIMATION_WORKSPACES_PROBE_DIR").is_some()
+        || (std::env::var_os("FEATHRISE_PROJECT_BROWSER_VALIDATION").is_some()
+            && std::env::var_os("FEATHRISE_CHARACTER_AUTHOR_VALIDATION").is_some()) {
         // 真实工作区验收已在宿主冻结自有工程，只复用原通道选择与操作契约。
         return true;
     }
@@ -223,6 +225,12 @@ fn animation_action(command: AnimationCommand) -> Control {
 #[cfg(feature = "validation")]
 pub fn curve_control(world: &mut World, grip: bool) -> Option<Entity> {
     enabled().then(|| super::curve_editor::visible_control(world, grip)).flatten()
+}
+
+/// 返回曲线工具的实际可见控件。命令仍须经窗口点击或拖动后进入原文档事务。
+#[cfg(feature = "validation")]
+pub fn curve_tool(world: &mut World, action: &str) -> Option<Entity> {
+    enabled().then(|| super::curve_editor::visible_tool(world, action)).flatten()
 }
 
 /// 只有公共曲线区实际排版并发布了可见曲线时，编辑态验收才可截取图像。

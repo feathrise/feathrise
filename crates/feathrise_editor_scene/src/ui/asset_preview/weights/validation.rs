@@ -450,7 +450,10 @@ fn visible_fields(world: &mut World) -> Vec<(Field, Entity, Vec2, Vec2)> {
             (With<NumericInputValue>, Without<NumericInputDisabled>),
         >()
         .iter(world)
-        .filter(|(_, _, node, _)| !node.is_empty())
+        // 右栏传递参数也复用相同数值控件，这里仅核对中央工具栏的布局与切换。
+        .filter(|(entity, _, node, _)| !node.is_empty()
+            && std::iter::successors(Some(*entity), |e| world.get::<ChildOf>(*e).map(ChildOf::parent))
+                .any(|e| world.get::<ViewportToolbarScroll>(e).is_some()))
         .map(|(entity, field, node, transform)| {
             (*field, entity, transform.affine().translation, node.size())
         })

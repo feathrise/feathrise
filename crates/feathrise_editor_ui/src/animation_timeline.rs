@@ -319,10 +319,12 @@ fn key_marker_scene(with_label: bool) -> impl Scene {
         Node { width: px(8), height: px(8), flex_shrink: 0.0 }
         BackgroundColor(TEXT)
     })];
-    // 演出的色条和命令标签共用原标记槽，普通动画行只创建菱形。
+    // 演出命令与动画通知的色条共用原标记槽，普通骨骼轨仍显示菱形。
     if with_label {
         visuals.push(Box::new(bsn! {
-            MarkerVisual Pickable::IGNORE ~{FocusPolicy::Pass} Text("") TextLayout::no_wrap()
+            // 文字的实际宽度可能大于锚点容差。允许公共轨道识别最上层标签，仍向下传递手势。
+            MarkerVisual ~{Pickable { is_hoverable: true, should_block_lower: false }}
+            ~{FocusPolicy::Pass} Text("") TextLayout::no_wrap()
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)),
                 font_size: px(metrics::FONT_CONTROL) }
             TextColor(Color::BLACK) BackgroundColor(Color::NONE)

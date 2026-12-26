@@ -48,9 +48,13 @@ pub(super) struct Target<'w> {
     media: Res<'w, AssetPreviewWorkspace>,
     workspace: Res<'w, PresetWorkspaceState>,
     documents: Res<'w, DocumentState>,
+    garment: Option<Res<'w, feathrise_editor_animation_model::request::GarmentClipboard>>,
 }
 
 impl Target<'_> {
+    pub fn garment(&self) -> Option<&feathrise_editor_animation_model::request::GarmentCopy> {
+        self.garment.as_deref()?.0.as_ref().filter(|copy| copy.root == self.root())
+    }
     pub fn host(&self) -> feathrise_editor_scene_model::viewport::ViewportHost {
         use feathrise_editor_scene_model::viewport::ViewportHost;
         if self.preview.scene_tool_active() { ViewportHost::Scene } else { ViewportHost::Asset }
@@ -509,6 +513,24 @@ pub(super) fn commit_weights(state: &mut WeightEditor, target: &Target, animatio
 fn poll_commit(state: &mut WeightEditor, animation: &AnimationEditorState,
     retired: &mut Vec<Arc<[feathrise_editor_glb_model::weights::VertexWeights]>>) {
     let (key, source, adopted, revision) = match state.commit.as_ref() {
+        Some(Commit::Garment { key, source, cursor, .. }) => {
+            let adopted = animation.sessions.get(&key.root.join(&key.path)).is_some_and(|model|
+                model.cursor == *cursor + 1 && matches!(model.history.get(*cursor),
+                    Some(Edit::Structure { before, origin: StructureOrigin::General, .. }) if Arc::ptr_eq(before, source)));
+            if adopted {
+                // 衣物追加为新节点，重开依据新文档读图元表，不把旧选区恢复到新拓扑。
+                state.refresh_selection = false;
+                state.asset_selection_source = None;
+                state.notice = "已绑定服装，正在更新模型".into();
+            } else if animation.busy() {
+                return;
+            } else {
+                state.notice = animation.structure_feedback.clone().unwrap_or_else(|| "绑定服装已取消，模型未改变".into());
+            }
+            state.commit = None;
+            state.bump();
+            return;
+        }
         Some(Commit::Asset { key, source, cursor, revision }) => {
             let adopted = animation.sessions.get(&key.root.join(&key.path)).filter(|model|
                 model.cursor == *cursor + 1 && matches!(model.history.get(*cursor),
@@ -821,6 +843,7 @@ pub(super) fn actions(
         ),
     >,
     mut tree: MessageReader<TreePick>,
+    mut retirement: Option<ResMut<feathrise_editor_core::retirement::AuthoringRetirement>>,
 ) {
     let pick = tree.read().last().copied();
     if !gate.can_press(&editor) || state.busy() {
@@ -950,7 +973,7 @@ pub(super) fn actions(
         Action::Close | Action::Discard => {
             // 按下后可能收到另一笔权重回执，旧的关闭点击绝不能顺带丢弃新草稿。
             if action != Action::exit_for(session.dirty()) { return; }
-            discard_session(&mut state, None);
+            discard_session(&mut state, retirement.as_deref_mut());
             if let Some(animation) = animation.as_deref_mut()
                 && let Some(frame) = animation.weight_rest
             {
@@ -1045,18 +1068,12 @@ pub(super) fn actions(
             session.drafts[session.surface].selection = Arc::from([]);
             state.refresh = true;
         }
-        Action::TransferSource | Action::Transfer => {
+        Action::TransferSource | Action::Transfer | Action::Clean | Action::Inspect | Action::BindGarment => {
             if session.original || !target.projection_ready(session) || session.tool == Tool::Bone
                 || animation.as_ref().is_some_and(|animation| animation.weight_motion_active())
             { return; }
-            if action == Action::TransferSource {
-                session.transfer_source = Some(session.surface);
-            } else {
-                let Some(source) = session.transfer_source.filter(|&index| index != session.surface) else { return };
-                // 点击时冻结身体最新草稿，服装使用现有单槽、撤销和保存事务。
-                let operation = Operation::Transfer { source, weights: session.drafts[source].weights.clone(),
-                    locks: session.current_locks().clone() };
-                queue(&mut state, operation, Reason::Edit);
+            if let Err(error) = super::garment::apply(&mut state, &target, animation.as_deref_mut(), action, retirement.as_deref_mut()) {
+                state.notice = error;
             }
         }
         Action::Apply | Action::Assign | Action::Remove => {
@@ -1194,6 +1211,13 @@ pub(super) fn poll(
     mut retirement: Option<ResMut<feathrise_editor_core::retirement::AuthoringRetirement>>,
 ) {
     let mut retired = Vec::new();
+    if state.copied_body.as_ref().is_some_and(|copy| copy.key.root != target.root()) {
+        retire(state.copied_body.take(), retirement.as_deref_mut());
+    }
+    if let Some(Commit::Garment { key, cancel, .. }) = &state.commit
+        && (sidebar.right != EditorRightSidebarTab::Weights || !target.matches(key)
+            || state.session.as_ref().is_none_or(|s| s.stale || s.key != *key))
+    { cancel.store(true, Ordering::Release); }
     if let Some(animation) = animation.as_deref_mut() {
         poll_commit(&mut state, animation, &mut retired);
         poll_saved_selection(&mut state, animation);
@@ -1527,6 +1551,9 @@ pub(super) fn poll(
                         refresh_heat = true;
                     }
                     match reason {
+                        Reason::Inspect => {
+                            state.notice = format!("选中 {} 个含可清理微小权重的顶点", draft.selection.len());
+                        }
                         Reason::Problem(gesture, _) => {
                             session.original = false;
                             state.notice = format!(
@@ -1564,10 +1591,12 @@ pub(super) fn poll(
                     // 一批失败时不能提交先前批次；沿用整笔取消的回滚路径。
                     stroke.cancelled = true;
                     stroke.dabs.clear();
-                } else if state.session.is_none() {
-                    state.pose_return = None;
+                } else if let Some(session) = &state.session {
+                    // 来源关节缺失等计算失败不产生草稿，不应阻断下一次合法修改进入文档历史。
+                    state.commit_failed = session.dirty() || session.stale
+                        || !target.projection_ready(session) || source_conflict(animation.as_deref(), session);
                 } else {
-                    state.commit_failed = true;
+                    state.pose_return = None;
                 }
                 state.notice = state.stroke_error(error);
             }

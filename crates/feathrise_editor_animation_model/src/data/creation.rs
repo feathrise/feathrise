@@ -116,6 +116,7 @@ impl AnimationDocument {
             }
         }
         Ok(Clip {
+            events: Default::default(),
             name: self.unique_clip_name(&format!("动画 {}", source_index + 1)),
             channels,
             source_index,

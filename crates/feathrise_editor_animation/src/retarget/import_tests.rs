@@ -1,0 +1,152 @@
+//! 跨来源预览、骨链合成、显式映射和多片段落盘必须使用同一组目标关节。
+use super::{*, tests::test_rig};
+use crate::{composition, data::{Clip, ContentKind, ContentSpan, Keyframe}, resources::Edit};
+use std::path::Path;
+
+fn rotate(clip: &mut Clip, doc: &AnimationDocument, i: usize, axis: Vec3) {
+    let keys = [0., 1.].map(|time| Keyframe {
+        time, value: Quat::from_axis_angle(axis, time).to_array().into(),
+        in_tangent: vec![], out_tangent: vec![],
+    });
+    clip.push_transform_channel(i, &doc.nodes[i].name, "rotation", keys.into()).unwrap();
+}
+
+fn rows(last: usize) -> [ContentSpan; 1] {
+    [ContentSpan { kind: ContentKind::Animation, first: 0, last }]
+}
+
+fn reopen(doc: &AnimationDocument) -> AnimationDocument {
+    AnimationDocument::from_glb_bytes(Path::new("导出.glb"), doc.encode().unwrap()).unwrap()
+}
+
+#[test]
+fn common_names_and_saved_manual_pair_are_shared_by_preview_and_batch_paste() {
+    let mut source = test_rig(0.01, 0.8, 0.);
+    let target = test_rig(1., 0., -0.45);
+    for (i, name) in [(1, "pelvis"), (4, "upperarm_l"), (5, "DEF-forearm.L"), (9, "customWrist")] {
+        source.nodes[i].name = name.into();
+    }
+    for (name, index, axis) in [("起招", 4, Vec3::Z), ("收招", 9, Vec3::Y)] {
+        let mut clip = source.new_imported_clip(name);
+        rotate(&mut clip, &source, index, axis);
+        source.clips.push(clip);
+    }
+    assert!(mapping(&source, &target).err().unwrap().contains("RightHand"));
+    let mut plan = Plan::read(&source, &target).unwrap();
+    let row = plan.rows.iter().position(|pair| pair.role == "RightHand").unwrap();
+    plan.assign(row, 0, Some(9));
+    let changed = target.edit_structure(|structure| {
+        let profile = plan.profile(&source, &target);
+        assert!(structure.set_humanoid_profile(&plan.key, &profile)?);
+        assert!(!structure.set_humanoid_profile(&plan.key, &profile)?);
+        Ok(())
+    }).unwrap();
+    let mut target = reopen(&changed);
+    let rig = mapping(&source, &target).unwrap().retarget.unwrap();
+    assert!(rig.supports(0) && rig.supports(1));
+    let edit = composition::import(&target, &source, &rows(1), true).unwrap();
+    edit.apply(&mut target, true).unwrap();
+    assert_eq!(target.clips.len(), 2);
+    edit.apply(&mut target, false).unwrap();
+    assert!(target.clips.is_empty());
+    edit.apply(&mut target, true).unwrap();
+    let saved = reopen(&target);
+    assert!(Plan::read(&source, &saved).unwrap().saved);
+    for (clip, index) in [(0, 4), (1, 9)] {
+        let actual = saved.clips[clip].channels.iter().find(|c| c.node == index).unwrap();
+        assert_eq!(actual.node_name, target.nodes[index].name);
+        let mut local = RestFrame::new(&source.nodes).local;
+        local[index].rotation = Quat::from_slice(&source.clips[clip].channels[0].sample(0.41));
+        let expected = rig.sample(&local).into_iter().find(|(i, _)| *i == index).unwrap().1;
+        assert!(Quat::from_slice(&actual.sample(0.41)).abs_diff_eq(expected.rotation, 1e-5));
+    }
+}
+
+#[test]
+fn spine_alignment_uses_head_before_shoulders_regardless_of_node_order() {
+    let mut target = test_rig(1., 0., 0.);
+    target.nodes[4].translation[1] -= 0.1;
+    for swapped in [false, true] {
+        let mut source = test_rig(1., 0., 0.);
+        // 头和左手都是叶节点，调整它们在文件中的顺序不改变肩、头、脊柱之间的关系。
+        if swapped { source.nodes.swap(3, 6); }
+        let mut clip = source.new_imported_clip("抬手");
+        rotate(&mut clip, &source, 4, Vec3::Z);
+        source.clips.push(clip);
+        let rig = mapping(&source, &target).unwrap().retarget.unwrap();
+        let rest = RestFrame::new(&source.nodes);
+        let (_, spine) = rig.sample(&rest.local).into_iter().find(|(i, _)| *i == 2).unwrap();
+        assert!(spine.rotation.abs_diff_eq(Quat::IDENTITY, 1e-5), "{swapped}");
+    }
+}
+
+#[test]
+fn stale_optional_pair_rejects_the_whole_batch_until_explicitly_cleared() {
+    let mut source = test_rig(1., 0., 0.);
+    let target = test_rig(1., 0., 0.);
+    for name in ["正常", "带包装骨"] {
+        let mut clip = source.new_imported_clip(name);
+        rotate(&mut clip, &source, 3, Vec3::Y);
+        if name == "带包装骨" { rotate(&mut clip, &source, 0, Vec3::Z); }
+        source.clips.push(clip);
+    }
+    let plan = Plan::read(&source, &target).unwrap();
+    let save = |previous: &str| {
+        let mut profile = plan.profile(&source, &target);
+        profile.get_mut("Wrapper").unwrap()[1] = previous.into();
+        reopen(&target.edit_structure(|draft| draft.set_humanoid_profile(&plan.key, &profile).map(|_| ())).unwrap())
+    };
+    // 目标关节改名或删除后不能借旧方案吞掉第二个片段的旋转轨。
+    let stale = save("已删除的包装骨");
+    assert!(composition::import(&stale, &source, &rows(0), true).is_ok());
+    let error = composition::import(&stale, &source, &rows(1), true).err().unwrap();
+    assert!(error.contains("Wrapper"), "{error}");
+    assert!(stale.clips.is_empty());
+    let mut approved = save("");
+    let edit = composition::import(&approved, &source, &rows(1), true).unwrap();
+    edit.apply(&mut approved, true).unwrap();
+    assert_eq!(approved.clips.len(), 2);
+    edit.apply(&mut approved, false).unwrap();
+    assert!(approved.clips.is_empty());
+    let cancelled = std::sync::Weak::new();
+    assert!(composition::import_batch(&approved, &source, &rows(1), true, &cancelled).err().unwrap().contains("取消"));
+}
+
+#[test]
+fn retarget_folds_rotating_spine_helpers_without_changing_the_target_hierarchy() {
+    let mut source = test_rig(1., 0., 0.);
+    let target = test_rig(1., 0., 0.);
+    let mut helper = source.nodes[2].clone();
+    helper.name = "胸椎".into();
+    helper.parent = Some(2);
+    let helper_index = source.nodes.len();
+    source.nodes[3].parent = Some(helper_index);
+    source.nodes.push(helper);
+    let mut clip = source.new_imported_clip("转头");
+    rotate(&mut clip, &source, 3, Vec3::Y);
+    rotate(&mut clip, &source, helper_index, Vec3::Z);
+    source.clips.push(clip);
+
+    let rig = mapping(&source, &target).unwrap().retarget.unwrap();
+    for stepped in [false, true] {
+        if stepped { source.clips[0].channels[1].interpolation = "STEP".into(); }
+        let Edit::AppendClips { clips, .. } = composition::import(&target, &source, &rows(0), true).unwrap() else { panic!() };
+        let channel = clips[0].channels.iter().find(|c| c.node == 3).unwrap();
+        for t in [0., 0.13, 0.45, 0.52, 0.99, 1.] {
+            let mut local = RestFrame::new(&source.nodes).local;
+            for c in &source.clips[0].channels { local[c.node].rotation = Quat::from_slice(&c.sample(t)); }
+            let expected = rig.sample(&local).into_iter().find(|(i, _)| *i == 3).unwrap().1.rotation;
+            let actual = Quat::from_slice(&channel.sample(t));
+            assert!((actual - expected).length() < 0.001, "{t} {stepped}");
+        }
+    }
+    assert_eq!(target.nodes[3].parent, Some(2));
+    // 删除辅助骨最后一个关键帧后，尚在草稿中的空轨应回到静置值，不能采样空数组。
+    source.clips[0].channels[1].keys.clear();
+    let Edit::AppendClips { clips, .. } = composition::import(&target, &source, &rows(0), true).unwrap()
+        else { panic!() };
+    let channel = clips[0].channels.iter().find(|c| c.node == 3).unwrap();
+    assert_eq!(channel.keys.len(), 2);
+    source.clips[0].channels[0].keys.clear();
+    assert!(mapping(&source, &target).is_err());
+}

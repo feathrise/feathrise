@@ -63,6 +63,34 @@ fn add_meshes(json: &mut Value, binary: &mut Vec<u8>) {
 }
 
 #[test]
+fn mix_bakes_step_morph_and_material_only_outside_the_excluded_bone() {
+    use crate::data::MixLayer;
+    use std::sync::atomic::AtomicBool;
+    let (mut json, mut binary) = fixture_parts();
+    add_meshes(&mut json, &mut binary);
+    let output = append_accessor(&mut json, &mut binary, &[0., 0.25, 1., 0.75], 1, false).unwrap();
+    json["buffers"][0]["byteLength"] = json!(binary.len());
+    json["animations"][0]["samplers"][1]["output"] = json!(output);
+    let path = Path::new("mix-morph.glb");
+    let mut doc = AnimationDocument::from_bytes(path, glb(&json, &binary)).unwrap();
+    let mut material = Channel::transform("roughnessFactor", Vec::new());
+    material.insert_key(0., vec![0.25]).unwrap();
+    doc.clips[0].channels.push(material);
+    let layer = MixLayer { root: Some(1), inverted: true, weight: 0.5, ..MixLayer::new(0, 2.) };
+    let snapshot = doc.bake_mix(&[layer], 2., &AtomicBool::new(false)).unwrap();
+    doc.insert_clip(2, &snapshot.clip, Some(&snapshot)).unwrap();
+    let disk = AnimationDocument::from_bytes(path, doc.encode().unwrap()).unwrap();
+    let result = &disk.clips[2];
+    assert_eq!(result, snapshot.clip.as_ref());
+    assert!(result.channels.iter().all(|channel| channel.node == 0));
+    let track = |path: &str| result.channels.iter().find(|c| c.path == path).unwrap();
+    // 端点前保持阶梯的旧值，端点整帧才切换。低于满权重时，未覆盖分量来自原始节点。
+    assert_eq!(track("weights").sample(1.99), [0.375, 0.]);
+    assert_eq!(track("weights").sample(2.), [0.875, 0.25]);
+    assert_eq!(track("roughnessFactor").sample(1.), [0.625]);
+}
+
+#[test]
 fn cubic_morph_weights_roundtrip_as_scalar_with_geometry_and_other_clips_intact() {
     let (mut json, mut binary) = fixture_parts();
     add_meshes(&mut json, &mut binary);

@@ -1,4 +1,9 @@
-//! 自动绑骨后的外部动画映射：基于真实静止关节轴向与同名层级，保留目标比例并原地播放。
+//! 外部动作按人形部位映射，校正静置姿势和局部轴，保留角色比例并原地播放。
+
+pub(crate) use feathrise_editor_animation_model::retarget::Plan;
+use feathrise_editor_animation_model::retarget::CORE_JOINTS;
+#[cfg(test)]
+mod import_tests;
 
 use super::{
     data::{AnimationDocument, Node},
@@ -9,24 +14,8 @@ use feathrise_editor_animation_model::{media::AssetPreviewModelBounds, retarget:
 use bevy::prelude::*;
 use std::{collections::HashMap, sync::Arc};
 
+#[cfg(test)]
 const PREFIX: &str = "mixamorig:";
-const CORE_JOINTS: &[&str] = &[
-    "Hips",
-    "Spine",
-    "Head",
-    "LeftArm",
-    "LeftForeArm",
-    "LeftHand",
-    "RightArm",
-    "RightForeArm",
-    "RightHand",
-    "LeftUpLeg",
-    "LeftLeg",
-    "LeftFoot",
-    "RightUpLeg",
-    "RightLeg",
-    "RightFoot",
-];
 
 pub(super) struct RestFrame {
     pub(super) local: Vec<Transform>,
@@ -87,28 +76,24 @@ impl RestFrame {
     }
 }
 
-pub(super) fn named_bones<'a>(
-    nodes: &'a [Node],
+pub(super) fn named_bones(
+    nodes: &[Node],
     include: impl Fn(usize) -> bool,
-) -> Result<HashMap<&'a str, usize>, String> {
-    let mut names = HashMap::new();
-    for (index, node) in nodes.iter().enumerate() {
-        if let Some(name) = node.name.strip_prefix(PREFIX)
-            && include(index)
-            && names.insert(name, index).is_some()
-        {
-            return Err(format!("骨架内有重名关节 {}", node.name));
-        }
-    }
+) -> Result<HashMap<String, usize>, String> {
+    let names = feathrise_editor_animation_model::retarget::joint_map(
+        nodes.iter().enumerate().filter(|(i, _)| include(*i)).map(|(i, n)| (i, n.name.as_str()))
+    )?;
     for name in CORE_JOINTS {
-        if !names.contains_key(name) {
-            return Err(format!("当前人形骨架缺少 {PREFIX}{name}"));
+        if !names.contains_key(*name) {
+            return Err(format!("当前人形骨架缺少 {name}"));
         }
     }
     Ok(names)
 }
 
-pub(super) fn lateral(rest: &RestFrame, names: &HashMap<&str, usize>) -> Option<Vec3> {
+pub(super) fn lateral<K: std::borrow::Borrow<str> + Eq + std::hash::Hash>(
+    rest: &RestFrame, names: &HashMap<K, usize>,
+) -> Option<Vec3> {
     let delta = rest.position(names["LeftArm"]) - rest.position(names["RightArm"]);
     Vec3::new(delta.x, 0.0, delta.z).try_normalize()
 }
@@ -129,10 +114,14 @@ pub(super) fn mapping(
     source: &AnimationDocument,
     target: &AnimationDocument,
 ) -> Result<SkeletonMapping, String> {
-    // 重定向由后台任务构建，节点数量决定工作量，不作为作者模型的容量上限。
-    let (target_joints, target_bounds) = target.scene_skin();
-    let source_names = named_bones(&source.nodes, |_| true)?;
-    let target_names = named_bones(&target.nodes, |index| target_joints[index])?;
+    mapped(source, target, &Plan::read(source, target)?)
+}
+
+pub(super) fn mapped(source: &AnimationDocument, target: &AnimationDocument, plan: &Plan)
+    -> Result<SkeletonMapping, String>
+{
+    let (_, target_bounds) = target.scene_skin();
+    let [source_names, target_names] = plan.resolve()?;
     let s = RestFrame::new(&source.nodes);
     let t = RestFrame::new(&target.nodes);
     let facing = facing(&s, &t, &source_names, &target_names)?;
@@ -140,43 +129,47 @@ pub(super) fn mapping(
     let mut source_to_target = vec![None; source.nodes.len()];
     let mut names = HashMap::new();
     let mut primary = vec![None; source.nodes.len()];
+    let mut matched_target = vec![false; target.nodes.len()];
     for (&name, &index) in &source_names {
-        if !target_names.contains_key(name) {
-            continue; // 不同细节等级的手指/末端关节可以留在目标自身的静止姿势。
+        source_to_target[index] = Some(target_names[name]);
+        matched_target[target_names[name]] = true;
+    }
+    // 只比较实际匹配的最近祖先。肩部、脊柱等额外辅助关节保持原层级，静置方向计入前置校正。
+    let mut ancestors = vec![None; source.nodes.len()];
+    let mut bridges = vec![Vec::new(); source.nodes.len()];
+    for (&name, &index) in &source_names {
+        let target_index = target_names[name];
+        let mut parent = source.nodes[index].parent;
+        while let Some(i) = parent.filter(|&i| source_to_target[i].is_none()) {
+            bridges[index].push(i);
+            parent = source.nodes[i].parent;
         }
-        if let Some(parent) = source.nodes[index].parent {
-            // 关节向量默认取唯一子骨。分叉处明确选脊柱、颈或中指，避免由文件节点顺序决定扭转。
-            let preferred = matches!(
-                name,
-                "Spine" | "Neck" | "LeftHandMiddle1" | "RightHandMiddle1"
-            );
-            if primary[parent].is_none_or(|(previous, _, was_preferred)| {
-                preferred > was_preferred || (preferred == was_preferred && index < previous)
-            }) {
-                primary[parent] = Some((index, target_names[name], preferred));
+        let mut target_parent = target.nodes[target_index].parent;
+        while let Some(i) = target_parent.filter(|&i| !matched_target[i]) {
+            target_parent = target.nodes[i].parent;
+        }
+        if parent.and_then(|p| source_to_target[p]) != target_parent {
+            return Err(format!("关节 {name} 的父级与动作骨架不兼容"));
+        }
+        ancestors[index] = parent;
+        if let Some(parent) = parent {
+            bridges[index].reverse();
+            // 省略颈骨的角色仍以头部延续躯干轴，不能因一侧肩膀在文件里排得更早就把整条脊柱转向它。
+            let axial = matches!(name, "Spine" | "Spine1" | "Spine2" | "Neck" | "Head"
+                | "LeftHandMiddle1" | "RightHandMiddle1");
+            let priority = (!axial, name);
+            if primary[parent].is_none_or(|(_, _, old)| priority < old) {
+                primary[parent] = Some((index, target_names[name], priority));
             }
+        } else {
+            bridges[index].clear(); // 外包装静置变换已计入朝向，不搬入角色根运动。
         }
     }
     for (&name, &index) in &source_names {
-        let Some(&target_index) = target_names.get(name) else {
-            continue;
-        };
-        source_to_target[index] = Some(target_index);
-        let source_parent = source.nodes[index].parent;
-        let target_parent = target.nodes[target_index].parent;
-        let source_parent_name =
-            source_parent.and_then(|p| source.nodes[p].name.strip_prefix(PREFIX));
-        let target_parent_name =
-            target_parent.and_then(|p| target.nodes[p].name.strip_prefix(PREFIX));
-        if source_parent_name != target_parent_name
-            || source_parent_name.is_some_and(|p| !target_names.contains_key(p))
-        {
-            return Err(format!("关节 {name} 的父级与动作骨架不兼容"));
-        }
+        let target_index = target_names[name];
         let source_rotation = s.rotation(index)?;
         let target_rotation = t.rotation(target_index)?;
         let swing = primary[index]
-            .filter(|(_, child, _)| target.nodes[*child].parent == Some(target_index))
             .and_then(|(source_child, target_child, _)| {
                 let a = (t.position(target_child) - t.position(target_index)).try_normalize()?;
                 let b = (s.position(source_child) - s.position(index)).try_normalize()?;
@@ -196,8 +189,11 @@ pub(super) fn mapping(
         };
         let target_index = target_names[name];
         let source_parent = source.nodes[index].parent;
-        let before = if let Some(parent_offset) = source_parent.and_then(|p| offsets[p]) {
-            parent_offset.inverse()
+        let before = if let Some(parent) = ancestors[index] {
+            let target_parent = target.nodes[target_index].parent.ok_or("映射关节缺少模型父级")?;
+            let target_ancestor = source_to_target[parent].ok_or("映射关节缺少模型祖先")?;
+            t.rotation(target_parent)?.inverse() * t.rotation(target_ancestor)?
+                * offsets[parent].ok_or("缺少祖先轴向")?.inverse()
         } else {
             let source_parent = source_parent.map_or(Ok(Quat::IDENTITY), |p| s.rotation(p))?;
             let target_parent = target.nodes[target_index]
@@ -212,13 +208,16 @@ pub(super) fn mapping(
             after,
         });
     }
+    // 同一份贡献表既判断能否试播，也过滤适配粘贴。避免整批动作逐段重建父链索引。
+    let mut contributing: Vec<_> = source_to_target.iter().map(Option::is_some).collect();
+    for &i in bridges.iter().flatten() { contributing[i] = true; }
     let clips = source
         .clips
         .iter()
         .map(|clip| {
             clip.channels
                 .iter()
-                .any(|channel| channel.path == "rotation" && corrections[channel.node].is_some())
+                .any(|channel| channel.path == "rotation" && !channel.keys.is_empty() && contributing[channel.node])
         })
         .collect::<Vec<_>>();
     if !clips.iter().any(|supports| *supports) {
@@ -250,7 +249,7 @@ pub(super) fn mapping(
         corrections,
         clips,
         target: Some(RetargetTarget { nodes: target.nodes.clone(), rest: t.local,
-            source_to_target }),
+            source_to_target, bridges, contributing, omitted: plan.omitted.clone() }),
         bounds: AssetPreviewModelBounds {
             minimum: minimum - margin,
             maximum: maximum + margin,

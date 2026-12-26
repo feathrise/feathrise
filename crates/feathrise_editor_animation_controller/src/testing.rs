@@ -57,9 +57,11 @@ pub(super) fn fields(app: &mut App, values: &[(view::Field, &str)], action: view
         app.world_mut().spawn((field.clone(), text)).id()
     }).collect();
     if let Some(Dialog::Group(draft)) = app.world().resource::<Studio>().dialog.clone() {
-        let defaults = [(view::Field::Name, draft.name), (view::Field::UpperBodyRoot, draft.upper_body_root)].into_iter()
+        let defaults = [(view::Field::Name, draft.name), (view::Field::UpperBodyRoot, draft.upper_body_root),
+            (view::Field::AxisParameter, draft.parameter)].into_iter()
             .chain(draft.members.into_iter().enumerate().flat_map(|(index, member)|
-                [(view::Field::MemberWeight(index), member.weight), (view::Field::MemberBones(index), member.bones)]));
+                [(view::Field::MemberWeight(index), member.weight), (view::Field::MemberBones(index), member.bones),
+                    (view::Field::AxisThreshold(index), member.threshold)]));
         for (field, value) in defaults.filter(|(field, _)| !values.iter().any(|(given, _)| given == field)) {
             let mut text = EditableText { allow_newlines: false, ..default() };
             text.editor.set_text(&value);

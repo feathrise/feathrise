@@ -7,7 +7,7 @@ use feathrise_editor_ui::{
     animation_timeline::icons::{Icon, icon}, check_indicator, colors, line_icon, metrics,
 };
 use feathrise_editor_weights_model::{
-    components::{Action, EditControls, Entry, Label, PanelPart},
+    components::{Action, EditControls, Entry, Field, Label, PanelPart, Slot},
     types::{HEAT_COLORS, Tool},
 };
 
@@ -197,8 +197,16 @@ fn selection() -> impl Scene {
         @influence(0)--@influence(1)--@influence(2)--@influence(3)--
         @flow() Children [@button(Action::Apply)--@button(Action::Remove)--@button(Action::Assign)]--
         @label(Label::TransferSource)--
-        @flow() Children [@button(Action::TransferSource)--@button(Action::Transfer)]
+        @flow() Children [@button(Action::TransferSource)--@button(Action::Transfer)]--
+        @flow() Children [@parameter(Field::TransferStrength)--@parameter(Field::CleanThreshold)]--
+        @flow() Children [@button(Action::Inspect)--@button(Action::Clean)]--
+        @label(Label::Garment)--
+        @flow() Children [@button(Action::BindGarment)]
     ] }
+}
+
+fn parameter(field: Field) -> impl Scene {
+    bsn! { ~{Slot(field)} Node { height: px(26), min_width: px(140), flex_grow: 1., flex_basis: px(140) } }
 }
 
 fn display() -> impl Scene {

@@ -39,6 +39,104 @@ fn motion(doc: &mut AnimationDocument) {
 }
 
 #[test]
+fn mix_layers_use_mask_fades_looping_and_event_intervals_without_changing_sources() {
+    use crate::data::AnimationEventMarker;
+    let mut doc = rig_source();
+    for (index, x) in [2., 6.].into_iter().enumerate() {
+        let mut clip = doc.create_clip().unwrap();
+        for c in &mut clip.channels {
+            if c.path == "translation" { c.keys[1].value[0] = x; }
+            if c.path == "rotation" && index == 1 {
+                c.keys[1].value = bevy::math::Quat::from_rotation_y(1.).to_array().to_vec();
+            }
+        }
+        if index == 1 {
+            clip.events = [AnimationEventMarker { name:"测试".into(), start:0.1, end:Some(0.5), params:json!({"a":1}) }].into();
+        }
+        doc.insert_clip(index, &clip, None).unwrap();
+    }
+    let before = doc.clips.clone();
+    let layers = [MixLayer::new(0,1.), MixLayer { start:0.25, duration:0.5, root:Some(1), in_point:0.25,
+        out_point:0.75, speed:2., looping:true, fade_in:0.125, fade_out:0.125, ..MixLayer::new(1,1.) }];
+    let snapshot = doc.bake_mix(&layers, 16., &AtomicBool::new(false)).unwrap();
+    let result = &snapshot.clip;
+    let local = |t| sampled_local(&doc.nodes, &result.channels, t);
+    assert_eq!(local(0.375)[0].translation.x,0.75);
+    assert_eq!(local(0.375)[1].translation.x,3.);
+    assert_eq!(local(0.375)[2].translation.x,3.);
+    assert!(local(0.375)[2].rotation.abs_diff_eq(bevy::math::Quat::from_rotation_y(0.5),1e-5));
+    assert_eq!(local(0.3125)[1].translation.x,(0.625+2.25)/2.);
+    assert_eq!(local(0.5)[1].translation.x,1.5);
+    assert_eq!(local(0.75)[1].translation.x,1.5);
+    assert_eq!(result.events.iter().map(|m| (m.start,m.end)).collect::<Vec<_>>(),
+        [(0.25,Some(0.375)),(0.5,Some(0.625))]);
+    assert_eq!(doc.clips,before);
+    let append = Edit::ClipSlot { position:2, snapshot, insert_forward:true };
+    append.apply(&mut doc,true).unwrap();
+    let reopened = AnimationDocument::from_glb_bytes(std::path::Path::new("mix.glb"),doc.encode().unwrap()).unwrap();
+    assert!(reopened.rig_is_baked(2));
+    assert_eq!(reopened.clips[2].events,doc.clips[2].events);
+    assert_eq!(reopened.clips[2].channels,doc.clips[2].channels);
+    append.apply(&mut doc,false).unwrap();
+    assert_eq!(doc.clips,before);
+    append.apply(&mut doc,true).unwrap();
+    assert_eq!(doc.clips,reopened.clips);
+}
+
+#[test]
+fn mix_shifted_step_uses_mapped_key_times_and_keeps_the_last_loop_pose() {
+    let mut doc = rig_source();
+    motion(&mut doc);
+    let track = &mut doc.clips[0].channels[0];
+    track.set_interpolation("STEP").unwrap();
+    for (key, x) in track.keys.iter_mut().zip([1., 2., 4.]) { key.value[0] = x; }
+    let layer = MixLayer { start: 3., duration: 2.22, looping: true, ..MixLayer::new(0, 1.11) };
+    let result = doc.bake_mix(&[layer], 10., &AtomicBool::new(false)).unwrap();
+    let x = |t| result.clip.channels[0].sample(t)[0];
+    for cycle in 0..2 {
+        let origin = 3. + f64::from(cycle) * f64::from(layer.out_point);
+        let edge = (origin + f64::from(0.37_f32)) as f32;
+        assert_eq!(x(origin as f32), 1.);
+        assert_eq!(x(edge.next_down()), 1.);
+        assert_eq!(x(edge), 2.);
+    }
+    assert_eq!(x(layer.end().next_down()), 2.);
+    assert_eq!(x(layer.end()), 4.);
+}
+
+#[test]
+fn mix_inverted_mask_overwrites_large_lower_values_exactly_outside_the_subtree() {
+    let mut doc = rig_source();
+    for (index, x) in [1e8, 1.].into_iter().enumerate() {
+        let mut clip = doc.create_clip().unwrap();
+        for c in clip.channels.iter_mut().filter(|c| c.path == "translation") {
+            for key in &mut c.keys { key.value[0] = x; }
+        }
+        doc.insert_clip(index, &clip, None).unwrap();
+    }
+    let layers = [MixLayer::new(0, 1.), MixLayer { root: Some(1), inverted: true, ..MixLayer::new(1, 1.) }];
+    let result = doc.bake_mix(&layers, 10., &AtomicBool::new(false)).unwrap();
+    let pose = sampled_local(&doc.nodes, &result.clip.channels, 0.5);
+    assert_eq!(pose[0].translation.x, 1.);
+    assert_eq!(pose[1].translation.x, 1e8);
+    assert_eq!(pose[2].translation.x, 1e8);
+}
+
+#[test]
+fn mix_rejects_stale_empty_invalid_or_cancelled_layers() {
+    let mut doc = rig_source();
+    motion(&mut doc);
+    let layer = MixLayer::new(0,1.);
+    let cancel = AtomicBool::new(false);
+    for invalid in [MixLayer { root:Some(1), ..layer }, MixLayer { in_point:1.,..layer },
+        MixLayer { speed:0.,..layer }, MixLayer { clip_id:9,..layer }, MixLayer { weight:0.,..layer }] {
+        assert!(doc.bake_mix(&[invalid],20.,&cancel).is_err());
+    }
+    assert!(doc.bake_mix(&[layer],20.,&AtomicBool::new(true)).is_err());
+    assert_eq!(doc.clips.len(),1);
+}
+
+#[test]
 fn controls_and_constraint_types_round_trip_and_disabled_ik_is_fk() {
     let doc = rig_source();
     assert_eq!(doc.rig().controllers, [3,4]);

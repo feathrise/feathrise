@@ -20,6 +20,9 @@ pub(super) enum AnimationWriteControls {
     PoseLibrary,
     JointLimit,
     RigPanel,
+    MixPanel,
+    SourceTools, // 试播时仅展示组合轨道，不显示源动作的姿势和帧范围。
+    ModelClipMenu,
     RigButton(RigAction),
     MorphTrack,
     MorphValues,
@@ -43,6 +46,15 @@ pub enum RigAction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RigField { Weight, Length, Stiffness, Damping }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixAction {
+    Previous, Next, Add, Remove, Raise, Lower, PreviousSource, NextSource,
+    Loop, Mask, Invert, FullBody, Preview, Bake, Close,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixField { Start, Duration, InPoint, OutPoint, Speed, Weight, FadeIn, FadeOut }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AnimationAction {
@@ -83,6 +95,7 @@ pub enum AnimationAction {
     KeyJointLimit,
     Library(LibraryAction),
     Rig(RigAction),
+    Mix(MixAction),
     InsertPose,
     ToggleAutoKey,
     ResetPose,
@@ -134,6 +147,7 @@ pub(super) enum AnimationLabel {
     ClipSummary,
     PoseSummary,
     RigSummary,
+    MixSummary,
     Status,
     Bone,
     Model,
@@ -155,6 +169,7 @@ pub enum AnimationNumericField {
     MinAngle,
     MaxAngle,
     Rig(RigField),
+    Mix(MixField),
 }
 
 impl AnimationNumericField {

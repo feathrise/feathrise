@@ -136,7 +136,7 @@ fn prepare_pose(document: Arc<AnimationDocument>, clip: usize, time: f32) -> Pos
 }
 #[cfg(test)]
 fn prepare_pose_draft(document: Arc<AnimationDocument>, clip: usize, time: f32, draft: Option<PoseDraft>) -> Pose {
-    prepare_placed_pose(document, clip, time, draft, Mat4::IDENTITY, None)
+    prepare_placed_pose(document, clip, time, draft, Mat4::IDENTITY, None, None)
 }
 
 fn prepare_placed_pose(
@@ -146,17 +146,16 @@ fn prepare_placed_pose(
     draft: Option<PoseDraft>,
     root: Mat4,
     previous: Option<&Pose>,
+    mix: Option<&super::data::Clip>,
 ) -> Pose {
-    let channels = document
-        .clips
-        .get(clip)
+    let channels = mix.or_else(|| document.clips.get(clip))
         .map_or(&[][..], |clip| clip.channels.as_slice());
     let mut local = sampled_pose(&document.nodes, channels, time, draft.as_ref());
     let mut rig = RigFrame {
-        root, controllers: document.rig().controllers.iter().copied().collect(), ..default()
+        root, mix: mix.is_some(), controllers: document.rig().controllers.iter().copied().collect(), ..default()
     };
-    if !document.rig().constraints.is_empty() && !document.rig_is_baked(clip) {
-        let previous = previous.filter(|p| p.clip == clip && time > p.time && p.rig.error.is_none()
+    if mix.is_none() && !document.rig().constraints.is_empty() && !document.rig_is_baked(clip) {
+        let previous = previous.filter(|p| !p.rig.mix && p.clip == clip && time > p.time && p.rig.error.is_none()
             && p.draft.is_none() && draft.is_none() && std::ptr::eq(p.document.as_ptr(), Arc::as_ptr(&document)));
         if let Some(p) = previous { rig.dynamics = p.rig.dynamics.clone(); }
         let dt = previous.map_or(0., |p| time - p.time);
@@ -517,6 +516,7 @@ pub(super) fn drive(
             let clip = editor.active_clip();
             let position = editor.position();
             let draft = editor.current().and_then(|s| s.pose.clone());
+            let mix = editor.mix_preview().map(|snapshot| snapshot.clip.clone());
             let retarget = binding.as_ref().filter(|binding| binding.ready())
                 .and_then(|binding| binding.mapping.as_ref()?.retarget.as_ref())
                 .filter(|rig| rig.supports(clip)).cloned();
@@ -531,7 +531,7 @@ pub(super) fn drive(
                 task: AsyncComputeTaskPool::get().spawn(async move {
                     drop(retired);
                     let pose = published.or_else(|| snapshot.map(|document| {
-                        let mut pose = prepare_placed_pose(document, clip, position, draft, root, previous.as_deref());
+                        let mut pose = prepare_placed_pose(document, clip, position, draft, root, previous.as_deref(), mix.as_deref());
                         if let Some(rig) = retarget {
                             apply_retarget(&mut pose, &rig);
                         }
@@ -671,7 +671,7 @@ fn scene_placement_transforms_visible_joints_without_changing_keyframe_values() 
     let file = prepare_pose(document.clone(), 0, 0.25);
     let root = Mat4::from_scale_rotation_translation(Vec3::new(2., 3., 0.8),
         Quat::from_rotation_y(0.4), Vec3::new(6., 3., -4.));
-    let scene = prepare_placed_pose(document, 0, 0.25, None, root, None);
+    let scene = prepare_placed_pose(document, 0, 0.25, None, root, None, None);
     assert_eq!(file.local, scene.local);
     assert!(!file.world.is_empty());
     for (local, placed) in file.world.iter().zip(&scene.world) {

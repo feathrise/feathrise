@@ -77,16 +77,10 @@ impl TimedKey for StoredKey {
     fn set_time(&mut self, time: f32) { self.time = time; }
 }
 
-pub struct Tangent {
-    pub time: f32,
-    pub axis: usize,
-    pub outgoing: bool,
-    pub slope: f32,
-}
-
 pub enum Operation {
+    KeyBatch(feathrise_editor_animation_model::data::key_edit::KeyBatch),
     Insert { base: SceneMotionTrack, time: f32, values: ChannelValues },
-    Curve { placement: String, channel: Channel, tangent: Option<Tangent> },
+    Curve { placement: String, channel: Channel, edit: Option<(f32, Keyframe)> },
     Trim { source: SceneMotionDocument, start: f32, end: f32 },
     ScaleDuration(f32),
     Delete,

@@ -17,6 +17,7 @@ const ENV: &str = "FEATHRISE_PROJECT_BROWSER_VALIDATION";
 const OWNER: &str = ".project-browser-owner.json";
 const PURPOSE: &str = "owned-project-browser-validation";
 const RIG_CONTROLS: &str = "FEATHRISE_RIG_CONTROLS_VALIDATION";
+const CHARACTER: &str = "FEATHRISE_CHARACTER_AUTHOR_VALIDATION";
 
 pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     if !report.is_absolute() || report.exists() {
@@ -64,7 +65,20 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     command.args(["--native-editor", "--project"]).arg(&root)
         .arg("--target-dir").arg(target).env(ENV, work);
     crate::native_validation::isolate_author_command(&mut command, work)?;
-    let child = build_process::run(&command, &BuildControl::default(), Some(Duration::from_secs(150)), tail)?;
+    if let Ok(mode) = std::env::var(CHARACTER) {
+        if !matches!(mode.as_str(), "actions" | "retarget" | "garment") {
+            return Err(format!("未知角色制作验收模式 {mode}"));
+        }
+        command.env(CHARACTER, &mode);
+        run_window(&command, work, proof)?;
+        return verify_character(&mode, command, work, &assets, original, proof);
+    }
+    run_window(&command, work, proof)?;
+    verify_browser(work, &root, original, rig_controls, proof)
+}
+
+fn run_window(command: &Command, work: &Path, proof: &mut Value) -> Result<(), String> {
+    let child = build_process::run(command, &BuildControl::default(), Some(Duration::from_secs(150)), tail)?;
     write_new(&work.join("process.log"), format!("{}\n{}", child.stdout, child.stderr).as_bytes())?;
     proof["exit_code"] = json!(child.exit_code);
     let window = match read_json(&work.join("window.json")) {
@@ -80,6 +94,14 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     if child.exit_code != 0 || proof["window"]["passed"] != true {
         return Err(format!("真实编辑器退出码 {}：{}", child.exit_code, proof["window"]["error"]));
     }
+    Ok(())
+}
+
+fn verify_browser(
+    work: &Path, root: &Path, original: std::collections::BTreeMap<String, String>,
+    rig_controls: bool, proof: &mut Value,
+) -> Result<(), String> {
+    let assets = root.join("assets");
     let steps = &proof["window"]["steps"];
     let standalone_tree = &steps["standalone_glb_scene_zero_tree"];
     if standalone_tree["path"] != fixture::HERO
@@ -404,38 +426,146 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         #[cfg(windows)]
         "title-fps.png",
     ].into_iter().chain(rig_controls.then_some("standalone-glb-rig-controls.png")) {
-        let capture = &proof["window"]["screenshots"][name];
-        let bytes = fs::read(work.join(name)).map_err(|error| error.to_string())?;
-        let header = bytes.get(..24).ok_or("GPU 截图缺少 PNG 文件头")?;
-        if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR"
-            || capture["width"] != u32::from_be_bytes(header[16..20].try_into().unwrap())
-            || capture["height"] != u32::from_be_bytes(header[20..24].try_into().unwrap())
-            || capture["sha256"] != sha256(&bytes)
-        {
-            return Err(format!("GPU 截图 {name} 与窗口回执不一致"));
-        }
+        verify_capture(work, proof, name)?;
     }
     Ok(())
 }
 
+fn verify_capture(work: &Path, proof: &Value, name: &str) -> Result<(), String> {
+    let capture = &proof["window"]["screenshots"][name];
+    let bytes = fs::read(work.join(name)).map_err(|error| error.to_string())?;
+    let header = bytes.get(..24).ok_or("GPU 截图缺少 PNG 文件头")?;
+    if &header[..8] != b"\x89PNG\r\n\x1a\n" || &header[12..16] != b"IHDR"
+        || capture["width"] != u32::from_be_bytes(header[16..20].try_into().unwrap())
+        || capture["height"] != u32::from_be_bytes(header[20..24].try_into().unwrap())
+        || capture["sha256"] != sha256(&bytes)
+    {
+        return Err(format!("GPU 截图 {name} 与窗口回执不一致"));
+    }
+    Ok(())
+}
+
+/// 只允许修改自建的蒙皮副本。父进程复读实际文件，再用独立偏好启动第二个编辑器。
+fn verify_character(
+    mode: &str, mut command: Command, work: &Path, assets: &Path,
+    original: std::collections::BTreeMap<String, String>, proof: &mut Value,
+) -> Result<(), String> {
+    let source = assets.join(fixture::SKIN_AUTHOR);
+    let digest = |path: &Path| fs::read(path).map(|b| sha256(&b)).map_err(|e| e.to_string());
+    let saved = digest(&source)?;
+    let steps = &proof["window"]["steps"];
+    match mode {
+        "retarget" => {
+            if steps["second_clip"]["clip_index"] != 1 {
+                return Err("没有在目标蒙皮上观察到异名骨架的抬臂动作".into());
+            }
+            verify_capture(work, proof, "second-clip.png")?;
+        }
+        "actions" => {
+            for name in ["rotation.png", "event.png", "mix.png"] { verify_capture(work, proof, name)?; }
+            let doc = feathrise_editor_animation_model::data::AnimationDocument::load(&source)?;
+            let [base, overlay, baked] = doc.clips.as_slice() else { return Err("组合应只新增一个片段".into()); };
+            if base.events.len() != 1 || base.events[0].name != "事件" || !overlay.events.is_empty()
+                || baked.events != base.events || steps["actions"]["save"] != json!({"Ok":null})
+                || steps["event_edit"].as_u64().is_none_or(|i| steps["event_undo"].as_u64().and_then(|n| n.checked_add(1)) != Some(i))
+                || steps["event_redo"] != steps["event_edit"] {
+                return Err("源事件、组合事件或历史和保存回执不符".into());
+            }
+            for (clip, node, path) in [(base, 3, "rotation"), (overlay, 6, "rotation"), (base, 49, "weights")] {
+                let track = |c: &feathrise_editor_animation_model::data::Channel| c.node == node && c.path == path;
+                let src = clip.channels.iter().find(|c| track(c)).ok_or("原动作丢失通道")?;
+                let dst = baked.channels.iter().find(|c| track(c)).ok_or("组合结果缺少源通道")?;
+                for time in [0., 0.25, 0.5, 0.75, 1.] {
+                    let (a,b) = (src.sample(time), dst.sample(time));
+                    if a.len() != b.len() || a.iter().zip(&b).any(|(x,y)| (x-y).abs() > 1e-4) {
+                        return Err(format!("重读组合动作的 {node}/{path} 在 {time} 秒与来源不符"));
+                    }
+                }
+            }
+        }
+        "garment" => {
+            verify_capture(work, proof, "garment.png")?;
+            if steps["garment"]["save"] != json!({"Ok":null}) { return Err("未收到服装保存回执".into()); }
+            proof["clothing"] = verify_clothing(assets, &source)?;
+        }
+        _ => unreachable!(),
+    }
+    if mode != "retarget" {
+        if original[fixture::SKIN_AUTHOR] == saved { return Err("保存后模型没有变化".into()); }
+        let output = work.join("reopen");
+        fs::create_dir(&output).map_err(|e| e.to_string())?;
+        command.env(CHARACTER, "reopen");
+        crate::native_validation::isolate_author_command(&mut command, &output)?;
+        proof["reopen"] = json!({});
+        run_window(&command, &output, &mut proof["reopen"])?;
+        verify_capture(&output, &proof["reopen"], "reopen.png")?;
+    }
+    for (path, before) in &original {
+        let expected = if path == fixture::SKIN_AUTHOR && mode != "retarget" { &saved } else { before };
+        if digest(&assets.join(path))? != *expected { return Err(format!("重开后资产意外变化 {path}")); }
+    }
+    proof["before_sha256"] = json!(original);
+    proof["after_sha256"] = json!(saved);
+    Ok(())
+}
+
+/// 对照复制来源的真实顶点与 UV，核对目标中的骨骼节点身份，而非仅统计 skin 数量。
+fn verify_clothing(assets: &Path, saved: &Path) -> Result<Value, String> {
+    use bevy::gltf::gltf::Gltf;
+    let source = Gltf::open(assets.join(fixture::AUTHOR)).map_err(|e| e.to_string())?;
+    let target = Gltf::open(saved).map_err(|e| e.to_string())?;
+    let mut nodes = target.nodes().filter(|n| n.skin().is_some());
+    let body = nodes.next().ok_or("缺少角色")?;
+    let garment = nodes.next().ok_or("缺少新服装")?;
+    let joints = |node: &bevy::gltf::gltf::Node<'_>| node.skin().unwrap().joints().map(|j| j.index()).collect::<Vec<_>>();
+    let bones = joints(&body);
+    if nodes.next().is_some() || bones != joints(&garment) { return Err("角色和服装没有共用关节".into()); }
+    let src = source.meshes().next().and_then(|m| m.primitives().next()).ok_or("缺少来源网格")?;
+    let dst = garment.mesh().and_then(|m| m.primitives().next()).ok_or("缺少服装网格")?;
+    let original = src.reader(|_| source.blob.as_deref());
+    let copy = dst.reader(|_| target.blob.as_deref());
+    if !original.read_positions().zip(copy.read_positions()).is_some_and(|(a,b)| a.eq(b))
+        || !original.read_tex_coords(0).zip(copy.read_tex_coords(0)).is_some_and(|(a,b)| a.into_f32().eq(b.into_f32()))
+        || src.material().pbr_metallic_roughness().base_color_factor() != dst.material().pbr_metallic_roughness().base_color_factor()
+    {
+        return Err("服装原始顶点、UV 或材质颜色有变化".into());
+    }
+    let rows = copy.read_weights(0).ok_or("缺少服装权重")?.into_f32();
+    let indices = copy.read_joints(0).ok_or("缺少服装关节")?.into_u16();
+    let count = copy.read_positions().unwrap().len();
+    if rows.len() != count || indices.len() != count || rows.zip(indices).any(|(w, j)|
+        w.iter().any(|v| !v.is_finite() || *v < 0.) || (w.iter().sum::<f32>() - 1.).abs() > 1e-5
+            || j.iter().any(|&i| usize::from(i) >= bones.len())) {
+        return Err("服装关节索引、行数或归一化权重不正确".into());
+    }
+    Ok(json!({"joints":bones.len(),"vertices":count,"node":garment.index()}))
+}
+
 pub(crate) fn preflight(project: &Project) -> Result<Option<PathBuf>, String> {
     let Some(work) = std::env::var_os(ENV).map(PathBuf::from) else { return Ok(None); };
+    let output = if std::env::var(CHARACTER).as_deref() == Ok("reopen") {
+        if read_json(&work.join("window.json"))?["passed"] != true {
+            return Err("缺少同工程编辑进程的验收回执".into());
+        }
+        work.join("reopen")
+    } else { work.clone() };
     if !work.is_absolute()
         || work.canonicalize().ok().as_ref() != Some(&work)
         || project.root != work.join("project")
         || project.context.asset_roots != [project.root.join("assets")]
         || read_json(&work.join(OWNER))? != owner(project, &work)
-        || work.join("window.json").exists()
+        || output.canonicalize().ok().as_ref() != Some(&output)
+        || output.join("window.json").exists()
         || std::env::var_os("FEATHRISE_PREFERENCES_FILE").as_deref()
-            != Some(work.join("isolated-preferences.json").as_os_str())
+            != Some(output.join("isolated-preferences.json").as_os_str())
         || std::env::var_os("FEATHRISE_VALIDATION_GLOBAL_PLUGINS").as_deref()
-            != Some(work.join("isolated-global-plugins").as_os_str())
-        || fs::read(work.join("isolated-global-plugins/.feathrise-plugin-fixture-owner")).ok().as_deref()
+            != Some(output.join("isolated-global-plugins").as_os_str())
+        || fs::read(output.join("isolated-global-plugins/.feathrise-plugin-fixture-owner")).ok().as_deref()
             != Some(b"feathrise-single-binary-validation-v1")
     {
         return Err("工程目录验收工程、偏好与插件隔离未通过归属校验".into());
     }
-    Ok(Some(work))
+    Ok(Some(output))
 }
 
 fn owner(project: &Project, work: &Path) -> Value {

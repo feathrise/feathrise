@@ -136,7 +136,12 @@ fn caption(action: Action, session: Option<&Session>, locale: EditorLocale) -> &
         Action::Apply => ("设定权重", "Set weight"),
         Action::Assign => ("指定归属", "Assign"),
         Action::TransferSource => ("设为来源", "Use as source"),
+        Action::Transfer if session.is_some_and(|s| s.mask) => ("传递到选区", "Transfer to selection"),
         Action::Transfer => ("传递到整个图元", "Transfer to primitive"),
+        Action::BindGarment => ("绑定已复制服装", "Bind copied garment"),
+        Action::Inspect => ("选中微小权重", "Select weak weights"),
+        Action::Clean if session.is_some_and(|s| s.mask) => ("清理选区", "Clean selection"),
+        Action::Clean => ("清理整个图元", "Clean primitive"),
         Action::Remove => ("移除影响", "Remove"),
     };
     tr(locale, zh, en)
@@ -266,8 +271,13 @@ pub(super) fn present(
                     session.doc.surface(session.surface).skin.mirror.is_some()
                 }),
                 Action::Mesh(_) => session.is_some_and(|session| session.doc.surface_count() > 1),
-                Action::TransferSource => editable && session.is_some_and(|s| s.doc.surface_count() > 1),
-                Action::Transfer => editable && session.is_some_and(|s| s.transfer_source.is_some_and(|from| from != s.surface)),
+                Action::TransferSource => editable,
+                Action::Transfer | Action::Inspect | Action::Clean => editable && session.is_some_and(|s|
+                    (!s.mask || !s.drafts[s.surface].selection.is_empty())
+                        && (*action != Action::Transfer || s.transfer_source.is_some_and(|from| from != s.surface)
+                            || state.external_body(s).is_some())),
+                Action::BindGarment => editable && target.garment().is_some() && session.is_some_and(|s| !s.dirty())
+                    && animation.as_ref().is_some_and(|a| !a.busy()),
                 _ => session.is_some(),
             };
         set_enabled(&mut commands, entity, enabled, disabled);
@@ -313,6 +323,16 @@ pub(super) fn present(
                 tr(locale, "继续修权", "Edit selection").into()
             }
             Label::Button(action) => caption(action, session, locale).to_owned(),
+            Label::TransferSource if let Some(body) = session.and_then(|s| state.external_body(s)) => {
+                let from = body.doc.surface(body.surface);
+                format!("{}  {} · {} #{}", tr(locale, "来源快照", "Source snapshot"), body.key.path, from.name, from.primitive)
+            }
+            Label::Garment => if let Some(copy) = target.garment() {
+                let source = copy.document.source_path().strip_prefix(&copy.root).unwrap_or(copy.document.source_path());
+                format!("{}  {} #{}", tr(locale, "服装 → 当前身体图元", "Garment → active body"), source.display(), copy.node)
+            } else {
+                tr(locale, "先在 GLB 树选网格，点「复制为服装」", "Select a mesh in the GLB tree and copy it as a garment").into()
+            },
             Label::EntryNotice if pose_entry && state.notice.is_empty() && session.is_some_and(Session::dirty) => tr(
                 locale,
                 "权重草稿已保留，请处理当前草稿后再保存。",
@@ -465,6 +485,12 @@ mod tests {
         for toggle in [Action::Visible, Action::Mirror, Action::Mask, Action::Heat, Action::Skeleton] {
             assert!(button(toggle).2);
         }
+        for command in [Action::TransferSource, Action::Transfer, Action::BindGarment, Action::Inspect, Action::Clean] {
+            assert!(!button(command).2);
+        }
+        let slots = world.query::<&feathrise_editor_weights_model::components::Slot>()
+            .iter(world).map(|slot| slot.0).collect::<Vec<_>>();
+        assert!(slots.contains(&Field::TransferStrength) && slots.contains(&Field::CleanThreshold));
         assert_eq!(Action::exit_for(false), Action::Close);
         assert_eq!(Action::exit_for(true), Action::Discard);
         assert_ne!(button(Action::Close).1, button(Action::Discard).1);

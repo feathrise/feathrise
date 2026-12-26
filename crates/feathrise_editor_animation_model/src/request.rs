@@ -15,6 +15,17 @@ pub use tree_selection::{GlbNodeTransform, GlbTreeAction, GlbTreeProperties, Glb
 #[derive(Component)]
 pub struct GlbContentDropTarget(pub String);
 
+/// GLB 对象属性复制单个网格节点，目标修权页只读该版本，绝不移动或保存服装源。
+#[derive(Resource, Default)]
+pub struct GarmentClipboard(pub Option<GarmentCopy>);
+
+#[derive(Clone)]
+pub struct GarmentCopy {
+    pub document: std::sync::Arc<super::data::AnimationDocument>,
+    pub node: usize,
+    pub root: PathBuf,
+}
+
 #[derive(Message, Clone)]
 pub struct PreviewRigAnimation {
     pub model_path: String,

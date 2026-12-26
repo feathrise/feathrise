@@ -81,7 +81,7 @@ mod tests {
         })).unwrap();
         let original = write_scene_placements_glb(&scene, "scene.glb", None).unwrap();
         let mut document = AnimationDocument::from_glb_bytes(std::path::Path::new("scene.glb"), original.clone()).unwrap();
-        let mut clip = Clip { name: "移动".into(), source_index: 0, channels: Vec::new() };
+        let mut clip = Clip { name: "移动".into(), source_index: 0, channels: Vec::new(), events: Default::default() };
         clip.push_transform_channel(1, "box", "translation", [0.0, 1.0].into_iter().map(|time| Keyframe {
             time, value: vec![time, 0.0, 0.0], in_tangent: Vec::new(), out_tangent: Vec::new(),
         }).collect()).unwrap();
@@ -147,7 +147,7 @@ mod tests {
 
         // 先移动原生节点再做动画，追加曲线的参照物是移动后的几何而非磁盘源。
         let mut animated = changed;
-        let mut clip = Clip { name: "移动".into(), source_index: 0, channels: Vec::new() };
+        let mut clip = Clip { name: "移动".into(), source_index: 0, channels: Vec::new(), events: Default::default() };
         clip.push_transform_channel(2, "native", "translation", [0.0, 1.0].into_iter().map(|time| Keyframe {
             time, value: vec![time, 0.0, 0.0], in_tangent: Vec::new(), out_tangent: Vec::new(),
         }).collect()).unwrap();

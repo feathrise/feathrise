@@ -40,12 +40,18 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
     let clip_position = |id| document.clips.binary_search_by_key(&id, |clip| clip.source_index)
         .map_err(|_| "动画片段已改变，请重新选择".to_owned());
     let clip = match &command {
-        Command::BakeRig { expected, clip, fps, cancel } => {
+        Command::Bake { expected, clip, fps, cancel, target } => {
+            use super::types::BakeTarget;
             if !std::ptr::eq(expected.as_ref(), document) { return Err("骨架文档已变化，请重新烘焙".into()); }
-            let snapshot = document.bake_rig(*clip, *fps as f32, cancel)?;
+            let snapshot = match target {
+                BakeTarget::Rig => document.bake_rig(*clip, *fps as f32, cancel)?,
+                BakeTarget::PreviewMix(layers) => document.bake_mix(layers, *fps as f32, cancel)?,
+                BakeTarget::ConfirmMix(snapshot) => snapshot.clone(),
+            };
             return Ok(Edit::ClipSlot { position: document.clips.len(), snapshot, insert_forward: true });
         }
-        Command::ImportClips { source, rows, adapt } => return super::composition::import(document, source, rows, *adapt),
+        Command::ImportClips { source, rows, adapt, ticket } =>
+            return super::composition::import_batch(document, source, rows, *adapt, ticket),
         Command::GenerateMotions { expected, request } => {
             if !std::ptr::eq(expected.as_ref(), document) { return Err("模型已换代，请重新打开动作生成面板".into()); }
             return super::motion::generate(document, *request);
@@ -127,6 +133,7 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
             return pose_edit(document, *clip, &keys);
         }
         Command::Copy { clip, .. }
+        | Command::KeyBatch { clip, .. }
         | Command::Move { clip, .. }
         | Command::Delete { clip, .. }
         | Command::Paste { clip, .. }
@@ -154,9 +161,19 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
             return Err("当前动作缺少剪贴板中的通道，粘贴已取消".into());
         }
     }
+    let mut range = key_edit::TimeRange::default();
+    if let Command::KeyBatch { selection, .. } = &command {
+        for (row, channel) in original.channels.iter().enumerate() {
+            if selection.0.iter().any(|&(i, _, _)| i == row) {
+                range.include(row, selection, channel.keys.iter().map(|key| key.time));
+            }
+        }
+    }
     let mut values = Vec::new();
     for (index, channel) in original.channels.iter().enumerate() {
         if let Command::InsertKeys { tracks, .. } = &command && !tracks.contains(&index) { continue; }
+        if let Command::KeyBatch { selection, .. } = &command
+            && !selection.0.iter().any(|&(i, _, _)| i == index) { continue; }
         // 剪贴板按源节点和属性寻址；返回选区始终使用目标动作的真实通道索引。
         let change = match &command {
             Command::Move { selection, delta, .. } => Some(Change::Move(selection, *delta)),
@@ -179,6 +196,9 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
             }
         }
         match &command {
+            Command::KeyBatch { selection, tool, .. } => {
+                after.edit_selected(*tool, range, index, selection, None, selected)?;
+            }
             Command::ScaleClipDuration { .. } => {
                 let change = duration.as_ref().expect("时长已核对");
                 after.scale_times(change.before, change.after)?;
@@ -278,6 +298,32 @@ fn pose_key(channel: &Channel, transform: Transform, property: PoseProperty, tim
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn curve_batch_keeps_common_anchor_across_tracks_and_roundtrips_as_one_history_entry() {
+        use crate::data::tests::{TemporaryDirectory, test_document};
+        let temp = TemporaryDirectory::new();
+        let path = temp.0.join("批量变速.glb");
+        std::fs::write(&path, test_document().encode().unwrap()).unwrap();
+        let mut doc = AnimationDocument::load(&path).unwrap();
+        doc.clips[0].channels[1].insert_key(1., vec![1.,2.,3.]).unwrap();
+        let original = doc.clips[0].channels.clone();
+        let mut selected = KeySelection::default();
+        let edit = build_with_selection(&doc, Command::KeyBatch {
+            clip: 0, selection: KeySelection(vec![(0, 0., 2.), (1, 1., 2.)]),
+            tool: key_edit::KeyBatch::Scale(0.5),
+        }, &mut selected).unwrap();
+        edit.apply(&mut doc, true).unwrap();
+        assert!(selected.contains(0, 0.) && selected.contains(1, 0.5) && !selected.contains(1, 0.));
+        let edited = doc.clips[0].channels.clone();
+        assert_eq!(edited[1].keys.iter().map(|k| k.time).collect::<Vec<_>>(), [0., 0.5, 1.]);
+        let mut saved = doc.save_rebased(&path).unwrap();
+        assert_eq!(AnimationDocument::load(&path).unwrap().clips[0].channels, edited);
+        edit.apply(&mut saved, false).unwrap();
+        assert_eq!(saved.clips[0].channels, original);
+        edit.apply(&mut saved, true).unwrap();
+        assert_eq!(saved.clips[0].channels, edited);
+    }
+
     #[test]
     fn clip_timing_commands_create_a_copy_and_resize_it_in_one_reversible_edit() {
         let mut doc = super::super::data::tests::test_document();

@@ -35,6 +35,7 @@ mod animation {
 }
 mod commands;
 mod fields;
+mod garment;
 mod handoff;
 mod input;
 mod morph;

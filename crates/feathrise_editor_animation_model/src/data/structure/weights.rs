@@ -24,7 +24,7 @@ pub struct GlbSkinRemap<'a> {
     pub inverse_bindposes: &'a [Mat4],
 }
 
-fn active(cancel: &AtomicBool) -> Result<(), String> {
+pub(super) fn active(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Acquire) { Err("调权任务已取消".into()) } else { Ok(()) }
 }
 

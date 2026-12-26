@@ -9,6 +9,7 @@ fn timed_glb() -> Vec<u8> {
     let clip = &mut json["animations"][0];
     clip["channels"].as_array_mut().unwrap().pop(); // 标准 TRS 场景片段，显式时长包括末帧后的一秒静止。
     clip["extras"] = json!({"feathrise_scene_animation":true, "feathrise_clip_id":"source",
+        "feathriseEvents":[{"name":"挥剑","start":0.5,"end":2.5},{"name":"收剑","start":2.75}],
         "feathrise_autoplay":true, "feathrise_duration":3.0, "custom":42});
     let mut doc =
         AnimationDocument::from_bytes(Path::new("timing.glb"), glb(&json, &binary)).unwrap();
@@ -155,6 +156,8 @@ fn scale_accounts_for_scene_hold_and_restores_original_glb_timing_after_save() {
     let reopened = AnimationDocument::load(&path).unwrap();
     assert_eq!(reopened.clip_duration(&reopened.clips[0]), 1.5);
     assert_eq!(reopened.clips[0].duration(), 1.);
+    let events = &reopened.clips[0].events;
+    assert_eq!((events[0].start, events[0].end, events[1].start), (0.25, Some(1.25), 1.375));
     for i in 0..=128 {
         let seconds = i as f32 * 3.0 / 128.;
         assert_pose(&source, seconds, &reopened.clips[0], seconds / 2.);
@@ -163,6 +166,7 @@ fn scale_accounts_for_scene_hold_and_restores_original_glb_timing_after_save() {
     saved.save(&path).unwrap();
     let restored = AnimationDocument::load(&path).unwrap();
     assert_eq!(restored.clips[0].channels, source.channels);
+    assert_eq!(restored.clips[0].events, source.events);
     assert_eq!(restored.clip_duration(&restored.clips[0]), 3.);
 }
 

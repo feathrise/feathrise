@@ -192,6 +192,22 @@ fn a_dense_burst_leaves_the_isolated_keys_visible_at_their_own_times() {
 }
 
 #[test]
+fn event_lane_and_each_mix_layer_have_span_labels_in_the_real_marker_pool() {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default(), bevy::text::TextPlugin, bevy::scene::ScenePlugin));
+    let world = app.world_mut();
+    for row in 0..3 { world.spawn_scene(layout::row(Host::Animation, row)).unwrap(); }
+    world.flush();
+    let mut slots = [0; 3];
+    for (marker, children) in world.query::<(&Marker, &Children)>().iter(world) {
+        let has_label = children.iter().any(|child| world.get::<Text>(child).is_some());
+        assert_eq!(has_label, marker.row == 0 || marker.slot == 0);
+        slots[marker.row] += usize::from(has_label);
+    }
+    assert_eq!(slots, [super::super::KEY_SLOTS, 1, 1]);
+}
+
+#[test]
 fn cinematic_span_clips_at_the_viewport_and_reuses_the_slot_for_a_diamond() {
     use super::super::MarkerVisual;
 

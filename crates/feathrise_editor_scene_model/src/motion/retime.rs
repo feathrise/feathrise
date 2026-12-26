@@ -31,28 +31,37 @@ fn retime(tracks: &Tracks, duration: f32, edit: impl Fn(&mut Channel) -> Result<
     for original in tracks.iter() {
         let mut track = (**original).clone();
         track.duration_seconds = duration;
-        // 颜色和粗糙度均按三个线性分量存储。这里只借用 VEC3 运算，仍写回原材质轨。
-        for (path, keys) in [
-            ("translation", &mut track.position),
-            ("rotation", &mut track.rotation),
-            ("scale", &mut track.scale),
-            ("baseColorFactor", &mut track.material.color),
-            ("roughnessFactor", &mut track.material.roughness),
-        ] {
-            if keys.is_empty() { continue; }
-            let mut curve = original.curve(path).cloned().unwrap_or_else(|| {
-                let vector = matches!(path, "baseColorFactor" | "roughnessFactor");
-                SceneMotionTrack::linear_curve(if vector { "translation" } else { path }, keys)
-            });
-            edit(&mut curve)?;
-            curve.validate()?;
-            *keys = project_channel(&curve);
-            if path == "rotation" || original.curves.contains_key(path) {
-                track.curves.insert(path, Arc::new(curve));
-            }
+        for channel in keys::Channel::ALL {
+            track.edit_keys(channel, &edit)?;
         }
         track.validate()?;
         result.push(Arc::new(track));
     }
     Ok(Arc::new(result))
+}
+
+impl SceneMotionTrack {
+    /// 批量改键和片段变速走同一转换，时间轴投影和原生旋转曲线必须一起更新。
+    pub fn edit_keys(&mut self, channel: keys::Channel, edit: impl FnOnce(&mut Channel) -> Result<(), String>)
+        -> Result<(), String> {
+        let keys = channel.keys(self);
+        if keys.is_empty() { return Ok(()); }
+        let path = channel.path();
+        // 颜色和粗糙度均按三个线性分量存储。这里只借用 VEC3 运算，仍写回原材质轨。
+        let mut curve = self.curve(path).cloned().unwrap_or_else(||
+            Self::linear_curve(if channel.is_material() { "translation" } else { path }, keys));
+        edit(&mut curve)?;
+        curve.validate()?;
+        // 倍率 1、单键闭合等空操作不能把旧场景的角度投影改写成原生曲线或产生空历史。
+        if path == "rotation" && self.curve(path).is_none() && curve.interpolation == "LINEAR"
+            && keys.len() == curve.keys.len() && keys.iter().zip(&curve.keys)
+                .all(|(old, new)| old.time == new.time && new.value == quat(old.value).to_array()) {
+            return Ok(());
+        }
+        *channel.keys_mut(self) = project_channel(&curve);
+        if path == "rotation" || self.curves.contains_key(path) {
+            self.curves.insert(path, Arc::new(curve));
+        }
+        Ok(())
+    }
 }

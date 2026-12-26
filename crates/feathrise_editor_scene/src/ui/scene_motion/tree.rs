@@ -49,6 +49,7 @@ pub(super) fn record_for_row<'a>(context: &Context, session: &'a EditorAuthoring
     -> Option<(&'a ScenePlacementRecord, Option<Channel>)>
 {
     let (index, channel) = match row {
+        RowId::Events => return None,
         RowId::Group(index) => (index, None),
         RowId::Track(i) => (i / Channel::COUNT, Some(Channel::ALL[i % Channel::COUNT])),
     };

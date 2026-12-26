@@ -27,6 +27,9 @@ pub enum Action {
     Assign,
     TransferSource,
     Transfer,
+    BindGarment,
+    Inspect,
+    Clean,
     Remove,
 }
 
@@ -46,6 +49,7 @@ pub enum Label {
     Geometry,
     Surface,
     TransferSource,
+    Garment,
     Joint,
     JointIndex,
     Selection,
@@ -76,6 +80,8 @@ pub enum Field {
     Amount,
     Radius,
     Strength,
+    TransferStrength,
+    CleanThreshold,
 }
 
 #[derive(Component, Clone, Copy, Default)]

@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod clip_timing;
 #[cfg(test)]
+mod events;
+#[cfg(test)]
 mod morph;
 #[cfg(test)]
 mod publication;

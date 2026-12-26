@@ -141,7 +141,7 @@ fn controls_scroll() -> impl Scene {
 /// 两种文档只提供数据。节点、姿势、播放区间和动作导航始终属于这一行。
 fn clip_tools() -> impl Scene {
     bsn! {
-        @controls_scroll() Node { min_height: px(timeline::CONTROL_HEIGHT) }
+        ~{AnimationWriteControls::SourceTools} @controls_scroll() Node { min_height: px(timeline::CONTROL_HEIGHT) }
         Children [
             @wrap_row() Node { width: percent(100), column_gap: px(2), flex_shrink: 0.0 }
             Children [
@@ -270,10 +270,40 @@ fn key_fields() -> impl Scene {
     }
 }
 
+fn mix_button(action: MixAction) -> impl Scene {
+    button("", AnimationAction::Mix(action))
+}
+
+fn mix_value(field: MixField) -> impl Scene {
+    bsn! { @numeric_slot(AnimationNumericField::Mix(field)) Node { max_width: px(140) } }
+}
+
+/// 固定控件池仅编辑当前层。任意数量的层都借用原时间轴和视口，不为每个片段复制面板。
+fn mix_panel() -> impl Scene {
+    use MixAction::*;
+    bsn! {
+        ~{AnimationWriteControls::MixPanel} @wrap_row()
+        Node { display: Display::None, width: percent(100), flex_shrink: 0. }
+        Children [
+            @mix_button(Add)-- @mix_button(Preview)-- @mix_button(Bake)-- @mix_button(Close)--
+            @mix_button(Previous)-- @mix_button(Next)--
+            @label("", AnimationLabel::MixSummary) Node { flex_basis: px(200), flex_grow: 1. }--
+            @mix_button(PreviousSource)-- @mix_button(NextSource)--
+            @mix_button(Remove)-- @mix_button(Raise)-- @mix_button(Lower)--
+            @mix_button(Mask)-- @mix_button(Invert)-- @mix_button(FullBody)-- @mix_button(Loop)--
+            @mix_value(MixField::Start)-- @mix_value(MixField::Duration)--
+            @mix_value(MixField::InPoint)-- @mix_value(MixField::OutPoint)--
+            @mix_value(MixField::Speed)-- @mix_value(MixField::Weight)--
+            @mix_value(MixField::FadeIn)-- @mix_value(MixField::FadeOut)
+        ]
+    }
+}
+
 fn curve_footer() -> impl Scene {
     bsn! {
         @controls_scroll()
         Children [
+            @mix_panel()--
             @timeline::panel::operations(key_fields())--
             AnimationWriteControls @wrap_row() Node { width: percent(100), flex_shrink: 0.0 }
             Children [
@@ -326,6 +356,7 @@ pub(super) fn setup_numeric_inputs(
             AnimationNumericField::MinAngle => ("最小角°", 1.0, -180.0, 180.0, 2),
             AnimationNumericField::MaxAngle => ("最大角°", 1.0, -180.0, 180.0, 2),
             AnimationNumericField::Rig(field) => field.spec(),
+            AnimationNumericField::Mix(field) => field.spec(),
         };
         let spec = NumericInputSpec::f32(decimals)
             .with_step_buttons(false)

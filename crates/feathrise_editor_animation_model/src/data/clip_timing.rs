@@ -27,11 +27,16 @@ pub struct ClipDurationChange {
     pub after: f32,
     pub rescale: bool,
     previous: Option<DurationField>,
+    // 区间变速的撤销直接用原始秒值，避免多次往返缩放积累舍入误差。
+    events: Option<(Arc<[super::AnimationEventMarker]>, Arc<[super::AnimationEventMarker]>)>,
 }
 
 impl ClipDurationChange {
 
     pub(crate) fn apply_duration(&self, doc: &mut AnimationDocument, id: usize, forward: bool) {
+        if let Some((before, after)) = &self.events && let Some(position) = doc.clip_position(id) {
+            doc.clips[position].events = if forward { after.clone() } else { before.clone() };
+        }
         if let Some(previous) = &self.previous {
             let field = if forward { DurationField::seconds(self.after) } else { previous.clone() };
             doc.clip_durations.insert(id, field);
@@ -115,7 +120,13 @@ impl AnimationDocument {
                 remove_empty: extras.is_none(),
             }))
         };
-        Ok(ClipDurationChange { before, after, rescale, previous })
+        let events = if rescale && !clip.events.is_empty() {
+            Some((clip.events.clone(), clip.scaled_events(before, after)?))
+        } else {
+            super::validate_events(&clip.events, after)?;
+            None
+        };
+        Ok(ClipDurationChange { before, after, rescale, previous, events })
     }
 
     pub fn trim_clip(&self, position: usize, start: f32, end: f32) -> Result<ClipSnapshot, String> {
@@ -130,6 +141,7 @@ impl AnimationDocument {
             return Err("裁剪范围须在动作时间内，且结束时间大于开始时间".into());
         }
         let mut copy = self.copy_clip(position, "-裁剪")?;
+        Arc::make_mut(&mut copy.clip).events = clip.trimmed_events(start, end);
         for channel in &mut Arc::make_mut(&mut copy.clip).channels {
             if channel.keys.is_empty() { continue; }
             channel.keys = channel.trimmed_keys(start, end)?;
@@ -143,6 +155,17 @@ impl AnimationDocument {
 }
 
 impl Channel {
+    /// 跨文件转为独立 GLB 动作时，用标准关键帧保留片尾停顿，避免丢失停顿期间的通知。
+    pub fn hold_until(&mut self, duration: f32) {
+        if let Some(last) = self.keys.last_mut().filter(|key| key.time < duration) {
+            last.out_tangent.fill(0.);
+            let mut hold = last.clone();
+            hold.in_tangent.fill(0.);
+            hold.time = duration;
+            self.keys.push(hold);
+        }
+    }
+
     /// 变速和裁剪都在后台草稿执行，场景与模型共享边界采样和每秒切线换算。
     pub fn scale_times(&mut self, from: f32, to: f32) -> Result<(), String> {
         if !from.is_finite() || !to.is_finite() || from <= 0. || to <= 0. {
@@ -151,13 +174,7 @@ impl Channel {
         let scale = f64::from(to) / f64::from(from);
         for key in &mut self.keys {
             key.time = (f64::from(key.time) * scale) as f32;
-            // glTF 切线是每秒导数。拉长时间会降低斜率，暂存于 LINEAR 轨的旧切线也随之换算。
-            for slope in key.in_tangent.iter_mut().chain(&mut key.out_tangent) {
-                *slope = (f64::from(*slope) / scale) as f32;
-                if !slope.is_finite() {
-                    return Err("缩放后的切线超出了 GLB 浮点数范围".into());
-                }
-            }
+            key.retime_tangents(scale)?;
         }
         Ok(())
     }

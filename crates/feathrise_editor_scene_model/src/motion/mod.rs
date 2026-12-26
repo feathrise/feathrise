@@ -359,8 +359,18 @@ impl feathrise_editor_animation_model::assembly::SceneCurveTrack for SceneMotion
         self.curve(path)
     }
 
+    fn linear_neighbors(&self, path: &str, time: f32) -> Option<Channel> {
+        let keys = keys::Channel::ALL.into_iter().find(|channel| channel.path() == path)?.keys(self);
+        let i = keys.binary_search_by(|key| key.time.total_cmp(&time)).ok()?;
+        Some(Self::linear_curve(path, &keys[i.saturating_sub(1)..(i+2).min(keys.len())]))
+    }
+
+    fn linear_rotation_key(&self, index: usize) -> Option<(f32, Vec3)> {
+        self.rotation.get(index).map(|key| (key.time, Vec3::from_array(key.value)))
+    }
+
     fn sample_xyz(&self, path: &str, time: f32) -> [f32; 3] {
-        let (position, _, scale) = self.sample(f64::from(time), [0.; 3], [0.; 3], [1.; 3]);
-        if path == "translation" { position } else { scale }
+        let (position, rotation, scale) = self.sample(f64::from(time), [0.; 3], [0.; 3], [1.; 3]);
+        match path { "translation" => position, "rotation" => rotation, _ => scale }
     }
 }

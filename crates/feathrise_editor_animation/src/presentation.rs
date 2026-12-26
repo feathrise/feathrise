@@ -98,6 +98,8 @@ fn enabled(
     let author = writing_ui && view.editable;
     let direct_source = !state.in_place_rig_preview();
     match action {
+        AnimationAction::Mix(op) => writing_ui && super::mix::enabled(state, op),
+        _ if state.mix_preview().is_some() && !matches!(action, AnimationAction::CloseTimeline | AnimationAction::ToggleEditing) => false,
         AnimationAction::CreateClip => state.can_create_clip(),
         AnimationAction::ToggleEditing => if state.editing_animation() {
             !view.pose_dirty
@@ -214,7 +216,8 @@ pub(super) fn sync(
     let morph_track = model.as_ref().and_then(|_| morph_track_target(&state, selection.as_deref()));
     let binding_candidate = expanded_glb && dock.binding_candidate(&state);
     // 复用对象模式的同一组按钮。离开姿势时撤销旧文档的写权限和点击绑定。
-    let pose = model.is_some() && writing_ui && clip_ui && !geometry_owns_viewport;
+    let previewing_mix = model.is_some() && state.mix_preview().is_some();
+    let pose = model.is_some() && writing_ui && clip_ui && !geometry_owns_viewport && !previewing_mix;
     let ik = pose && state.current().is_some_and(|s| s.ik_enabled);
     let locking = pose && state.current().is_some_and(|s| s.foot_start.is_some());
     let skeleton = state.current().filter(|s| pose && !state.retargeting() && s.show_skeleton_tools);
@@ -224,6 +227,7 @@ pub(super) fn sync(
     let limits = skeleton.filter(|s| s.show_joint_limit);
     let rig_source = skeleton.is_some() && expanded_glb && !dock.scene_reference();
     let rig = rig_source.then(|| super::rig_controls::Panel::open(&state)).flatten();
+    let mix = model.as_ref().and_then(|_| state.mix_draft());
     let limit = limits.and_then(|s| s.document.joint_limit(s.selected_node?));
     if let Ok(mut rail) = rails.single_mut() {
         let mut selected = None;
@@ -260,13 +264,17 @@ pub(super) fn sync(
             let shown = if panel.is_some() {
                 view.visible || editing
             } else if let Some(write) = write {
-                writing_ui && match write {
-                    AnimationWriteControls::Clip => clip_ui,
+                match write {
+                    AnimationWriteControls::SourceTools => !previewing_mix,
+                    _ if !writing_ui => false,
+                    AnimationWriteControls::Clip => clip_ui && !previewing_mix,
                     AnimationWriteControls::Skeleton => pose && !state.retargeting(),
                     AnimationWriteControls::SkeletonTools => skeleton.is_some(),
                     AnimationWriteControls::PoseLibrary => show_library,
                     AnimationWriteControls::JointLimit => limits.is_some(),
                     AnimationWriteControls::RigPanel => rig.is_some(),
+                    AnimationWriteControls::MixPanel => mix.is_some(),
+                    AnimationWriteControls::ModelClipMenu => model.is_some() && clip_ui && !state.retargeting(),
                     AnimationWriteControls::RigButton(RigAction::Toggle) => rig_source,
                     AnimationWriteControls::RigButton(op) => rig.is_some_and(|panel| panel.visible(*op)),
                     AnimationWriteControls::History => true,
@@ -356,6 +364,17 @@ pub(super) fn sync(
             || marker.action == AnimationAction::ToggleOnion && onion > 0
             || marker.action == AnimationAction::ToggleJointLimit && limits.is_some()
             || marker.action == AnimationAction::Rig(RigAction::Toggle) && rig.is_some()
+            || matches!(marker.action, AnimationAction::Mix(op) if mix.is_some_and(|draft| {
+                let layer = draft.layers[draft.index];
+                match op {
+                    MixAction::Loop => layer.looping,
+                    MixAction::Invert => layer.inverted,
+                    MixAction::FullBody => layer.root.is_none(),
+                    MixAction::Mask => layer.root.is_some(),
+                    MixAction::Preview => draft.preview.is_some(),
+                    _ => false,
+                }
+            }))
             || matches!(marker.action, AnimationAction::Rig(op) if rig.is_some_and(|panel| panel.selected(op)))
             || limit.is_some_and(|l| marker.action == AnimationAction::Hinge(l.axis))
             || marker.action == AnimationAction::LockFoot && locking
@@ -374,6 +393,9 @@ pub(super) fn sync(
             AnimationLabel::PoseSummary if show_library => library.as_deref().map(|l| l.summary(locale)).unwrap_or_default(),
             AnimationLabel::PoseSummary => String::new(),
             AnimationLabel::RigSummary => rig.map(|panel| panel.summary(locale)).unwrap_or_default(),
+            AnimationLabel::MixSummary => super::mix::summary(&state, locale),
+            AnimationLabel::Button(AnimationAction::Mix(op)) =>
+                locale.editor_label(super::mix::label(op, mix.is_some_and(|d| d.preview.is_some()))).into(),
             AnimationLabel::Button(AnimationAction::Rig(op)) if op != RigAction::Toggle =>
                 rig.map(|panel| panel.label(op, locale)).unwrap_or_default(),
             AnimationLabel::Button(AnimationAction::Library(LibraryAction::Delete))
@@ -482,6 +504,7 @@ pub(super) fn sync(
             AnimationNumericField::MinAngle => limit.map(|l| l.min),
             AnimationNumericField::MaxAngle => limit.map(|l| l.max),
             AnimationNumericField::Rig(field) => rig.and_then(|panel| panel.value(field)),
+            AnimationNumericField::Mix(field) => mix.map(|draft| field.value(draft)),
         };
         let enabled = ready && target.is_some() && match marker.field {
             AnimationNumericField::Range(ClipFrameField::Frame) => !view.pose_dirty,
@@ -513,6 +536,7 @@ pub(super) fn sync(
             AnimationNumericField::MinAngle | AnimationNumericField::MaxAngle => 2,
             AnimationNumericField::Frame => 3,
             AnimationNumericField::Rig(field) => field.spec().4,
+            AnimationNumericField::Mix(field) => field.spec().4,
             AnimationNumericField::Color(_) | AnimationNumericField::Roughness | AnimationNumericField::MorphWeight => 5,
         };
         let target = round_to_decimals(target.unwrap_or(0.0), decimals).clamp(f32::MIN, f32::MAX);

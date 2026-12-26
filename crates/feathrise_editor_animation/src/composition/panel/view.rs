@@ -13,7 +13,7 @@ fn label(value: &'static str) -> impl Scene {
 }
 
 /// 动作剪贴板属于文件或动画片段。选中骨骼、材质等对象期间保留剪贴板，但让右栏只呈现该对象。
-fn clip_context(selection: &GlbTreeSelection, path: Option<&Path>) -> bool {
+pub(super) fn clip_context(selection: &GlbTreeSelection, path: Option<&Path>) -> bool {
     selection.path.as_deref() != path || selection.properties.is_none()
         || selection.item.is_some_and(|item| item.kind == ContentKind::Animation)
 }
@@ -51,7 +51,9 @@ pub(crate) fn scene() -> impl Scene {
                 flex_direction: FlexDirection::Column, row_gap: px(2) }
         Children [
             ~{wrap()} Children [@button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
-                @button(Button::Export, "所选另存为…")]--
+                @button(Button::Map(mapping::Action::Toggle), "骨架映射")--
+                @button(Button::CopyGarment, "复制为服装")-- @button(Button::Export, "所选另存为…")]--
+            @mapping::scene()--
             ClipboardInfo Text("") Pickable::IGNORE Node { display: Display::None, width: percent(100), min_width: px(0) }
                 TextColor(colors::TEXT_PRIMARY) TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }--
             Output Node { display: Display::None, width: percent(100), flex_wrap: FlexWrap::Wrap, column_gap: px(3) }
@@ -78,6 +80,8 @@ pub(super) fn sync(
         &mut EditorButtonClick,
     )>,
     selection: Res<GlbTreeSelection>,
+    mut garment: ResMut<GarmentClipboard>,
+    mut retirement: Option<ResMut<feathrise_editor_core::retirement::AuthoringRetirement>>,
 ) {
     let current = state
         .active
@@ -91,6 +95,7 @@ pub(super) fn sync(
             _ => false,
         };
     if refreshed {
+        panel.mapping.close();
         if panel.path != state.active {
             panel.show_feedback = false;
         }
@@ -127,6 +132,9 @@ pub(super) fn sync(
         panel.pending_drop = None;
     }
     if panel.root != host.asset_root {
+        panel.mapping.close();
+        let previous = garment.0.take();
+        if let Some(retirement) = retirement.as_deref_mut() { retirement.push(previous); }
         panel.root.clone_from(&host.asset_root);
         panel.copied = None;
         panel.copied_info = None;
@@ -160,8 +168,11 @@ pub(super) fn sync(
         let (show, active) = match *button {
             Button::OpenClip => (item.is_some_and(|i| i.kind == ContentKind::Animation), false),
             Button::Copy => (can_export && selection.only_animations(), false),
+            Button::CopyGarment => (can_export && selection.single_item().is_some_and(|i|
+                i.kind == ContentKind::Node && current.is_some_and(|d| d.material_slot_count(i.id) > 0)), false),
             Button::Export => (can_export, false),
-            Button::Paste | Button::Adapt => (can_paste, false),
+            Button::Paste | Button::Adapt => (can_paste && !panel.mapping.open(), false),
+            Button::Map(action) => panel.mapping.button(action, can_paste),
             Button::Overwrite => (confirming, false),
             Button::Confirm => (!confirming, false),
             Button::Slots => (true, panel.slots_open), // 宿主按当前源节点和材质可用性显隐整组控件。

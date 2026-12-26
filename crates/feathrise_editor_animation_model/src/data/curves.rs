@@ -1,7 +1,23 @@
 //! 曲线采样与关键帧结构操作；插入、删除和重排始终以完整关键帧携带三次切线。
 
 use super::types::*;
-use bevy::math::Quat;
+use bevy::math::{EulerRot, Quat, Vec3};
+
+impl Keyframe {
+    /// glTF 使用 XYZW 每秒导数，曲线手柄使用 XYZ 欧拉角度每秒。先求局部角速度再解三个转轴的贡献。
+    pub fn curve_slope(&self, axis: usize, outgoing: bool, rotation: bool) -> Option<f32> {
+        let tangent = if outgoing { &self.out_tangent } else { &self.in_tangent };
+        if !rotation { return tangent.get(axis).copied(); }
+        let q = quat(&self.value);
+        let (x,y,_) = q.to_euler(EulerRot::XYZ);
+        let dq = Quat::from_slice(tangent) * q.conjugate();
+        let omega = Quat::from_rotation_x(-x) * (Vec3::new(dq.x, dq.y, dq.z) * 2.);
+        // 万向节重合时 X、Z 不可独立求逆，沿用欧拉分解约定，由 X 显示公共分量。
+        let z = if y.cos().abs() < 1e-5 { 0. } else { omega.z / y.cos() };
+        let slope = [omega.x - z * y.sin(), omega.y, z][axis].to_degrees();
+        slope.is_finite().then_some(slope)
+    }
+}
 
 impl Channel {
     pub fn next_interpolation(&self) -> &'static str {
@@ -13,19 +29,37 @@ impl Channel {
     }
 
     /// 拖动期间只抽出所选键两侧的曲线作为临时预览；播放和曲线图复用同一采样器。
-    pub fn preview_tangent(&self, key: usize, axis: usize, outgoing: bool, value: f32) -> Option<Self> {
-        if !value.is_finite() || self.interpolation != "CUBICSPLINE"
-            || self.path == "rotation" || axis >= self.dimensions()
-        {
-            return None;
-        }
+    pub fn key_neighbors(&self, key: usize) -> Option<Self> {
+        self.keys.get(key)?;
         let start = key.saturating_sub(1);
-        let mut keys = self.keys.get(start..(key.checked_add(2)?).min(self.keys.len()))?.to_vec();
-        let current = keys.get_mut(key-start)?;
-        let tangent = if outgoing { &mut current.out_tangent } else { &mut current.in_tangent };
-        *tangent.get_mut(axis)? = value;
+        let keys = self.keys.get(start..(key + 2).min(self.keys.len()))?.to_vec();
         Some(Self { node: self.node, path: self.path.clone(), node_name: self.node_name.clone(),
             interpolation: self.interpolation.clone(), source_index: self.source_index, keys })
+    }
+
+    pub fn preview_tangent(&self, key: usize, axis: usize, outgoing: bool, value: f32) -> Option<Self> {
+        let rotation = self.path == "rotation";
+        if !value.is_finite() || self.interpolation != "CUBICSPLINE" || axis >= self.dimensions()
+            || rotation && axis >= 3 { return None; }
+        let mut preview = self.key_neighbors(key)?;
+        let current = &mut preview.keys[key.min(1)];
+        let old = current.curve_slope(axis, outgoing, rotation)?;
+        let tangent = if outgoing { &mut current.out_tangent } else { &mut current.in_tangent };
+        if rotation {
+            // 只增减所选欧拉轴的导数，不丢失其他轴与原样条的径向分量。
+            let q = quat(&current.value);
+            let (x,y,_) = q.to_euler(EulerRot::XYZ);
+            let dir = match axis {
+                0 => Vec3::X,
+                1 => Quat::from_rotation_x(x) * Vec3::Y,
+                _ => Quat::from_rotation_x(x) * Quat::from_rotation_y(y) * Vec3::Z,
+            };
+            let delta = Quat::from_xyzw(dir.x, dir.y, dir.z, 0.) * q * (0.5 * (value-old).to_radians());
+            let slope = Quat::from_slice(tangent) + delta;
+            if !slope.is_finite() { return None; }
+            tangent.copy_from_slice(&slope.to_array());
+        } else { tangent[axis] = value; }
+        Some(preview)
     }
 
     /// 插帧和数值编辑共用精确秒值，显示为同一帧的相邻键仍是独立目标。
@@ -97,6 +131,11 @@ impl Channel {
         }
         let before = &self.keys[upper - 1];
         let after = &self.keys[upper];
+        self.sample_segment(before, after, time)
+    }
+
+    /// 精简候选和播放共用同一个插值器。候选直接借两端键，避免为每个采样点复制整条轨道。
+    pub(super) fn sample_segment(&self, before: &Keyframe, after: &Keyframe, time: f32) -> Vec<f32> {
         if self.interpolation == "STEP" {
             return self.normalized_rotation(before.value.clone());
         }

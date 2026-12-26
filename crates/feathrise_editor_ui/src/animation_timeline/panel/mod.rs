@@ -25,7 +25,7 @@ impl Host {
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub enum RowId { Group(usize), Track(usize) }
+pub enum RowId { Group(usize), Track(usize), Events }
 
 /// 持续条和命令仍通过同一个标记池显示。标签可以直接借用宿主的素材名称。
 pub struct KeyStyle<'a> {

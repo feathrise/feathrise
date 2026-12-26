@@ -47,24 +47,29 @@ fn copy_player_fixture(source: &Path, assets: &Path) -> Result<String, String> {
 fn verify_composition(bytes: &[u8]) -> Result<(), String> {
     let definition: ControllerDefinition = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     definition.validate()?;
-    for (index, name) in ["上下身组合", "全身权重组合", "加法组合", "自定义骨骼组合"].into_iter().enumerate() {
+    for (index, name) in ["上下身组合", "全身权重组合", "加法组合", "自定义骨骼组合", "一维移动"].into_iter().enumerate() {
         let group = definition.groups.iter().find(|group| group.name == name && group.layer == LayerKind::Base)
             .ok_or_else(|| format!("保存文件缺少状态组 {name}"))?;
-        let [walk, attack] = group.members.as_slice() else { return Err("保存文件的组成员数量不符".into()); };
+        let [walk, second] = group.members.as_slice() else { return Err("保存文件的组成员数量不符".into()); };
         if definition.state(walk.layer, &walk.state).is_none_or(|state| state.name != "行走")
-            || definition.state(attack.layer, &attack.state).is_none_or(|state| state.name != "普通攻击")
-            || walk.blend != GroupBlend::Blend || attack.blend != if index == 2 { GroupBlend::Add } else { GroupBlend::Blend }
+            || definition.state(second.layer, &second.state).is_none_or(|state| if index == 4 {
+                !matches!(state.name.as_str(), "奔跑" | "跑步")
+            } else { state.name != "普通攻击" })
+            || walk.blend != GroupBlend::Blend || second.blend != if index == 2 { GroupBlend::Add } else { GroupBlend::Blend }
         { return Err(format!("{name} 的成员引用或混合模式未保留")); }
+        if index == 4 && group.blend_space.as_ref().is_none_or(|space| space.parameter != "speed" || space.thresholds != [2., 6.]) {
+            return Err("一维移动的浮点参数或采样阈值未保存".into());
+        }
         let expected = match index { 1 => [0.63, 0.37], 2 => [1., 0.37], _ => [1., 1.] };
-        if [walk.weight, attack.weight].iter().zip(expected).any(|(actual, expected)| (*actual - expected).abs() > 0.001) {
+        if [walk.weight, second.weight].iter().zip(expected).any(|(actual, expected)| (*actual - expected).abs() > 0.001) {
             return Err(format!("{name} 的权重未保存"));
         }
         let masks = match index {
-            0 => walk.mask == GroupMask::LowerBody && attack.mask == GroupMask::UpperBody,
-            1 => walk.mask == GroupMask::FullBody && attack.mask == GroupMask::FullBody,
-            2 => walk.mask == GroupMask::FullBody && attack.mask == GroupMask::UpperBody,
+            0 => walk.mask == GroupMask::LowerBody && second.mask == GroupMask::UpperBody,
+            1 | 4 => walk.mask == GroupMask::FullBody && second.mask == GroupMask::FullBody,
+            2 => walk.mask == GroupMask::FullBody && second.mask == GroupMask::UpperBody,
             _ => matches!(&walk.mask, GroupMask::Custom { bones, descendants: true, invert: true } if !bones.is_empty())
-                && matches!(&attack.mask, GroupMask::Custom { bones, descendants: true, invert: false } if !bones.is_empty()),
+                && matches!(&second.mask, GroupMask::Custom { bones, descendants: true, invert: false } if !bones.is_empty()),
         };
         if !masks { return Err(format!("{name} 的骨骼范围未保存")); }
     }
@@ -141,7 +146,7 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
             continue;
         }
         if matches!(phase, "composition" | "composition-reopen") {
-            for check in ["authored_modes", "saved", "custom", "rules_are_not_targets", "rule_priority",
+            for check in ["authored_modes", "saved", "custom", "linear_space", "rules_are_not_targets", "rule_priority",
                 "ctrl_add_preserves_time", "member_stop", "primary_stop_preserves_member", "fixed_toolbars_while_scrolling", "state_restart",
                 "active_mixing_feedback", "inactive_mixing_feedback", "mix_filter_all", "mix_filter_contains_empty", "mix_filter_contains_stable"] {
                 if window["checks"][check] != true { return Err(format!("混合规则缺少验收证据：{check}")); }
@@ -151,7 +156,7 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
             let prefix = if phase == "composition-reopen" { "reopen-" } else { "" };
             let file = format!("controller-group-{prefix}filter-contains.png");
             verify_image(work, &file, &window["screenshots"][&file])?;
-            let modes: &[usize] = if phase == "composition" { &[0, 1, 2, 3] } else { &[3] };
+            let modes: &[usize] = if phase == "composition" { &[0, 1, 2, 3, 4] } else { &[3, 4] };
             for index in modes {
                 let file = format!("controller-group-{prefix}{index}.png");
                 verify_image(work, &file, &window["screenshots"][&file])?;
@@ -165,6 +170,7 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
                 }
                 verify_image(work, "controller-group-dialog.png", &window["screenshots"]["controller-group-dialog.png"])?;
                 verify_image(work, "controller-group-custom-dialog.png", &window["screenshots"]["controller-group-custom-dialog.png"])?;
+                verify_image(work, "controller-space-dialog.png", &window["screenshots"]["controller-space-dialog.png"])?;
                 if player_digest.as_deref() == Some(digest.as_str()) { return Err("全局保存没有写入状态组".into()); }
                 composition_digest = Some(digest);
             } else if composition_digest.as_deref() != Some(digest.as_str()) { return Err("重开播放改写了状态组文件".into()); }

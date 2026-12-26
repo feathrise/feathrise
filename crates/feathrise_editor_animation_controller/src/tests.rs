@@ -38,7 +38,7 @@ fn rule_filters_keep_the_selected_state_and_do_not_change_playback_or_document()
             transitions: vec![rule("action-out", "walk", &["run"])] },
     ];
     definition.groups = [LayerKind::Base, LayerKind::Action].into_iter().enumerate().map(|(index, kind)| StateGroup {
-        id: format!("mix-{index}"), name: format!("混合{index}"), layer: kind,
+        id: format!("mix-{index}"), name: format!("混合{index}"), layer: kind, blend_space: None,
         members: ["walk", "run"].into_iter().map(|id| GroupMember { layer: kind, state: id.into(),
             mask: GroupMask::FullBody, weight: 1., blend: GroupBlend::Blend, looping: true }).collect(),
     }).collect();
@@ -134,7 +134,7 @@ fn multi_selection_creates_independent_group_members_and_uses_original_history()
     assert_eq!(doc.state(LayerKind::Base, &walk).unwrap().mask, Mask::FullBody);
     assert_eq!(doc.state(LayerKind::Base, &attack).unwrap().mask, Mask::FullBody);
     let group_id = group.id.clone();
-    assert_eq!(app.world().resource::<Studio>().selected, Some(Selection::Mix(group_id.clone())));
+    assert_eq!(app.world().resource::<Studio>().selected, Some(Selection::Mix(LayerKind::Base, group_id.clone())));
     assert!(doc.layers.iter().all(|layer| layer.initial != group_id));
     let authored = source(&app);
     document_command(&mut app, EditorAction::Undo);
@@ -145,7 +145,7 @@ fn multi_selection_creates_independent_group_members_and_uses_original_history()
     wait(&mut app, |world| !world.resource::<DocumentState>().current().unwrap().dirty());
     let saved: ControllerDefinition = serde_json::from_slice(&std::fs::read(fixture.root.join(PATH)).unwrap()).unwrap();
     assert_eq!(saved.groups, doc.groups);
-    click(&mut app, A::Mix(group_id.clone()));
+    click(&mut app, A::Mix(LayerKind::Base, group_id.clone()));
     click(&mut app, A::EditRule);
     fields(&mut app, &[(F::Name, "取消改名")], A::Cancel);
     assert_eq!(source(&app), authored);
@@ -154,6 +154,154 @@ fn multi_selection_creates_independent_group_members_and_uses_original_history()
     let doc = app.world().resource::<Studio>().definition.as_ref().unwrap();
     assert!(doc.groups.is_empty());
     assert!(doc.state(LayerKind::Base, &walk).is_some() && doc.state(LayerKind::Base, &attack).is_some());
+}
+
+#[test]
+fn blend_space_authoring_creates_float_and_uses_one_history_step() {
+    use view::{Action as A, Field as F};
+    let fixture = Fixture::new();
+    let mut doc = ControllerDefinition::humanoid_template();
+    doc.parameters.clear();
+    doc.layers.truncate(1);
+    doc.layers[0].transitions.clear();
+    for state in &mut doc.layers[0].states {
+        state.clip = Some(feathrise_scene::character_animation::ClipRef { path: "motion.glb".into(), name: state.id.clone() });
+    }
+    let mut app = app(&fixture, &doc);
+    let original = source(&app);
+    click(&mut app, A::State(LayerKind::Movement, "walk".into()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+    click(&mut app, A::State(LayerKind::Movement, "run".into()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ControlLeft);
+    click(&mut app, A::AddToGroup);
+    fields(&mut app, &[(F::Name, "步态")], A::BlendSpace(true));
+    fields(&mut app, &[(F::AxisThreshold(0), "2"), (F::AxisThreshold(1), "2")], A::Confirm);
+    wait(&mut app, settled);
+    assert_eq!(source(&app), original);
+    assert!(app.world().resource::<Studio>().notice.contains("阈值不能重复"));
+    fields(&mut app, &[(F::AxisParameter, "velocity"), (F::AxisThreshold(1), "6")], A::Confirm);
+    wait(&mut app, settled);
+    let authored = source(&app);
+    let saved: ControllerDefinition = serde_json::from_str(&authored).unwrap();
+    assert_eq!(saved.parameters[0].id, "velocity");
+    assert_eq!(saved.parameters[0].default, Value::Float(0.));
+    assert_eq!(saved.groups[0].blend_space.as_ref().unwrap().thresholds, [2., 6.]);
+    click(&mut app, A::PlayMembers);
+    click(&mut app, A::PreviewInputs);
+    fields(&mut app, &[(F::TestValue("velocity".into()), "3")], A::Confirm);
+    let studio = app.world().resource::<Studio>();
+    assert_eq!(studio.values.get("velocity"), Some(&Value::Float(3.)));
+    assert_eq!(studio.rule_target.as_deref(), Some("walk"));
+    assert_eq!(studio.overlays, [(LayerKind::Movement, "run".into())]);
+    assert_eq!(source(&app), authored);
+    document_command(&mut app, EditorAction::Undo);
+    assert_eq!(source(&app), original);
+    document_command(&mut app, EditorAction::Redo);
+    assert_eq!(source(&app), authored);
+    document_command(&mut app, EditorAction::Save);
+    wait(&mut app, |world| !world.resource::<DocumentState>().current().unwrap().dirty());
+    assert_eq!(serde_json::from_slice::<ControllerDefinition>(&std::fs::read(fixture.root.join(PATH)).unwrap()).unwrap(), saved);
+}
+
+#[test]
+fn blend_space_appending_members_avoids_conflicts_and_keeps_thresholds_on_remove() {
+    use view::{Action as A, Field as F};
+    let fixture = Fixture::new();
+    let mut doc = ControllerDefinition::humanoid_template();
+    doc.layers.truncate(1);
+    doc.layers[0].transitions.clear();
+    doc.parameters.truncate(1);
+    doc.parameters[0].default = Value::Bool(false); // 旧文档的 speed 并非浮点数。
+    let mut app = app(&fixture, &doc);
+    let before = source(&app);
+    click(&mut app, A::State(LayerKind::Movement, "walk".into()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ControlLeft);
+    click(&mut app, A::State(LayerKind::Movement, "run".into()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ControlLeft);
+    click(&mut app, A::AddToGroup);
+    fields(&mut app, &[(F::Name, "步态")], A::BlendSpace(true));
+    let Some(Dialog::Group(draft)) = &app.world().resource::<Studio>().dialog else { panic!("未打开草稿") };
+    assert_eq!(draft.parameter, "speed_2");
+    let id = draft.id.clone();
+    fields(&mut app, &[(F::AxisParameter, "speed")], A::Confirm);
+    wait(&mut app, settled);
+    assert_eq!(source(&app), before);
+    assert!(app.world().resource::<Studio>().notice.contains("浮点参数"));
+    fields(&mut app, &[(F::AxisParameter, "speed_2"), (F::AxisThreshold(0), "2"), (F::AxisThreshold(1), "6")], A::Confirm);
+    wait(&mut app, settled);
+    let authored = source(&app);
+    click(&mut app, A::State(LayerKind::Movement, "idle".into()));
+    click(&mut app, A::AddToGroup);
+    fields(&mut app, &[], A::GroupDestination(Some((LayerKind::Movement, id.clone()))));
+    let Some(Dialog::Group(draft)) = &app.world().resource::<Studio>().dialog else { panic!("未打开已有规则") };
+    assert_eq!(draft.members[2].threshold, "3");
+    fields(&mut app, &[(F::AxisThreshold(2), "-2")], A::RemoveMember(0));
+    fields(&mut app, &[], A::GroupDestination(Some((LayerKind::Movement, id))));
+    fields(&mut app, &[], A::Confirm);
+    wait(&mut app, settled);
+    let saved: ControllerDefinition = serde_json::from_str(&source(&app)).unwrap();
+    assert_eq!(saved.parameters.len(), 2);
+    assert_eq!(saved.parameters[0], doc.parameters[0]);
+    let rule = &saved.groups[0];
+    assert_eq!(rule.members.iter().map(|m| m.state.as_str()).collect::<Vec<_>>(), ["run", "idle"]);
+    assert_eq!(rule.blend_space.as_ref().unwrap().thresholds, [6., -2.]);
+    document_command(&mut app, EditorAction::Undo);
+    assert_eq!(source(&app), authored);
+    document_command(&mut app, EditorAction::Redo);
+    assert_eq!(*app.world().resource::<Studio>().definition.as_ref().unwrap().as_ref(), saved);
+}
+
+#[test]
+fn blend_space_selection_keeps_legacy_rule_ids_scoped_to_their_layers() {
+    use feathrise_scene::character_animation::{BlendSpace1D, ClipRef, GroupBlend, GroupMask, GroupMember, StateGroup};
+    use view::{Action as A, Field as F};
+    let fixture = Fixture::new();
+    let mut doc = ControllerDefinition::humanoid_template();
+    for layer in &mut doc.layers {
+        for state in &mut layer.states {
+            state.clip = Some(ClipRef { path: "motion.glb".into(), name: state.id.clone() });
+        }
+    }
+    let group = |layer, name: &str, states: [&str; 2]| StateGroup {
+        layer, name: name.into(), id: "shared".into(),
+        blend_space: Some(BlendSpace1D { parameter: "speed".into(), thresholds: vec![0., 1.] }),
+        members: states.map(|id| GroupMember { layer, state: id.into(), weight: 1.,
+            mask: GroupMask::FullBody, blend: GroupBlend::Blend, looping: true }).to_vec(),
+    };
+    doc.groups = vec![group(LayerKind::Movement, "步态", ["walk", "run"]),
+        group(LayerKind::Action, "攻击", ["attack", "none"])];
+    doc.layers[0].initial = "shared".into();
+    doc.validate().unwrap();
+    let mut app = app(&fixture, &doc);
+    click(&mut app, A::State(LayerKind::Movement, "walk".into()));
+    click(&mut app, A::AddToGroup);
+    fields(&mut app, &[], A::GroupDestination(Some((LayerKind::Action, "shared".into()))));
+    let Some(Dialog::Group(draft)) = &app.world().resource::<Studio>().dialog else { panic!("未打开已有规则") };
+    assert_eq!((draft.kind, draft.name.as_str()), (LayerKind::Action, "攻击"));
+    fields(&mut app, &[], A::Cancel);
+    click(&mut app, A::Mix(LayerKind::Action, "shared".into()));
+    click(&mut app, A::PlayMembers);
+    let studio = app.world().resource::<Studio>();
+    assert_eq!(studio.action_target.as_deref(), Some("attack"));
+    assert_eq!(studio.overlays, [(LayerKind::Action, "none".to_owned())]);
+    click(&mut app, A::EditRule);
+    fields(&mut app, &[(F::Name, "蓄力"), (F::AxisThreshold(0), "-3")], A::Confirm);
+    wait(&mut app, settled);
+    let saved: ControllerDefinition = serde_json::from_str(&source(&app)).unwrap();
+    assert_eq!(saved.groups[0], doc.groups[0]);
+    assert_eq!(saved.layers[0].initial, "shared");
+    assert_eq!(saved.groups[1].name, "蓄力");
+    assert_eq!(saved.groups[1].blend_space.as_ref().unwrap().thresholds, [-3., 1.]);
+    click(&mut app, A::MoveMix(true));
+    wait(&mut app, settled);
+    assert_eq!(app.world().resource::<Studio>().selected_mix().unwrap().0, 0);
+    document_command(&mut app, EditorAction::Undo);
+    assert_eq!(app.world().resource::<Studio>().selected_mix().unwrap().0, 1);
+    click(&mut app, A::DeleteRule);
+    wait(&mut app, settled);
+    let studio = app.world().resource::<Studio>();
+    assert_eq!(studio.definition.as_ref().unwrap().groups, doc.groups[..1]);
+    assert!(studio.selected_mix().is_none(), "删除后不能自动选中另一层的同 ID 规则");
 }
 
 #[test]

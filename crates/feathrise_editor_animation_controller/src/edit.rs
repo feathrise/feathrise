@@ -2,14 +2,14 @@
 
 use super::types::{GroupDraft, RuleDraft, StateDraft};
 use feathrise_scene::character_animation::{
-    Condition, ControllerDefinition, Layer, LayerKind, State, StateGroup, Transition,
+    BlendSpace1D, Condition, ControllerDefinition, Layer, LayerKind, Parameter, State, StateGroup, Transition, Value,
 };
 
 pub(super) enum Edit {
     State(StateDraft),
     Group(GroupDraft),
     RemoveGroup(LayerKind, String),
-    MoveGroup(String, bool),
+    MoveGroup(LayerKind, String, bool),
     Rule(RuleDraft),
     RemoveState(LayerKind, String),
     RemoveEdge(LayerKind, String),
@@ -26,18 +26,31 @@ impl Edit {
         match self {
             Self::Group(draft) => {
                 if draft.name.trim().is_empty() { return Err("请输入混合规则名称".into()); }
+                let blend_space = if draft.linear {
+                    let id = draft.parameter.trim();
+                    if id.is_empty() { return Err("请输入一维混合空间的浮点参数 ID".into()); }
+                    let thresholds = draft.members.iter().map(|member| member.threshold.parse::<f32>()
+                        .map_err(|_| "请输入有效的采样阈值")).collect::<Result<Vec<_>, _>>()?;
+                    // 参数在同一笔规则事务中创建。已有参数继续用其默认值，类型冲突由 SDK 报错。
+                    if !doc.parameters.iter().any(|p| p.id == id) {
+                        doc.parameters.push(Parameter { id: id.into(), name: id.into(), default: Value::Float(0.) });
+                    }
+                    Some(BlendSpace1D { parameter: id.into(), thresholds })
+                } else { None };
                 let group = StateGroup { id: draft.id.clone(), name: draft.name.trim().into(), layer: draft.kind,
-                    members: draft.members.into_iter().map(|member| member.member).collect() };
+                    members: draft.members.into_iter().map(|member| member.member).collect(), blend_space };
                 if draft.existing {
                     *doc.groups.iter_mut().find(|group| group.layer == draft.kind && group.id == draft.id)
                         .ok_or("混合规则已不存在")? = group;
                 } else { doc.groups.push(group); }
                 doc.upper_body_root = (!draft.upper_body_root.trim().is_empty()).then(|| draft.upper_body_root.trim().to_owned());
                 // 混合规则不再是入口。读取旧文档时清除它自己的旧入口引用。
-                for layer in &mut doc.layers { if layer.initial == draft.id { layer.initial.clear(); } }
+                for layer in &mut doc.layers {
+                    if layer.kind == draft.kind && layer.initial == draft.id { layer.initial.clear(); }
+                }
             }
-            Self::MoveGroup(id, up) => {
-                let index = doc.groups.iter().position(|rule| rule.id == id).ok_or("混合规则已不存在")?;
+            Self::MoveGroup(kind, id, up) => {
+                let index = doc.groups.iter().position(|rule| rule.layer == kind && rule.id == id).ok_or("混合规则已不存在")?;
                 let target = if up { index.saturating_sub(1) } else { (index + 1).min(doc.groups.len() - 1) };
                 doc.groups.swap(index, target);
             }

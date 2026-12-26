@@ -23,6 +23,7 @@ mod author_mesh; // 场景作者配方沿用同一完整 GLB 草稿与历史，�
 mod morph;
 mod weights;
 mod skeleton;
+mod retarget;
 pub use skeleton::{JointEdit, is_manual_joint};
 mod transfer;
 pub use mesh::{BevelCorner, ExtrusionSide, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
@@ -647,7 +648,7 @@ fn check_unbound(json: &Value, subtree: &HashSet<usize>) -> Result<(), String> {
     Ok(())
 }
 
-fn subtree_indices(json: &Value, root: usize) -> Result<HashSet<usize>, String> {
+pub(super) fn subtree_indices(json: &Value, root: usize) -> Result<HashSet<usize>, String> {
     let mut pending = vec![root];
     let mut seen = HashSet::new();
     while let Some(index) = pending.pop() {

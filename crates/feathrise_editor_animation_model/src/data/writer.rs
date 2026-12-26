@@ -398,6 +398,7 @@ impl AnimationDocument {
                 let mut animation = encode_new_clip(self, &mut json, &mut output.bytes, clip)?;
                 self.write_clip_duration(index, &mut animation)?;
                 clip.write_material_channels(&mut animation)?;
+                self.write_events(clip, &[], &mut animation)?;
                 animations.push(animation);
                 changed = true;
                 continue;
@@ -409,6 +410,7 @@ impl AnimationDocument {
                 .unwrap_or_else(|| source_animation.clone());
             changed |= self.write_clip_duration(index, &mut animation)?;
             changed |= clip.write_material_channels(&mut animation)?;
+            changed |= self.write_events(clip, &original.events, &mut animation)?;
             let preserved = self.preserved_channel_counts.get(index).copied().unwrap_or(0);
             let raw_channels = array(source_animation, "channels");
             let authored = clip.standard_channels().take_while(|channel| channel.source_index < preserved).count();

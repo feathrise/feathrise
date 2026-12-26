@@ -42,7 +42,7 @@ fn placement_arrows_and_icons_expand_while_names_select() {
         let bytes = feathrise_scene_content::write_scene_placements_glb(&draft.placements, &path, None).unwrap();
         let path = std::path::Path::new(&path);
         let standard = AnimationDocument::from_glb_bytes(path, bytes).unwrap();
-        let mut foreign = Clip { name: "导入动画".into(), source_index: 0, channels: Vec::new() };
+        let mut foreign = Clip { name: "导入动画".into(), source_index: 0, channels: Vec::new(), events: Default::default() };
         // 标准通道指向场景根，场景工作台只编辑指向摆放对象的轨道。
         foreign.push_transform_channel(0, "场景根", "translation", vec![Keyframe {
             time: 0.0, value: vec![0.0; 3], in_tangent: Vec::new(), out_tangent: Vec::new(),

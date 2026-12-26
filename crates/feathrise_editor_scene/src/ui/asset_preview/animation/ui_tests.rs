@@ -184,7 +184,8 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
         assert_eq!(entity.get::<Node>().unwrap().overflow, Overflow::scroll_y());
     }
     app.update();
-    assert_eq!(count::<AnimationNumericInput>(&mut app), 15);
+    // 原有数值栏和组合层的八个字段共用同一面板，切换通道、页面和片段时均复用。
+    assert_eq!(count::<AnimationNumericInput>(&mut app), 15 + 8);
     let fields: Vec<_> = app
         .world_mut()
         .query_filtered::<Entity, With<AnimationNumericInput>>()
@@ -270,7 +271,7 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
             }
             AnimationNumericField::Color(_) | AnimationNumericField::Roughness | AnimationNumericField::MorphWeight
             | AnimationNumericField::OnionStep | AnimationNumericField::MinAngle | AnimationNumericField::MaxAngle
-            | AnimationNumericField::Rig(_) =>
+            | AnimationNumericField::Rig(_) | AnimationNumericField::Mix(_) =>
                 assert!(app.world().get::<NumericInputDisabled>(entity).is_some()),
         }
     }

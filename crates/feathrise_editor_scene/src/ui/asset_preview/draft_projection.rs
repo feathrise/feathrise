@@ -670,8 +670,11 @@ fn adopt(
         }
         binding.active = false;
     }
+    // 首次打开 GLB 时属性按钮可能先于作者画布就绪。仅首份画布和同版局部升级可接续
+    // 这次待打开请求，换文件、换代及已开始的笔画仍须由原身份校验拒绝。
     if let Some(weights) = weights.as_mut()
-        && preview.modeling_base_document(&candidate.version.document).is_some_and(|shown| !shown.complete_root) {
+        && (preview.displayed_document.is_none()
+            || preview.modeling_base_document(&candidate.version.document).is_some_and(|shown| !shown.complete_root)) {
         weights.project_opening(host.asset_root(), &candidate.version.path, candidate.version.owner(), candidate_root);
     }
     editor.model_binding_revision = editor.model_binding_revision.wrapping_add(1);
@@ -917,6 +920,27 @@ mod tests {
         candidate.reveal = true;
         drop(projection);
         (app, document, old_root, next_root, source, next_scene, replacement)
+    }
+
+    #[test]
+    fn initial_projection_hands_pending_weights_to_the_first_complete_root() {
+        // 保留夹具的第三份资产。提前丢弃最后一个强句柄会在采用帧引入额外的资产移除事件。
+        let (mut app, document, old, next, _source, scene, _other) = ready_candidate_app(false);
+        app.world_mut().resource_mut::<AssetPreviewState>().displayed_document = None;
+        app.world_mut().resource_mut::<AnimationHost>().weights_own_viewport = false;
+        let owner = ModelEditOwner { tab: 1, root: old, generation: 1 };
+        let key = feathrise_editor_weights_model::session::Key {
+            root: app.world().resource::<AnimationHost>().asset_root().to_owned(),
+            path: "model.glb".into(), tab: owner.tab,
+        };
+        app.insert_resource(WeightEditor { opening: Some((key.clone(), owner, None)), ..default() });
+        app.add_systems(Update, adopt);
+        app.update();
+        let preview = app.world().resource::<AssetPreviewState>();
+        assert_eq!(preview.scene_root(), Some(next));
+        assert_eq!(preview.displayed_model_document(&document).unwrap().scene, scene);
+        assert!(app.world().resource::<WeightEditor>().opening_for(
+            &key.root, &key.path, ModelEditOwner { root: next, ..owner }));
     }
 
     #[test]

@@ -113,13 +113,13 @@ impl RigPoseTargets<'_, '_> {
             return None;
         }
         let rig = binding.mapping.as_ref()?.retarget.as_ref()?;
-        let correction = rig.corrections.get(node)?.as_ref()?;
+        rig.corrections.get(node)?.as_ref()?;
         let (world, parent) = self.joints.get(binding.node(runtime.front, node)?).ok()?;
         let parent = parent.map_or(Some(Quat::IDENTITY), |p| {
             self.joints.get(p.parent()).ok().map(|(transform, _)| transform.rotation())
         })?;
         // 目标局部旋转 = before × 源局部旋转 × after。用目标父级 × before 共轭消除显示坐标差异。
-        Some((world.translation(), Mat4::from_quat((parent * correction.before).normalize())))
+        Some((world.translation(), Mat4::from_quat((parent * rig.before(node, &pose.local)).normalize())))
     }
 }
 

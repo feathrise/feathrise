@@ -28,6 +28,9 @@ fn composition_imports_two_files_reopens_independently_and_exports_selected_depe
         std::fs::write(&source_path, ACTION).unwrap();
         let mut source = AnimationDocument::load(&source_path).unwrap();
         source.clips[0].name = name.into();
+        source.clips[0].events = [crate::data::AnimationEventMarker {
+            name: format!("{name}开始"), start: 0., end: None, params: serde_json::json!({"foot":"left"}),
+        }].into();
         let edit = import(&target, &source, &row, false).unwrap();
         edit.apply(&mut target, true).unwrap();
         assert_eq!(std::fs::read(&source_path).unwrap(), ACTION);
@@ -69,6 +72,9 @@ fn composition_imports_two_files_reopens_independently_and_exports_selected_depe
     );
     let clip = AnimationDocument::from_glb_bytes(Path::new("独立.glb"), bytes).unwrap();
     let original = separate.selected_clip(chosen.id).unwrap();
+    assert_eq!(clip.clips[0].events, original.events);
+    assert_eq!(original.events[0].name, "行走开始");
+    assert_eq!(original.events[0].params["foot"], "left");
     for (a, b) in clip.clips[0].channels.iter().zip(&original.channels) {
         assert_eq!(
             (&a.node_name, &a.path, &a.keys),

@@ -57,9 +57,9 @@ pub(super) struct DialogSlots { pub header: Entity, pub body: Entity, pub footer
 #[derive(Component, Clone, PartialEq, Eq)]
 pub(super) enum Action {
     NewState, EditState, DeleteState, NewRule, EditRule, DeleteRule,
-    RuleKind(RuleKind), Mix(String), MoveMix(bool),
+    RuleKind(RuleKind), Mix(LayerKind, String), MoveMix(bool), PlayMembers, BlendSpace(bool), AxisParameter(String),
     TransitionFilter(TransitionFilter), MixFilter(MixFilter),
-    AddToGroup, GroupDestination(String), MemberMask(usize, GroupMask), MemberBlend(usize, GroupBlend),
+    AddToGroup, GroupDestination(Option<(LayerKind, String)>), MemberMask(usize, GroupMask), MemberBlend(usize, GroupBlend),
     MemberLoop(usize), MemberDescendants(usize), MemberInvert(usize), RemoveMember(usize),
     State(LayerKind, String), LayerPlayback(LayerKind, String), Edge(LayerKind, String), Target(LayerKind, String),
     TargetChoice(String), Confirm, Cancel, ToggleLoop, ToggleInitial,
@@ -71,4 +71,5 @@ pub(super) enum Action {
 }
 
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
-pub(super) enum Field { Name, Seconds, ActionWeight, UpperBodyRoot, MemberWeight(usize), MemberBones(usize), Threshold(usize), TestValue(String) }
+pub(super) enum Field { Name, Seconds, ActionWeight, UpperBodyRoot, MemberWeight(usize), MemberBones(usize),
+    AxisParameter, AxisThreshold(usize), Threshold(usize), TestValue(String) }

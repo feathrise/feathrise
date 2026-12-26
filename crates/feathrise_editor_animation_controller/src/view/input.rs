@@ -6,7 +6,7 @@ use feathrise_editor_file_manager_model::{
 };
 use bevy::{input::mouse::AccumulatedMouseScroll, input_focus::InputFocus, text::EditableText};
 use feathrise_editor_ui::EditorButtonClick;
-use feathrise_scene::character_animation::{ClipRef, ConditionTest, ControllerStatus, Mask, GroupMember, GroupMask, GroupBlend};
+use feathrise_scene::character_animation::{ClipRef, ConditionTest, ControllerStatus, Mask, StateGroup, GroupMember, GroupMask, GroupBlend};
 
 fn new_id(prefix: &str) -> String {
     format!("{prefix}-{}", bevy::asset::uuid::Uuid::new_v4().simple())
@@ -30,8 +30,10 @@ fn capture(studio: &mut Studio, fields: &Query<(&Field, &EditableText)>) -> Resu
         Some(Dialog::Group(draft)) => {
             draft.name = field(fields, &Field::Name)?;
             draft.upper_body_root = field(fields, &Field::UpperBodyRoot)?;
+            if draft.linear { draft.parameter = field(fields, &Field::AxisParameter)?; }
             for (index, member) in draft.members.iter_mut().enumerate() {
-                member.weight = field(fields, &Field::MemberWeight(index))?;
+                if draft.linear { member.threshold = field(fields, &Field::AxisThreshold(index))?; }
+                else { member.weight = field(fields, &Field::MemberWeight(index))?; }
                 if matches!(member.member.mask, GroupMask::Custom { .. }) {
                     member.bones = field(fields, &Field::MemberBones(index))?;
                 }
@@ -85,22 +87,38 @@ fn state_draft(kind: LayerKind, upper_body_root: String) -> StateDraft {
         clip: None, looping: true, initial: false, mask: Mask::FullBody, action_weight: "100".into(), upper_body_root }
 }
 
-fn member_draft(member: GroupMember) -> GroupMemberDraft {
+fn member_draft(member: GroupMember, threshold: f32) -> GroupMemberDraft {
     let bones = match &member.mask { GroupMask::Custom { bones, .. } => bones.join("; "), _ => String::new() };
-    GroupMemberDraft { weight: (member.weight * 100.).to_string(), bones, member }
+    GroupMemberDraft { weight: (member.weight * 100.).to_string(), threshold: threshold.to_string(), bones, member }
 }
 
-fn group_draft(studio: &Studio, id: Option<&str>, additions: Vec<GroupMember>) -> Result<GroupDraft, String> {
+fn group_draft(studio: &Studio, group: Option<&StateGroup>, additions: Vec<GroupMember>) -> Result<GroupDraft, String> {
     let doc = studio.definition.as_ref().ok_or("文档尚未载入")?;
-    let group = id.and_then(|id| doc.groups.iter().find(|group| group.id == id));
+    let axis = group.and_then(|group| group.blend_space.as_ref());
+    let parameter = axis.map(|space| space.parameter.clone()).or_else(|| doc.parameters.iter()
+        .find(|p| matches!(p.default, Value::Float(_))).map(|p| p.id.clone())).unwrap_or_else(|| {
+            // 旧控制器可以把 speed 用作开关。只建议空闲 ID，手填的冲突仍由 SDK 明确拒绝。
+            let ids: HashSet<_> = doc.parameters.iter().map(|p| p.id.as_str()).collect();
+            let mut id = "speed".to_owned();
+            let mut suffix = 2;
+            while ids.contains(id.as_str()) { id = format!("speed_{suffix}"); suffix += 1; }
+            id
+        });
     let kind = group.map_or(studio.layer, |group| group.layer);
     let mut members = group.map_or_else(Vec::new, |group| group.members.clone());
     for member in &additions {
         if !members.iter().any(|existing| existing.layer == member.layer && existing.state == member.state) { members.push(member.clone()); }
     }
+    // 追加到已有规则时保留原顺序与阈值，从原成员数开始给新成员分配尚未使用的值。
+    let thresholds = axis.map_or(&[][..], |space| space.thresholds.as_slice());
+    let used: HashSet<_> = thresholds.iter().map(|t| t.to_bits()).collect();
+    let fresh = std::iter::successors(Some(thresholds.len() as f32), |t| Some((t + 1.).max(t.next_up())))
+        .filter(|t| !used.contains(&t.to_bits()));
     Ok(GroupDraft { kind, id: group.map_or_else(|| new_id("group"), |group| group.id.clone()), existing: group.is_some(),
         name: group.map_or_else(String::new, |group| group.name.clone()),
-        upper_body_root: doc.upper_body_root.clone().unwrap_or_default(), members: members.into_iter().map(member_draft).collect(), additions })
+        upper_body_root: doc.upper_body_root.clone().unwrap_or_default(), linear: axis.is_some(), parameter,
+        members: members.into_iter().zip(thresholds.iter().copied().chain(fresh))
+            .map(|(member, threshold)| member_draft(member, threshold)).collect(), additions })
 }
 
 fn new_mix(studio: &Studio) -> Result<GroupDraft, String> {
@@ -180,6 +198,7 @@ pub(in super::super) fn input(
         | Action::ConditionState(..) | Action::ConditionTest(_) | Action::Blend(_) | Action::AfterEnd
         | Action::InputActivity(..) | Action::InputBool(_) | Action::InputFloat(_) | Action::InputTrigger(_));
     let in_dialog = in_dialog || matches!(action, Action::GroupDestination(_) | Action::MemberMask(..) | Action::MemberBlend(..)
+        | Action::BlendSpace(_) | Action::AxisParameter(_)
         | Action::MemberLoop(_) | Action::MemberDescendants(_) | Action::MemberInvert(_) | Action::RemoveMember(_));
     if studio.dialog.is_some() != in_dialog { return; }
     if studio.job.is_some() && !matches!(action, Action::State(..) | Action::Edge(..) | Action::Playback
@@ -258,21 +277,20 @@ pub(in super::super) fn input(
                     studio.redraw();
                     return Ok(());
                 }
-                studio.overlays.clear();
-                if studio.preview_layer != *kind {
-                    studio.preview_layer = *kind;
-                    studio.playback_revision = studio.playback_revision.wrapping_add(1);
-                }
                 studio.layer = *kind;
                 studio.select(Selection::State(id.clone()));
-                // 普通点播只播放该状态，切换仍遵守真实当前状态的切换规则。
-                studio.set_layer_stopped(if *kind == LayerKind::Action { LayerKind::Base } else { LayerKind::Action }, true);
-                studio.set_layer_stopped(*kind, false);
-                studio.set_rule_target(Some(id));
-                studio.preview_started = true;
-                studio.redraw();
-                studio.set_playing(true);
-                studio.notice.clear();
+                studio.play_members(*kind, id, Vec::new());
+            }
+            Action::PlayMembers => {
+                let doc = studio.definition.clone().ok_or("文档尚未载入")?;
+                let (index, _) = studio.selected_mix().filter(|(_, g)| studio.mix_visible(g) && g.blend_space.is_some())
+                    .ok_or("请先选择一维混合空间")?;
+                let rule = &doc.groups[index];
+                if rule.members.iter().any(|m| !doc.target_has_clip(m.layer, &m.state)) {
+                    return Err("请先为所有采样状态选择动画片段".into());
+                }
+                let (first, rest) = rule.members.split_first().ok_or("一维混合空间缺少成员")?;
+                studio.play_members(first.layer, &first.state, rest.iter().map(|m| (m.layer, m.state.clone())).collect());
             }
             Action::Edge(kind, id) => {
                 let from = studio.definition.as_ref().and_then(|def| def.layers.iter().find(|layer| layer.kind == *kind))
@@ -284,13 +302,13 @@ pub(in super::super) fn input(
             Action::RuleKind(kind) => { studio.rule_kind = *kind; studio.redraw(); }
             Action::TransitionFilter(filter) => { studio.transition_filter = *filter; studio.redraw(); }
             Action::MixFilter(filter) => { studio.mix_filter = *filter; studio.redraw(); }
-            Action::Mix(id) => {
+            Action::Mix(kind, id) => {
                 studio.rule_kind = RuleKind::Mixing;
-                studio.select(Selection::Mix(id.clone()));
+                studio.select(Selection::Mix(*kind, id.clone()));
             }
             Action::MoveMix(up) => {
-                let Some(Selection::Mix(id)) = &studio.selected else { return Err("请先选择混合规则".into()); };
-                let edit = E::MoveGroup(id.clone(), *up);
+                let (_, rule) = studio.selected_mix().ok_or("请先选择混合规则")?;
+                let edit = E::MoveGroup(rule.layer, rule.id.clone(), *up);
                 start(&mut studio, &documents, Some(edit))?;
             }
             Action::NewState => {
@@ -321,17 +339,22 @@ pub(in super::super) fn input(
                 studio.rule_kind = RuleKind::Mixing;
                 show(&mut studio, &key, Dialog::Group(draft), &mut focus);
             }
-            Action::GroupDestination(id) => {
+            Action::GroupDestination(target) => {
                 let Some(Dialog::Group(draft)) = &studio.dialog else { return Ok(()); };
+                // 重复选择当前目标不应重载磁盘值，保留刚刚录入的阈值和移除的成员。
+                let group = if let Some((kind, id)) = target {
+                    if draft.existing && draft.kind == *kind && draft.id == *id { return Ok(()); }
+                    Some(studio.definition.as_ref().and_then(|doc| doc.group(*kind, id)).ok_or("混合规则已不存在")?)
+                } else if draft.existing { None } else { return Ok(()); };
                 let additions = draft.additions.clone();
-                studio.dialog = Some(Dialog::Group(group_draft(&studio, (!id.is_empty()).then_some(id.as_str()), additions)?));
+                studio.dialog = Some(Dialog::Group(group_draft(&studio, group, additions)?));
                 studio.redraw();
             }
             Action::NewRule | Action::EditRule => {
                 if studio.rule_kind == RuleKind::Mixing {
                     let draft = if matches!(action, Action::EditRule) {
-                        let Some(Selection::Mix(id)) = &studio.selected else { return Err("请先选择混合规则".into()); };
-                        group_draft(&studio, Some(id), Vec::new())?
+                        let (_, rule) = studio.selected_mix().ok_or("请先选择混合规则")?;
+                        group_draft(&studio, Some(rule), Vec::new())?
                     } else { new_mix(&studio)? };
                     show(&mut studio, &key, Dialog::Group(draft), &mut focus);
                     return Ok(());
@@ -351,8 +374,7 @@ pub(in super::super) fn input(
             }
             Action::DeleteRule => {
                 if studio.rule_kind == RuleKind::Mixing {
-                    let Some(Selection::Mix(id)) = &studio.selected else { return Err("请先选择混合规则".into()); };
-                    let rule = studio.definition.as_ref().and_then(|doc| doc.groups.iter().find(|rule| rule.id == *id)).ok_or("混合规则已不存在")?;
+                    let (_, rule) = studio.selected_mix().ok_or("请先选择混合规则")?;
                     let edit = E::RemoveGroup(rule.layer, rule.id.clone());
                     start(&mut studio, &documents, Some(edit))?;
                     return Ok(());
@@ -382,12 +404,17 @@ pub(in super::super) fn input(
                 match studio.dialog.clone().ok_or("弹框已关闭")? {
                     Dialog::Group(mut draft) => {
                         for member in &mut draft.members {
-                            member.member.weight = member.weight.parse::<f32>().map_err(|_| "请输入有效的成员权重")? / 100.;
+                            if draft.linear {
+                                member.member.blend = GroupBlend::Blend;
+                                member.member.weight = 1.;
+                            } else {
+                                member.member.weight = member.weight.parse::<f32>().map_err(|_| "请输入有效的成员权重")? / 100.;
+                            }
                             if let GroupMask::Custom { bones, .. } = &mut member.member.mask {
                                 *bones = member.bones.split([';', '；', '\n']).map(str::trim).filter(|bone| !bone.is_empty()).map(str::to_owned).collect();
                             }
                         }
-                        let selected = Some((draft.kind, Selection::Mix(draft.id.clone())));
+                        let selected = Some((draft.kind, Selection::Mix(draft.kind, draft.id.clone())));
                         confirm_edit(&mut studio, &documents, E::Group(draft), selected)?;
                     }
                     Dialog::State(mut draft) => {
@@ -432,6 +459,14 @@ pub(in super::super) fn input(
             }
             Action::ToggleInitial => {
                 if let Some(Dialog::State(draft)) = studio.dialog.as_mut() { draft.initial = !draft.initial; }
+                studio.redraw();
+            }
+            Action::BlendSpace(enabled) => {
+                if let Some(Dialog::Group(draft)) = studio.dialog.as_mut() { draft.linear = *enabled; }
+                studio.redraw();
+            }
+            Action::AxisParameter(id) => {
+                if let Some(Dialog::Group(draft)) = studio.dialog.as_mut() { draft.parameter.clone_from(id); }
                 studio.redraw();
             }
             Action::MemberMask(index, mask) => {

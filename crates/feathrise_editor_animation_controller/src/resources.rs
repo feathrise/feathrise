@@ -4,7 +4,7 @@ use super::types::*;
 use bevy::prelude::*;
 use feathrise_editor_file_manager_model::types::ProjectMotionTarget;
 use feathrise_scene::character_animation::{
-    ControllerAsset, ControllerDefinition, LayerKind, State as AnimationState, Value,
+    ControllerAsset, ControllerDefinition, LayerKind, State as AnimationState, StateGroup, Value,
 };
 use std::{collections::HashMap, sync::Arc};
 
@@ -119,6 +119,22 @@ impl Studio {
         }
     }
 
+    /// 联播与普通点播共享主体请求和成员列表。规则本身不占状态行，也不拥有播放时钟。
+    pub(super) fn play_members(&mut self, kind: LayerKind, id: &str, overlays: Vec<(LayerKind, String)>) {
+        if self.preview_layer != kind || self.overlays != overlays {
+            self.preview_layer = kind;
+            self.overlays = overlays;
+            self.playback_revision = self.playback_revision.wrapping_add(1);
+        }
+        self.set_layer_stopped(if kind == LayerKind::Action { LayerKind::Base } else { LayerKind::Action }, true);
+        self.set_layer_stopped(kind, false);
+        self.set_rule_target(Some(id));
+        self.preview_started = true;
+        self.set_playing(true);
+        self.notice.clear();
+        self.redraw();
+    }
+
     pub(super) fn layer_stopped(&self, kind: LayerKind) -> bool {
         self.stopped_layers[usize::from(kind == LayerKind::Action)]
     }
@@ -192,9 +208,14 @@ impl Studio {
         })
     }
 
-    pub(super) fn mix_visible(&self, rule: &feathrise_scene::character_animation::StateGroup) -> bool {
+    pub(super) fn mix_visible(&self, rule: &StateGroup) -> bool {
         self.mix_filter == MixFilter::All || self.filter_state.as_ref().is_some_and(|(kind, id)|
             rule.members.iter().any(|member| member.layer == *kind && member.state == *id))
+    }
+
+    pub(super) fn selected_mix(&self) -> Option<(usize, &StateGroup)> {
+        let Selection::Mix(kind, id) = self.selected.as_ref()? else { return None; };
+        self.definition.as_ref()?.groups.iter().enumerate().find(|(_, rule)| rule.layer == *kind && rule.id == *id)
     }
 
     pub(super) fn reconcile_selection(&mut self) {
@@ -204,7 +225,7 @@ impl Studio {
             Some(Selection::Edge(id)) => self.layer().is_some_and(|layer| {
                 layer.transitions.iter().any(|edge| edge.id == *id && source.as_ref() == Some(&edge.from))
             }),
-            Some(Selection::Mix(id)) => self.definition.as_ref().is_some_and(|doc| doc.groups.iter().any(|rule| rule.id == *id)),
+            Some(Selection::Mix(..)) => self.selected_mix().is_some(),
             None => false,
         };
         // 删除或撤销当前项后回到仍存在的源状态，缺失时采用该层默认状态。

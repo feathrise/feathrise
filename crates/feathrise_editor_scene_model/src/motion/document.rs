@@ -662,6 +662,7 @@ impl SceneMotionDocument {
             let rebuilt = if item.keys_changed || source.is_none() {
                 let mut clip = Clip {
                     name: item.name.clone(),
+                    events: Default::default(),
                     source_index: 0,
                     channels: Vec::new(),
                 };

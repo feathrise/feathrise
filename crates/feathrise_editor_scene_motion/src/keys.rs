@@ -63,25 +63,57 @@ fn transaction(before: Tracks, selection: Selection, op: Operation, duration: f3
     let mut after = before;
     let mut selected = BTreeMap::new();
     match op {
+        Operation::KeyBatch(tool) => {
+            let mut range = key_edit::TimeRange::default();
+            for (id, ranges) in selection.iter() {
+                let index = after.binary_search_by(|t| t.placement_id.cmp(id)).map_err(|_| "所选对象的轨道已改变")?;
+                for channel in Channel::ALL {
+                    if ranges.0.iter().any(|&(row, _, _)| row == channel.index()) {
+                        range.include(channel.index(), ranges, channel.keys(&after[index]).iter().map(|k| k.time));
+                    }
+                }
+            }
+            let original = after.clone();
+            for (id, ranges) in selection.iter() {
+                let index = after.binary_search_by(|t| t.placement_id.cmp(id)).unwrap();
+                let mut track = (*after[index]).clone();
+                let mut updated = KeySelection::default();
+                for channel in Channel::ALL {
+                    if !ranges.0.iter().any(|&(row, _, _)| row == channel.index()) { continue; }
+                    track.edit_keys(channel, |curve| {
+                        curve.edit_selected(tool, range, channel.index(), ranges, Some(duration), &mut updated)
+                    })?;
+                }
+                if track != *after[index] {
+                    track.validate()?;
+                    Arc::make_mut(&mut after)[index] = Arc::new(track);
+                }
+                if !updated.0.is_empty() { selected.insert(id.clone(), updated); }
+            }
+            if Arc::ptr_eq(&after, &original) { return Err("没有可修改的关键帧；请选择通道中的关键帧或改变姿势".into()); }
+        }
         Operation::Trim { source, start, end } => return source.trimmed_clip(start, end).map(Outcome::Trimmed),
         Operation::ScaleDuration(to) => after = SceneMotionDocument::scaled_tracks(&after, duration, to)?,
-        Operation::Curve { placement, channel, tangent } => {
-            let original = after.clone();
+        Operation::Curve { placement, channel, edit } => {
             let index = after.binary_search_by(|track| track.placement_id.cmp(&placement)).map_err(|_| "当前对象没有动画轨道")?;
             let track = Arc::make_mut(&mut Arc::make_mut(&mut after)[index]);
-            let curve = track.edit_curve(channel.path())?;
-            if let Some(Tangent { time, axis, outgoing, slope }) = tangent {
-                let key = curve.keys.binary_search_by(|key| key.time.total_cmp(&time)).map_err(|_| "关键帧已不存在")?;
-                let preview = curve.preview_tangent(key, axis, outgoing, slope).ok_or("切线编辑目标无效")?;
-                // 采用公共手柄预览实际修改的键，原通道的其它关键帧保持不动。
-                let edited = preview.keys.into_iter().find(|key| key.time == time).ok_or("切线预览已失效")?;
-                if curve.keys[key] == edited { return Ok(Outcome::Edited { after: original, selected: selection }); }
-                curve.keys[key] = edited;
+            if let Some((time, key)) = edit {
+                if key.time > duration { return Err("关键帧时间超出片段结束帧".into()); }
+                selected.insert(placement, KeySelection::single(channel.index(), key.time));
+                // 使用预览中同一枚完整键，保留曲线符号、未编辑分量及用户调整的切线。
+                track.edit_keys(channel, |curve| {
+                    let i = curve.keys.binary_search_by(|k| k.time.total_cmp(&time)).map_err(|_| "关键帧已不存在")?;
+                    let i = curve.move_key(i, key.time)?;
+                    curve.keys[i] = key;
+                    Ok(())
+                })?;
+                track.validate()?;
             } else {
+                let curve = track.edit_curve(channel.path())?;
                 curve.set_interpolation(curve.next_interpolation())?;
+                curve.validate()?;
+                return Ok(Outcome::Edited { after, selected: selection });
             }
-            curve.validate()?;
-            return Ok(Outcome::Edited { after, selected: selection });
         }
         Operation::Copy => return collect_keys(&after, &selection).map(|keys| Outcome::Copied(Arc::new(keys))),
         Operation::Insert { base, time, values } => {
@@ -175,6 +207,53 @@ mod tests {
     }
 
     #[test]
+    fn curve_batch_rescales_two_objects_against_the_same_anchor_and_updates_rotation_projection() {
+        let tracks = Arc::new(vec![fixture("a"), fixture("b")]);
+        let sel: Selection = Arc::new([
+            ("a".into(), KeySelection(vec![(0, 1., 4.)])),
+            ("b".into(), KeySelection(vec![(1, 2., 4.)])),
+        ].into());
+        let scale = |s| Operation::KeyBatch(key_edit::KeyBatch::Scale(s));
+        assert!(transaction(tracks.clone(), sel.clone(), scale(2.), 6.).is_err());
+        let Outcome::Edited { after, selected } = transaction(tracks.clone(), sel, scale(0.5), 6.).unwrap() else { panic!() };
+        assert!(selected["b"].contains(1, 1.5));
+        assert_eq!(after[0].position[2].time, 2.5);
+        assert_eq!(after[1].rotation[1].time, 1.5);
+        assert_eq!(after[1].curve("rotation").unwrap().keys[1].time, 1.5);
+        assert_eq!(after[1].position, tracks[1].position);
+        assert_eq!(tracks[1].rotation[1].time, 2.);
+    }
+
+    #[test]
+    fn unchanged_rotation_does_not_create_a_native_track_or_empty_history() {
+        let tracks = Arc::new(vec![fixture("a")]);
+        let batch = Operation::KeyBatch;
+        let single: Selection = Arc::new([("a".into(), KeySelection::single(1, 1.))].into());
+        assert!(transaction(tracks.clone(), single, batch(key_edit::KeyBatch::CloseLoop), 6.).is_err());
+        let group: Selection = Arc::new([("a".into(), KeySelection(vec![(0, 1., 4.), (1, 1., 1.)]))].into());
+        assert!(transaction(tracks.clone(), group.clone(), batch(key_edit::KeyBatch::Scale(1.)), 6.).is_err());
+        let Outcome::Edited { after, .. } = transaction(tracks.clone(), group,
+            batch(key_edit::KeyBatch::CloseLoop), 6.).unwrap() else { panic!() };
+        assert_eq!(after[0].position[0].value, after[0].position[2].value);
+        assert_eq!(after[0].rotation, tracks[0].rotation);
+        assert!(after[0].curve("rotation").is_none());
+    }
+
+    #[test]
+    fn curve_point_on_a_plain_scene_track_changes_time_and_value_without_a_duplicate() {
+        let tracks = Arc::new(vec![fixture("a")]);
+        let op = |time| Operation::Curve {
+            placement: "a".into(), channel: Channel::Position,
+            edit: Some((2., SceneMotionTrack::keyframe("translation", SceneMotionKey { time, value: [12.,2.,2.] }))),
+        };
+        assert!(transaction(tracks.clone(), Default::default(), op(4.), 6.).is_err());
+        let Outcome::Edited { after, selected } = transaction(tracks, Default::default(), op(2.5), 6.).unwrap() else { panic!() };
+        assert_eq!(after[0].position.len(), 3);
+        assert_eq!(after[0].position[1], SceneMotionKey { time: 2.5, value: [12.,2.,2.] });
+        assert_eq!(selected["a"], KeySelection::single(0, 2.5));
+    }
+
+    #[test]
     fn inserting_unchanged_keys_selects_them_without_creating_history() {
         let tracks = Arc::new(vec![fixture("a")]);
         let op = Operation::Insert { base: (*tracks[0]).clone(), time: 1.0, values: [Some([1.0; 3]), None, None, None, None] };
@@ -191,12 +270,13 @@ mod tests {
             let Outcome::Edited { after, selected } = transaction(input, selected, op, 6.0).unwrap() else { panic!() };
             (after, selected)
         };
-        let curve = |tangent| Operation::Curve { placement: "a".into(), channel: Channel::Position, tangent };
+        let curve = |edit| Operation::Curve { placement: "a".into(), channel: Channel::Position, edit };
         let (step, sel) = edit(Arc::new(vec![fixture.clone()]), selection.clone(), curve(None));
         assert_eq!(step[0].curve("translation").unwrap().interpolation, "STEP");
         let (cubic, sel) = edit(step, sel, curve(None));
-        let tangent = Tangent { time: 1.0, axis: 2, outgoing: true, slope: 2.5 };
-        let (changed, sel) = edit(cubic.clone(), sel, curve(Some(tangent)));
+        let mut key = cubic[0].curve("translation").unwrap().keys[0].clone();
+        key.out_tangent[2] = 2.5;
+        let (changed, sel) = edit(cubic.clone(), sel, curve(Some((1.0, key))));
         assert_eq!(selection, sel);
         assert_eq!(cubic[0].curve("translation").unwrap().keys[0].out_tangent[2], 0.0);
         let (moved, sel) = edit(changed, sel, Operation::Move(0.5));

@@ -63,6 +63,8 @@ On a compatible rigged humanoid, choose **New → Basic Motions** to generate id
 
 Rename a branch, insert a joint, adjust roll, dissolve joints, or transfer weights to a parent. In a clip, create a wrist control, guide the arm and elbow with two-bone IK, and bake the result to a new clip while keeping the source. [Skeletons and weights](docs/使用说明.en.md#build-a-skeleton-and-fix-skin-weights) · [Controls and baking](docs/使用说明.en.md#drive-bones-with-controls-and-bake-a-clip)
 
+Map humanoid bones to retarget several clips from one source, or bind aligned clothing to a character's skeleton. Edit rotation curves on all three axes, layer clips with bone masks, and add events to the baked clip. A 1D blend space can blend walking and running by speed. [Model animation and state machines](docs/使用说明.en.md#model-animation-and-state-machines) · [Events and layers](docs/使用说明.en.md#add-events-and-combine-clips)
+
 ### Scene Animation
 
 Right-click **Main Scene · scene.glb** in the Scene Tree and choose **New → Animation**. Adjust the pose at the current frame with the viewport gizmos or by entering values in the properties panel, then insert keyframes on the position, rotation, and scale tracks. A main scene GLB can store multiple clips. You can rename, duplicate, or delete clips and set them to play once, loop, or play back and forth.

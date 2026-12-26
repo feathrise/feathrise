@@ -32,6 +32,8 @@ pub struct AnimationDocument {
 pub struct Clip {
     pub name: String,
     pub channels: Vec<Channel>,
+    /// 通知属于动作本身。复制、跨文件粘贴和烘焙都随片段走，原序用于区分同一时刻的多个事件。
+    pub events: Arc<[super::AnimationEventMarker]>,
     /// 载入时取 GLB 数组索引，编辑会话内保持稳定，磁盘按此顺序紧凑编号。
     pub source_index: usize,
 }

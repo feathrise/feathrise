@@ -153,6 +153,8 @@ pub struct Session {
     pub heat: bool,
     pub show_skeleton: bool,
     pub transfer_source: Option<usize>,
+    pub transfer_strength: f32,
+    pub clean_threshold: f32,
     pub visible_only: bool,
     pub mirror: bool,
     pub mask: bool,
@@ -194,6 +196,8 @@ impl Session {
             heat: true,
             show_skeleton: true,
             transfer_source: None,
+            transfer_strength: 1.0,
+            clean_threshold: 0.01,
             visible_only: true,
             mirror: false,
             mask: false,
@@ -230,6 +234,8 @@ impl Session {
         self.radius = previous.radius;
         self.strength = previous.strength;
         self.amount = previous.amount;
+        self.transfer_strength = previous.transfer_strength;
+        self.clean_threshold = previous.clean_threshold;
         // 连续处理多件服装时保留身体来源。外部重载不能仅凭相同槽号沿用旧身体。
         self.transfer_source = previous.transfer_source.filter(|_| same_topology).and_then(|index| {
             let source = previous.doc.surface(index);
@@ -389,6 +395,7 @@ pub struct ConfirmedPoseStroke {
 
 pub enum Reason {
     Display,
+    Inspect,
     Problem(Gesture, u64),
     PosedStroke(Gesture, u64),
     Edit,
@@ -511,14 +518,26 @@ pub struct PoseHandoff {
 }
 
 pub enum Commit {
+    /// 新增服装会改变图元数量，必须按结构编辑重新打开，不能恢复旧拓扑快照。
+    Garment { key: Key, source: Arc<AnimationDocument>, cursor: usize, cancel: Arc<AtomicBool> },
     Asset { key: Key, source: Arc<AnimationDocument>, cursor: usize, revision: u64 },
     /// 顶栏 Undo/Redo 必须确认同一条权重历史实际被动画文档采用。
     History { key: Key, source: Arc<AnimationDocument>, cursor: usize, undo: bool,
         before: std::sync::Weak<AnimationDocument>, after: std::sync::Weak<AnimationDocument> },
 }
 
+/// 最多保留一份来源。只在另一个文件中使用它；同文件必须重新认领同一文档的图元。
+pub struct BodySnapshot {
+    pub key: Key,
+    pub source: Arc<AnimationDocument>,
+    pub doc: Arc<dyn WeightDocument>,
+    pub surface: usize,
+    pub weights: Arc<[VertexWeights]>,
+}
+
 #[derive(Resource, Default)]
 pub struct WeightEditor {
+    pub copied_body: Option<BodySnapshot>,
     pub session: Option<Session>,
     pub opening: Option<(Key, ModelEditOwner, Option<TreePick>)>,
     pub work: Option<Work>,
@@ -542,6 +561,10 @@ pub struct WeightEditor {
 }
 
 impl WeightEditor {
+    pub fn external_body(&self, target: &Session) -> Option<&BodySnapshot> {
+        self.copied_body.as_ref().filter(|body| body.key.root == target.key.root && body.key.path != target.key.path)
+    }
+
     #[cfg(feature = "validation")]
     pub fn active_tool(&self) -> Option<Tool> {
         self.session.as_ref().map(|session| session.tool)
@@ -553,7 +576,7 @@ impl WeightEditor {
             key.root == root && key.path == path && key.tab == owner.tab && *pending == owner)
     }
 
-    /// 仅同版局部网格升级为完整根时转交打开请求，已开始的笔画与提交仍绑定原实例。
+    /// 初始画布或同版局部网格升级为完整根时转交打开请求，已开始的笔画与提交仍绑定原实例。
     pub fn project_opening(&mut self, root: &std::path::Path, path: &str,
         owner: ModelEditOwner, next: Entity) {
         if self.opening_for(root, path, owner) && let Some((_, pending, _)) = &mut self.opening {

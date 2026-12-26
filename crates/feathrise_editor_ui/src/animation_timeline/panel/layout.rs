@@ -148,7 +148,8 @@ pub(super) fn row(host: Host, slot: usize) -> impl Scene {
     let mut contents: Vec<Box<dyn Scene>> = vec![Box::new(selection)];
     contents.extend((0..timeline::KEY_SLOTS).map(|key| {
         Box::new(bsn! { ~{host} ~{Marker { row: slot, row_id: None, slot: key, index: None, time: None }}
-            @timeline::key_marker_scene(host == Host::Cinematic) }) as Box<dyn Scene>
+            // 事件行需要所有标记，组合动作的每层只需首个区间标记，其余槽位继续使用菱形。
+            @timeline::key_marker_scene(host == Host::Cinematic || slot == 0 || key == 0) }) as Box<dyn Scene>
     }));
     bsn! { ~{host} ~{Row(slot)} @timeline::channel_row_shell()
         Children [@timeline::channel_caption_controls(row_button(host, slot, true), row_button(host, slot, false))--

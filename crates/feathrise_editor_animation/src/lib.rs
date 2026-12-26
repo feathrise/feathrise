@@ -11,6 +11,8 @@ use feathrise_editor_core::SceneEditorSystemSet;
 
 mod binding;
 mod clip_management;
+#[cfg(feature = "validation")]
+pub use clip_management::{event_buttons, event_fields};
 mod composition;
 mod components;
 mod context;
@@ -19,6 +21,7 @@ mod control;
 mod docking;
 mod drive;
 mod editing;
+mod mix;
 mod motion;
 mod mounted;
 #[cfg(feature = "validation")]
@@ -51,6 +54,8 @@ pub mod workflow_validation;
 
 #[cfg(feature = "validation")]
 pub use components::{AnimationButton, AnimationAction, AnimationNumericInput, AnimationNumericField, RigAction, RigField};
+#[cfg(feature = "validation")]
+pub use {clip_management::mix_menu_button, components::{MixAction, MixField}};
 #[cfg(feature = "validation")]
 pub use docking::{ProjectClipProperties, project_clip_properties, properties_panel_visible};
 #[cfg(feature = "validation")]

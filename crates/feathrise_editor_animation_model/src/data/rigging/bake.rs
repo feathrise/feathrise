@@ -66,9 +66,17 @@ impl AnimationDocument {
             }
         }
         for (_, _, index) in tracks { dest.channels[index].validate()?; }
+        copy.mark_baked()
+    }
+}
+
+impl ClipSnapshot {
+    /// 约束和分层组合都输出标准轨道，预览和重开时不能再次解算文件级约束。
+    pub(super) fn mark_baked(mut self) -> Result<Self, String> {
+        let dest = &self.clip;
         // 还未保存的新动作没有源 JSON。用空通道基线，让现有写入器追加全部标准轨道。
-        let retained = copy.retained.get_or_insert_with(|| Arc::new(RetainedClip {
-            original: Clip {source_index: dest.source_index, name: dest.name.clone(), channels: Vec::new()},
+        let retained = self.retained.get_or_insert_with(|| Arc::new(RetainedClip {
+            original: Clip {source_index: dest.source_index, name: dest.name.clone(), channels: Vec::new(), events: Default::default()},
             animation: json!({"name": dest.name, "channels":[], "samplers":[]}),
         }));
         let raw = &mut Arc::make_mut(retained).animation;
@@ -76,12 +84,12 @@ impl AnimationDocument {
             return Err("动作 extras 不是对象，无法保留原数据并记录烘焙状态".into());
         }
         raw["extras"][BAKED] = json!(true);
-        Ok(copy)
+        Ok(self)
     }
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
-    if cancel.load(Ordering::Relaxed) { Err("已取消骨骼约束烘焙".into()) } else { Ok(()) }
+pub(super) fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) { Err("已取消动作烘焙".into()) } else { Ok(()) }
 }
 
 impl Clip {

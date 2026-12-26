@@ -194,6 +194,7 @@ impl AnimationDocument {
             clips.push(Clip {
                 name,
                 channels,
+                events: Default::default(),
                 source_index: clip_index,
             });
         }
@@ -254,6 +255,7 @@ impl AnimationDocument {
             clips,
         };
         document.read_material_channels()?;
+        document.read_event_tracks()?;
         Ok(document)
     }
 }

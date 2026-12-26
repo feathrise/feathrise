@@ -115,6 +115,7 @@ impl RigidSurface {
 
 pub(super) struct Document {
     pub structure: Arc<GlbStructure>,
+    pub scene_index: usize,
     pub fallback_reason: Option<String>,
     pub surfaces: Vec<Surface>,
     pub rigid: Vec<RigidSurface>,
@@ -303,6 +304,21 @@ fn make_skin(
 #[cfg(test)]
 pub(super) fn decode(structure: Arc<GlbStructure>, cancel: &AtomicBool) -> Result<Arc<Document>, String> {
     decode_scene(structure, 0, cancel)
+}
+
+/// 未蒙皮的衣物使用节点完整层级。已蒙皮网格按 glTF 的关节世界矩阵 × 逆绑定定位，
+/// 不能再叠加网格节点变换或直接把另一文件的局部坐标当作世界坐标。
+pub(super) fn garment_space(source: &GlbStructure, node: usize, cancel: &AtomicBool) -> Result<Mat4, String> {
+    let (doc, buffers) = source.geometry_document()?;
+    let scene = scene_nodes(&doc, 0, cancel)?;
+    let model = scene.get(node).copied().flatten().ok_or("所选服装不在来源场景中")?;
+    let Some(skin) = doc.nodes().nth(node).and_then(|node| node.skin()) else { return Ok(model.world) };
+    let (_, transforms) = make_skin(skin, &scene, &buffers, cancel)?;
+    let first = transforms[0];
+    if transforms.iter().any(|matrix| !matrix.abs_diff_eq(first, 1e-4)) {
+        return Err("服装处于已变形姿势，请先将服装恢复到绑定姿势再复制".into());
+    }
+    Ok(first)
 }
 
 pub(super) fn decode_scene(
@@ -539,6 +555,7 @@ pub(super) fn decode_scene(
         rigid_position_morph: rigid.iter().any(RigidSurface::has_position_morph),
         fallback_reason: author_parts.fallback_reason.clone(),
         structure,
+        scene_index,
         surfaces,
         rigid,
         skin_position_morph,

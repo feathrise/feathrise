@@ -109,7 +109,7 @@ fn retiming_keeps_material_boundaries_tangents_history_and_unowned_channels() {
     let (bytes, _) = motion.encode_glb(path, bytes, &placements, false).unwrap();
     // 加入一条不属于任何场景摆放的轨道。裁剪不能删掉它或让它覆盖新片段时长。
     let standard = AnimationDocument::from_glb_bytes(path, bytes).unwrap();
-    let empty = Clip { name: String::new(), source_index: 0, channels: Vec::new() };
+    let empty = Clip { name: String::new(), source_index: 0, channels: Vec::new(), events: Default::default() };
     let bytes = standard.encode_owned_clip(None, &empty, Value::Null, |json, _| {
         let node = json["nodes"].as_array().unwrap().len();
         json["nodes"].as_array_mut().unwrap().push(json!({"name":"外部骨骼"}));
@@ -285,7 +285,7 @@ fn deleting_saved_scene_motion_preserves_the_other_glb_animation() {
     motion.replace(id, Some(track.clone()));
     let (bytes, _) = motion.encode_glb(path, bytes, &placements, false).unwrap();
     let standard = AnimationDocument::from_glb_bytes(path, bytes).unwrap();
-    let empty = Clip { name: String::new(), source_index: 0, channels: Vec::new() };
+    let empty = Clip { name: String::new(), source_index: 0, channels: Vec::new(), events: Default::default() };
     let bytes = standard.encode_owned_clip(None, &empty, Value::Null, |json, _| {
         // 没有所有权标记的旧场景打开第一个可编辑片段，第二个虽共用访问器仍需完整保留。
         json["nodes"][0]["extras"].as_object_mut().unwrap().remove(OWNER);

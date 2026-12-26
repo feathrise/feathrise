@@ -201,6 +201,12 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
                 {"input":time,"output":morph_weights,"interpolation":"LINEAR"}],
             "channels":[{"sampler":0,"target":{"node":3,"path":"rotation"}},
                 {"sampler":1,"target":{"node":MODEL_JOINTS,"path":"weights"}}]}]);
+        // 组合验收让两段动作分别驱动左右臂。只复制第一段或丢失形态键都能从磁盘采样查出。
+        if std::env::var(super::CHARACTER).as_deref() == Ok("actions") {
+            glb.document["animations"].as_array_mut().unwrap().push(json!({"name":"右臂",
+                "samplers":[{"input":time,"output":rotation,"interpolation":"LINEAR"}],
+                "channels":[{"sampler":0,"target":{"node":6,"path":"rotation"}}]}));
+        }
     }
     glb.finish()
 }
@@ -216,7 +222,17 @@ fn motions() -> Vec<u8> {
         json!({"name":name,"samplers":[{"input":times,"output":rotation,"interpolation":"LINEAR"}],
             "channels":[{"sampler":0,"target":{"node":joint,"path":"rotation"}}]})
     });
-    glb.document["nodes"] = json!(skeleton(MOTION_NODES));
+    let mut nodes = skeleton(MOTION_NODES);
+    if std::env::var(super::CHARACTER).as_deref() == Ok("retarget") {
+        // 目标仍为原 Mixamo 骨架；来源无命名空间，另用常见的骨盆和左右臂命名。
+        for (node, &(name, _, _)) in nodes.iter_mut().zip(&BONES) {
+            node["name"] = json!(match name {
+                "Hips" => "pelvis", "LeftArm" => "upperarm_l", "RightArm" => "upperarm_r",
+                other => other,
+            });
+        }
+    }
+    glb.document["nodes"] = json!(nodes);
     glb.document["scenes"] = json!([{"nodes":[0]}]);
     glb.document["scene"] = json!(0);
     glb.document["animations"] = json!(clips);

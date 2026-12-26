@@ -622,6 +622,21 @@ animation.content.source_changed	动作源已更新，请先处理当前草稿	T
 animation.content.source_invalid	动画来源已改变，请重新选择	The animation source changed. Select the clip again.
 animation.content.paste	粘贴动作	Paste Clips
 animation.content.adapt	按预览适配粘贴	Paste Retargeted
+animation.content.map	骨架映射	Skeleton Mapping
+animation.content.source_joint	指定源骨	Choose Source Bone
+animation.content.target_joint	指定目标骨	Choose Target Bone
+animation.content.unassign	留空	Unassign
+animation.content.rematch	重新匹配	Auto Match
+animation.content.apply_mapping	应用方案	Apply Mapping
+animation.content.mapping_busy	正在核对来源与目标骨架	Checking the source and target skeletons…
+animation.content.mapping_source_missing	动作缺少唯一的「{role}」，请在「骨架映射」中指定	No unique source joint for “{role}”. Choose one in Skeleton Mapping.
+animation.content.mapping_target_missing	角色缺少唯一的「{role}」，请在「骨架映射」中指定	No unique target joint for “{role}”. Choose one in Skeleton Mapping.
+animation.content.mapping_track_missing	旋转通道「{name}」缺少对应关节，请在「骨架映射」指定或确认留空	The rotation track “{name}” has no matching joint. Assign it in Skeleton Mapping or confirm it can be skipped.
+animation.content.garment	复制为服装	Copy as Garment
+animation.content.garment_copied	已复制服装网格，请在角色修权页选中身体图元后绑定	Garment copied. Select the body primitive in the character’s weight editor and bind the garment.
+animation.content.garment_binding	正在绑定已复制服装并传递身体权重…	Binding the copied garment and transferring body weights…
+animation.content.garment_missing	请先从 GLB 网格对象复制为服装	Select a GLB mesh and choose Copy as Garment first.
+animation.content.garment_source	已设为来源，可切到另一个图元或 GLB 传递权重	Source set. Switch to another primitive or GLB to transfer weights.
 animation.content.export	所选另存为…	Save Selection As…
 animation.content.confirm	保存副本	Save Copy
 animation.content.overwrite	确认覆盖副本	Confirm Overwrite
@@ -630,6 +645,44 @@ animation.mode.create	新建动画	New Animation
 animation.mode.edit	编辑动画	Edit Animation
 animation.mode.exit	退出动画编辑	Exit Animation Editing
 animation.manage	动作管理	Manage Clips
+animation.mix.open	组合动作	Combine Clips
+animation.mix.previous	上一层	Prev Layer
+animation.mix.next	下一层	Next Layer
+animation.mix.remove	删除层	Remove Layer
+animation.mix.raise	提高层级	Raise Layer
+animation.mix.lower	降低层级	Lower Layer
+animation.mix.previous-source	前一来源	Prev Source
+animation.mix.next-source	后一来源	Next Source
+animation.mix.mask	遮罩选中骨	Mask to Bone
+animation.mix.invert	反选遮罩	Invert Mask
+animation.mix.whole	全身	Full Body
+animation.mix.adjust	返回调整	Adjust Layers
+animation.mix.preview	预览组合	Preview Mix
+animation.mix.bake	烘焙组合	Bake Mix
+animation.mix.close	关闭组合	Close Mix
+animation.mix.start	开始秒	Start (s)
+animation.mix.duration	长度秒	Length (s)
+animation.mix.in	入点秒	In (s)
+animation.mix.out	出点秒	Out (s)
+animation.mix.speed	速度	Speed
+animation.mix.weight	层权重	Weight
+animation.mix.fade-in	淡入秒	Fade In (s)
+animation.mix.fade-out	淡出秒	Fade Out (s)
+animation.mix.instructions	从下到上叠加动作。选骨后可限制到其子树，入点和出点取原动作秒数。	Higher layers override lower ones. Choose a bone to limit the layer to its subtree. In and Out refer to the source clip.
+animation.mix.playing	正在试播组合。可拖动播放头检查结果，烘焙组合后在当前 GLB 新增独立动作。	Scrub to inspect the mix. Bake Mix adds a separate clip to this GLB.
+animation.mix.closed	已关闭动作组合，源动作保留	Clip mixer closed. Source clips are unchanged.
+animation.mix.adjusting	已返回组合设置	Returned to layer settings.
+animation.mix.cancelled	已取消动作组合	Clip mix cancelled.
+animation.mix.preparing	正在准备组合试播，按 Esc 取消	Preparing mix preview. Press Esc to cancel.
+animation.mix.committing	正在将组合烘焙为独立动作，按 Esc 取消	Baking mix as a separate clip. Press Esc to cancel.
+animation.events.track	动画事件	Animation Events
+animation.events.add	添加事件	Add Event
+animation.events.name	事件名	Event Name
+animation.events.parameters	参数 (JSON)	Parameters (JSON)
+animation.events.instant	终点留空为单点	Leave the end blank for a point event
+animation.events.previous	上一事件	Previous Event
+animation.events.next	下一事件	Next Event
+animation.events.remove	删除事件	Delete Event
 animation.exit	退出编辑	Exit Edit
 animation.edit	编辑动画	Edit Clip
 animation.summary	{index}/{count} · {duration}秒	{index}/{count} · {duration}s
@@ -2042,6 +2095,21 @@ rig.point.right_knee	右膝	Right Knee
 rig.point.right_ankle	右踝	Right Ankle
 rig.point.right_toe	右脚趾根	Right Toe Base
 animation.curve	曲线	Curve
+animation.curve.collapse	收起曲线	Hide Curve
+animation.curve.pin	固定对照	Pin Curve
+animation.curve.auto	自动切线	Auto Tangents
+animation.curve.smooth	平滑切线	Smooth Tangents
+animation.curve.factor	时长倍率	Duration ×
+animation.curve.error	精简误差	Tolerance
+animation.curve.scale	缩放选区	Scale Keys
+animation.curve.reverse	反转选区	Reverse Keys
+animation.curve.simplify	精简选区	Reduce Keys
+animation.curve.close	首尾闭合	Close Loop
+animation.curve.no_selection	请先选择关键帧	Select keyframes first
+animation.curve.invalid_factor	选区时长倍率须为正数	Use a positive time scale
+animation.curve.interval	时间变换需要至少两个不同时间的关键帧	Select keys at two or more different times
+animation.curve.invalid_error	精简误差须为非负有限数	The tolerance must be a finite, nonnegative number
+animation.curve.need_cubic	请先切换到三次样条再调整切线	Choose cubic spline interpolation before editing tangents
 motion.region.tab	动画触发	Animation Triggers
 motion.region.help	选择主场景的动画片段。新增时先点「绘制新区域」，再设置新区的高度和动作，在场景视口点选两个对角。直接修改下方参数会更新当前选中的区域。	Select a scene animation. For a new region, click Draw New Region, set its height and actions, then pick two opposite corners in the scene viewport. Editing the fields directly updates the selected region.
 motion.region.previous_clip	上一片段	Previous Clip

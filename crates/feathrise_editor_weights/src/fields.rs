@@ -39,6 +39,7 @@ impl FieldDisplay for Field {
         }
         match self {
             Self::Radius | Self::Strength => session.tool.paint(),
+            Self::TransferStrength | Self::CleanThreshold => session.tool != Tool::Bone,
             Self::Amount => {
                 session.tool == Tool::Set
                     && !session.drafts[session.surface].selection.is_empty()
@@ -51,6 +52,8 @@ impl FieldDisplay for Field {
         match self {
             Self::Radius => (4.0, 256.0, 1.0, 32.0, "px"),
             Self::Strength => (1.0, 100.0, 1.0, 30.0, "%"),
+            Self::TransferStrength => (0.0, 100.0, 1.0, 100.0, "%"),
+            Self::CleanThreshold => (0.0, 100.0, 0.1, 1.0, "%"),
             Self::Amount => (0.0, 100.0, 0.5, 50.0, "%"),
         }
     }
@@ -58,6 +61,8 @@ impl FieldDisplay for Field {
         match self {
             Self::Radius => tr(locale, "半径", "Radius"),
             Self::Strength => tr(locale, "强度", "Strength"),
+            Self::TransferStrength => tr(locale, "传递强度", "Transfer"),
+            Self::CleanThreshold => tr(locale, "清理阈值", "Threshold"),
             Self::Amount => tr(locale, "设定权重", "Target weight"),
         }
     }
@@ -65,6 +70,8 @@ impl FieldDisplay for Field {
         match self {
             Self::Radius => session.radius,
             Self::Strength => session.strength * 100.0,
+            Self::TransferStrength => session.transfer_strength * 100.0,
+            Self::CleanThreshold => session.clean_threshold * 100.0,
             Self::Amount => session.amount * 100.0,
         }
     }
@@ -124,7 +131,7 @@ pub(super) fn input(
         let Ok(field) = fields.get(commit.entity) else {
             continue;
         };
-        if moving && *field == Field::Amount || commit.outcome != NumericInputCommitOutcome::Accepted
+        if moving && !matches!(field, Field::Radius | Field::Strength) || commit.outcome != NumericInputCommitOutcome::Accepted
             || !gate.open(&editor)
             || state.busy()
         {
@@ -145,6 +152,8 @@ pub(super) fn input(
         match field {
             Field::Radius => session.radius = value,
             Field::Strength => session.strength = value * 0.01,
+            Field::TransferStrength => session.transfer_strength = value * 0.01,
+            Field::CleanThreshold => session.clean_threshold = value * 0.01,
             Field::Amount => session.amount = value * 0.01,
         }
         state.bump();
@@ -176,7 +185,7 @@ pub(super) fn sync(
     let context = state.session.as_ref().filter(|session| {
         editor.open && matches_context(&target, &sidebar, session)
     });
-    let shows = |field: Field| (!moving || field != Field::Amount)
+    let shows = |field: Field| (!moving || matches!(field, Field::Radius | Field::Strength))
         && context.is_some_and(|session| field.applies(session));
     let display = if shows(Field::Radius) || shows(Field::Amount) {
         Display::Flex

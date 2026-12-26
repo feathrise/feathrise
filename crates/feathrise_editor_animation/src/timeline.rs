@@ -16,6 +16,7 @@ use super::{
     components::AnimationAction, context::AnimationContext, data::AnimationDocument,
     resources::{AnimationEditorState, PendingAction, Session}, types::KeySelection,
 };
+mod events;
 
 pub(super) fn viewport(session: &Session) -> Viewport {
     Viewport { start: session.window_start, span: session.window_span,
@@ -107,6 +108,7 @@ pub(super) fn enabled(action: Action, state: &AnimationEditorState, session: &Se
     if state.busy() { return false; }
     let author = writing && state.editable();
     match action {
+        Action::PreviousKey | Action::NextKey | Action::Copy if state.mix_preview().is_some() => false,
         Action::Undo => author && (session.cursor > 0 || session.pose.is_some()),
         Action::Redo => author && session.cursor < session.history.len(),
         _ if session.document.clips.get(session.clip).is_none() => false,
@@ -116,16 +118,29 @@ pub(super) fn enabled(action: Action, state: &AnimationEditorState, session: &Se
         Action::DeleteKeys => author && session.pose.is_none() && (!session.selected.0.is_empty() || session.key.is_some()),
         Action::Copy => !session.selected.0.is_empty() && (!state.in_place_rig_preview() || author),
         Action::Paste => author && session.pose.is_none() && state.clipboard.is_some(),
-        Action::Play => session.pose.is_none() && session.metadata.durations[session.clip] > 0.0,
+        Action::Play => session.pose.is_none() && state.playback_duration() > 0.0,
         _ => true,
     }
 }
 
-fn project_rows(session: &Session, locale: EditorLocale) -> Vec<PanelRow> {
+fn project_rows(session: &Session, locale: EditorLocale, preview: Option<&super::resources::MixDraft>) -> Vec<PanelRow> {
+    if let Some(draft) = preview {
+        let preview = draft.preview.as_ref().unwrap();
+        let events = &preview.snapshot.clip.events;
+        let count = usize::from(!events.is_empty());
+        return (session.page..(session.page + session.page_size).min(count + draft.layers.len())).map(|row| {
+            if row < count { return events::row(events, &preview.events, locale); }
+            super::mix::layer_row(session, draft, row - count)
+        }).collect();
+    }
     let selection = Arc::new(session.selected.clone());
     let document = Arc::downgrade(&session.document);
     let clip = &session.document.clips[session.clip];
-    session.visible_tree_rows().into_iter().map(|row| match row {
+    let events = &clip.events;
+    let first = (session.page == 0 && !events.is_empty()).then(|| {
+        events::row(events, &session.metadata.event_order[session.clip], locale)
+    });
+    first.into_iter().chain(session.visible_tree_rows().into_iter().map(|row| match row {
         ChannelTreeRow::Group { node, expanded } => {
             let object = session.document.nodes.get(node);
             let expandable = session.metadata.channel_trees[session.clip].is_parent(node)
@@ -151,7 +166,7 @@ fn project_rows(session: &Session, locale: EditorLocale) -> Vec<PanelRow> {
                 document: document.clone(), clip: session.clip, track, selection: selection.clone(),
             })),
         },
-    }).collect()
+    })).collect()
 }
 
 pub(super) fn prepare(
@@ -192,11 +207,12 @@ pub(super) fn prepare(
         binding.rows_at = None;
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
+    let mixing = state.mix_draft().filter(|d| d.preview.is_some());
     let rows_at = (state.revision, session.page, session.page_size, locale);
     if binding.rows_at != Some(rows_at) {
-        panel.rows = project_rows(session, locale);
+        panel.rows = project_rows(session, locale, mixing);
         // 插键写入所选通道，不根据树上当前可见的首行或姿势工具推断目标。
-        panel.active_channel = session.selected_node.and_then(|node| {
+        panel.active_channel = session.selected_node.filter(|_| mixing.is_none()).and_then(|node| {
             let channels = &session.document.clips[session.clip].channels;
             let paths = session.keying_tracks.iter().map(|row| channels[row].path.as_str());
             active_channel_labels(&session.document.nodes[node].name, paths, locale)
@@ -212,12 +228,13 @@ pub(super) fn prepare(
     let writing = state.editing_animation() && !host.weights_own_viewport;
     panel.identity = Some(binding.generation);
     panel.viewport = viewport(session);
-    panel.row_count = session.tree_len();
+    panel.row_count = mixing.map_or_else(|| session.tree_len(), |d|
+        d.layers.len() + usize::from(!d.preview.as_ref().unwrap().snapshot.clip.events.is_empty()));
     panel.fps = state.fps;
     panel.playing = state.playing;
     panel.speed = state.speed;
     panel.position = session.position;
-    panel.duration = session.metadata.durations[session.clip];
+    panel.duration = state.playback_duration();
     panel.set_playback(state.playback);
     panel.editable = allowed && writing && state.editable() && !state.busy();
     panel.can_seek = allowed && session.pose.is_none() && !state.busy();
@@ -231,6 +248,7 @@ pub(super) fn choose_row(state: &mut AnimationEditorState, row: RowId, disclosur
     let tool = state.pose_tool;
     let Some(s) = state.current_mut() else { return; };
     match row {
+        RowId::Events => return,
         RowId::Group(node) if disclosure => s.toggle_group(node),
         RowId::Group(node) => {
             s.select_channel_row(node, None);
@@ -265,7 +283,7 @@ impl panel::TimelineDocument for GlbTimeline<'_> {
 
     fn playback(&self) -> panel::Playback {
         let session = self.session();
-        panel::Playback { position: f64::from(session.position), duration: session.metadata.durations[session.clip],
+        panel::Playback { position: f64::from(session.position), duration: self.state.playback_duration(),
             playing: self.state.playing, fps: self.state.fps }
     }
 
@@ -318,6 +336,7 @@ impl panel::TimelineDocument for GlbTimeline<'_> {
     }
 
     fn select_row(&mut self, row: RowId, disclosure: bool, additive: bool) {
+        if self.state.mix_preview().is_some() { return; }
         choose_row(self.state, row, disclosure, additive);
         if !disclosure && let Some(tree) = self.tree.as_deref_mut() { tree.inspect_animation_node(self.state); }
     }
@@ -347,7 +366,7 @@ pub(super) fn toggle_playback(state: &mut AnimationEditorState) {
 
 pub(super) fn apply(
     binding: Res<InputBinding>, mut state: ResMut<AnimationEditorState>, mut tree: Option<ResMut<GlbTreeSelection>>,
-    panels: Query<(&Host, &PanelState)>,
+    panels: Query<(&Host, &PanelState)>, management: Option<ResMut<super::clip_management::ClipManagement>>,
 ) {
     if state.timeline_document_command.is_some() {
         state.timeline_document_command = None;
@@ -360,6 +379,9 @@ pub(super) fn apply(
     state.mouse_owned |= panel.mouse_owned;
     state.timeline_held = panel.held;
     if state.current().is_some_and(|s| binding.matches(&state, s)) {
+        if let Some(mut management) = management && events::select(&mut state, panel, &mut management) {
+            return;
+        }
         panel.apply(&mut GlbTimeline { state: &mut state, tree: tree.as_deref_mut() });
     }
 }
@@ -435,7 +457,7 @@ mod tests {
         let mut session = Session::new(document);
         session.page_size = 12;
         session.position = 0.5;
-        let rows = project_rows(&session, EditorLocale::Chinese);
+        let rows = project_rows(&session, EditorLocale::Chinese, None);
         assert_eq!(rows.iter().map(|r| (r.label.as_str(), r.nested)).collect::<Vec<_>>(), [
             ("Player", false), ("Hips", true), ("位置", true), ("Spine", true), ("Spine1", true),
             ("Cube", false), ("位置", false),
@@ -448,7 +470,7 @@ mod tests {
         session.toggle_group(0);
         assert_eq!(session.tree_len(), 3);
         session.select_node(3);
-        let rows = project_rows(&session, EditorLocale::Chinese);
+        let rows = project_rows(&session, EditorLocale::Chinese, None);
         assert_eq!(rows.len(), 6);
         assert_eq!((rows[0].expanded, rows[1].expanded), (Some(true), Some(false)));
         assert!(rows[3].selected && rows[3].label == "Spine1");
@@ -465,13 +487,13 @@ mod tests {
         }));
         document.clips.push(document.create_clip().unwrap());
         let mut session = Session::new(document);
-        let rows = project_rows(&session, EditorLocale::Chinese);
+        let rows = project_rows(&session, EditorLocale::Chinese, None);
         assert_eq!(rows[0].label, "骨骼");
         assert!(!rows[0].selectable && rows[1].selectable && rows[1].nested);
         let RowId::Group(header) = rows[0].id else { panic!() };
         session.toggle_group(header);
         assert_eq!(session.tree_len(), 1);
-        assert_eq!(project_rows(&session, EditorLocale::English)[0].label, "Bones");
+        assert_eq!(project_rows(&session, EditorLocale::English, None)[0].label, "Bones");
         session.select_node(0);
         assert_eq!(session.selected_node, Some(0));
         assert!(session.tree_len() > 1);
@@ -784,6 +806,40 @@ mod tests {
         assert_eq!(app.world().resource::<AnimationEditorState>().current().unwrap().page, 2);
         click(&mut app, lane, Action::PreviousPage);
         assert_eq!(app.world().resource::<AnimationEditorState>().current().unwrap().page, 0);
+    }
+
+    #[test]
+    fn animation_events_track_selects_the_range_without_dragging_bone_keys() {
+        use crate::{clip_management::ClipManagement, data::AnimationEventMarker, resources::Metadata};
+        let (mut app, lane) = fixture(Some(0));
+        app.init_resource::<ClipManagement>();
+        {
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            let session = state.current_mut().unwrap();
+            let item = |name: &str, start, end| AnimationEventMarker { name: name.into(), start, end, params: default() };
+            Arc::make_mut(&mut session.document).clips[0].events =
+                [item("脚步", 1.75, None), item("蓄力", 0.5, Some(1.5))].into();
+            session.metadata = Metadata::new(&session.document);
+            session.page = 0;
+        }
+        app.update();
+        let root = app.world().get::<ChildOf>(lane).unwrap().parent();
+        let panel = app.world().get::<PanelState>(root).unwrap();
+        assert_eq!(panel.rows[0].id, RowId::Events);
+        let keys = panel.rows[0].keys.as_ref().unwrap();
+        assert_eq!(keys.style(0).unwrap().label, "蓄力");
+        assert_eq!(keys.style(1).unwrap().label, "脚步");
+        assert_eq!(keys.end(0), 1.5);
+        cursor(&mut app, lane, 0., 0.);
+        pointer_button(&mut app, lane, true);
+        app.update();
+        assert_eq!(app.world().resource::<AnimationEditorState>().current().unwrap().position, 0.5);
+        cursor(&mut app, lane, 0.25, 0.);
+        pointer_button(&mut app, lane, false);
+        app.update();
+        let state = app.world().resource::<AnimationEditorState>();
+        assert_eq!(state.current().unwrap().position, 0.5);
+        assert!(state.pending.is_none());
     }
 
     #[test]

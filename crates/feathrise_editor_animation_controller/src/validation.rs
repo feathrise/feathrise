@@ -148,7 +148,7 @@ fn state_count(world: &World) -> usize { world.resource::<Studio>().definition.a
 
 fn listed_rule_ids(world: &mut World, mixing: bool) -> Vec<String> {
     let mut ids: Vec<_> = world.query_filtered::<&Action, With<view::RuleRow>>().iter(world).filter_map(|action| match action {
-        Action::Mix(id) if mixing => Some(id.clone()), Action::Edge(_, id) if !mixing => Some(id.clone()), _ => None,
+        Action::Mix(_, id) if mixing => Some(id.clone()), Action::Edge(_, id) if !mixing => Some(id.clone()), _ => None,
     }).collect();
     ids.sort_unstable(); ids
 }
@@ -752,8 +752,16 @@ fn drive(world: &mut World) {
         if run.stage == usize::MAX { return; }
         let Some(window) = world.query_filtered::<Entity,With<PrimaryWindow>>().iter(world).next() else { return; };
         let error = if run.since.elapsed() > Duration::from_secs(35) {
-            Some(format!("状态机 {} 阶段步骤 {} 超时；控制器 {:?}；文档 {:?}；按钮 {:?}",run.phase,run.stage,
-                world.resource::<Studio>().notice,world.resource::<DocumentState>().current().map(|doc| (&doc.path,&doc.status)),run.pending_click))
+            // 区分资源反复换代、绑定未采用和窗口控件等待，不把播放器故障误诊为按钮超时。
+            let layout = preview_layout(world);
+            let labels = active_rules_text(world);
+            let preview = world.get_resource::<feathrise_editor_animation_model::media::AssetPreviewState>()
+                .and_then(|preview| preview.model.as_ref().map(|model| (model.generation, &preview.status)));
+            let playback = world.resource::<Playback>();
+            let status = playback.rig.and_then(|entity| world.get::<ControllerStatus>(entity));
+            Some(format!("状态机 {} 阶段步骤 {} 超时；控制器 {:?}；文档 {:?}；按钮 {:?}；场景 {preview:?}；模型代次 {:?}；根 {:?}；播放器 {:?}；预览 {:?}；布局 {layout:?}；规则 {labels:?}；回执 {status:?}",
+                run.phase,run.stage,world.resource::<Studio>().notice,world.resource::<DocumentState>().current().map(|doc| (&doc.path,&doc.status)),
+                run.pending_click,playback.generation,playback.rig,playback.player,playback.notice))
         } else { match step(world,&mut run,window) { Ok(true) => {run.stage+=1;run.since=Instant::now();None} Ok(false) => None,Err(error) => Some(error) } };
         if error.is_none() && run.shot.is_none() { return; }
         let native = world.get::<Window>(window).map(|w| json!({"pid":std::process::id(),"title":w.title,"visible":w.visible}));

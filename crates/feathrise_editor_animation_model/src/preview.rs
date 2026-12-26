@@ -26,6 +26,8 @@ pub use feathrise_scene_content::SceneMotionMaterialSample;
 #[derive(Default)]
 pub struct RigFrame {
     pub root: Mat4,
+    /// 组合草稿与源动作共用片段编号，离开试播后不能拿上一帧组合姿态开始编辑。
+    pub mix: bool,
     pub dynamics: crate::rig::RigState,
     pub controllers: std::collections::HashSet<usize>,
     pub error: Option<String>,
@@ -81,7 +83,7 @@ impl Pose {
     }
 
     pub fn can_start_edit(&self, editor: &AnimationEditorState) -> bool {
-        editor.current().is_some_and(|session| {
+        !self.rig.mix && editor.mix_preview().is_none() && editor.current().is_some_and(|session| {
             self.matches_session(session)
                 && self.draft == session.pose
                 // 播放中从实际显示帧起手；暂停定位或还原姿势后必须等当前完整结果，不能跳回旧帧。
@@ -208,6 +210,7 @@ impl PreviewRuntime {
         path: &str,
     ) -> Option<(WeightFrame, Entity)> {
         let time = self.published_weight_time(editor)?;
+        if self.published_pose.as_ref()?.rig.mix || editor.mix_preview().is_some() { return None; }
         let identity = binding.identity.as_ref()?;
         if editor.source() != Some(identity.source.as_path())
             || identity.revision != editor.source_revision() || identity.request != editor.model_binding_revision
@@ -286,7 +289,8 @@ impl PreviewRuntime {
     pub fn rig_pose_published(&self, editor: &AnimationEditorState) -> bool {
         self.in_place_hidden_scene.is_some()
             && self.published_pose.as_ref().is_some_and(|pose|
-                editor.current().is_some_and(|session| pose.matches_session(session)))
+                pose.rig.mix == editor.mix_preview().is_some()
+                    && editor.current().is_some_and(|session| pose.matches_session(session)))
     }
 
     fn skeleton_ready(&self, source: &Path, scene: Entity) -> bool {

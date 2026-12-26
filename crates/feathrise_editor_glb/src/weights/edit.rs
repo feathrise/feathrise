@@ -206,12 +206,38 @@ pub(super) fn prepare(
     let mut picked_vertex = None;
     match operation {
         Operation::Refresh => {}
-        Operation::Transfer { source, weights: body, locks } => {
-            if source == surface { return Err("请切换到要接收权重的服装图元".into()); }
-            let from = doc.surfaces.get(source).ok_or("来源图元已失效")?;
-            let draft = super::transfer::transfer(from, &body, geometry, &before, &locks, cancel)?;
-            changed = draft.iter().zip(before.iter()).filter(|(a, b)| a != b).count();
-            if changed > 0 { weights = draft.into(); }
+        Operation::Transfer { ref locks, selection_only: local, strength: amount, .. }
+        | Operation::Clean { ref locks, selection_only: local, threshold: amount, .. } => {
+            if locks.len() != geometry.info.skin.joints.len() || !(0.0..=1.0).contains(&amount) {
+                return Err("骨骼锁或权重参数无效".into());
+            }
+            if local && selection.is_empty() { return Err("请先选择要处理的顶点".into()); }
+            let transfer = if let Operation::Transfer { source, external, weights, .. } = &operation {
+                if external.is_none() && *source == surface { return Err("请切换到要接收权重的服装图元".into()); }
+                Some(super::transfer::Transfer::new(doc, *source, weights, &geometry.info.skin, external.as_ref(), cancel)?)
+            } else { None };
+            let inspect = matches!(operation, Operation::Clean { inspect: true, .. });
+            let mut weak = Vec::new();
+            let mut draft = None;
+            let count = if local { selection.len() } else { before.len() };
+            for i in 0..count {
+                if i % 2048 == 0 { active(cancel)?; }
+                let k = if local { selection[i] as usize } else { i };
+                let row = *before.get(k).ok_or("选区中包含已失效的顶点")?;
+                let next = if let Some(transfer) = &transfer {
+                    transfer.sample(geometry.points.positions[k], row, locks, amount, cancel)?
+                } else { super::influences::clean(row, amount, locks) };
+                if next != row {
+                    if inspect {
+                        weak.push(k as u32);
+                    } else {
+                        draft.get_or_insert_with(|| before.to_vec())[k] = next;
+                        changed += 1;
+                    }
+                }
+            }
+            if inspect { selection = weak.into(); }
+            if let Some(draft) = draft { weights = draft.into(); }
         }
         Operation::Select(query, pose) => {
             let mut selected = if let Some(pose) = pose {

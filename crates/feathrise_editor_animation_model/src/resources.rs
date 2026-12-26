@@ -122,6 +122,14 @@ pub enum Edit {
         before: String,
         after: String,
     },
+    /// 单个通知的增删改复用文件历史，未修改的事件和动画曲线不进入此条历史。
+    Event {
+        clip: usize,
+        id: usize,
+        index: usize,
+        before: Option<AnimationEventMarker>,
+        after: Option<AnimationEventMarker>,
+    },
     /// 复制和删除共用一个可逆的片段槽位变更。
     ClipSlot {
         position: usize,
@@ -159,7 +167,7 @@ impl Edit {
             Self::MaterialSlot(_) | Self::Structure { .. } | Self::MeshGeometry { .. } | Self::JointLimit { .. } => (0, 0), // 文件编辑保留当前动画选区。
             Self::AppendClip(clip) => (clip.source_index, 0),
             Self::AppendClips { position, .. } => (*position, 0),
-            Self::RenameClip { clip, .. } => (*clip, 0),
+            Self::RenameClip { clip, .. } | Self::Event { clip, .. } => (*clip, 0),
             Self::ClipSlot { position, .. } => (*position, 0),
             Self::Channels { clip, values, first_appended, .. } => {
                 (*clip, values.first().map_or(*first_appended, |v| v.0))
@@ -174,7 +182,22 @@ impl Edit {
         doc: &mut AnimationDocument,
         forward: bool,
     ) -> Result<Option<usize>, String> {
+        let selected = self.apply_inner(doc, forward)?;
+        // 删除、移动最后一帧也可能缩短动作。不能留下只能在编辑器看见、游戏永远播不到的事件。
+        if matches!(self, Self::Key { .. } | Self::Channels { .. }) {
+            let clip = &doc.clips[self.target().0];
+            if !clip.events.is_empty() { validate_events(&clip.events, doc.clip_duration(clip))?; }
+        }
+        Ok(selected)
+    }
+
+    fn apply_inner(&self, doc: &mut AnimationDocument, forward: bool) -> Result<Option<usize>, String> {
         match self {
+            Self::Event { clip, id, index, before, after } => {
+                let (previous, next) = if forward { (before, after) } else { (after, before) };
+                doc.edit_event(*clip, *id, *index, previous.as_ref(), next.as_ref())?;
+                Ok(None)
+            }
             Self::MaterialSlot(edit) => doc.apply_material(edit, forward).map(|_| None),
             Self::JointLimit { node, before, after } => {
                 let (expected, value) = if forward { (before, after) } else { (after, before) };
@@ -462,21 +485,27 @@ impl Session {
     }
 
     pub fn tree_len(&self) -> usize {
-        self.metadata.channel_trees.get(self.clip)
-            .map_or(0, |tree| self.tree.len(self.clip, tree))
+        self.metadata.channel_trees.get(self.clip).map_or(0, |tree| self.tree.len(self.clip, tree) + self.event_row_count())
+    }
+
+    fn event_row_count(&self) -> usize {
+        usize::from(self.document.clips.get(self.clip).is_some_and(|clip| !clip.events.is_empty()))
     }
 
     /// 仅投影可见槽；分组计数预先构建，折叠和定位不扫描整份动画。
     pub fn visible_tree_rows(&self) -> Vec<ChannelTreeRow> {
         let Some(tree) = self.metadata.channel_trees.get(self.clip) else { return Vec::new(); };
-        self.tree.rows(self.clip, tree, self.page, self.page_size)
+        let offset = self.event_row_count();
+        self.tree.rows(self.clip, tree, self.page.saturating_sub(offset),
+            self.page_size.saturating_sub(offset.saturating_sub(self.page)))
     }
 
     pub fn visible_channels(&self) -> Vec<Option<usize>> {
-        self.visible_tree_rows().into_iter().map(|row| match row {
+        let event = (self.page == 0 && self.page_size > 0 && self.event_row_count() > 0).then_some(None);
+        event.into_iter().chain(self.visible_tree_rows().into_iter().map(|row| match row {
             ChannelTreeRow::Channel(index) => Some(index),
             ChannelTreeRow::Group { .. } => None,
-        }).collect()
+        })).collect()
     }
 
     pub fn toggle_group(&mut self, node: usize) {
@@ -538,6 +567,7 @@ impl Session {
             && let Some(row) = self.tree.locate(self.clip, tree, node)
         {
             // 首屏容得下目标骨骼和首条通道时，也保留它所属的父对象。
+            let row = row + self.event_row_count();
             self.page = if self.metadata.joints.contains(&node) && row + 1 < self.page_size { 0 } else { row };
         }
     }
@@ -643,8 +673,34 @@ impl Session {
     }
 }
 
+/// 时间轴按起点显示，写入和撤销仍使用作者的原始序号。
+pub struct EventSlot {
+    pub source: usize,
+    /// 截至本槽结束最晚的区间。点事件或短区间不能截断其下方的长区间。
+    pub longest: usize,
+}
+
+impl EventSlot {
+    /// 原片段和试播候选都在后台建立索引，视口平移只需一次二分。
+    pub fn ordered(events: &[AnimationEventMarker]) -> Arc<[Self]> {
+        let mut order: Vec<_> = (0..events.len()).map(|source| Self { source, longest: 0 }).collect();
+        // 已校验为片段内的有限时间，正负零也要与 SDK 一样保留作者顺序。
+        order.sort_by(|a, b| events[a.source].start.partial_cmp(&events[b.source].start).unwrap());
+        let (mut longest, mut end) = (0, 0.);
+        for (i, slot) in order.iter_mut().enumerate() {
+            if let Some(stop) = events[slot.source].end && stop >= end {
+                (longest, end) = (i, stop);
+            }
+            slot.longest = longest;
+        }
+        order.into()
+    }
+}
+
 pub struct Metadata {
     pub durations: Vec<f32>,
+    /// 按起点稳定排序的源事件编号。时间轴只二分可见区，同帧的事件仍可逐个查看。
+    pub event_order: Vec<Arc<[EventSlot]>>,
     /// 同一片段可以同时含骨骼和普通节点。随文档建立索引，切换目标时不逐帧扫描骨架。
     pub joints: HashSet<usize>,
     pub channels_by_node: Vec<HashMap<usize, Vec<usize>>>,
@@ -687,6 +743,7 @@ impl Metadata {
                 })
                 .collect(),
             channel_trees,
+            event_order: document.clips.iter().map(|clip| EventSlot::ordered(&clip.events)).collect(),
             durations: document.clips.iter().map(|clip| document.clip_duration(clip)).collect(),
         }
     }
@@ -725,6 +782,7 @@ pub struct PendingModelAction {
 }
 
 pub enum TaskResult {
+    MixPreview { snapshot: ClipSnapshot, duration: f32, events: Arc<[EventSlot]> },
     ModelEdit { owner: ModelEditOwner, expected: Arc<AnimationDocument>, origin: StructureOrigin,
         pose: Option<super::preview::WeightPoseTicket>, result: Box<TaskResult> },
     /// 另存副本保留当前文档的保存游标、历史和磁盘基线。
@@ -797,7 +855,26 @@ pub struct GlbPublication {
 pub struct RigBake {
     pub version: AnimationDocumentVersion,
     pub clip: usize,
+    pub mixing: bool,
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// 与当前文档及动作绑定的临时组合。层参数不写回源动作，切换目标即失效。
+pub struct MixDraft {
+    pub version: AnimationDocumentVersion,
+    pub source: PathBuf,
+    pub source_revision: u64,
+    pub clip: usize,
+    pub layers: Arc<Vec<MixLayer>>,
+    pub index: usize,
+    pub preview: Option<MixPreview>,
+}
+
+pub struct MixPreview {
+    pub snapshot: ClipSnapshot,
+    pub events: Arc<[EventSlot]>,
+    pub duration: f32,
+    pub previous_view: (f32, f32, f32, usize),
 }
 
 pub struct Work {
@@ -833,6 +910,7 @@ impl DocumentSaveWait {
 
 /// 单份待释放所有权；不在采用帧析构旧曲线、旧历史或迟到读取的大文件二进制。
 pub enum Retired {
+    Mix(MixDraft),
     Clipboard(Arc<super::types::Clipboard>),
     Session(Session),
     Document {
@@ -850,6 +928,7 @@ impl Retired {
     /// 只由唯一计算任务调用；显式消费各类所有权，最后一个 Arc 也在后台归还。
     pub fn release(self) {
         match self {
+            Self::Mix(draft) => drop(draft),
             Self::Clipboard(value) => drop(value),
             Self::Session(session) => drop(session),
             Self::Document {
@@ -1103,6 +1182,7 @@ pub struct AnimationEditorState {
     /// 本轮组合的唯一授权，切工程、文件或目标热更立即撤销；后台发布仅持弱引用。
     pub composition_ticket: Option<Arc<()>>,
     pub rig_bake: Option<RigBake>,
+    pub mix: Option<MixDraft>,
     /// 所选另存的写入目标可以与其作者源不同，两个入口都核对真正的目标。
     pub composition_output: Option<PathBuf>,
     pub selection_written: bool,
@@ -1167,6 +1247,7 @@ impl Default for AnimationEditorState {
             export_overwrite: None,
             composition_ticket: None,
             rig_bake: None,
+            mix: None,
             composition_output: None,
             selection_written: false,
             active: None,
@@ -1487,8 +1568,25 @@ impl AnimationEditorState {
             self.changed(); // 失效尚未发布的候选姿态，保留此刻已显示的帧。
         }
     }
+    pub fn mix_draft(&self) -> Option<&MixDraft> {
+        let draft = self.mix.as_ref()?;
+        let session = self.current()?;
+        (draft.source_revision == self.source_revision && draft.clip == session.clip
+            && draft.version.matches(session) && !session.source_changed && !self.retargeting()
+            && self.editing_animation()).then_some(draft)
+    }
+
+    pub fn mix_preview(&self) -> Option<&ClipSnapshot> {
+        Some(&self.mix_draft()?.preview.as_ref()?.snapshot)
+    }
+
+    pub fn playback_duration(&self) -> f32 {
+        self.mix_draft().and_then(|draft| draft.preview.as_ref().map(|p| p.duration))
+            .or_else(|| self.current().and_then(|s| s.metadata.durations.get(s.clip).copied())).unwrap_or_default()
+    }
+
     pub fn editable(&self) -> bool {
-        self.editing_animation()
+        self.editing_animation() && self.mix_preview().is_none()
     }
     pub fn owns_mouse(&self) -> bool {
         self.mouse_owned || self.drag.is_some() || self.timeline_held || self.pose_mouse_owned
@@ -1789,16 +1887,11 @@ impl AnimationEditorState {
         if !position.is_finite() {
             return;
         }
+        let duration = self.playback_duration();
         if let Some(session) = self.current_mut() {
             if session.pose.is_some() {
                 return;
             } // 未插帧姿势必须显式插入或还原，避免时间切换静默丢稿。
-            let duration = session
-                .metadata
-                .durations
-                .get(session.clip)
-                .copied()
-                .unwrap_or(0.0);
             session.position = position.clamp(
                 0.0,
                 duration.max(session.window_start + session.window_span),
@@ -1856,9 +1949,9 @@ impl AnimationEditorState {
         let Some(clip) = session.document.clips.get(session.clip) else {
             return view;
         };
-        view.clip_name = clip.name.clone();
+        view.clip_name = self.mix_preview().map_or_else(|| clip.name.clone(), |p| format!("试播 · {}", p.clip.name));
         view.clip_source_index = clip.source_index;
-        view.duration = session.metadata.durations[session.clip];
+        view.duration = self.playback_duration();
         view.position = session.position;
         if let Some(channel) = session.channel.and_then(|i| clip.channels.get(i)) {
             view.interpolation = channel.interpolation.clone();

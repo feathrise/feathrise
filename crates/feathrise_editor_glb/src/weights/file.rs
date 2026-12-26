@@ -32,6 +32,31 @@ struct Remap {
     order: Vec<usize>,
 }
 
+/// 已有图元修权和新增服装共用关节槽检查和 GLB 交错编码。
+pub(super) fn encode_rows(weights: &[VertexWeights], count: usize, slot_map: Option<&[usize]>,
+    cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    let length = weights.len().checked_mul(24).ok_or("GLB 权重长度溢出")?;
+    let mut bytes = Vec::new();
+    bytes.try_reserve(length).map_err(|_| "无法为权重缓冲分配空间")?;
+    for block in weights.chunks(4096) {
+        active(cancel)?;
+        for row in block {
+            validate_row(row, count)?;
+            for (joint, weight) in row.joints.into_iter().zip(row.weights) {
+                let mapped = slot_map.map_or(joint, |slots| slots[joint]);
+                let local = match u16::try_from(mapped) {
+                    Ok(local) => local,
+                    Err(_) if weight == 0.0 => 0,
+                    Err(_) => return Err("实际关节影响需要自动分片".into()),
+                };
+                bytes.extend(local.to_le_bytes());
+            }
+            for weight in row.weights { bytes.extend(weight.to_le_bytes()); }
+        }
+    }
+    Ok(bytes)
+}
+
 pub(super) fn encode_bytes(doc: &Document, draft: &[Arc<[VertexWeights]>], cancel: &AtomicBool) -> Result<Arc<Vec<u8>>, String> {
     if draft.len() != doc.surfaces.len() {
         return Err("草稿与蒙皮图元数量不一致".into());
@@ -93,25 +118,7 @@ pub(super) fn encode_bytes(doc: &Document, draft: &[Arc<[VertexWeights]>], cance
             let surface = &doc.surfaces[index];
             let weights = &draft[index];
             if slot_map.is_none() && Arc::ptr_eq(&surface.info.original, weights) { continue; }
-            let length = weights.len().checked_mul(24).ok_or("GLB 权重长度溢出")?;
-            let mut bytes = Vec::new();
-            bytes.try_reserve(length).map_err(|_| "无法为权重缓冲分配空间")?;
-            for block in weights.chunks(4096) {
-                active(cancel)?;
-                for row in block {
-                    validate_row(row, first.skin.joints.len())?;
-                    for (joint, weight) in row.joints.into_iter().zip(row.weights) {
-                        let mapped = slot_map.as_ref().map_or(joint, |slots| slots[joint]);
-                        let local = match u16::try_from(mapped) {
-                            Ok(local) => local,
-                            Err(_) if weight == 0.0 => 0,
-                            Err(_) => return Err("实际关节影响需要自动分片".into()),
-                        };
-                        bytes.extend(local.to_le_bytes());
-                    }
-                    for weight in row.weights { bytes.extend(weight.to_le_bytes()); }
-                }
-            }
+            let bytes = encode_rows(weights, first.skin.joints.len(), slot_map.as_deref(), cancel)?;
             encoded.push(Encoded { node, mesh: surface.info.mesh, skin: surface.info.skin.index,
                 primitive: surface.info.primitive, count: weights.len(), bytes });
         }

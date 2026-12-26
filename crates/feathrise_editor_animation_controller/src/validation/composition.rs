@@ -2,8 +2,9 @@
 use super::{player::*, *};
 use bevy::input::{ButtonState, keyboard::Key, mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase};
 use feathrise_scene::character_animation::{GroupBlend, GroupMask, StateGroup};
-const NAMES: [&str; 4] = ["上下身组合", "全身权重组合", "加法组合", "自定义骨骼组合"];
+const NAMES: [&str; 5] = ["上下身组合", "全身权重组合", "加法组合", "自定义骨骼组合", "一维移动"];
 const AUTHOR_STEPS: usize = 18;
+const PLAY_STEPS: usize = 12;
 
 fn select(world: &mut World, run: &mut Run, window: Entity, action: Action) -> bool {
     let Some(target) = visible(world, |candidate: &Action| *candidate == action) else { return false; };
@@ -44,7 +45,11 @@ fn author(world: &mut World, run: &mut Run, window: Entity, index: usize, stage:
         4 => action(world, run, window, Action::AddToGroup),
         5 => field(world, Field::Name, NAMES[index]),
         6 => select(world, run, window, Action::MemberMask(0, match index { 0 => GroupMask::LowerBody, 3 => custom(), _ => GroupMask::FullBody })),
-        7 => select(world, run, window, Action::MemberMask(1, match index { 1 => GroupMask::FullBody, 3 => custom(), _ => GroupMask::UpperBody })),
+        7 => select(world, run, window, Action::MemberMask(1, match index { 1 | 4 => GroupMask::FullBody, 3 => custom(), _ => GroupMask::UpperBody })),
+        8 if index == 4 => select(world, run, window, Action::BlendSpace(true)),
+        9 if index == 4 => field(world, Field::AxisParameter, "speed"),
+        10 if index == 4 => field(world, Field::AxisThreshold(0), "2"),
+        11 if index == 4 => field(world, Field::AxisThreshold(1), "6"),
         8 => field(world, Field::MemberWeight(0), if index == 1 { "63" } else { "100" }),
         9 => field(world, Field::MemberWeight(1), if matches!(index, 1 | 2) { "37" } else { "100" }),
         10 => select(world, run, window, Action::MemberBlend(1, if index == 2 { GroupBlend::Add } else { GroupBlend::Blend })),
@@ -59,6 +64,7 @@ fn author(world: &mut World, run: &mut Run, window: Entity, index: usize, stage:
             if !verify_form(world)? { return Ok(false); }
             if index == 0 { screenshot(world, run, "controller-group-dialog.png")? }
             else if index == 3 { screenshot(world, run, "controller-group-custom-dialog.png")? }
+            else if index == 4 { screenshot(world, run, "controller-space-dialog.png")? }
             else { true }
         }
         16 => action(world, run, window, Action::Confirm),
@@ -99,7 +105,7 @@ fn verify_members(world: &mut World, run: &Run, player: Entity, graph_id: AssetI
     let (leg, _) = bone(world, player, "LeftUpLeg").ok_or("模型缺少大腿")?;
     let graph = world.resource::<Assets<AnimationGraph>>().get(graph_id).unwrap();
     let expected = match index {
-        1 => [[0.63, 0.37]; 2], 2 => [[1., 0.37], [1., 0.]], _ => [[0., 1.], [1., 0.]],
+        1 => [[0.63, 0.37]; 2], 2 => [[1., 0.37], [1., 0.]], 4 => [[0.75, 0.25]; 2], _ => [[0., 1.], [1., 0.]],
     };
     for (bone, expected) in [arm, leg].into_iter().zip(expected) {
         let mut actual = [0.; 2];
@@ -132,8 +138,12 @@ pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &st
     if !ready_document(world, DOCUMENT) { return Ok(false); }
     let walk = state_id(world, "行走").ok_or("夹具缺少行走")?;
     let attack = state_id(world, ATTACK).ok_or("夹具缺少攻击")?;
+    let running = state_id(world, "奔跑").or_else(|| state_id(world, "跑步")).ok_or("一维移动夹具缺少奔跑")?;
     let author_steps = if run.phase == "composition" { AUTHOR_STEPS * NAMES.len() } else { 0 };
-    if stage < author_steps { return author(world, run, window, stage / AUTHOR_STEPS, stage % AUTHOR_STEPS, &walk, &attack); }
+    if stage < author_steps {
+        let index = stage / AUTHOR_STEPS;
+        return author(world, run, window, index, stage % AUTHOR_STEPS, &walk, if index == 4 { &running } else { &attack });
+    }
     let stage = stage - author_steps;
     if stage == 0 {
         for index in 0..NAMES.len() {
@@ -148,13 +158,16 @@ pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &st
         run.checks.insert("rules_are_not_targets".into(), json!(true));
         return Ok(action(world, run, window, Action::RuleKind(RuleKind::Mixing)));
     }
-    let modes: &[usize] = if run.phase == "composition" { &[0, 1, 2, 3] } else { &[3] };
+    let modes: &[usize] = if run.phase == "composition" { &[0, 1, 2, 3, 4] } else { &[3, 4] };
     let case = stage - 1;
-    if case < modes.len() * 10 {
-        let index = modes[case / 10];
-        let id = authored(world, index).unwrap().id.clone();
-        return Ok(match case % 10 {
-            0 => select(world, run, window, Action::Mix(id.clone())),
+    if case < modes.len() * PLAY_STEPS {
+        let index = modes[case / PLAY_STEPS];
+        let attack = if index == 4 { running } else { attack };
+        let rule = authored(world, index).unwrap();
+        let (kind, id) = (rule.layer, rule.id.clone());
+        return Ok(match case % PLAY_STEPS {
+            0 => select(world, run, window, Action::Mix(kind, id.clone())),
+            1 if index == 4 => true, // 行走和奔跑有独立的匹配集合，重开不改规则优先级。
             1 => {
                 if world.resource::<Studio>().definition.as_ref().unwrap().groups[0].id == id { true }
                 else { select(world, run, window, Action::MoveMix(true)); false }
@@ -175,11 +188,21 @@ pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &st
                 run.baseline = Some(proof(world)?);
                 true
             }
+            4 if index == 4 => select(world, run, window, Action::Mix(kind, id.clone())),
+            5 if index == 4 => select(world, run, window, Action::PlayMembers),
+            6 if index == 4 => action(world, run, window, Action::PreviewInputs),
+            7 if index == 4 => field(world, Field::TestValue("speed".into()), "3"),
+            8 if index == 4 => action(world, run, window, Action::Confirm),
             4 => { modifier(world, window, true); true }
             5 => select(world, run, window, Action::LayerPlayback(LayerKind::Base, attack.clone())),
             6 => { modifier(world, window, false); true }
-            7 => {
+            7 | 8 => true,
+            9 => {
                 if !status(world).is_some_and(|status| status.overlays.iter().any(|member| member.state == attack)) { return Ok(false); }
+                if index == 4 && (!status(world).is_some_and(|s| s.blend_samples.iter().any(|p| p.value == 3. && p.weight == 0.25))
+                    || !active_rules_text(world).is_some_and(|text| text.contains("75.0%") && text.contains("25.0%"))) {
+                    return Ok(false);
+                }
                 let Some((player, _)) = preview_layer(world) else { return Ok(false); };
                 let graph_id = world.get::<AnimationGraphHandle>(player).unwrap().0.id();
                 let playing = samples(world, player, world.resource::<Assets<AnimationGraph>>().get(graph_id).unwrap()).unwrap_or_default();
@@ -192,12 +215,12 @@ pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &st
                 if !playback_icon_is(world, &walk, "■", view::STOP_ICON_COLOR) || !playback_icon_is(world, &attack, "■", view::STOP_ICON_COLOR) { return Ok(false); }
                 if author_toolbars(world) != run.author_toolbars || !verify_toolbars(world)? { return Err("滚动移动了固定操作栏".into()); }
                 unchanged(world, run)?;
-                run.checks.insert(["split", "weighted", "additive", "custom"][index].into(), json!(true));
+                run.checks.insert(["split", "weighted", "additive", "custom", "linear_space"][index].into(), json!(true));
                 run.checks.insert("ctrl_add_preserves_time".into(), json!(true));
                 run.checks.insert("fixed_toolbars_while_scrolling".into(), json!(true));
                 group_screenshot(world, run, &index.to_string())?
             }
-            8 => select(world, run, window, Action::LayerPlayback(LayerKind::Base, attack.clone())),
+            10 => select(world, run, window, Action::LayerPlayback(LayerKind::Base, attack.clone())),
             _ => {
                 if !status(world).is_some_and(|status| status.overlays.is_empty()) || seconds(world, &attack).is_some() { return Ok(false); }
                 if !status(world).is_some_and(|status| status.active_mixing_rules.is_empty())
@@ -209,7 +232,7 @@ pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &st
             }
         });
     }
-    Ok(match case - modes.len() * 10 {
+    Ok(match case - modes.len() * PLAY_STEPS {
         0 => { modifier(world, window, true); true }
         1 => select(world, run, window, Action::LayerPlayback(LayerKind::Base, attack.clone())),
         2 => { modifier(world, window, false); true }
@@ -264,9 +287,10 @@ pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &st
         }
         14 => action(world, run, window, Action::MixFilter(MixFilter::Contains)),
         15 => {
-            if listed_rule_ids(world, true).len() != NAMES.len() { return Ok(false); }
-            let id = authored(world, 0).ok_or("混合规则缺失")?.id.clone();
-            select(world, run, window, Action::Mix(id))
+            if listed_rule_ids(world, true).len() != NAMES.len() - 1 { return Ok(false); } // 一维移动不含攻击。
+            let rule = authored(world, 0).ok_or("混合规则缺失")?;
+            let action = Action::Mix(rule.layer, rule.id.clone());
+            select(world, run, window, action)
         }
         16 => {
             if world.resource::<Studio>().filter_state.as_ref() != Some(&(LayerKind::Base, attack.clone())) { return Ok(false); }

@@ -16,7 +16,8 @@ pub(super) struct Identity {
 pub(super) enum Selection {
     State(String),
     Edge(String),
-    Mix(String),
+    // 旧控制器只要求同层 ID 唯一。查看规则不能改变状态列表的当前层。
+    Mix(LayerKind, String),
 }
 
 pub(super) struct Prepared {
@@ -85,6 +86,8 @@ pub(super) enum Dialog {
 pub(super) struct GroupMemberDraft {
     pub member: feathrise_scene::character_animation::GroupMember,
     pub weight: String,
+    /// 随成员一起增删，不随排序或临时切回固定权重而错位。
+    pub threshold: String,
     pub bones: String,
 }
 
@@ -95,6 +98,8 @@ pub(super) struct GroupDraft {
     pub existing: bool,
     pub name: String,
     pub upper_body_root: String,
+    pub linear: bool,
+    pub parameter: String,
     pub members: Vec<GroupMemberDraft>,
     /// 多选只作为配置成员；规则自身不拥有播放入口或播放时间。
     pub additions: Vec<feathrise_scene::character_animation::GroupMember>,

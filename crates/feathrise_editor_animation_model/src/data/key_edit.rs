@@ -3,6 +3,9 @@
 use super::Keyframe;
 use crate::types::KeySelection;
 
+mod tools;
+pub use tools::{KeyBatch, TimeRange};
+
 /// 搬运整枚键，只改时间。值、四元数符号、切线与场景投影由各自的载体保留。
 pub trait TimedKey: Clone {
     fn time(&self) -> f32;

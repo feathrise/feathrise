@@ -4,6 +4,33 @@ use feathrise_editor_glb_model::weights::VertexWeights;
 
 const WIDTH: usize = 4;
 
+/// 绝不把最后一个可分配槽的余额强加给锁定骨骼。全部低于阈值时保留最强的自由影响。
+pub(super) fn clean(vertex: VertexWeights, threshold: f32, locks: &[bool]) -> VertexWeights {
+    let free = |i: usize| vertex.weights[i] > 0. && !locks[vertex.joints[i]];
+    let Some(strongest) = (0..WIDTH).filter(|&i| free(i))
+        .max_by(|&a, &b| vertex.weights[a].total_cmp(&vertex.weights[b]))
+    else { return vertex; };
+    let mut out = vertex;
+    let mut budget = 1.;
+    let mut retained = 0.;
+    for i in 0..WIDTH {
+        let weight = vertex.weights[i];
+        if !free(i) {
+            budget -= weight;
+        } else if i != strongest && weight < threshold {
+            out.weights[i] = 0.;
+            out.joints[i] = 0;
+        } else {
+            retained += weight;
+        }
+    }
+    if out == vertex { return vertex; }
+    for i in (0..WIDTH).filter(|&i| free(i)) {
+        out.weights[i] = out.weights[i] / retained * budget.max(0.);
+    }
+    out
+}
+
 pub(super) fn checked(
     joints: [usize; WIDTH],
     weights: [f32; WIDTH],
@@ -109,6 +136,22 @@ use feathrise_editor_animation_model::data::opposite_name;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_keeps_locked_and_strongest_free_weights_even_above_all_values() {
+        let vertex = checked([1, 2, 3, 4], [0.1, 0.2, 0.3, 0.4], 5).unwrap();
+        let locks = [false, true, false, false, false];
+        assert_eq!(clean(vertex, 0.2, &locks), vertex);
+        assert_eq!(clean(vertex, 0.9, &[true; 5]), vertex);
+        let cleaned = clean(vertex, 0.9, &locks);
+        assert_eq!(cleaned.weight(1), 0.1);
+        assert_eq!(cleaned.weight(4), 0.9);
+        assert_eq!(clean(cleaned, 1., &locks), cleaned);
+        let partial = clean(vertex, 0.25, &locks);
+        assert_eq!(partial.weight(1), 0.1);
+        assert_eq!(partial.weight(2), 0.);
+        assert!((partial.weight(3) / partial.weight(4) - 0.75).abs() < 1e-6);
+    }
 
     #[test]
     fn repeated_reads_preserve_normalized_weights_and_correct_unnormalized_input() {

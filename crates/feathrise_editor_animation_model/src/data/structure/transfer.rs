@@ -4,6 +4,7 @@ use super::super::{reader::read_accessor, writer::append_accessor};
 use super::*;
 use std::collections::{BTreeSet, HashMap};
 mod selection;
+mod garment;
 
 impl GlbStructure {
     pub fn transfer_node_to(

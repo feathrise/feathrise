@@ -5,6 +5,7 @@ mod author;
 mod skin;
 mod skin_pick;
 mod kinematics;
+mod character;
 
 pub(crate) use author::offset_x_field;
 pub(crate) use skin::{embedded_frame, visible_modeling_positions};
@@ -161,6 +162,7 @@ enum Stage {
     GlbAuthor(author::Fixture, author::Stage),
     SkinAuthor(skin::Stage),
     Kinematics(kinematics::Step),
+    Character(character::Step),
     Complete,
 }
 
@@ -172,6 +174,7 @@ struct Run {
     author: author::Witness,
     skin: skin::Witness,
     kinematics: kinematics::Witness,
+    character_mode: Option<String>,
     replacement_size: u64,
     stage: Stage,
     started: Instant,
@@ -234,6 +237,7 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
     app.insert_resource(Run {
         work, assets, original_motion, author, skin, replacement_size, stage: Stage::OpenDirectory, started: now, stage_started: now,
         kinematics: Default::default(),
+        character_mode: std::env::var("FEATHRISE_CHARACTER_AUTHOR_VALIDATION").ok(),
         click: None, first_directory_click: false, initial_tools: None,
         splitter_x: None, tab: None, inspector_view: None, picker: None, playback: None,
         motion_model_frame: None, motion_readback: None, saved_motion: None, animation_revision: None,
@@ -405,7 +409,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                 return Ok(None);
             }
             run.steps.insert("skeleton_nested".into(), json!(paths));
-            Stage::SelectHero
+            match run.character_mode.as_deref() {
+                Some("actions" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
+                Some("garment") => Stage::FilterAll,
+                _ => Stage::SelectHero,
+            }
         }
         Stage::SelectHero | Stage::OpenHero => {
             let row = asset_row(world, HERO);
@@ -449,7 +457,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         }
         Stage::FilterAll => {
             if !choose_filter(world, run, window, AssetTypeFilter::All) { return Ok(None); }
-            Stage::FocusAssetFilter
+            if run.character_mode.as_deref() == Some("garment") {
+                Stage::Character(character::Step::OpenClothing(false))
+            } else { Stage::FocusAssetFilter }
         }
         Stage::FocusAssetFilter => {
             if !asset_paths(world, "roles/nested").is_some_and(|paths| paths == [HERO, STATIC, author::PATH, skin::PATH])
@@ -848,7 +858,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         }
         Stage::PlaybackCapture => {
             if !capture(world, run, "second-clip.png")? { return Ok(None); }
-            Stage::EditProjectMotion
+            if run.character_mode.as_deref() == Some("retarget") { Stage::Complete } else { Stage::EditProjectMotion }
         }
         Stage::EditProjectMotion => {
             let Some((_, 1, _, true)) = active_project_clip(world) else { return Ok(None); };
@@ -1132,6 +1142,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
         }
         Stage::SkinAuthor(stage) => {
             let Some(next) = skin::advance(world, run, window, stage)? else { return Ok(None); };
+            if next == skin::Stage::Clip {
+                match run.character_mode.as_deref() {
+                    Some("reopen") => return Ok(Some(Stage::Character(character::Step::Reopen))),
+                    Some("garment") => return Ok(Some(Stage::Character(character::Step::OpenWeights))),
+                    _ => {}
+                }
+            }
+            if next == skin::Stage::Select && run.character_mode.as_deref() == Some("actions") {
+                return Ok(Some(Stage::Character(character::Step::Edit)));
+            }
             // 重开的蒙皮模型已包含作者编辑和带动画的默认形态，复用上一轮的实际形态键操作。
             if next == skin::Stage::Complete {
                 Stage::GlbAuthor(author::Fixture::Skinned, author::Stage::SelectPrimitive)
@@ -1141,6 +1161,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let Some(next) = kinematics::advance(world, run, window, step)? else { return Ok(None); };
             if next == kinematics::Step::Complete { Stage::Complete } else { Stage::Kinematics(next) }
         }
+        Stage::Character(step) => return character::advance(world, run, window, step),
         Stage::Complete => return Ok(None),
     };
     Ok(Some(next))

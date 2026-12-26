@@ -26,6 +26,8 @@ pub enum ClipFrameField { Frame, EndFrame }
 pub trait SceneCurveTrack: Send + Sync {
     fn sample_xyz(&self, path: &str, time: f32) -> [f32; 3];
     fn channel(&self, _path: &str) -> Option<&crate::data::Channel> { None }
+    fn linear_neighbors(&self, _path: &str, _time: f32) -> Option<crate::data::Channel> { None }
+    fn linear_rotation_key(&self, _index: usize) -> Option<(f32, Vec3)> { None }
 }
 
 pub struct SceneCurve {
@@ -70,7 +72,8 @@ pub enum SceneClipCommand {
     InsertPose,
     StepNode(bool),
     CycleInterpolation,
-    SetTangent { time: f32, axis: usize, outgoing: bool, slope: f32 },
+    KeyBatch(crate::data::key_edit::KeyBatch),
+    SetCurveKey { time: f32, key: crate::data::Keyframe },
     Frame(ClipFrameField, f32),
     SetKeyFrame(f32),
     SetMaterial(usize, f32),

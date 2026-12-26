@@ -48,7 +48,8 @@ pub(super) fn after_structure(session: &mut Session, previous: &AnimationDocumen
 
 pub(super) fn bake(state: &mut AnimationEditorState) -> Result<(), String> {
     let session = writable(state)?;
-    let command = Command::BakeRig {
+    let command = Command::Bake {
+        target: super::types::BakeTarget::Rig,
         expected: session.document.clone(), clip: session.clip, fps: state.fps,
         cancel: Arc::new(AtomicBool::new(false)),
     };
