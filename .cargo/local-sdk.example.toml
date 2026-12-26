@@ -23,6 +23,7 @@ feathrise_fsr3 = { path = "../feathrise_runtime/crates/feathrise_fsr3" }
 feathrise_fsr3_frame_generation = { path = "../feathrise_runtime/crates/feathrise_fsr3_frame_generation" }
 feathrise_grounding = { path = "../feathrise_runtime/crates/feathrise_grounding" }
 feathrise_mesh = { path = "../feathrise_runtime/crates/feathrise_mesh" }
+feathrise_mesh_core = { path = "../feathrise_runtime/crates/feathrise_mesh_core" }
 feathrise_scene_content = { path = "../feathrise_runtime/crates/feathrise_scene_content" }
 feathrise_terrain = { path = "../feathrise_runtime/crates/feathrise_terrain" }
 feathrise_plugin_api = { path = "../feathrise_runtime/crates/feathrise_plugin_api" }

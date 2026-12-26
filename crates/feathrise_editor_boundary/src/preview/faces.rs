@@ -10,7 +10,7 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
-use feathrise_scene_content::{EditableMeshGeometry, mesh::editable_mesh_mesh};
+use feathrise_mesh::{EditableMeshGeometry, editable_mesh_mesh};
 use std::collections::HashMap;
 
 /// 绘制中、已放置和网格手势共用同一材质，避免选择时出现另一种墙面颜色。

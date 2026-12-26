@@ -30,7 +30,7 @@ impl BuiltinSource {
         } else { None };
         world.resource_mut::<MeshAssetVersions>().watch(handle.id());
         let building = AsyncComputeTaskPool::get().spawn(async move {
-            let mut mesh = feathrise_scene_content::mesh::editable_mesh_mesh(target.editable_geometry().ok_or("内置网格配方已失效")?);
+            let mut mesh = feathrise_scene::editable_mesh_mesh(target.editable_geometry().ok_or("内置网格配方已失效")?);
             if let Some(uv) = uv { mesh.insert_attribute(Mesh::ATTRIBUTE_UV_0, uv); }
             Ok(mesh)
         });
@@ -82,10 +82,10 @@ impl BuiltinSource {
 
 #[test]
 fn extracted_cuboid_uv_cannot_be_claimed_as_an_original() {
-    use feathrise_scene_content::{SceneId, ScenePlacementRecord, mesh::editable_mesh_mesh};
+    use feathrise_scene_content::{SceneId, ScenePlacementRecord};
 
     let target = ScenePlacementAssetTarget::DEFAULT_CUBOID;
-    let mut mesh = editable_mesh_mesh(target.editable_geometry().unwrap());
+    let mut mesh = feathrise_scene::editable_mesh_mesh(target.editable_geometry().unwrap());
     mesh.take_gpu_data().unwrap();
     let record: ScenePlacementRecord = serde_json::from_value(serde_json::json!({
         "id": "cube", "asset_target": target,

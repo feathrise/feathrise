@@ -26,5 +26,5 @@ pub fn selection_center(vertices: &[bevy::prelude::Vec3], selected: &super::sele
 /// 边界手势使用与正式墙面相同的双面网格，密集几何仍在原有后台任务中生成。
 pub(super) fn make_preview_mesh(record: &ScenePlacementRecord) -> Result<Mesh, String> {
     let geometry = record.asset_target.editable_geometry().ok_or("空气墙缺少可显示的网格")?;
-    Ok(feathrise_scene_content::mesh::editable_mesh_mesh(geometry))
+    Ok(feathrise_mesh::editable_mesh_mesh(geometry))
 }

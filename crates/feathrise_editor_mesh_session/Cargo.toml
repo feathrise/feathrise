@@ -16,6 +16,7 @@ feathrise_editor_animation_model = { workspace = true }
 feathrise_editor_mesh_model = { workspace = true }
 feathrise_editor_scene_model = { workspace = true }
 feathrise_editor_ui = { workspace = true }
+feathrise_mesh = { workspace = true }
 feathrise_scene_content = { workspace = true }
 
 [dev-dependencies]
