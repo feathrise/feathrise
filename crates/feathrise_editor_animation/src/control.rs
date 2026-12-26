@@ -129,6 +129,15 @@ pub(super) fn input(
                 if rig_source { super::rig_controls::numeric(&mut state, field, value); }
                 continue;
             }
+            AnimationNumericField::FootStride => {
+                if rig_source && !state.in_place_rig_preview() && value.is_finite() && value >= 0.
+                    && let Some(s) = state.current_mut().filter(|s| s.show_skeleton_tools && s.pose.is_none())
+                {
+                    // 失焦与按钮可在同帧发生。参数本身不更换文档身份，让按钮读到刚确认的值。
+                    s.foot_stride = (value > 0.).then_some(value);
+                }
+                continue;
+            }
             AnimationNumericField::MinAngle | AnimationNumericField::MaxAngle => {
                 change_joint_limit(&mut state, |old| {
                     let mut limit = old?;
@@ -192,7 +201,7 @@ pub(super) fn input(
     }
     for (button, click, target) in &buttons {
         if !available && button.action != AnimationAction::CloseTimeline { continue; }
-        if matches!(button.action, AnimationAction::Rig(_)) && !rig_source { continue; }
+        if matches!(button.action, AnimationAction::Rig(_) | AnimationAction::AutoFootLock) && !rig_source { continue; }
         if click.is_clicked() && button.binding == state.revision {
             // 动作管理的目标已按时间轴文档复验，只有来自文件属性的命令跟随右栏选择。
             let from_timeline = match button.action {
@@ -402,7 +411,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         action,
         Undo | Redo | InsertKey | DeleteKey | CycleInterpolation | InsertPose | PasteKeys
             | SelectPose | MovePose | RotatePose | ScalePose | TransformPose | ToggleAutoKey | ResetPose
-            | ToggleIk | LockFoot | MirrorPose
+            | ToggleIk | LockFoot | AutoFootLock | MirrorPose
             | TogglePoseLibrary | ToggleMotionPath | Library(_) | Rig(_)
             | ToggleSkeletonTools | ToggleOnion | ToggleJointLimit | Hinge(_) | ClearJointLimit | KeyJointLimit
             | PreviousMorphTarget | NextMorphTarget
@@ -424,7 +433,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
                 | InsertKey
                 | DeleteKey
                 | CycleInterpolation
-                | LockFoot
+                | LockFoot | AutoFootLock
                 | Hinge(_) | ClearJointLimit | KeyJointLimit
                 | PasteKeys
                 | PreviousClip
@@ -531,6 +540,11 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
                 }
             }
             state.changed();
+        }
+        AutoFootLock => {
+            let Some(session) = state.current().filter(|s| s.show_skeleton_tools) else { return; };
+            let target = super::types::BakeTarget::AutoFootLock { stride: session.foot_stride };
+            if let Err(error) = super::rig::bake(state, target) { state.status = error; }
         }
         ToggleIk | LockFoot | MirrorPose => {
             if state.retargeting() || state.busy() { return; }

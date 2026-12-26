@@ -174,6 +174,11 @@ fn clip_tools() -> impl Scene {
             Children [
                 @button("末端 IK", AnimationAction::ToggleIk)--
                 @button("锁脚起点", AnimationAction::LockFoot)--
+                ~{AnimationWriteControls::AutoFootLock} @wrap_row()
+                Children [
+                    @numeric_slot(AnimationNumericField::FootStride) Node { min_width: px(178), max_width: px(206) }--
+                    @button("自动锁脚", AnimationAction::AutoFootLock)
+                ]--
                 @button("镜像插帧", AnimationAction::MirrorPose)--
                 @button("姿势库", AnimationAction::TogglePoseLibrary)--
                 @button("运动轨迹", AnimationAction::ToggleMotionPath)--
@@ -353,6 +358,7 @@ pub(super) fn setup_numeric_inputs(
             AnimationNumericField::Roughness => ("粗糙度", 0.001, 0.0, 1.0, 5),
             AnimationNumericField::MorphWeight => ("权重", 0.001, f32::MIN, f32::MAX, 5),
             AnimationNumericField::OnionStep => ("间隔帧", 1.0, 1.0, u32::MAX as f32, 0),
+            AnimationNumericField::FootStride => ("步幅 米/步（0 实测）", 0.01, 0.0, f32::MAX, 3),
             AnimationNumericField::MinAngle => ("最小角°", 1.0, -180.0, 180.0, 2),
             AnimationNumericField::MaxAngle => ("最大角°", 1.0, -180.0, 180.0, 2),
             AnimationNumericField::Rig(field) => field.spec(),

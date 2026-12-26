@@ -2286,6 +2286,28 @@ mesh.surface.assign	分配到选面	Assign to Faces
 animation.pose.ik	末端 IK	Two-bone IK
 animation.pose.lock	锁脚起点	Start Foot Lock
 animation.pose.lock_end	锁到此帧	Lock to Frame
+animation.pose.auto_lock	自动锁脚	Auto Lock Feet
+animation.pose.stride	步幅 米/步（0 实测）	m/step (0 auto)
+animation.pose.lock_detecting	正在检测双脚接地并匹配步幅，按 Esc 取消	Detecting foot contacts and matching step length. Press Esc to cancel.
+animation.pose.lock_cancelled	已取消自动锁脚	Automatic foot locking cancelled.
+animation.pose.lock_result	自动锁脚，实测 {measured} → 目标 {target} 米/步，接地 {count} 段（{ranges}），Ctrl+Z 撤销	Feet locked. Measured {measured} → target {target} m/step. {count} contacts ({ranges}). Ctrl+Z to undo.
+animation.pose.lock_unreliable	未测得可靠的双脚步幅，请选择首尾连续的原地行走或奔跑动作	Could not measure both feet reliably. Choose a seamless in-place walk or run cycle.
+animation.pose.lock_stride_invalid	目标步幅必须是大于零的有限数	Enter a finite step length greater than zero.
+animation.pose.lock_rig	请先将腿部与祖先的骨骼约束烘焙到动作中	Bake constraints on the legs and their ancestors into the clip first.
+animation.pose.lock_missing	锁脚动作已改变	The clip selected for foot locking has changed.
+animation.pose.lock_joint	锁脚目标骨骼已变化	The bones selected for foot locking have changed.
+animation.pose.lock_duration	请选择有时长的动画片段	Select a clip with a positive duration.
+animation.pose.lock_unreachable	锁脚目标在 {time} 秒超出两节骨长，请调整骨盆或缩短区间	The foot target is out of reach at {time} s. Adjust the pelvis or shorten the interval.
+animation.pose.lock_editable	目标骨骼的变换不可写入动画，整组姿势未插入	Target bone transforms cannot be animated. No poses were inserted.
+animation.pose.lock_unchanged	没有可修改的关键帧；请选择通道中的关键帧或改变姿势	No keys changed. Select keys in the track or adjust the pose.
+animation.pose.ik_parent	IK 父空间不可逆	The IK parent transform is singular.
+animation.pose.ik_scale	两节 IK 要求上段骨骼采用正的均匀缩放	Two-bone IK requires positive uniform scale on the upper bone.
+animation.pose.ik_target	IK 链包含零长度骨骼，请选择另一末端	The IK chain contains a zero-length bone. Select a different end bone.
+animation.pose.ik_positive	IK 关节需要有效的正缩放	IK joints need valid positive scales.
+animation.pose.ik_shear	IK 关节间的辅助变换含剪切	A helper transform between IK joints contains shear.
+animation.pose.ik_range	IK 目标超出浮点范围	The IK target exceeds the numeric range.
+animation.pose.ik_solution	IK 未求得有效姿势	IK could not find a valid pose.
+animation.pose.bake_cancelled	已取消动作烘焙	Animation baking cancelled.
 animation.pose.mirror	镜像插帧	Key Mirrored Pose
 mesh.nodes.toggle	材质节点	Material Nodes
 mesh.nodes.previous	上一节点	Previous

@@ -438,6 +438,8 @@ pub struct Session {
     pub show_joint_limit: bool,
     pub rig_controls: RigControls,
     pub foot_start: Option<FootAnchor>,
+    /// 仅作为本片段的工具输入，提交烘焙前不改曲线或写入文档历史。
+    pub foot_stride: Option<f32>,
     pub model_path: Option<String>,
     pub retarget_model: bool,
 }
@@ -582,6 +584,7 @@ impl Session {
     }
     pub fn select_clip(&mut self, clip: usize) {
         self.foot_start = None;
+        self.foot_stride = None;
         self.ik_enabled = false;
         // 撤销唯一新片段后仍可保留文件会话和重做历史。
         let clip = clip.min(self.document.clips.len().saturating_sub(1));
@@ -655,6 +658,7 @@ impl Session {
             show_joint_limit: false,
             rig_controls: RigControls::default(),
             foot_start: None,
+            foot_stride: None,
             model_path: None,
             retarget_model: false,
         }
@@ -804,6 +808,8 @@ pub enum TaskResult {
         key: Option<usize>,
         target: (usize, usize),
         selection: Option<KeySelection>,
+        /// 后台检测结果随同编辑一起采用，取消或换代时不得提前报告成功。
+        feedback: Option<String>,
     },
     Save {
         result: Result<AnimationDocument, String>,
@@ -855,7 +861,7 @@ pub struct GlbPublication {
 pub struct RigBake {
     pub version: AnimationDocumentVersion,
     pub clip: usize,
-    pub mixing: bool,
+    pub cancel_notice: &'static str,
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
@@ -1801,7 +1807,7 @@ impl AnimationEditorState {
                         TaskResult::Edit {
                             document: Ok(((*after).clone(), Some(Metadata::new(&after)))),
                             action: PendingAction::Edit(history),
-                            key: None, target: (0, 0), selection: None,
+                            key: None, target: (0, 0), selection: None, feedback: None,
                         }
                     }
                     Ok(None) => TaskResult::StructureUnchanged,

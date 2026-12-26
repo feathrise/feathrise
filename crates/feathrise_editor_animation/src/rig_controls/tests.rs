@@ -20,9 +20,13 @@ use RigAction::*;
 const FILE: &str = "animation-regression-alpha.glb";
 
 fn fixture() -> (App, TemporaryDirectory) {
+    fixture_with(legs())
+}
+
+fn fixture_with(source: AnimationDocument) -> (App, TemporaryDirectory) {
     let dir = TemporaryDirectory::new();
     let path = dir.0.join(FILE);
-    std::fs::write(&path, legs().encode().unwrap()).unwrap();
+    std::fs::write(&path, source.encode().unwrap()).unwrap();
     let (mut app, _, _) = app_context();
     app.add_systems(Update, (control::input, drive::drive).chain());
     let mut host = app.world_mut().resource_mut::<AnimationHost>();
@@ -50,11 +54,69 @@ fn session(app: &App) -> &Session { editor(app).current().unwrap() }
 fn select(app: &mut App, node: usize) { app.world_mut().resource_mut::<AnimationEditorState>().select_pose_node(node); }
 
 fn click(app: &mut App, action: RigAction) {
+    press(app, AnimationAction::Rig(action));
+}
+
+fn press(app: &mut App, action: AnimationAction) {
     let binding = editor(app).revision();
-    let button = app.world_mut().spawn((AnimationButton { action: AnimationAction::Rig(action), binding },
+    let button = app.world_mut().spawn((AnimationButton { action, binding },
         EditorButtonClick::triggered())).id();
     run_until_idle(app);
     app.world_mut().entity_mut(button).despawn();
+}
+
+#[test]
+fn auto_lock_uses_current_stride_and_one_reversible_saved_clip_edit() {
+    use feathrise_editor_animation_model::motion::{MotionKind, MotionRequest};
+    use feathrise_editor_ui::localization::EditorLocale;
+    let mut doc = crate::retarget::tests::test_rig(1., 0., 0.);
+    let walk = crate::motion::generate(&doc, MotionRequest { only: Some(MotionKind::Walk), ..default() }).unwrap();
+    walk.apply(&mut doc, true).unwrap();
+    let (mut app, dir) = fixture_with(doc);
+    let original = session(&app).document.clone();
+    commit_numeric_value(&mut app, AnimationNumericField::FootStride, 0.5);
+    assert_eq!(session(&app).foot_stride, Some(0.5));
+    assert_eq!(session(&app).cursor, 0);
+    press(&mut app, AnimationAction::AutoFootLock);
+    let status = &editor(&app).status;
+    assert!(status.contains("目标 0.5 米/步") && status.contains("接地"), "{status}");
+    let english = EditorLocale::English.editor_notice(status);
+    assert!(english.contains("Feet locked") && english.contains("Ctrl+Z to undo."), "{english}");
+    let s = session(&app);
+    assert_eq!((s.cursor, s.clip, s.document.clips.len(), s.selected_node), (1, 0, 1, Some(3)));
+    let adjusted = s.document.clone();
+    assert_ne!(adjusted.clips, original.clips);
+    queue(&mut app, PendingAction::Undo);
+    assert_eq!(session(&app).document.clips, original.clips);
+    queue(&mut app, PendingAction::Redo);
+    assert_eq!(session(&app).document.clips, adjusted.clips);
+    queue(&mut app, PendingAction::Save);
+    let saved = AnimationDocument::load(&dir.0.join(FILE)).unwrap();
+    assert_eq!(saved.clips[0].channels, adjusted.clips[0].channels);
+}
+
+#[test]
+fn auto_lock_defaults_to_measurement_and_escape_keeps_the_original_selection_and_history() {
+    use bevy::prelude::{ButtonInput, KeyCode};
+    let (mut app, _dir) = fixture();
+    let original = session(&app).document.clone();
+    commit_numeric_value(&mut app, AnimationNumericField::FootStride, 0.5);
+    commit_numeric_value(&mut app, AnimationNumericField::FootStride, 0.);
+    assert_eq!(session(&app).foot_stride, None);
+    let binding = editor(&app).revision();
+    let button = app.world_mut().spawn((AnimationButton { action: AnimationAction::AutoFootLock, binding },
+        EditorButtonClick::triggered())).id();
+    app.update();
+    app.world_mut().entity_mut(button).despawn();
+    assert!(editor(&app).rig_bake.is_some());
+    let mut keys = ButtonInput::default();
+    keys.press(KeyCode::Escape);
+    app.insert_resource(keys);
+    run_until_idle(&mut app);
+    assert_eq!(editor(&app).status, "已取消自动锁脚");
+    let s = session(&app);
+    assert_eq!((s.cursor, s.selected_node), (0, Some(3)));
+    assert!(std::sync::Arc::ptr_eq(&s.document, &original));
 }
 
 #[test]

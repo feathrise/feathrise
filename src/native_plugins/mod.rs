@@ -27,6 +27,7 @@ pub(crate) fn install(app: &mut App, project: &crate::project::Project, target: 
     app.init_resource::<feathrise_editor_domain_api::DomainToolLabels>()
         .insert_resource(resources::NativeTools::start(project))
         .init_resource::<timeline::Gestures>()
+        .init_resource::<timeline::Playback>()
         .add_systems(Update, systems::input.in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, timeline::input.after(systems::input).in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, timeline::tick.after(timeline::input).in_set(SceneEditorSystemSet::Input))
@@ -47,7 +48,7 @@ pub(crate) fn install(app: &mut App, project: &crate::project::Project, target: 
         )
         .add_systems(
             Update,
-            systems::preview.before(feathrise_editor_domain_api::AssetPreviewPrepare),
+            systems::preview.after(systems::poll).before(feathrise_editor_domain_api::AssetPreviewPrepare),
         );
     adapter::install(app);
     scene_domain::install(app, project);

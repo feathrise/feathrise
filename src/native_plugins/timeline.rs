@@ -45,6 +45,26 @@ struct Drag {
     moved: bool,
 }
 
+/// 拖动刻度时冻结起点、可见跨度和物理像素换算，越出控件也可定位到首尾。
+struct Scrub {
+    index: usize,
+    document: u32,
+    before: f64,
+    seconds: f64,
+    scale: f64,
+    last_x: Option<f32>,
+    snap: bool,
+}
+
+impl Scrub {
+    fn seek(&self, state: &mut NativeTools, cancel: bool) {
+        send(state, self.index, self.document, "timeline_seek", serde_json::json!({
+            "cursor":if cancel { self.before } else { self.seconds.max(0.) },
+            "snap":!cancel && self.snap, "snap_seconds":self.scale * 6.,
+        }));
+    }
+}
+
 #[derive(Component)]
 pub(super) struct TrackLayout {
     index: usize,
@@ -58,7 +78,9 @@ pub(super) struct LaneItem { canvas: Entity, block: String, offset: f32 }
 #[derive(Component)]
 pub(super) struct BlockLabel { index: usize, document: u32, block: String }
 #[derive(Component)]
-pub(super) struct Readout { index: usize, document: u32 }
+struct ReadOnlyMarker;
+#[derive(Component)]
+pub(super) struct Readout { index: usize, document: u32, clock: bool }
 #[derive(Component)]
 pub(super) struct Playhead { index: usize, document: u32, pan: f64, span: f64 }
 #[derive(Component)]
@@ -68,12 +90,13 @@ pub(super) struct TimelineCanvasRoot;
 #[derive(Resource, Default)]
 pub(super) struct Gestures {
     drag: Option<Drag>,
+    scrub: Option<Scrub>,
 }
 impl Gestures {
-    pub(super) fn active(&self) -> bool { self.drag.is_some() }
+    pub(super) fn active(&self) -> bool { self.drag.is_some() || self.scrub.is_some() }
 }
 
-#[derive(Default)]
+#[derive(Resource, Default)]
 pub(super) struct Playback {
     owner: Option<(usize, u32)>,
     revision: u64,
@@ -81,7 +104,13 @@ pub(super) struct Playback {
     elapsed: f64,
 }
 
-/// 时间轴只是作者游标；10Hz Seek不修改草稿内容身份，因此不会反复重启真实技能预览。
+impl Playback {
+    pub(super) fn running(&self, index: usize, document: u32) -> bool {
+        self.owner == Some((index, document))
+    }
+}
+
+/// 10Hz 定位不修改草稿身份。已绑定的工程预览跟随插件确认的游标，失焦或拖动时同步暂停。
 pub(super) fn tick(
     mut state: ResMut<NativeTools>,
     workspace: Res<PresetWorkspaceState>,
@@ -89,12 +118,12 @@ pub(super) fn tick(
     time: Res<Time<Real>>,
     guard: Res<feathrise_editor_core::EditorTextInputGuard>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
-    mut clock: Local<Playback>,
+    mut clock: ResMut<Playback>,
 ) {
     let current = if windows.single().is_ok_and(|window| window.focused)
         && !guard.block_shortcuts
         && !state.input_pending
-        && gestures.drag.is_none()
+        && !gestures.active()
     {
         state.tools.iter().find_map(|(&index, tool)| {
             let axis = tool.snapshot.timeline.as_ref()?;
@@ -118,12 +147,14 @@ pub(super) fn tick(
         return;
     };
     if clock.owner != Some((index, document)) {
+        if busy { return; } // 定位松键后等待插件确认暂停，不把按下前的旧播放状态再次发送。
         *clock = Playback {
             owner: Some((index, document)),
             revision,
             cursor,
             elapsed: 0.,
         };
+        return; // 首帧和恢复焦点的那一帧不能把此前失焦的时间算入播放。
     } else if clock.revision != revision {
         clock.revision = revision;
         clock.cursor = cursor;
@@ -191,10 +222,10 @@ pub(super) fn render(
         }
         button(tools, font, "全轴", index,
             action(s.active, "timeline_fit", serde_json::json!({})), false);
-        tools.spawn((caption(font, &format!("游标 {:.2}s / {:.2}s · ×{:.2}", axis.cursor,
-            axis.duration, axis.zoom), 10.5), TextLayout::no_wrap()));
+        tools.spawn((Readout { index, document: s.active, clock: true },
+            caption(font, &clock_label(axis), 10.5), TextLayout::no_wrap()));
     });
-    parent.spawn((Readout { index, document: s.active }, EditorLiteralColor,
+    parent.spawn((Readout { index, document: s.active, clock: false }, EditorLiteralColor,
         tinted_caption(font, &readout(axis, false), 10., c::TEXT_ACCENT)));
     // 原版目录、刻度和轨道共用同一144px分界；只用内部单边分隔，不另套闭合外框。
     parent.spawn((TimelineCanvasRoot, Node {
@@ -288,7 +319,7 @@ pub(super) fn render(
                             seconds_per_pixel: span,
                             canvas: canvas_entity, edge: 0, point,
                         };
-                        let mut entity = track.spawn((EditorLiteralColor, LaneItem { canvas: canvas_entity,
+                        let mut entity = track.spawn((widget.clone(), EditorLiteralColor, LaneItem { canvas: canvas_entity,
                             block: block.id.clone(), offset: (TRACK_HEIGHT - BLOCK_HEIGHT) * 0.5 },
                             Node { position_type: PositionType::Absolute, left: percent(left),
                                 width: if point { px(6) } else { percent(right - left) }, min_width: px(6),
@@ -296,21 +327,29 @@ pub(super) fn render(
                                 height: px(BLOCK_HEIGHT), top: px((TRACK_HEIGHT - BLOCK_HEIGHT) * 0.5),
                                 align_items: AlignItems::Center, justify_content: JustifyContent::Center,
                                 border: UiRect::bottom(px(if block.selected { 2 } else { 0 })),
-                                border_radius: BorderRadius::all(px(2)), overflow: Overflow::clip(), ..default()
+                                border_radius: BorderRadius::all(px(2)),
+                                overflow: if block.presentation.read_only { default() } else { Overflow::clip() }, ..default()
                             }, BorderColor::all(c::TEXT_PRIMARY), BackgroundColor(fill)));
                         if !block.presentation.read_only {
                             entity.insert((InteractionButton, bevy::ui::RelativeCursorPosition::default(),
-                                widget.clone(), palette(fill), FocusPolicy::Block));
-                        } else { entity.insert((FocusPolicy::Pass, Pickable::IGNORE)); }
+                                palette(fill), FocusPolicy::Block));
+                        } else { entity.insert((ReadOnlyMarker, FocusPolicy::Pass, Pickable::IGNORE)); }
                         entity.with_children(|bar| {
-                            if !point {
+                            if block.presentation.read_only {
+                                // 只读单点和短区间保留真实宽度。名称从起点向画布内侧展开，不抢占定位命中。
+                                let right = left > 50.;
+                                bar.spawn((BlockLabel { index, document: s.active, block: block.id.clone() },
+                                    tinted_caption(font, &block.label, 10., c::TEXT_PRIMARY), TextLayout::no_wrap(),
+                                    Node { position_type: PositionType::Absolute, max_width: px(TRACK_LABEL_WIDTH),
+                                        left: if right { Val::Auto } else { px(8) },
+                                        right: if right { percent(100) } else { Val::Auto },
+                                        margin: UiRect::right(px(8)), overflow: Overflow::clip(), ..default() }));
+                            } else if !point {
                                 bar.spawn((BlockLabel { index, document: s.active, block: block.id.clone() },
                                     caption(font, &block.label, 10.), TextLayout::no_wrap()));
-                                if !block.presentation.read_only {
-                                    if block.presentation.resize_start { spawn_handle(bar, &widget, true); }
-                                    if block.presentation.resize_end && !block.presentation.open_end {
-                                        spawn_handle(bar, &widget, false);
-                                    }
+                                if block.presentation.resize_start { spawn_handle(bar, &widget, true); }
+                                if block.presentation.resize_end && !block.presentation.open_end {
+                                    spawn_handle(bar, &widget, false);
                                 }
                             }
                         });
@@ -385,10 +424,13 @@ fn reference_id(block: &TimelineBlock) -> Option<&str> {
         block.id.strip_prefix("ghost/").and_then(|rest| rest.split_once('/').map(|(_, id)| id))
     })
 }
+fn clock_label(axis: &Timeline) -> String {
+    format!("游标 {:.3}s / {:.2}s · ×{:.2}", axis.cursor, axis.duration, axis.zoom)
+}
 fn readout(axis: &Timeline, dragging: bool) -> String {
     let Some((lane, block)) = axis.lanes.iter().find_map(|lane|
         lane.blocks.iter().find(|block| block.selected).map(|block| (lane,block))) else {
-        return "单击刻度或空白定位游标 · + 在游标添加 · 拖动条块或端点 · Shift 自由拖动 / Esc 取消".into();
+        return "拖动刻度或空白定位 · + 在游标添加 · 拖动条块或端点 · Shift 自由拖动 / Esc 取消".into();
     };
     let timing = if block.presentation.point { format!("时刻 {:.2}s", block.start) }
         else { format!("起止 {} · 时长 {}s", block.label, if block.presentation.open_end {
@@ -401,6 +443,7 @@ fn readout(axis: &Timeline, dragging: bool) -> String {
 #[allow(clippy::too_many_arguments, clippy::type_complexity)]
 pub(super) fn sync(
     state: Res<NativeTools>,
+    mut previous: Local<Option<u64>>,
     gestures: Res<Gestures>,
     mut layouts: Query<(Entity, &mut TrackLayout, &ComputedNode)>,
     blocks: Query<(Entity, &Block)>,
@@ -423,27 +466,24 @@ pub(super) fn sync(
             continue;
         }
         let span = axis.span.unwrap_or(axis.duration / axis.zoom);
-        use std::hash::{Hash, Hasher};
-        let mut hash = std::collections::hash_map::DefaultHasher::new();
-        axis.pan.to_bits().hash(&mut hash);
-        span.to_bits().hash(&mut hash);
-        for block in lane.blocks.iter().filter(|block| !block.presentation.read_only && reference_id(block).is_none()) {
-            block.id.hash(&mut hash);
-            block.start.to_bits().hash(&mut hash);
-            block.end.to_bits().hash(&mut hash);
-            block.presentation.point.hash(&mut hash);
-        }
-        let geometry = (computed.size().x.to_bits(), computed.inverse_scale_factor().to_bits(), hash.finish());
+        // 只有后台已确认的纯游标回包不改变 ui_revision，逐帧不再哈希所有条块。
+        let geometry = (computed.size().x.to_bits(), computed.inverse_scale_factor().to_bits(), state.ui_revision);
         if layout.geometry == Some(geometry) { continue; }
-        let spans = lane.blocks.iter().filter(|block| !block.presentation.read_only && reference_id(block).is_none())
+        let spans = lane.blocks.iter().filter(|block| reference_id(block).is_none())
             .filter_map(|block| {
                 let (left, right) = visible_interval(block, axis.pan, span)?;
                 let minimum = 6. / width * 100.;
                 let point = block.presentation.point;
                 let margin = if point { -minimum * 0.5 } else { 0. };
                 let narrow = point || right - left < minimum;
-                Some((block.id.clone(), (left + margin).max(0.),
-                    left + margin + (right - left).max(minimum) + if narrow { 2. / width * 100. } else { 0. }))
+                let mut start = (left + margin).max(0.);
+                let mut end = left + margin + (right - left).max(minimum) + if narrow { 2. / width * 100. } else { 0. };
+                if block.presentation.read_only {
+                    let label = (TRACK_LABEL_WIDTH + 8.) / width * 100.;
+                    if left > 50. { start = (start - label).max(0.); }
+                    else { end = end.max(left + label); }
+                }
+                Some((block.id.clone(), start, end))
             }).collect();
         let (lanes, count) = pack_lanes(spans);
         for (_, mut node, item) in &mut nodes {
@@ -460,21 +500,25 @@ pub(super) fn sync(
         layout.geometry = Some(geometry);
     }
     if !state.is_changed() { return; }
-    for (entity, widget) in &blocks {
-        if widget.edge != 0 { continue; }
-        let Some(axis) = state.tools.get(&widget.index)
-            .filter(|tool| tool.snapshot.active == widget.document)
-            .and_then(|tool| tool.snapshot.timeline.as_ref()) else { continue; };
-        let Some(block) = axis.lanes.iter().find(|lane| lane.id == widget.lane)
-            .and_then(|lane| lane.blocks.iter().find(|block| block.id == widget.id)) else { continue; };
-        let Ok((_, mut node, _)) = nodes.get_mut(entity) else { continue; };
-        let span = axis.span.unwrap_or(axis.duration / axis.zoom);
-        if let Some((left, right)) = visible_interval(block, axis.pan, span) {
-            node.display = Display::Flex;
-            node.left = percent(left);
-            node.width = if widget.point { px(6) } else { percent(right - left) };
-            node.border = UiRect::bottom(px(if block.selected { 2 } else { 0 }));
-        } else { node.display = Display::None; }
+    let content_changed = previous.replace(state.ui_revision) != Some(state.ui_revision);
+    if content_changed {
+        for (entity, widget) in &blocks {
+            if widget.edge != 0 { continue; }
+            let Some(axis) = state.tools.get(&widget.index)
+                .filter(|tool| tool.snapshot.active == widget.document)
+                .and_then(|tool| tool.snapshot.timeline.as_ref()) else { continue; };
+            let Ok((_, mut node, _)) = nodes.get_mut(entity) else { continue; };
+            let block = axis.lanes.iter().find(|lane| lane.id == widget.lane)
+                .and_then(|lane| lane.blocks.iter().find(|block| block.id == widget.id));
+            let span = axis.span.unwrap_or(axis.duration / axis.zoom);
+            // 原位拖动冻结整轴重建，已离开窗口的只读事件也要立即撤下。
+            if let Some(block) = block && let Some((left, right)) = visible_interval(block, axis.pan, span) {
+                node.display = Display::Flex;
+                node.left = percent(left);
+                node.width = if widget.point { px(6) } else { percent(right - left) };
+                node.border = UiRect::bottom(px(if block.selected { 2 } else { 0 }));
+            } else { node.display = Display::None; }
+        }
     }
     for (marker, mut node, mut visibility) in &mut playheads {
         let Some(axis) = state.tools.get(&marker.index)
@@ -486,6 +530,7 @@ pub(super) fn sync(
         } else { Visibility::Hidden };
     }
     for (mut text, block, readout_marker) in &mut labels {
+        if block.is_some() && !content_changed { continue; }
         let (index, document) = if let Some(marker) = block { (marker.index, marker.document) }
             else if let Some(marker) = readout_marker { (marker.index, marker.document) } else { continue; };
         let Some(axis) = state.tools.get(&index).filter(|tool| tool.snapshot.active == document)
@@ -493,7 +538,8 @@ pub(super) fn sync(
         let value = if let Some(marker) = block {
             axis.lanes.iter().flat_map(|lane| &lane.blocks).find(|block| block.id == marker.block)
                 .map(|block| block.label.clone())
-        } else { Some(readout(axis, gestures.drag.as_ref()
+        } else if readout_marker.is_some_and(|marker| marker.clock) { Some(clock_label(axis)) }
+        else { Some(readout(axis, gestures.drag.as_ref()
             .is_some_and(|drag| drag.index == index && drag.document == document))) };
         if let Some(value) = value && text.0 != value { text.0 = value; }
     }
@@ -544,9 +590,10 @@ fn send(
             value: payload.to_string(),
         };
         // 高频中间帧可合并，begin/commit/cancel边沿永不丢弃或越序。
-        if name == "timeline_update" {
+        if matches!(name, "timeline_update" | "timeline_seek") {
             if let Some(job) = tool.queue.back_mut() {
-                if matches!(&job.request,Request::Action{action,document:old,..} if action==name && *old==document)
+                if job.reply.is_none() && !job.activate
+                    && matches!(&job.request,Request::Action{action,document:old,..} if action==name && *old==document)
                 {
                     job.request = request;
                     return;
@@ -565,6 +612,8 @@ pub(super) fn input(
     keys: Res<ButtonInput<KeyCode>>,
     motion: Res<AccumulatedMouseMotion>,
     workspace: Res<PresetWorkspaceState>,
+    mut preview_focus: ResMut<feathrise_editor_core::AssetPreviewFocus>,
+    mut sidebar: ResMut<feathrise_editor_scene_model::sidebars::SceneEditorSidebarState>,
     guard: Res<feathrise_editor_core::EditorTextInputGuard>,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>,
     blocks: Query<(&Block, &UiInteraction, &bevy::ui::RelativeCursorPosition)>,
@@ -572,6 +621,26 @@ pub(super) fn input(
 ) {
     let window = windows.single().ok();
     let cursor_x = window.and_then(Window::physical_cursor_position).map(|position| position.x);
+    let snap = !keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight, KeyCode::AltLeft, KeyCode::AltRight]);
+    if let Some(mut scrub) = gestures.scrub.take() {
+        let visible = state.tools.get(&scrub.index).is_some_and(|tool|
+            workspace.active_tab == PresetWorkspaceTab::Domain(tool.domain, scrub.document.into())
+                && tool.snapshot.active == scrub.document && tool.snapshot.timeline.is_some());
+        if !visible { return; }
+        if keys.just_pressed(KeyCode::Escape) || window.is_none_or(|window| !window.focused) {
+            scrub.seek(&mut state, true);
+            return;
+        }
+        let dx = scrub.last_x.zip(cursor_x).map_or(motion.delta.x, |(last, x)| x - last);
+        if dx != 0. || snap != scrub.snap {
+            scrub.seconds += dx as f64 * scrub.scale;
+            scrub.last_x = cursor_x;
+            scrub.snap = snap;
+            scrub.seek(&mut state, false);
+        }
+        if mouse.pressed(MouseButton::Left) { gestures.scrub = Some(scrub); }
+        return;
+    }
     if let Some(drag) = gestures.drag.as_mut() {
         let visible = state.tools.get(&drag.index).is_some_and(|tool| {
             workspace.active_tab == PresetWorkspaceTab::Domain(tool.domain, drag.document.into())
@@ -589,11 +658,10 @@ pub(super) fn input(
             drag.delta = (current - origin) as f64;
         } else { drag.delta += motion.delta.x as f64; }
         drag.moved |= drag.delta.abs() >= 3.;
-        let snap = !keys.pressed(KeyCode::ShiftLeft) && !keys.pressed(KeyCode::ShiftRight)
-            && !keys.pressed(KeyCode::AltLeft) && !keys.pressed(KeyCode::AltRight);
         let payload = if drag.moved {
             serde_json::json!({"block":drag.id,"lane":drag.lane,"delta":drag.delta*drag.scale,
-                "snap":snap,"target":match drag.edge{-1=>"start",1=>"end",_=>"move"}})
+                "snap":snap,"snap_seconds":drag.scale*6.,
+                "target":match drag.edge{-1=>"start",1=>"end",_=>"move"}})
         } else { serde_json::json!({"block":drag.id}) };
         if mouse.just_released(MouseButton::Left) || !mouse.pressed(MouseButton::Left) {
             send(&mut state, drag.index, drag.document, "timeline_commit", payload);
@@ -606,7 +674,8 @@ pub(super) fn input(
         }
         return;
     }
-    if !mouse.just_pressed(MouseButton::Left) || state.input_pending || guard.block_shortcuts {
+    if !mouse.just_pressed(MouseButton::Left) || state.input_pending || guard.block_shortcuts
+        || window.is_none_or(|window| !window.focused) {
         return;
     }
     // 明确的6px端点子控件优先，不再把整条两端各15%当作隐形缩放热区。
@@ -617,6 +686,7 @@ pub(super) fn input(
         let Ok((_, _, track)) = tracks.get(block.canvas) else { return; };
         let visible = state.tools.get(&block.index).is_some_and(|tool| {
             workspace.active_tab == PresetWorkspaceTab::Domain(tool.domain, block.document.into())
+                && tool.snapshot.active == block.document && tool.snapshot.timeline.is_some()
         });
         if !visible || !track.size().x.is_finite() || track.size().x <= 0. { return; }
         send(&mut state, block.index, block.document, "timeline_select",
@@ -631,13 +701,22 @@ pub(super) fn input(
         });
         return;
     }
-    for (track, cursor, _) in &tracks {
-        let visible = state.tools.get(&track.index).is_some_and(|tool| {
-            workspace.active_tab == PresetWorkspaceTab::Domain(tool.domain, track.document.into())
-        });
-        if visible && cursor.cursor_over() && let Some(pos) = cursor.normalized {
-            send(&mut state, track.index, track.document, "timeline_seek",
-                serde_json::json!({"cursor":track.pan+pos.x as f64*track.span}));
+    for (track, cursor, node) in &tracks {
+        if !cursor.cursor_over() || !node.size().x.is_finite() || node.size().x <= 0. { continue; }
+        if let Some(pos) = cursor.normalized
+            && let Some(tool) = state.tools.get(&track.index).filter(|tool|
+                workspace.active_tab == PresetWorkspaceTab::Domain(tool.domain, track.document.into())
+                && tool.snapshot.active == track.document)
+            && let Some(axis) = tool.snapshot.timeline.as_ref()
+        {
+            // Bevy 以节点中心为零点，命中范围是 [-0.5, 0.5]。
+            let fraction = (pos.x + 0.5).clamp(0., 1.) as f64;
+            let scrub = Scrub { index: track.index, document: track.document, before: axis.cursor,
+                seconds: track.pan + fraction * track.span, scale: track.span / node.size().x as f64,
+                last_x: cursor_x, snap };
+            super::systems::reveal_preview(tool.domain, &mut preview_focus, &mut sidebar);
+            scrub.seek(&mut state, false);
+            if mouse.pressed(MouseButton::Left) { gestures.scrub = Some(scrub); }
             return;
         }
     }
@@ -664,6 +743,7 @@ pub(super) struct ValidationGeometry {
     pub logical_per_pixel: f32,
     pub ruler: [f32; 4],
     pub bars: Vec<ValidationBar>,
+    pub read_only: Vec<serde_json::Value>,
     pub references: Vec<[f32; 4]>,
     pub playheads: Vec<[f32; 4]>,
 }
@@ -679,9 +759,10 @@ pub(super) fn validation_geometry(world: &mut World, index: usize, document: u32
     let (bounds,logical_per_pixel) = world.query_filtered::<(&ComputedNode,&UiGlobalTransform),With<TimelineCanvasRoot>>()
         .iter(world).next().map(|(node,at)|(rect(node,at),node.inverse_scale_factor()))
         .ok_or("真实时间轴画布尚未挂载")?;
-    let ruler = world.query_filtered::<(&ComputedNode,&UiGlobalTransform),With<Ruler>>()
-        .iter(world).next().map(|(node,at)|rect(node,at)).ok_or("真实刻度行尚未挂载")?;
-    let bars = world.query::<(&Block,&ComputedNode,&UiGlobalTransform,&BackgroundColor,Has<EditorLiteralColor>)>()
+    let ruler = world.query_filtered::<(&Seek,&ComputedNode,&UiGlobalTransform),Without<TrackLayout>>()
+        .iter(world).find(|(track,_,_)| track.index == index && track.document == document)
+        .map(|(_,node,at)|rect(node,at)).ok_or("真实刻度行尚未挂载")?;
+    let bars = world.query_filtered::<(&Block,&ComputedNode,&UiGlobalTransform,&BackgroundColor,Has<EditorLiteralColor>),Without<ReadOnlyMarker>>()
         .iter(world).filter(|(widget,node,_,_,_)|widget.index==index && widget.document==document && !node.is_empty())
         .map(|(widget,node,at,fill,literal)| {
             let rgba=fill.0.to_srgba();
@@ -690,14 +771,21 @@ pub(super) fn validation_geometry(world: &mut World, index: usize, document: u32
                 canvas_width:world.get::<ComputedNode>(widget.canvas).map_or(0.,|node|node.size().x),
                 span:widget.seconds_per_pixel}
         }).collect();
-    let references = world.query_filtered::<(&LaneItem,&ComputedNode,&UiGlobalTransform),Without<Block>>()
+    let read_only = world.query_filtered::<(&LaneItem,&ComputedNode,&UiGlobalTransform,&Children),With<ReadOnlyMarker>>()
+        .iter(world).filter_map(|(item,node,at,children)| {
+            let child = children.iter().find(|&id| world.get::<BlockLabel>(id)
+                .is_some_and(|marker| marker.index == index && marker.document == document))?;
+            Some(serde_json::json!({"block":item.block, "rect":rect(node,at), "label":world.get::<Text>(child)?.0,
+                "label_rect":rect(world.get::<ComputedNode>(child)?, world.get::<UiGlobalTransform>(child)?)}))
+        }).collect();
+    let references = world.query_filtered::<(&LaneItem,&ComputedNode,&UiGlobalTransform),(Without<Block>,Without<ReadOnlyMarker>)>()
         .iter(world).filter(|(_,node,_)|!node.is_empty())
         .map(|(_,node,at)|rect(node,at)).collect();
     let playheads = world.query::<(&Playhead,&ComputedNode,&UiGlobalTransform,&Visibility,Has<EditorLiteralColor>)>()
         .iter(world).filter(|(marker,node,_,visibility,literal)|marker.index==index
             && marker.document==document && !node.is_empty() && **visibility!=Visibility::Hidden && *literal)
         .map(|(_,node,at,_,_)|rect(node,at)).collect();
-    Ok(ValidationGeometry {bounds,logical_per_pixel,ruler,bars,references,playheads})
+    Ok(ValidationGeometry {bounds,logical_per_pixel,ruler,bars,read_only,references,playheads})
 }
 
 /// 只注入内置验收的按下边沿；命中位置须已由真实UI布局计算，原input继续负责事务和DLL请求。
@@ -726,6 +814,114 @@ mod tests {
     use feathrise_plugin_api::{TimelineBlockPresentation, TimelineLane, TimelineLanePresentation};
 
     #[test]
+    fn only_an_identical_bound_timeline_seek_keeps_the_workbench_entities() {
+        use super::super::resources::{CursorCache, Event};
+        let (mut app, events, jobs) = super::super::sidebar_tests::fixture();
+        let mut cache = CursorCache::default();
+        let mut reply = {
+            let mut state = app.world_mut().resource_mut::<NativeTools>();
+            let tool = state.tools.get_mut(&1).unwrap();
+            tool.snapshot.timeline = Some(Timeline { duration: 1., cursor: 0., playing: true,
+                preview_revision: Some(8), zoom: 1., pan: 0., span: None, lanes: vec![] });
+            tool.send(Request::Action { document: 1, action: "timeline_seek".into(), value: "{}".into() }, false).unwrap();
+            tool.snapshot.clone()
+        };
+        app.update();
+        let job = jobs.try_recv().unwrap();
+        assert!(cache.update(1, &job, &mut reply).is_none());
+        reply.revision += 1;
+        reply.timeline.as_mut().unwrap().cursor = 0.25;
+        events.try_send(cache.update(1, &job, &mut reply).unwrap()).unwrap();
+        app.update();
+        let state = app.world().resource::<NativeTools>();
+        assert_eq!(state.ui_revision, 1);
+        assert_eq!(state.tools[&1].snapshot.timeline.as_ref().unwrap().cursor, 0.25);
+        assert_eq!(state.tools[&1].snapshot.revision, 2);
+        assert!(!state.tools[&1].busy());
+        reply.revision += 1;
+        reply.tabs[0].title = "同一条轨道但已改名".into();
+        assert!(!matches!(cache.update(1, &job, &mut reply), Some(Event::Cursor { .. })));
+    }
+
+    #[test]
+    fn refocus_waits_for_manual_seek_and_never_counts_background_time() {
+        use bevy::{ecs::system::RunSystemOnce, window::PrimaryWindow};
+        let (mut app, _, _) = super::super::sidebar_tests::fixture();
+        let world = app.world_mut();
+        world.init_resource::<Playback>();
+        world.init_resource::<Gestures>();
+        world.init_resource::<Time<Real>>();
+        world.resource_mut::<Time<Real>>().advance_by(std::time::Duration::from_secs(1));
+        let window = world.spawn((Window { focused: true, ..default() }, PrimaryWindow)).id();
+        world.resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Domain("fixture.skill", 1);
+        world.resource_mut::<NativeTools>().tools.get_mut(&1).unwrap().snapshot.timeline = Some(Timeline {
+            duration: 4., cursor: 1.25, playing: true, preview_revision: Some(9), zoom: 1.,
+            pan: 0., span: None, lanes: vec![],
+        });
+        world.run_system_once(tick).unwrap();
+        assert!(world.resource::<Playback>().running(1, 1));
+        world.get_mut::<Window>(window).unwrap().focused = false;
+        world.run_system_once(tick).unwrap();
+        assert!(!world.resource::<Playback>().running(1, 1));
+        world.get_mut::<Window>(window).unwrap().focused = true;
+        world.resource_mut::<NativeTools>().tools.get_mut(&1).unwrap().inflight = Some(1);
+        world.run_system_once(tick).unwrap();
+        assert!(!world.resource::<Playback>().running(1, 1));
+        world.resource_mut::<NativeTools>().tools.get_mut(&1).unwrap().inflight = None;
+        world.run_system_once(tick).unwrap();
+        assert!(world.resource::<Playback>().running(1, 1));
+        assert!(!world.resource::<NativeTools>().tools[&1].busy());
+    }
+
+    #[test]
+    fn ruler_scrub_coalesces_motion_respects_snap_bypass_and_restores_cursor_on_escape() {
+        use bevy::{ecs::system::RunSystemOnce, ui::RelativeCursorPosition, window::PrimaryWindow};
+        let (mut app, _, _) = super::super::sidebar_tests::fixture();
+        let world = app.world_mut();
+        world.init_resource::<Gestures>();
+        world.init_resource::<AccumulatedMouseMotion>();
+        world.init_resource::<ButtonInput<MouseButton>>();
+        world.spawn((Window { focused: true, ..default() }, PrimaryWindow));
+        world.resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Domain("fixture.skill", 1);
+        world.resource_mut::<NativeTools>().tools.get_mut(&1).unwrap().snapshot.timeline = Some(Timeline {
+            duration: 4., cursor: 1.25, playing: false, preview_revision: Some(9), zoom: 1.,
+            pan: 1., span: Some(2.), lanes: vec![],
+        });
+        let ruler = world.spawn((Seek { index: 1, document: 1, pan: 1., span: 2. },
+            RelativeCursorPosition { cursor_over: true, normalized: Some(Vec2::ZERO) },
+            ComputedNode { size: Vec2::new(600., 28.), ..default() })).id();
+        let latest = |world: &World| {
+            let queue = &world.resource::<NativeTools>().tools[&1].queue;
+            assert_eq!(queue.len(), 1);
+            let Request::Action { action, value, .. } = &queue[0].request else { panic!() };
+            assert_eq!(action, "timeline_seek");
+            serde_json::from_str::<serde_json::Value>(value).unwrap()
+        };
+        world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+        world.run_system_once(input).unwrap();
+        assert_eq!(latest(world), serde_json::json!({"cursor":2.0,"snap":true,"snap_seconds":0.02}));
+        world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::AltLeft);
+        world.resource_mut::<AccumulatedMouseMotion>().delta.x = 30.;
+        world.run_system_once(input).unwrap();
+        assert_eq!(latest(world)["cursor"], 2.1);
+        assert_eq!(latest(world)["snap"], false);
+        world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+        world.run_system_once(input).unwrap();
+        assert_eq!(latest(world)["cursor"], 1.25);
+        assert!(!world.resource::<Gestures>().active());
+        for (x, seconds) in [(-0.5, 1.), (0.5, 3.)] {
+            world.get_mut::<RelativeCursorPosition>(ruler).unwrap().normalized = Some(Vec2::new(x, 0.));
+            world.resource_mut::<ButtonInput<MouseButton>>().reset(MouseButton::Left);
+            world.resource_mut::<ButtonInput<MouseButton>>().press(MouseButton::Left);
+            world.run_system_once(input).unwrap();
+            assert_eq!(latest(world)["cursor"], seconds);
+            world.resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+            world.resource_mut::<ButtonInput<KeyCode>>().clear();
+            world.run_system_once(input).unwrap();
+        }
+    }
+
+    #[test]
     fn canvas_uses_original_ruler_filled_bars_points_handles_and_two_thin_reference_bands() {
         fn spawn(mut commands: Commands) {
             let mut live = TimelineBlock { id:"stable-main".into(),label:"0.00–0.80s".into(),
@@ -741,9 +937,13 @@ mod tests {
                 blocks.push(reference);
             }
             live.id = "stable-event".into(); live.start=0.9; live.end=0.9;
-            live.presentation.point=true; blocks.push(live);
+            live.presentation.point=true; blocks.push(live.clone());
+            live.id = "event/clip/0".into();
+            live.presentation.read_only = true;
+            live.label = "Hit".into();
+            blocks.push(live);
             let snapshot = Snapshot {active:7,timeline:Some(Timeline {
-                duration:1.,cursor:0.5,playing:false,zoom:1.,pan:0.,span:Some(1.),
+                duration:1.,cursor:0.5,playing:false,preview_revision:None,zoom:1.,pan:0.,span:Some(1.),
                 lanes:vec![TimelineLane {id:"track".into(),label:"轨道".into(),blocks,
                     presentation:TimelineLanePresentation {color:Some([0.18,0.48,0.52,0.88]),
                         select:true,add:true,..Default::default()} }],
@@ -754,7 +954,7 @@ mod tests {
         let mut app=App::new(); app.add_systems(Startup,spawn); app.update();
         let world=app.world_mut();
         assert_eq!(world.query::<&Ruler>().iter(world).count(),1);
-        let widgets:Vec<_>=world.query::<(&Block,&Node)>().iter(world).collect();
+        let widgets:Vec<_>=world.query_filtered::<(&Block,&Node), With<InteractionButton>>().iter(world).collect();
         assert_eq!(widgets.iter().filter(|(block,_)|block.id=="stable-main").count(),3,
             "主条块及两个明确抓手保留同一稳定身份");
         assert_eq!(widgets.iter().filter(|(block,_)|block.id=="stable-event").count(),1);
@@ -762,6 +962,9 @@ mod tests {
         assert_eq!(point.1.width,px(6));
         assert!(widgets.iter().all(|(block,_)|!block.id.starts_with("reference-")),
             "参考条没有按钮或拖动目标");
+        assert!(widgets.iter().all(|(block,_)| block.id != "event/clip/0"));
+        let readonly = world.query_filtered::<&Children,With<ReadOnlyMarker>>().single(world).unwrap();
+        assert!(readonly.iter().any(|child| world.get::<Text>(child).is_some_and(|text| text.0 == "Hit")));
         let references:Vec<_>=world.query::<(&LaneItem,&Node)>().iter(world)
             .filter(|(_,node)|node.height==px(2)).collect();
         assert_eq!(references.len(),2);

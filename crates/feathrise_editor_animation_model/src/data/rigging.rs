@@ -1,5 +1,6 @@
 //! 控制骨骼是模型中可插帧的独立关节。约束只引用稳定节点编号，标准 GLB 轨道继续由原工作台处理。
 mod bake;
+pub use bake::check_cancel as check_bake_cancel;
 mod mix;
 pub use mix::MixLayer;
 #[cfg(test)]

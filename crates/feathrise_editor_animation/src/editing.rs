@@ -3,7 +3,7 @@
 pub(super) use super::types::{Clipboard, Command};
 use super::{data::*, resources::Edit, types::{KeySelection, PoseDraft, PoseProperty}};
 use bevy::prelude::*;
-use std::{collections::HashSet, path::PathBuf, sync::Arc};
+use std::{collections::HashSet, path::PathBuf, sync::{Arc, atomic::AtomicBool}};
 
 pub fn copy(
     document: &AnimationDocument,
@@ -32,10 +32,11 @@ pub fn copy(
 
 #[cfg(test)]
 pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Edit, String> {
-    build_with_selection(document, command, &mut KeySelection::default())
+    build_with_selection(document, command, &mut KeySelection::default(), &mut None)
 }
 
-pub(super) fn build_with_selection(document: &AnimationDocument, command: Command, selected: &mut KeySelection) -> Result<Edit, String> {
+pub(super) fn build_with_selection(document: &AnimationDocument, command: Command, selected: &mut KeySelection,
+    feedback: &mut Option<String>) -> Result<Edit, String> {
     use key_edit::Change;
     let clip_position = |id| document.clips.binary_search_by_key(&id, |clip| clip.source_index)
         .map_err(|_| "动画片段已改变，请重新选择".to_owned());
@@ -44,6 +45,13 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
             use super::types::BakeTarget;
             if !std::ptr::eq(expected.as_ref(), document) { return Err("骨架文档已变化，请重新烘焙".into()); }
             let snapshot = match target {
+                BakeTarget::AutoFootLock { stride } => {
+                    let (samples, message) = super::kinematics::auto_lock(document, *clip, *fps, *stride, cancel)?;
+                    // 只替换当前动作的六条腿部旋转曲线。后台合并完成前不发布任何一只脚。
+                    let edit = pose_edit(document, *clip, &samples, cancel)?;
+                    *feedback = Some(message);
+                    return Ok(edit);
+                }
                 BakeTarget::Rig => document.bake_rig(*clip, *fps as f32, cancel)?,
                 BakeTarget::PreviewMix(layers) => document.bake_mix(layers, *fps as f32, cancel)?,
                 BakeTarget::ConfirmMix(snapshot) => snapshot.clone(),
@@ -107,7 +115,7 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
             });
         }
         Command::ScaleClipDuration { id, .. } => clip_position(*id)?,
-        Command::Pose { clip, time, draft } => return pose_edit(document, *clip, &[(*time, draft.clone())]),
+        Command::Pose { clip, time, draft } => return pose_edit(document, *clip, &[(*time, draft.clone())], &AtomicBool::new(false)),
         Command::LimitPose { clip, time, node } => {
             let source = document.clips.get(*clip).ok_or("动作已改变")?;
             if document.joint_limit(*node).is_none() { return Err("请先设置关节旋转限制".into()); }
@@ -117,20 +125,20 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
             }
             let mut draft = PoseDraft::default();
             draft.set(*node, value, PoseProperty::Rotation);
-            return pose_edit(document, *clip, &[(*time, draft)]);
+            return pose_edit(document, *clip, &[(*time, draft)], &AtomicBool::new(false));
         }
         Command::ApplyStoredPose { clip, time, pose } => {
             let draft = document.restore_pose(pose)?;
-            return pose_edit(document, *clip, &[(*time, draft)]);
+            return pose_edit(document, *clip, &[(*time, draft)], &AtomicBool::new(false));
         }
         Command::MirrorPose { clip, time, draft } => {
             let original = document.clips.get(*clip).ok_or("动作已改变")?;
             let mirrored = super::kinematics::mirror(document, original, *time, draft.as_ref())?;
-            return pose_edit(document, *clip, &[(*time, mirrored)]);
+            return pose_edit(document, *clip, &[(*time, mirrored)], &AtomicBool::new(false));
         }
         Command::LockFoot { clip, anchor, end, fps } => {
             let keys = super::kinematics::lock(document, *clip, anchor, *end, *fps)?;
-            return pose_edit(document, *clip, &keys);
+            return pose_edit(document, *clip, &keys, &AtomicBool::new(false));
         }
         Command::Copy { clip, .. }
         | Command::KeyBatch { clip, .. }
@@ -231,7 +239,7 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
 
 /// 普通姿势、镜像和锁脚都在后台一次核对整组同构姿势，合并已存在的通道并补齐缺轨。
 /// 每条曲线只复制一次，全部关键帧采用一个 Edit，原插值、用户切线和精确秒值按共同规则保留。
-fn pose_edit(document: &AnimationDocument, clip: usize, samples: &[(f32, PoseDraft)]) -> Result<Edit, String> {
+fn pose_edit(document: &AnimationDocument, clip: usize, samples: &[(f32, PoseDraft)], cancel: &AtomicBool) -> Result<Edit, String> {
     let original = document.clips.get(clip).ok_or("动作已改变")?;
     let (_, draft) = samples.first().ok_or("没有要插入的姿势")?;
     if draft.iter().any(|(node, _)| !document.can_animate_node(node)) {
@@ -245,10 +253,10 @@ fn pose_edit(document: &AnimationDocument, clip: usize, samples: &[(f32, PoseDra
         if !draft.get(channel.node).is_some_and(|pose| pose.contains(property)) { continue; }
         existing.insert((channel.node, property));
         let mut after = channel.clone();
-        insert_poses(document, &mut after, property, samples)?;
+        insert_poses(document, &mut after, property, samples, cancel)?;
         if after.keys != channel.keys { values.push((index, channel.keys.clone(), after.keys)); }
     }
-    let mut appended = new_pose_tracks(document, original, samples, &existing)?;
+    let mut appended = new_pose_tracks(document, original, samples, &existing, cancel)?;
     document.prepare_material_channels(&original.channels, &mut appended);
     if values.is_empty() && appended.is_empty() {
         return Err("没有可修改的关键帧；请选择通道中的关键帧或改变姿势".into());
@@ -259,19 +267,20 @@ fn pose_edit(document: &AnimationDocument, clip: usize, samples: &[(f32, PoseDra
 
 /// 手工插帧、镜像、锁脚和人形动作共用旋转限制、四元数半球及采样器校验。
 pub(super) fn new_pose_tracks(document: &AnimationDocument, original: &Clip, samples: &[(f32, PoseDraft)],
-    existing: &HashSet<(usize,PoseProperty)>) -> Result<Vec<Channel>,String> {
+    existing: &HashSet<(usize,PoseProperty)>, cancel: &AtomicBool) -> Result<Vec<Channel>,String> {
     let (_,draft) = samples.first().ok_or("没有要插入的姿势")?;
     let new_tracks: Vec<_> = draft.iter().flat_map(|(node, pose)| {
         PoseProperty::ALL.into_iter().filter(move |&property| pose.contains(property)).map(move |property| (node, property))
     }).filter(|target| !existing.contains(target)).collect();
     let mut appended = document.create_pose_tracks(original, &new_tracks)?;
-    for (channel, (_, property)) in appended.iter_mut().zip(new_tracks) { insert_poses(document, channel, property, samples)?; }
+    for (channel, (_, property)) in appended.iter_mut().zip(new_tracks) { insert_poses(document, channel, property, samples, cancel)?; }
     Ok(appended)
 }
 
 fn insert_poses(document: &AnimationDocument, channel: &mut Channel, property: PoseProperty,
-    samples: &[(f32, PoseDraft)]) -> Result<(), String> {
+    samples: &[(f32, PoseDraft)], cancel: &AtomicBool) -> Result<(), String> {
     for (time, draft) in samples {
+        check_bake_cancel(cancel)?;
         let mut transform = draft.get(channel.node).ok_or("动作中缺少目标关节")?.transform;
         if property == PoseProperty::Rotation {
             transform.rotation = document.constrain_rotation(channel.node, transform.rotation);
@@ -311,7 +320,7 @@ mod tests {
         let edit = build_with_selection(&doc, Command::KeyBatch {
             clip: 0, selection: KeySelection(vec![(0, 0., 2.), (1, 1., 2.)]),
             tool: key_edit::KeyBatch::Scale(0.5),
-        }, &mut selected).unwrap();
+        }, &mut selected, &mut None).unwrap();
         edit.apply(&mut doc, true).unwrap();
         assert!(selected.contains(0, 0.) && selected.contains(1, 0.5) && !selected.contains(1, 0.));
         let edited = doc.clips[0].channels.clone();
@@ -433,7 +442,7 @@ mod tests {
             Command::Paste { clip: 0, source, clipboard, at: 1.5 },
         ] {
             let mut updated = KeySelection::default();
-            let edit = build_with_selection(&doc, command, &mut updated).unwrap();
+            let edit = build_with_selection(&doc, command, &mut updated, &mut None).unwrap();
             assert_eq!(updated, KeySelection(vec![(0, 1.5, 1.5), (0, 2.5, 2.5)]));
             edit.apply(&mut doc, true).unwrap();
             let keys = &doc.clips[0].channels[0].keys;
@@ -454,7 +463,7 @@ mod tests {
         let at = 0.000_000_5;
         let paste = || Command::Paste { clip: 0, source: source.clone(), clipboard: clipboard.clone(), at };
         let mut updated = KeySelection::default();
-        let edit = build_with_selection(&doc, paste(), &mut updated).unwrap();
+        let edit = build_with_selection(&doc, paste(), &mut updated, &mut None).unwrap();
         assert_eq!(updated, KeySelection::single(1, at));
         edit.apply(&mut doc, true).unwrap();
         let keys = &doc.clips[0].channels[1].keys;

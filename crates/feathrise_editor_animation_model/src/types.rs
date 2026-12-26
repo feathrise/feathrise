@@ -280,6 +280,8 @@ pub struct FootAnchor {
 /// 分层试播先产出只读候选，确认复用原候选，不在后台重新采样另一份动作。
 pub enum BakeTarget {
     Rig,
+    /// 在当前片段内修正双脚接地。None 按原地循环实测步幅，指定值的单位为米/步。
+    AutoFootLock { stride: Option<f32> },
     PreviewMix(Arc<Vec<super::data::MixLayer>>),
     ConfirmMix(super::data::ClipSnapshot),
 }

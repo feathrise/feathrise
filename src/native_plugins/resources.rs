@@ -3,6 +3,33 @@ use super::loader;
 pub(super) use super::types::{Event, Job, Tool};
 use bevy::prelude::*;
 use feathrise_plugin_api::*;
+
+/// 只在已绑定时间轴的串行插件线程保留一份有界基准。排除游标和快照号后精确比较，
+/// 字段、条块、操作权限、错误或预览任一变化仍走完整回执，主线程不遍历和序列化正文。
+#[derive(Default)]
+pub(super) struct CursorCache(Option<(u64, Vec<u8>)>);
+
+impl CursorCache {
+    pub(super) fn update(&mut self, index: usize, job: &Job, snapshot: &mut Snapshot) -> Option<Event> {
+        use super::types::{CONFIRM_PLAY, NEW_FROM_GLB, TRIAL, TRIAL_FROM_GLB};
+        let previous = self.0.take();
+        let axis = snapshot.timeline.as_mut()?;
+        if axis.preview_revision.is_none() || snapshot.error.is_some() || snapshot.scene_domain.is_some()
+            || snapshot.clipboard.is_some() || snapshot.handoff.is_some()
+            || snapshot.actions.iter().any(|a| matches!(a.id.as_str(), NEW_FROM_GLB | TRIAL_FROM_GLB | TRIAL | CONFIRM_PLAY))
+        { return None; }
+        let seconds = std::mem::take(&mut axis.cursor);
+        let revision = std::mem::take(&mut snapshot.revision);
+        let bytes = serde_json::to_vec(snapshot);
+        snapshot.revision = revision;
+        snapshot.timeline.as_mut()?.cursor = seconds;
+        self.0 = Some((revision, bytes.ok()?));
+        let (previous, baseline) = previous?;
+        (revision > previous && !job.activate && matches!(&job.request, Request::Action { document, action, .. }
+            if *document == snapshot.active && action == "timeline_seek") && self.0.as_ref()?.1 == baseline)
+            .then_some(Event::Cursor { index, sequence: job.sequence, previous, revision, seconds })
+    }
+}
 /// 诊断身份与普通业务快照分离；新来源有独立实例，避免重建后相同修订漏报。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct DiagnosticIdentity {
@@ -143,6 +170,7 @@ impl NativeTools {
                                                 requests,
                                             })
                                             .map_err(|_| "作者实例已退出")?;
+                                        let mut cursor = CursorCache::default();
                                         while let Ok(job) = jobs.recv_blocking() {
                                             // 串行线程在领域动作之前复核清单，失败时不执行保存、切换主角等动作。
                                             if matches!(&job.request, Request::Action { action, .. } if action == super::types::CONFIRM_PLAY)
@@ -154,12 +182,19 @@ impl NativeTools {
                                                 }).is_err() { break; }
                                                 continue;
                                             }
-                                            let snapshot = loaded.call(&job.request);
+                                            let mut snapshot = loaded.call(&job.request);
                                             let fault = snapshot.is_err();
                                             if let Some(reply) = job.reply {
+                                                cursor = CursorCache::default();
                                                 // 同一个DLL工作线程仍严格串行；场景IO任务直接收回执，主帧不阻塞。
                                                 let _ = reply.send(snapshot);
                                                 if fault { break; }
+                                                continue;
+                                            }
+                                            if let Ok(snapshot) = &mut snapshot
+                                                && let Some(event) = cursor.update(index, &job, snapshot)
+                                            {
+                                                if output.send_blocking(event).is_err() { break; }
                                                 continue;
                                             }
                                             if output

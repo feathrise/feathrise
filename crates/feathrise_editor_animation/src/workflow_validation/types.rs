@@ -53,6 +53,7 @@ pub enum AnimationCommand {
     ToggleIk,
     ToggleSkeletonTools,
     LockFoot,
+    AutoFootLock,
     MirrorPose,
     TogglePoseLibrary,
     ToggleMotionPath,

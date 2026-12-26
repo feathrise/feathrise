@@ -3,18 +3,23 @@ use super::{
     data::{AnimationDocument, RigEdit},
     preview::PreviewRuntime,
     resources::{AnimationEditorState, PendingAction, Session},
-    types::Command,
+    types::{BakeTarget, Command},
 };
 use bevy::prelude::*;
 use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 pub(super) fn writable(state: &AnimationEditorState) -> Result<&Session, &'static str> {
+    writable_clip(state, false)
+}
+
+/// 约束烘焙产物是独立旋转轨道，允许在其上锁脚，但不能再编辑原控制器。
+fn writable_clip(state: &AnimationEditorState, allow_baked: bool) -> Result<&Session, &'static str> {
     if state.busy() || state.playing || !state.editable() || state.retargeting() || state.in_place_rig_preview() {
         return Err("请在当前 GLB 的动作编辑中暂停播放，等待操作完成");
     }
     let session = state.current().ok_or("未打开动画片段")?;
     if session.source_changed || session.document.read_only || session.pose.is_some()
-        || session.document.clips.get(session.clip).is_none() || session.document.rig_is_baked(session.clip)
+        || session.document.clips.get(session.clip).is_none() || !allow_baked && session.document.rig_is_baked(session.clip)
     {
         return Err("请先处理文件变更和临时姿势，再选择可写的原动作");
     }
@@ -46,15 +51,17 @@ pub(super) fn after_structure(session: &mut Session, previous: &AnimationDocumen
     }
 }
 
-pub(super) fn bake(state: &mut AnimationEditorState) -> Result<(), String> {
-    let session = writable(state)?;
+pub(super) fn bake(state: &mut AnimationEditorState, target: BakeTarget) -> Result<(), String> {
+    let foot_lock = matches!(target, BakeTarget::AutoFootLock { .. });
+    let session = writable_clip(state, foot_lock)?;
     let command = Command::Bake {
-        target: super::types::BakeTarget::Rig,
+        target,
         expected: session.document.clone(), clip: session.clip, fps: state.fps,
         cancel: Arc::new(AtomicBool::new(false)),
     };
     state.pending = Some(PendingAction::Command(command));
-    state.status = "正在烘焙约束到新动作，按 Esc 取消".into();
+    state.status = if foot_lock { "正在检测双脚接地并匹配步幅，按 Esc 取消" }
+        else { "正在烘焙约束到新动作，按 Esc 取消" }.into();
     Ok(())
 }
 

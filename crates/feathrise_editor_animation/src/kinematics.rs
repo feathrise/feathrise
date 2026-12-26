@@ -1,11 +1,54 @@
 //! 公共动画工作台的两节 IK。手柄只读按下时的三个关节，区间锁脚与镜像沿用动画后台任务。
 
 use super::{data::{AnimationDocument, Clip, skeleton_mirror}, preview::{sampled_local, world_matrices},
-    types::{FootAnchor, PoseDraft, PoseProperty}};
+    retarget::RestFrame, types::{FootAnchor, PoseDraft, PoseProperty}};
 use bevy::prelude::*;
 use std::{collections::HashSet, sync::atomic::AtomicBool};
 
 pub(super) use feathrise_editor_animation_model::rig::two_bone::{align, chain, solve, solve_with_pole};
+mod gait;
+pub(super) use gait::auto_lock;
+
+fn frame(document: &AnimationDocument, clip: &Clip, time: f32) -> RestFrame {
+    let local = sampled_local(&document.nodes, &clip.channels, time);
+    let world = world_matrices(&document.nodes, &local);
+    RestFrame { local, world }
+}
+
+/// 固定的着地目标必须可达。脚在半空时，平滑衔接的偏移允许停在腿长边界。
+enum FootGoal {
+    Contact(Transform),
+    Swing(Transform),
+}
+
+/// 手动区间和自动接地共用同一帧两节 IK、踝部朝向与关节限制检查。中间辅助骨不写键。
+fn lock_frame(document: &AnimationDocument, frame: &RestFrame, nodes: [usize; 3],
+    goal: FootGoal, time: f32, draft: &mut PoseDraft) -> Result<(), String> {
+    let target = match goal { FootGoal::Contact(t) | FootGoal::Swing(t) => t };
+    let parent = document.nodes[nodes[0]].parent.map_or(Mat4::IDENTITY, |p| frame.world[p]);
+    let solution = feathrise_editor_animation_model::rig::two_bone::solve_world(
+        parent, nodes.map(|i| frame.world[i]), target.translation, None,
+    )?;
+    if solution.clamped && matches!(goal, FootGoal::Contact(_)) {
+        return Err(format!("锁脚目标在 {time:.3} 秒超出两节骨长，请调整骨盆或缩短区间"));
+    }
+    for (node, delta) in nodes.into_iter().zip(solution.delta) {
+        let mut transform = frame.local[node];
+        transform.rotation *= delta;
+        if node == nodes[2] {
+            // 求解器先抵消膝髋变化以保留旧朝向，再补目标相对旧脚掌的旋转。
+            let current = frame.world[node].to_scale_rotation_translation().1.normalize();
+            transform.rotation *= current.inverse() * target.rotation;
+        }
+        transform.rotation = transform.rotation.normalize();
+        let limited = document.constrain_rotation(node, transform.rotation);
+        if limited.dot(transform.rotation).abs() < 1. - 1e-6 {
+            return Err(format!("锁脚在 {time:.3} 秒与关节旋转限制冲突，整段未写入"));
+        }
+        draft.set(node, transform, PoseProperty::Rotation);
+    }
+    Ok(())
+}
 
 /// 锁脚烘焙覆盖用户帧率、两端精确秒值和所有祖先的区间内原键。只写上腿、小腿、脚掌旋转。
 pub(super) fn lock(document: &AnimationDocument, index: usize, anchor: &FootAnchor, end: f32,
@@ -15,17 +58,11 @@ pub(super) fn lock(document: &AnimationDocument, index: usize, anchor: &FootAnch
     if !start.is_finite() || !end.is_finite() || start < 0. || end < 0. || start == end || fps == 0 {
         return Err("请为锁脚选择两个不同的有效帧".into());
     }
-    let sample = |document: &AnimationDocument, time| {
-        let clip = document.clips.get(index).ok_or("锁脚动作已改变")?;
-        let local = sampled_local(&document.nodes, &clip.channels, time);
-        let world = world_matrices(&document.nodes, &local);
-        chain(document, node, &local, &world, Mat4::IDENTITY)
-    };
-    let initial = sample(&anchor.document, start)?;
+    let source = anchor.document.clips.get(index).ok_or("锁脚动作已改变")?;
+    let initial = frame(&anchor.document, source, start);
+    let nodes = chain(&anchor.document, node, &initial.local, &initial.world, Mat4::IDENTITY)?.nodes;
     let clip = document.clips.get(index).ok_or("锁脚动作已改变")?;
-    let sole = initial.local.iter().fold(initial.parent, |world, bone| world * bone.to_matrix());
-    let target = sole.transform_point3(Vec3::ZERO);
-    let orientation = sole.to_scale_rotation_translation().1.normalize();
+    let target = Transform::from_matrix(initial.world[node]);
     let mut ancestors = HashSet::new();
     let mut cursor = Some(node);
     while let Some(index) = cursor {
@@ -35,21 +72,12 @@ pub(super) fn lock(document: &AnimationDocument, index: usize, anchor: &FootAnch
     let (left, right) = (start.min(end), start.max(end));
     let times = clip.bake_times(left, right, f64::from(fps), |node| ancestors.contains(&node), &AtomicBool::new(false))?;
     times.into_iter().map(|time| {
-        let current = sample(document, time)?;
-        let ([upper, middle], outside) = solve(current, target)?;
-        if outside { return Err(format!("锁脚目标在 {time:.3} 秒超出两节骨长，请调整骨盆或缩短区间")); }
-        let parent = current.parent.to_scale_rotation_translation().1.normalize();
-        let mut foot = current.local[2];
-        foot.rotation = ((parent * upper.rotation * middle.rotation).inverse() * orientation).normalize();
-        let mut draft = PoseDraft::default();
-        for (node, transform) in current.nodes.into_iter().zip([upper, middle, foot]) {
-            // 锁脚承诺保持原位置和朝向。不能在求解后静默截断角度，造成脚掌滑移。
-            let limited = document.constrain_rotation(node, transform.rotation);
-            if limited.dot(transform.rotation).abs() < 1. - 1e-6 {
-                return Err(format!("锁脚在 {time:.3} 秒与关节旋转限制冲突，整段未写入"));
-            }
-            draft.set(node, transform, PoseProperty::Rotation);
+        let current = frame(document, clip, time);
+        if chain(document, node, &current.local, &current.world, Mat4::IDENTITY)?.nodes != nodes {
+            return Err("锁脚目标骨骼已变化".into());
         }
+        let mut draft = PoseDraft::default();
+        lock_frame(document, &current, nodes, FootGoal::Contact(target), time, &mut draft)?;
         Ok((time, draft))
     }).collect()
 }

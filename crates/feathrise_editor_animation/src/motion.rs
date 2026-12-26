@@ -195,7 +195,7 @@ pub fn generate(doc: &AnimationDocument, request: MotionRequest) -> Result<Edit,
             return Err("周期或腾空时间超出关键帧的时间精度".into());
         }
         let mut clip = doc.new_imported_clip(kind.name());
-        clip.channels = editing::new_pose_tracks(doc, &clip, &samples, &Default::default())?;
+        clip.channels = editing::new_pose_tracks(doc, &clip, &samples, &Default::default(), &std::sync::atomic::AtomicBool::new(false))?;
         clips.push(clip);
     }
     Ok(composition::append_clips(doc, clips, true))

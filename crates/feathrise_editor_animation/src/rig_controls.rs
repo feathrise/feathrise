@@ -251,7 +251,7 @@ pub(super) fn operate(state: &mut AnimationEditorState, op: RigAction, name: &st
             if op == Add { state.current_mut().unwrap().rig_controls.index = index; }
             return Ok(());
         }
-        Bake => return rig::bake(state),
+        Bake => return rig::bake(state, super::types::BakeTarget::Rig),
         _ => {
             match (op, &mut draft.kind) {
                 (SetNode, _) => draft.node = selected,

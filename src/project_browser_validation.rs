@@ -66,7 +66,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         .arg("--target-dir").arg(target).env(ENV, work);
     crate::native_validation::isolate_author_command(&mut command, work)?;
     if let Ok(mode) = std::env::var(CHARACTER) {
-        if !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid") {
+        if !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock") {
             return Err(format!("未知角色制作验收模式 {mode}"));
         }
         command.env(CHARACTER, &mode);
@@ -507,6 +507,25 @@ fn verify_character(
             }
             proof["humanoid"] = fixture::verify_humanoid(&source)?;
         }
+        "footlock" => {
+            for name in ["footlock-before.png", "footlock-after.png"] { verify_capture(work, proof, name)?; }
+            if steps["footlock"]["save"] != json!({"Ok":null}) || steps["footlock_edit"] != 1
+                || !steps["footlock_feedback"].as_str().is_some_and(|s| s.contains("接地") && s.contains("Ctrl+Z"))
+                || steps["footlock_undo"] != 0 || steps["footlock_redo"] != 1 {
+                return Err("自动锁脚没有形成单次可撤销的保存事务".into());
+            }
+            let doc = feathrise_editor_animation_model::data::AnimationDocument::load(&source)?;
+            let saved = feathrise_editor_animation::workflow_validation::foot_lock_probe(&doc)?;
+            for side in 0..2 {
+                let before = steps["footlock_before"][side]["drift_um"].as_u64().ok_or("未采到锁脚前支撑位移")?;
+                let after = saved[side]["drift_um"].as_u64().ok_or("未采到锁脚后支撑位移")?;
+                let draft = steps["footlock_after"][side]["drift_um"].as_u64().ok_or("缺少锁脚草稿")?;
+                if after >= before || after.abs_diff(draft) > 10 {
+                    return Err(format!("第 {side} 侧支撑脚未改善或保存不一致：{before} → {draft} → {after} 微米"));
+                }
+            }
+            proof["footlock"] = saved;
+        }
         _ => unreachable!(),
     }
     if mode != "retarget" {
@@ -522,6 +541,9 @@ fn verify_character(
             return Err("重开人形定义后骨盆角色与原窗口不符".into());
         }
         let reopened = &proof["reopen"]["window"]["steps"];
+        if mode == "footlock" && reopened["footlock_reopened"] != proof["footlock"] {
+            return Err("新进程中的支撑脚姿势与实际落盘采样不符".into());
+        }
         if mode == "garment" && (reopened["hide"] != "HeroMesh" || reopened["tint"] != "1,0.5,0.25,1") {
             return Err("重开服装的权重页后隐藏节点和染色字段未恢复".into());
         }

@@ -88,7 +88,7 @@ impl ClipSnapshot {
     }
 }
 
-pub(super) fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
+pub fn check_cancel(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Relaxed) { Err("已取消动作烘焙".into()) } else { Ok(()) }
 }
 

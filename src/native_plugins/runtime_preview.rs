@@ -14,7 +14,7 @@ use bevy::{
 };
 use feathrise_runtime::project::author_preview::wire;
 use feathrise_editor_core::{ProjectBuildProfile, ProjectLaunchSettings};
-use feathrise_plugin_api::RuntimePreview;
+use feathrise_plugin_api::{RuntimePreview, Timeline};
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -54,6 +54,25 @@ pub(crate) struct Status {
     pub runtime_evidence: serde_json::Value,
     pub error: Option<String>,
     pub(super) identity: Option<Identity>,
+    timeline: Option<Cursor>,
+}
+
+/// 暂停、回跳和重新播放划分独立区间。连续播放允许 GPU 落后输入，但不能倒退到已显示帧之前。
+#[derive(Clone, Copy, Debug)]
+struct Cursor {
+    seconds: f32,
+    playing: bool,
+    sequence: u64,
+    first: u64,
+    rendered: u64,
+}
+
+impl Status {
+    fn accepts_cursor(&self, evidence: &serde_json::Value) -> bool {
+        let sequence = evidence["timeline_sequence"].as_u64().unwrap_or(0);
+        self.timeline.map_or(sequence == 0, |cursor|
+            (cursor.first.max(cursor.rendered)..=cursor.sequence).contains(&sequence))
+    }
 }
 
 #[derive(Debug)]
@@ -99,6 +118,8 @@ pub(super) struct Runtime {
     identity: Option<Identity>,
     revision: u64,
     scene: Option<Request>,
+    timeline: Option<Request>,
+    sequence: u64,
     camera: Option<Request>,
     image: Option<Handle<Image>>,
     camera_angles: Vec3,
@@ -162,6 +183,10 @@ pub(crate) fn validation_snapshot(world: &mut World) -> serde_json::Value {
         "revision":status.revision,"rendered_revision":status.rendered_revision,"frames":status.frames,
         "rgba_sha256":status.frame_sha256,"nonuniform_pixels":status.nonuniform_pixels,"error":status.error,
         "runtime_evidence":status.runtime_evidence,
+        "timeline_sequence":status.timeline.map(|cursor|cursor.sequence),
+        "rendered_timeline_sequence":status.timeline.map(|cursor|cursor.rendered),
+        "timeline_cursor":status.timeline.map(|cursor|cursor.seconds),
+        "timeline_playing":status.timeline.map(|cursor|cursor.playing),
         "plugin":status.identity.as_ref().map(|id|id.index),"document":status.identity.as_ref().map(|id|id.document),
         "plugin_revision":status.identity.as_ref().map(|id|id.revision),"kind":status.identity.as_ref().map(|id|id.kind.as_str()),
         "cleanup_failed":runtime.cleanup_failure,
@@ -203,9 +228,12 @@ impl Context<'_> {
     pub(super) fn update(
         &mut self,
         selected: Option<(usize, u32, &RuntimePreview)>,
+        timeline: Option<&Timeline>,
+        playing: bool,
     ) -> Option<Handle<Image>> {
         // 切文档先撤销采用权，再取回后台消息，同帧迟到的上一页图也没有显示机会。
         self.runtime.select(selected, &mut self.status);
+        self.runtime.sync_cursor(timeline, playing, &mut self.status);
         if !self.close.as_ref().is_some_and(|close| close.active()) {
             self.runtime.exit_requested = false; // 用户取消原关闭事务后可以明确再次发起预览。
         }
@@ -261,14 +289,18 @@ impl Runtime {
             revision: preview.revision,
             kind: preview.kind.clone(),
         });
-        if identity == self.identity {
+        if identity == self.identity && identity == status.identity {
             return;
         }
+        // 工程构建配置变更会清掉进程侧身份；即便已切到参数页，也要恢复同票据的暂停姿势。
+        let restore = status.timeline.filter(|_| identity.is_some() && identity == status.identity);
         self.identity = identity.clone();
         self.revision = self.revision.checked_add(1).expect("预览修订不允许回绕");
         self.failed_identity = None;
         self.camera_angles = Vec3::new(0.675, 0.245, 6.6);
         self.camera = None;
+        self.timeline = None;
+        status.timeline = None;
         status.identity = identity;
         status.revision = self.revision;
         status.rendered_revision = 0;
@@ -300,8 +332,51 @@ impl Runtime {
                 kind: String::new(),
                 data: serde_json::json!({"yaw":angles.x,"pitch":angles.y,"distance":angles.z}),
             });
+            if let Some(cursor) = restore {
+                self.set_cursor(cursor.seconds, cursor.playing, status);
+            }
         }
     }
+    fn sync_cursor(&mut self, axis: Option<&Timeline>, running: bool, status: &mut Status) {
+        let Some(identity) = &self.identity else { return; };
+        let previous = status.timeline;
+        let (seconds, playing) = match axis.filter(|axis| axis.preview_revision == Some(identity.revision)) {
+            Some(axis) if (axis.cursor as f32).is_finite() && axis.cursor >= 0. =>
+                (axis.cursor as f32, running && axis.playing),
+            // 切回参数页时只暂停已绑定的轴。没有主动绑定的旧插件保持原来的一次性执行。
+            _ => match previous {
+                Some(cursor) => (cursor.seconds, false),
+                None => return,
+            },
+        };
+        self.set_cursor(seconds, playing, status);
+    }
+
+    fn set_cursor(&mut self, seconds: f32, playing: bool, status: &mut Status) {
+        let Some(identity) = &self.identity else { return; };
+        let previous = status.timeline;
+        if previous.is_some_and(|old| (old.seconds, old.playing) == (seconds, playing)) { return; }
+        self.sequence = self.sequence.checked_add(1).expect("预览游标序号不允许回绕");
+        let sequence = self.sequence;
+        let continuous = previous.filter(|old| feathrise_runtime::AuthorRuntimePreviewClock::continuous(
+            old.seconds, old.playing, seconds, playing,
+        ));
+        if continuous.is_none() {
+            status.rendered_revision = 0;
+            status.frame_sha256 = None;
+            status.nonuniform_pixels = false;
+            status.runtime_evidence = serde_json::Value::Null;
+        }
+        status.timeline = Some(Cursor { seconds, playing, sequence,
+            first: continuous.map_or(sequence, |old| old.first),
+            rendered: continuous.map_or(0, |old| old.rendered) });
+        // 只覆盖尚未投递的游标；不会重发草稿、重新构建工程或改变相机。
+        self.timeline = Some(Request {
+            revision: self.revision, message: "timeline", kind: identity.kind.clone(),
+            data: serde_json::json!({"sequence":sequence,"cursor":seconds,"playing":playing}),
+        });
+    }
+
     fn start(
         &mut self,
         settings: &Settings,
@@ -375,6 +450,12 @@ impl Runtime {
                 return;
             }
         }
+        if let Some(request) = self.timeline.take() {
+            if let Err(error) = active.commands.try_send(request) {
+                self.timeline = Some(error.into_inner());
+                return;
+            }
+        }
         if let Some(request) = self.camera.take() {
             if let Err(error) = active.commands.try_send(request) {
                 self.camera = Some(error.into_inner());
@@ -404,7 +485,7 @@ impl Runtime {
                     sha256,
                     nonuniform,
                     evidence,
-                } if accepts(status, revision, &kind) && status.error.is_none() => {
+                } if accepts(status, revision, &kind) && status.error.is_none() && status.accepts_cursor(&evidence) => {
                     let handle = self.image.get_or_insert_with(|| {
                         images.add(Image::new_target_texture(
                             wire::WIDTH,
@@ -417,6 +498,9 @@ impl Runtime {
                         image.data = Some(pixels);
                         status.frames = status.frames.saturating_add(1);
                         status.rendered_revision = revision;
+                        if let Some(cursor) = &mut status.timeline {
+                            cursor.rendered = evidence["timeline_sequence"].as_u64().unwrap();
+                        }
                         status.frame_sha256 = Some(sha256);
                         status.nonuniform_pixels = nonuniform;
                         status.runtime_evidence = evidence;

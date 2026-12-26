@@ -411,6 +411,7 @@ mod tests {
                     duration: 1.,
                     cursor: 0.,
                     playing: false,
+                    preview_revision: None,
                     zoom: 2.,
                     pan: 0.2,
                     span: None,

@@ -19,6 +19,32 @@ pub fn pose_world_at(document: &AnimationDocument, clip: usize, time: f32) -> Op
     Some(super::preview::world_matrices(&document.nodes, &local))
 }
 
+/// 独占的 1 秒 Walk 朝 +Z，每半秒前进 0.5 米。取左右支撑段内部四个整帧，
+/// 补回原地循环的行进距离，比较脚在地面坐标中的位移。复用正式姿势采样，不重算 IK。
+#[cfg(feature = "validation")]
+pub fn foot_lock_probe(document: &AnimationDocument) -> Result<Value, String> {
+    let [walk] = document.clips.as_slice() else { return Err("自动锁脚夹具只能有一个片段".into()); };
+    if walk.name != "Walk" || (walk.duration() - 1.).abs() > 1e-5 { return Err("行走片段名称或周期发生变化".into()); }
+    let mut feet = Vec::new();
+    for (foot, offset) in [(11_usize, 0.), (14, 0.5)] {
+        let mut positions = Vec::new();
+        let mut drift = 0_f32;
+        for frame in [3, 6, 9, 12] {
+            let t = offset + frame as f32 / 30.;
+            let local = pose_world_at(document, 0, t).and_then(|pose| pose.get(foot).copied())
+                .ok_or("缺少行走动作的脚部姿势")?;
+            let point = local.transform_point3(Vec3::ZERO) + Vec3::Z * t;
+            if !point.is_finite() { return Err("行走动作有无效脚部位置".into()); }
+            for &before in &positions { drift = drift.max(point.distance(before)); }
+            positions.push(point);
+        }
+        // 以微米整数跨进程比较，避免 JSON 浮点往返末位差异。
+        let points = positions.iter().map(|p| (*p * 1e6).round().as_ivec3().to_array()).collect::<Vec<_>>();
+        feet.push(json!({"joint":foot,"drift_um":(drift * 1e6).round() as u32,"positions_um":points}));
+    }
+    Ok(Value::Array(feet))
+}
+
 fn enabled() -> bool {
     #[cfg(feature = "validation")]
     if std::env::var_os("FEATHRISE_ANIMATION_WORKSPACES_PROBE_DIR").is_some()
@@ -192,6 +218,7 @@ fn animation_action(command: AnimationCommand) -> Control {
         AnimationCommand::ToggleIk => Glb(AnimationAction::ToggleIk),
         AnimationCommand::ToggleSkeletonTools => Glb(AnimationAction::ToggleSkeletonTools),
         AnimationCommand::LockFoot => Glb(AnimationAction::LockFoot),
+        AnimationCommand::AutoFootLock => Glb(AnimationAction::AutoFootLock),
         AnimationCommand::MirrorPose => Glb(AnimationAction::MirrorPose),
         AnimationCommand::TogglePoseLibrary => Glb(AnimationAction::TogglePoseLibrary),
         AnimationCommand::ToggleMotionPath => Glb(AnimationAction::ToggleMotionPath),

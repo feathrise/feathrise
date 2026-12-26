@@ -19,6 +19,17 @@ use feathrise_editor_ui::{
 use feathrise_plugin_api::Request;
 use feathrise_editor_scene::standalone::StandalonePlayRequest;
 
+/// 只由显式输入恢复工作台预览，迟到回执和后台时钟不能夺走资产浏览。
+pub(super) fn reveal_preview(
+    domain: &'static str,
+    focus: &mut AssetPreviewFocus,
+    sidebar: &mut SceneEditorSidebarState,
+) {
+    focus.show_workspace();
+    sidebar.left = EditorLeftSidebarTab::Domain(domain);
+    sidebar.right = EditorRightSidebarTab::Tools;
+}
+
 pub(super) fn input(
     mut state: ResMut<NativeTools>,
     mut sidebar: ResMut<SceneEditorSidebarState>,
@@ -385,7 +396,9 @@ pub(super) fn input(
     let reveal = matches!(
         request,
         Request::Open | Request::Activate { .. } | Request::Edit { .. }
-    ) || open_document || matches!(&request, Request::Action { action, .. } if action == "preview");
+    ) || open_document || matches!(&request, Request::Action { action, .. }
+        if matches!(action.as_str(), "preview" | "timeline_play" | "timeline_reset" | "timeline_forward" | "timeline_backward"
+            | "timeline_segment_previous" | "timeline_segment_next" | "timeline_junction" | "timeline_sequence"));
     tool.choices = None;
     let activate = open_document || matches!(&request, Request::Activate { .. } | Request::Close { .. });
     match tool.send(request, activate) {
@@ -400,9 +413,7 @@ pub(super) fn input(
                 });
             }
             if reveal {
-                preview_focus.show_workspace();
-                sidebar.left = EditorLeftSidebarTab::Domain(tool.domain);
-                sidebar.right = EditorRightSidebarTab::Tools;
+                reveal_preview(tool.domain, &mut preview_focus, &mut sidebar);
             }
         }
         Err(error) => {
@@ -492,6 +503,21 @@ pub(super) fn poll(
                 {
                     tool.snapshot.status = error.clone();
                     editor.status = error;
+                    state.ui_revision += 1;
+                }
+            }
+            Event::Cursor { index, sequence, previous, revision, seconds } => {
+                let Some(tool) = state.tools.get_mut(&index).filter(|t| t.inflight == Some(sequence)) else {
+                    continue;
+                };
+                tool.inflight = None;
+                tool.completed = sequence;
+                if let Some(axis) = &mut tool.snapshot.timeline && previous == tool.snapshot.revision {
+                    tool.snapshot.revision = revision;
+                    axis.cursor = seconds;
+                } else {
+                    tool.fault = Some("插件返回了过期的工作台版本".into());
+                    tool.queue.clear();
                     state.ui_revision += 1;
                 }
             }
@@ -740,6 +766,7 @@ pub(super) fn preview(
     mut hosts: Query<(Entity, &ToolPreviewHost, &mut Node, Option<&ImageNode>, Option<&super::runtime_preview::RuntimeCanvas>)>,
     sidebar: Res<SceneEditorSidebarState>,
     mut runtime: super::runtime_preview::Context,
+    clock: Res<super::timeline::Playback>,
     local: Res<super::local_prefab::State>,
     assets: Res<AssetServer>,
     mut captions: Query<(&super::runtime_preview::RuntimeCaption, &mut Text, &mut Node), Without<ToolPreviewHost>>,
@@ -760,7 +787,9 @@ pub(super) fn preview(
     // SDK中性外观在编辑器本地装配；只有领域执行请求才能进入工程构建/进程通道。
     let live = request.filter(|(_, _, preview)| !super::local_prefab::is_local(preview));
     let local_request = request.filter(|(_, _, preview)| super::local_prefab::is_local(preview));
-    let image = runtime.update(live);
+    let axis = selected.and_then(|(_, tool)| tool.snapshot.timeline.as_ref());
+    let playing = live.is_some_and(|(index, document, _)| clock.running(index, document));
+    let image = runtime.update(live, axis, playing);
     let status = if local_request.is_some() { local.caption() } else { runtime.caption() };
     for (caption, mut text, mut node) in &mut captions {
         let current = request.is_some_and(|(index, _, _)| index == caption.0);

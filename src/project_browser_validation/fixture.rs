@@ -72,7 +72,23 @@ pub(super) fn prepare_quads(assets: &Path) -> Result<String, String> {
 /// 蒙皮验收单独编辑副本，不能改变目录和动作测试共享的人形素材。
 pub(super) fn prepare_skin_author(assets: &Path) -> Result<String, String> {
     let bytes = model(true, true);
-    write_new(&assets.join(SKIN_AUTHOR), &bytes)?;
+    let path = assets.join(SKIN_AUTHOR);
+    write_new(&path, &bytes)?;
+    if std::env::var(super::CHARACTER).as_deref() == Ok("footlock") {
+        use feathrise_editor_animation_model::{data::AnimationDocument, motion::{MotionKind, MotionRequest}};
+        // 夹具只生成标准 Walk 并加入已知的骨盆侧滑。接地分析和锁定必须在真实窗口触发。
+        let mut document = AnimationDocument::load(&path)?;
+        let mut request = MotionRequest { only: Some(MotionKind::Walk), ..Default::default() };
+        request.settings.walk.step = 0.5;
+        feathrise_editor_animation::generate_humanoid_motions(&document, request)?.apply(&mut document, true)?;
+        let hips = document.clips[0].channels.iter_mut().find(|c| c.node == 0 && c.path == "translation")
+            .ok_or("行走动作缺少骨盆位移")?;
+        for key in &mut hips.keys {
+            key.value[0] += 0.008 * (std::f32::consts::TAU * key.time).sin().powi(2);
+        }
+        document.save(&path)?;
+        return fs::read(&path).map(|bytes|sha256(&bytes)).map_err(|e|e.to_string());
+    }
     Ok(sha256(&bytes))
 }
 
@@ -250,6 +266,9 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
         let morph = glb.floats((0..12).flat_map(|index| [if index < 3 { 0.1 } else { 0.0 }, 0.0, 0.0]), 12, "VEC3");
         glb.document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION":morph}]);
         glb.document["meshes"][0]["weights"] = json!([0.5]);
+        if std::env::var(super::CHARACTER).as_deref() == Ok("footlock") {
+            return glb.finish(); // 保留原蒙皮与形态，在正式动作生成器中创建唯一的 Walk。
+        }
         let time = glb.floats([0.0, 1.0], 2, "SCALAR");
         glb.accessors[time]["min"] = json!([0.0]);
         glb.accessors[time]["max"] = json!([1.0]);

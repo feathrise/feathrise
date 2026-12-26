@@ -52,6 +52,93 @@ fn pending_worker() -> (Active, async_channel::Sender<Event>, mpsc::SyncSender<(
 }
 
 #[test]
+fn timeline_seeks_reuse_the_project_scene_and_drop_stale_frames_without_starving_playback() {
+    let preview = preview();
+    let mut runtime = Runtime::default();
+    let mut status = Status::default();
+    let mut images = Assets::<Image>::default();
+    runtime.select(Some((1, 2, &preview)), &mut status);
+    let revision = status.revision;
+    let mut axis = Timeline { duration: 2., cursor: 0., playing: false, preview_revision: None,
+        zoom: 1., pan: 0., span: None, lanes: vec![] };
+    for inactive in [None, Some(preview.revision + 1)] {
+        axis.preview_revision = inactive;
+        runtime.sync_cursor(Some(&axis), true, &mut status);
+        assert!(runtime.timeline.is_none() && status.timeline.is_none());
+    }
+    axis.preview_revision = Some(preview.revision);
+    let (mut active, events, release) = pending_worker();
+    let (sender, requests) = async_channel::bounded(2);
+    active.commands = sender;
+    runtime.active = Some(active);
+    runtime.sync_cursor(Some(&axis), true, &mut status);
+    runtime.dispatch();
+    let first = status.timeline.unwrap().sequence;
+    assert!(first > 0 && runtime.camera.is_some());
+    for cursor in [0.25, 0.5] {
+        axis.cursor = cursor;
+        runtime.sync_cursor(Some(&axis), true, &mut status);
+        runtime.dispatch();
+    }
+    assert_eq!(requests.try_recv().unwrap().message, "preview");
+    assert_eq!(requests.try_recv().unwrap().data["sequence"], first);
+    runtime.dispatch();
+    let seek = requests.try_recv().unwrap();
+    assert_eq!((seek.message, seek.revision, seek.kind.as_str()), ("timeline", revision, preview.kind.as_str()));
+    assert_eq!(seek.data["cursor"], 0.5);
+    assert_eq!(requests.try_recv().unwrap().message, "camera");
+    let current = status.timeline.unwrap().sequence;
+    let frame = |sequence| Event::Frame { revision, kind: preview.kind.clone(), pixels: vec![31; wire::MAX_PIXELS],
+        sha256: format!("frame-{sequence}"), nonuniform: true,
+        evidence: serde_json::json!({"timeline_sequence":sequence}) };
+    events.try_send(frame(current)).unwrap();
+    events.try_send(frame(first)).unwrap();
+    runtime.poll(&mut status, &mut images);
+    assert_eq!(status.frames, 1);
+    assert_eq!(status.timeline.unwrap().rendered, current);
+    let image = runtime.image.clone();
+    axis.playing = true;
+    for cursor in [0.6, 0.7, 0.8] {
+        axis.cursor = cursor;
+        runtime.sync_cursor(Some(&axis), true, &mut status);
+        runtime.dispatch();
+        assert_eq!(requests.try_recv().unwrap().message, "timeline");
+    }
+    events.try_send(frame(current + 2)).unwrap();
+    events.try_send(frame(current + 1)).unwrap();
+    runtime.poll(&mut status, &mut images);
+    assert_eq!(status.frames, 2);
+    assert_eq!(status.timeline.unwrap().rendered, current + 2);
+    runtime.sync_cursor(None, false, &mut status);
+    let pause = status.timeline.unwrap();
+    assert!(!pause.playing && pause.seconds == 0.8);
+    runtime.dispatch();
+    let command = requests.try_recv().unwrap();
+    assert_eq!(command.data["sequence"], pause.sequence);
+    assert_eq!(command.data["playing"], false);
+    events.try_send(frame(current + 3)).unwrap();
+    runtime.poll(&mut status, &mut images);
+    assert_eq!(status.rendered_revision, 0);
+    events.try_send(frame(pause.sequence)).unwrap();
+    runtime.poll(&mut status, &mut images);
+    assert_eq!((status.frames, status.rendered_revision), (3, revision));
+    assert_eq!(runtime.image, image);
+    runtime.active.as_ref().unwrap().control.cancel();
+    release.send(()).unwrap();
+    await_worker(&runtime);
+    runtime.poll(&mut status, &mut images);
+    runtime.select(Some((1, 2, &preview)), &mut status);
+    runtime.sync_cursor(None, false, &mut status);
+    let resumed = runtime.timeline.as_ref().unwrap();
+    assert!(resumed.revision > revision && resumed.revision == runtime.scene.as_ref().unwrap().revision);
+    assert_eq!(resumed.data["cursor"], command.data["cursor"]);
+    assert_eq!(resumed.data["playing"], false);
+    assert!(resumed.data["sequence"].as_u64().unwrap() > pause.sequence);
+    runtime.select(None, &mut status);
+    assert!(runtime.timeline.is_none() && status.timeline.is_none());
+}
+
+#[test]
 fn plugin_document_and_aba_navigation_never_reuse_global_frame_identity() {
     let mut runtime = Runtime::default();
     let mut status = Status::default();

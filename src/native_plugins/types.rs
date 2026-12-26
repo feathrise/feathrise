@@ -31,6 +31,8 @@ pub(super) enum Event {
         request: Request,
         snapshot: Result<Snapshot, String>,
     },
+    /// 后台逐字核对其余工作台内容完全不变后，主帧只移动当前快照的游标。
+    Cursor { index: usize, sequence: u64, previous: u64, revision: u64, seconds: f64 },
     /// 确认动作未交给插件。工程依赖可由用户改正，不能把可恢复的缺项记作 DLL 故障。
     PlayBlocked { index: usize, sequence: u64, error: String },
     Failed { id: String, error: String },

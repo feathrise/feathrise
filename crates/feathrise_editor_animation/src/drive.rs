@@ -177,7 +177,7 @@ pub(super) fn drive(
         let geometry_work = state.mesh_geometry_work.take();
         let composition_current = state.composition_ticket.take().is_some();
         let bake = state.rig_bake.take();
-        let cancelled_bake = bake.as_ref().is_some_and(|b| b.cancel.load(std::sync::atomic::Ordering::Acquire));
+        let cancelled_bake = bake.as_ref().filter(|b| b.cancel.load(std::sync::atomic::Ordering::Acquire));
         let (model_owner, expected, hidden_weight, pose, completed) = match completed {
             TaskResult::ModelEdit { owner, expected, origin, pose, result } =>
                 (Some(owner), Some(expected), origin == StructureOrigin::Weights, pose, *result),
@@ -259,7 +259,7 @@ pub(super) fn drive(
             && matches!(&completed, TaskResult::Load(_) | TaskResult::RigLoad { .. } | TaskResult::Unchanged | TaskResult::DirtySourceChanged);
         let completed =
             if reserved_read || (stale_source && matches!(&completed, TaskResult::Unchanged | TaskResult::DirtySourceChanged | TaskResult::Load(_)))
-                || cancelled_bake || ((batch || bake.is_some()) && (!composition_current || !is_current || stale_source))
+                || cancelled_bake.is_some() || ((batch || bake.is_some()) && (!composition_current || !is_current || stale_source))
                 || (model_owner.is_some() && !confirmed_mesh && (!model_current || !pose_current || stale_source || replaced_document))
                 // 同文件材质撤销编辑的是已冻结的作者草稿。子资产在原路径换代不能吞掉用户刚确认的历史动作。
                 || (asset_edit && !confirmed_mesh && if model_owner.is_some() { !model_current } else {
@@ -273,8 +273,7 @@ pub(super) fn drive(
                 }
                 if !reserved_read { state.failed = None; }
                 if is_current && !reserved_read {
-                    state.status = if cancelled_bake && bake.as_ref().is_some_and(|b| b.mixing) { "已取消动作组合" }
-                        else if cancelled_bake { "已取消约束烘焙" }
+                    state.status = if let Some(bake) = cancelled_bake { bake.cancel_notice }
                         else if !pose_current { "动作帧已变化，权重草稿仍保留" }
                         else if replaced_document { "GLB 草稿已变化，本次编辑未采用" }
                         else if stale_source { "GLB 来源已更新，正在复验磁盘文件" }
@@ -395,6 +394,7 @@ pub(super) fn drive(
                     key,
                     target,
                     selection,
+                    feedback,
                 } => match document {
                     Ok((document, metadata)) => {
                         let created_clip = matches!(&action, PendingAction::Edit(Edit::AppendClip(_)
@@ -486,7 +486,7 @@ pub(super) fn drive(
                                 revalidation.after = session.document.clone();
                             }
                             if !asset_edit { session.pose = None; }
-                            if structure || resized.is_some() { session.foot_start = None; }
+                            if structure || resized.is_some() || bake.is_some() { session.foot_start = None; }
                             if structure { session.selected_node = session.selected_node.filter(|&node| node < session.document.nodes.len()); }
                             clips_changed = previous.clips.len() != session.document.clips.len();
                             channels_changed = !clips_changed && !asset_edit
@@ -600,7 +600,7 @@ pub(super) fn drive(
                             } else if created_clip && !stale_source {
                                 "新动画已创建，可进入动画编辑"
                             } else {
-                                "动画草稿已更新"
+                                feedback.as_deref().unwrap_or("动画草稿已更新")
                             }.to_owned();
                             if structure { state.structure_feedback = Some(state.status.clone()); }
                         }
@@ -886,7 +886,11 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
             }
             state.rig_bake = Some(RigBake {
                 version: AnimationDocumentVersion::capture(session), clip: *clip, cancel: cancel.clone(),
-                mixing: !matches!(target, BakeTarget::Rig),
+                cancel_notice: match target {
+                    BakeTarget::Rig => "已取消约束烘焙",
+                    BakeTarget::AutoFootLock { .. } => "已取消自动锁脚",
+                    BakeTarget::PreviewMix(_) | BakeTarget::ConfirmMix(_) => "已取消动作组合",
+                },
             });
             state.composition_ticket = Some(Arc::new(()));
         } else if matches!(command, super::editing::Command::GenerateMotions { .. }) {
@@ -911,7 +915,8 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                 }
                 // 按合并后的键恢复选区，原区间直接平移会把沿途未移动的键也选中。
                 let mut selected = super::types::KeySelection::default();
-                match super::editing::build_with_selection(&snapshot, command, &mut selected) {
+                let mut feedback = None;
+                match super::editing::build_with_selection(&snapshot, command, &mut selected, &mut feedback) {
                     // 试播只向视口交付完整的候选，不复制或替换作者文档，也不产生历史。
                     Ok(Edit::ClipSlot { snapshot, .. }) if preview_mix =>
                         TaskResult::MixPreview { duration: snapshot.clip.duration(), events: EventSlot::ordered(&snapshot.clip.events), snapshot },
@@ -935,6 +940,7 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                             key,
                             target,
                             selection: (!selected.0.is_empty()).then_some(selected),
+                            feedback,
                         }
                     }
                     Err(error) => TaskResult::Copied(Err(error)),
@@ -1055,6 +1061,7 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                     key,
                     target,
                     selection,
+                    feedback: None,
                 };
                 if let Some((_, owner)) = model {
                     TaskResult::ModelEdit { owner, expected, origin: StructureOrigin::General, pose: None, result: Box::new(result) }

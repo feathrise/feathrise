@@ -1428,6 +1428,7 @@ fn source_switch_keeps_inflight_credit_and_late_edit_updates_only_its_original_s
             key,
             target: (0, 0),
             selection: None,
+            feedback: None,
         })
         .unwrap_or_else(|_| panic!("单槽后台接收者应仍存活"));
     run_until_idle(&mut app);
@@ -1723,7 +1724,7 @@ fn structure_edit_rechecks_frozen_document_before_queue_and_adoption() {
     let result = TaskResult::Edit {
         document: Ok(((*after).clone(), None)),
         action: PendingAction::Edit(Edit::Structure { before: old, after, origin: StructureOrigin::General }),
-        key: None, target: (0, 0), selection: None,
+        key: None, target: (0, 0), selection: None, feedback: None,
     };
     let task = IoTaskPool::get().spawn(async move { result });
     let deadline = Instant::now() + Duration::from_secs(5);
@@ -2088,7 +2089,7 @@ fn a_model_asset_notification_during_material_undo_keeps_the_document_transactio
     let mut session = Session::new(doc);
     session.history.push(edit);
     session.cursor=1;
-    let completed=TaskResult::Edit { document:Ok((candidate,None)),action:PendingAction::Undo,key:None,target:(0,0),selection:None };
+    let completed=TaskResult::Edit { document:Ok((candidate,None)),action:PendingAction::Undo,key:None,target:(0,0),selection:None,feedback:None };
     let task=IoTaskPool::get().spawn(async move {completed});
     let deadline=Instant::now()+Duration::from_secs(5);
     while !task.is_finished() {assert!(Instant::now()<deadline); std::thread::yield_now();}

@@ -17,6 +17,7 @@ pub(super) enum AnimationWriteControls {
     History, // 撤销唯一动作后仍可重做或保存。
     Skeleton, // 仅直接编辑 GLB 骨架，场景摆放轨道与重定向模型不借用它的骨长。
     SkeletonTools,
+    AutoFootLock,
     PoseLibrary,
     JointLimit,
     RigPanel,
@@ -84,6 +85,7 @@ pub enum AnimationAction {
     TransformPose,
     ToggleIk,
     LockFoot,
+    AutoFootLock,
     MirrorPose,
     ToggleSkeletonTools,
     TogglePoseLibrary,
@@ -166,6 +168,7 @@ pub enum AnimationNumericField {
     Roughness,
     MorphWeight,
     OnionStep,
+    FootStride,
     MinAngle,
     MaxAngle,
     Rig(RigField),

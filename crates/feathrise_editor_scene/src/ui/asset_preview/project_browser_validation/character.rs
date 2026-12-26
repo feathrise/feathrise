@@ -14,6 +14,7 @@ pub(super) enum Step {
     OpenClothing(bool), SelectClothing, Copy, OpenWeights, EditWeights, Bind, Bound,
     Equipment(equipment::Step),
     OpenDefinition, MissingHip, PickTarget, PickHip, MappedHip, ApplyDefinition,
+    FootPrepare, FootBefore, FootApply, FootAfter,
     Save, Saved, Reopen,
 }
 
@@ -36,7 +37,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
     use Step::*;
     let waiting = "character-waiting.png";
     if run.stage_started.elapsed() > Duration::from_secs(4) && !run.screenshots.contains_key(waiting)
-        && !matches!(step, RotationImage | EventImage | MixImage | Bound | MissingHip | MappedHip | Reopen
+        && !matches!(step, RotationImage | EventImage | MixImage | Bound | MissingHip | MappedHip | Reopen | FootBefore | FootAfter
             | Equipment(equipment::Step::Marked | equipment::Step::Moved | equipment::Step::Create))
         && !capture(world, run, waiting)? {
         return Ok(None);
@@ -49,6 +50,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         Some("humanoid") => "humanoid",
         Some("garment") => "garment",
         Some("socket") => "socket",
+        Some("footlock") => "footlock",
         _ => "event",
     };
     let has_hip = |s: &Session| s.document.source_structure().json()["nodes"][0]["extras"]["feathriseJoint"] == "Hips";
@@ -56,6 +58,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         "humanoid" => has_hip(s),
         "garment" => equipment::marked(s),
         "socket" => equipment::socket_at(s, 0.125),
+        "footlock" => s.cursor == 1,
         _ => s.document.clips[0].events.len() == 1,
     };
     let click_mix = |world: &mut World, run: &mut Run, action| {
@@ -146,7 +149,49 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             if !state.editable() && !click_animation(world, run, window, AnimationCommand::ToggleEditing) {
                 return Ok(None);
             }
-            Channel
+            if history == "footlock" || run.character_mode.as_deref() == Some("reopen") { FootPrepare } else { Channel }
+        }
+        FootPrepare => {
+            let Some(s) = current.filter(|s| state.editable() && !state.busy() && s.clip == 0) else { return Ok(None); };
+            // 显示原骨架工具并停在支撑段。夹具的网格只覆盖躯干和手臂，按真实脚部投影退远取景。
+            let action = if state.playing { Some(AnimationCommand::TogglePlayback) }
+                else if !s.show_skeleton_tools { Some(AnimationCommand::ToggleSkeletonTools) }
+                else if state.pose_tool != feathrise_editor_animation_model::types::PoseTool::Select { Some(AnimationCommand::SelectPose) }
+                else if s.position > 0.3 { Some(AnimationCommand::FirstFrame) }
+                else if s.position < 0.18 { Some(AnimationCommand::NextFrame) } else { None };
+            if let Some(action) = action { click_animation(world, run, window, action); return Ok(None); }
+            if s.dirty() || s.foot_stride.is_some() { return Err("锁脚验收需要未修改的自动步距动作".into()); }
+            let Some(canvas) = crate::standalone::pose_canvas(world) else { return Ok(None); };
+            for foot in [11, 14] {
+                let Some((at, ..)) = crate::standalone::joint_move_targets(world, foot) else { return Ok(None); };
+                if !canvas.contains(at.as_vec2()) {
+                    author::zoom_viewport(world, window, -1.);
+                    return Ok(None);
+                }
+            }
+            FootBefore
+        }
+        FootBefore | FootAfter => {
+            let after = step == FootAfter;
+            let Some(s) = current.filter(|s| !state.busy() && s.dirty() == after) else { return Ok(None); };
+            let reopen = run.character_mode.as_deref() == Some("reopen");
+            let (key, image) = if reopen { ("footlock_reopened", "reopen.png") }
+                else if after { ("footlock_after", "footlock-after.png") }
+                else { ("footlock_before", "footlock-before.png") };
+            let document = s.document.clone();
+            if !capture(world, run, image)? { return Ok(None); }
+            run.steps.insert(key.into(), bridge::foot_lock_probe(&document)?);
+            if reopen { return Ok(Some(Stage::Complete)); }
+            if after {
+                run.steps.insert("footlock_feedback".into(), json!(world.resource::<AnimationEditorState>().status));
+                Undo
+            } else { FootApply }
+        }
+        FootApply => {
+            let button = run.click.map(|(entity, _)| entity)
+                .or_else(|| bridge::original_button(world, AnimationCommand::AutoFootLock));
+            if !click_control(world, run, window, button) { return Ok(None); }
+            FootAfter
         }
         Channel => {
             if !state.editable() || !bridge::input_ready(world) { return Ok(None); }
@@ -178,6 +223,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 let Some(s) = current.filter(|s| !state.busy() && s.dirty() && edited(s))
                     else { return Ok(None); };
                 run.steps.insert(format!("{history}_redo"), json!(s.cursor));
+                if history == "footlock" && bridge::foot_lock_probe(&s.document)? != run.steps["footlock_after"] {
+                    return Err("重做未恢复锁脚后的支撑姿势".into());
+                }
                 if history != "event" { return Ok(Some(Stage::Character(Save))); }
             }
             let button = bridge::original_manage_button(world);
@@ -203,13 +251,16 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         }
         Redo => {
             // 服装绑定和挂点新建各自保留第一条修改，仅撤销标记或局部坐标。
-            let Some(cursor) = current.filter(|s| !state.busy() && match history {
+            let Some(s) = current.filter(|s| !state.busy() && match history {
                 "garment" => s.dirty() && s.document.nodes.len() == 52
                     && matches!(s.document.source_structure().garment(51), Ok(None)),
                 "socket" => s.dirty() && equipment::socket_at(s, 0.),
                 _ => !s.dirty() && !edited(s),
-            }).map(|s| s.cursor)
-                else { return Ok(None); };
+            }) else { return Ok(None); };
+            if history == "footlock" && bridge::foot_lock_probe(&s.document)? != run.steps["footlock_before"] {
+                return Err("撤销未恢复原始行走姿势".into());
+            }
+            let cursor = s.cursor;
             if !action(world, run, EditorAction::Redo) { return Ok(None); }
             run.steps.insert(format!("{history}_undo"), json!(cursor));
             VerifyRedo
@@ -275,6 +326,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 return Ok(Some(Stage::Character(Equipment(equipment::Step::SelectSocket))));
             }
             let doc = &s.document;
+            if matches!(doc.clips.as_slice(), [walk] if walk.name == "Walk") {
+                return Ok(Some(Stage::SkinAuthor(skin::Stage::Clip)));
+            }
             let ok = match doc.clips.as_slice() {
                 [base, _, baked] => base.events.len() == 1 && baked.events == base.events,
                 _ => false,
