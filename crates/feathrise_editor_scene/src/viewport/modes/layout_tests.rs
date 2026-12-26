@@ -258,8 +258,9 @@ fn vertical_mode_icons_and_context_menu_fit_narrow_viewports_and_real_font() {
 
 #[test]
 fn mesh_element_toolbar_wraps_beside_the_shared_transform_rail() {
-    use crate::authoring::mesh_edit::MeshEditState;
+    use crate::authoring::mesh_edit::{MeshEditAction as Action, MeshEditState, MeshElementKind, MeshSurfaceAction};
     use crate::viewport::modes::{MeshEditToolbarRoot, mesh_edit_ui};
+    use feathrise_editor_mesh_model::precision::Action as Precision;
     for (width, scale, dpi) in [(240.0, 1.0, 1.0), (640.0, 2.0, 1.0), (760.0, 1.5, 1.0)] {
         let mut app = page(width, scale, dpi);
         app.init_resource::<MeshEditState>();
@@ -303,23 +304,36 @@ fn mesh_element_toolbar_wraps_beside_the_shared_transform_rail() {
                     continue;
                 };
                 let child = children.iter().find(|child| world.get::<Text>(*child).is_some()).unwrap();
-                assert!(children.iter().any(|item| item != child &&
-                    world.get::<ComputedNode>(item).is_some_and(|node| node.size().min_element() > 0.0)), "按钮必须有图标");
+                let action = world.get::<mesh_edit_ui::MeshEditButton>(button).map(|b| b.0);
+                assert_eq!(action.is_none(), world.get::<mesh_edit_ui::MeshAdvancedToggle>(button).is_some());
+                let has_icon = children.iter().any(|item| item != child &&
+                    world.get::<ComputedNode>(item).is_some_and(|node| node.size().min_element() > 0.0));
                 let text = world.get::<Text>(child).unwrap();
                 let layout = world.get::<bevy::text::TextLayoutInfo>(child).unwrap();
                 assert!(!layout.glyphs.is_empty(), "元素按钮需要真实中文与数字字形");
                 assert!(layout.size.x <= node.size().x + 1.1);
-                visible.push(text.as_str().to_owned());
+                visible.push((text.as_str(), action, has_icon));
             }
         }
         assert!(count);
-        assert_eq!(visible, ["返回对象 Tab", "点 1", "边 2", "面 3", "全选 A", "框选 B", "UV 与材质", "更多"]);
+        // 精确建模是纯文字入口，其余常驻按钮仍需显示图标。
+        assert_eq!(visible, [
+            ("返回对象 Tab", Some(Action::Toggle), true),
+            ("点 1", Some(Action::Kind(MeshElementKind::Vertex)), true),
+            ("边 2", Some(Action::Kind(MeshElementKind::Edge)), true),
+            ("面 3", Some(Action::Kind(MeshElementKind::Face)), true),
+            ("全选 A", Some(Action::SelectAll), true),
+            ("框选 B", Some(Action::BoxSelect), true),
+            ("精确建模", Some(Action::Precision(Precision::Toggle)), false),
+            ("UV 与材质", Some(Action::Surface(MeshSurfaceAction::Toggle)), true),
+            ("更多", None, true),
+        ]);
     }
 }
 
 #[test]
 fn mesh_single_face_and_advanced_actions_wrap_within_the_same_toolbar() {
-    use crate::authoring::mesh_edit::{MeshEditState, MeshElementKind};
+    use crate::authoring::mesh_edit::{MeshEditAction as Action, MeshEditState, MeshElementKind, SculptAction, ShapeEdit};
     use crate::viewport::modes::{MeshEditToolbarRoot, mesh_edit_ui};
     for (width, scale, dpi) in [(240.0, 1.0, 1.0), (640.0, 2.0, 1.0), (760.0, 1.5, 1.0), (1100.0,1.0,1.0)] {
         let mut app = page(width, scale, dpi);
@@ -355,19 +369,35 @@ fn mesh_single_face_and_advanced_actions_wrap_within_the_same_toolbar() {
         // 拓扑操作属于“更多”内的独立分组，按显示顺序检查该组和其余操作的每个按钮。
         let mut children = world.query::<&Children>();
         let hierarchy = children.query(world);
-        for button in hierarchy.iter_descendants_depth_first::<Children>(menu).filter(|&entity|
-            world.get::<mesh_edit_ui::MeshEditButton>(entity).is_some()) {
+        for button in hierarchy.iter_descendants_depth_first::<Children>(menu) {
+            let Some(&mesh_edit_ui::MeshEditButton(action)) = world.get(button) else { continue; };
             let node = world.get::<ComputedNode>(button).unwrap();
             if node.size().min_element() <= 0.0 { continue; }
             let button_rect = Rect::from_center_size(world.get::<UiGlobalTransform>(button).unwrap().translation, node.size());
             assert!(button_rect.min.x >= rect.min.x - 1.0 && button_rect.max.x <= rect.max.x + 1.0);
             assert!(button_rect.min.y >= rect.min.y - 1.0 && button_rect.max.y <= rect.max.y + 1.0);
-            let text = world.get::<Children>(button).unwrap().iter().next().unwrap();
+            let children = world.get::<Children>(button).unwrap();
+            let text = children.iter().next().unwrap();
             let layout = world.get::<bevy::text::TextLayoutInfo>(text).unwrap();
             assert!(!layout.glyphs.is_empty() && layout.size.x <= node.size().x + 1.1);
-            labels.push(world.get::<Text>(text).unwrap().as_str().to_owned());
+            if matches!(action, Action::SnapTarget(_)) {
+                assert!(world.get::<feathrise_editor_ui::EditorChecked>(button).is_some_and(|checked| !checked.0));
+                assert!(children.iter().skip(1).any(|item|
+                    world.get::<ComputedNode>(item).is_some_and(|node| node.size().min_element() > 0.0)), "吸附按钮需显示勾选框");
+            }
+            labels.push((world.get::<Text>(text).unwrap().as_str(), action));
         }
-        assert_eq!(labels, ["内插面", "切割", "细分", "X 对称", "比例编辑", "雕刻", "网格检查",
-            "细分曲面", "重算法线", "翻转法线", "重拓扑", "镜像复制 X", "删除所选"]);
+        assert_eq!(labels, [
+            ("内插面", Action::Inset), ("切割", Action::Knife), ("细分", Action::Subdivide),
+            ("X 对称", Action::ToggleSymmetry),
+            ("吸附顶点", Action::SnapTarget(MeshElementKind::Vertex)),
+            ("吸附边", Action::SnapTarget(MeshElementKind::Edge)),
+            ("吸附面", Action::SnapTarget(MeshElementKind::Face)),
+            ("比例编辑", Action::ToggleProportional), ("雕刻", Action::Sculpt(SculptAction::Toggle)),
+            ("网格检查", Action::Inspect), ("细分曲面", Action::Shape(ShapeEdit::SubdivisionSurface)),
+            ("重算法线", Action::Shape(ShapeEdit::RecalculateNormals)), ("翻转法线", Action::Shape(ShapeEdit::FlipNormals)),
+            ("重拓扑", Action::Shape(ShapeEdit::Retopologize)), ("镜像复制 X", Action::Shape(ShapeEdit::Mirror)),
+            ("删除所选", Action::Shape(ShapeEdit::Delete)),
+        ]);
     }
 }

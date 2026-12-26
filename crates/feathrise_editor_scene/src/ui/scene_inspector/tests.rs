@@ -583,6 +583,9 @@ fn inspector_builtin_cuboid_exposes_shape_fields_and_hides_glb_terrain_actions()
 #[test]
 fn builtin_mesh_properties_keep_continuous_capability_groups_and_reuse_the_existing_inputs() {
     let (mut app, _) = page(1);
+    // 完整摆放的自定义组件由正式系统动态挂载。未连接工程时也应显示标题和连接提示。
+    app.init_resource::<bevy::input_focus::InputFocus>()
+        .add_systems(Update, custom_components::edit.after(sync_placement_transform_panel));
     {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         let record = &mut session.draft.as_mut().unwrap().placements.placements[0];
@@ -599,7 +602,7 @@ fn builtin_mesh_properties_keep_continuous_capability_groups_and_reuse_the_exist
     assert_eq!(groups.iter().map(|(_, section)| *section).collect::<Vec<_>>(), [
         PlacementPropertiesSection::Transform, PlacementPropertiesSection::Height, PlacementPropertiesSection::Geometry,
         PlacementPropertiesSection::Material, PlacementPropertiesSection::Collision, PlacementPropertiesSection::Controller,
-        PlacementPropertiesSection::DisplayLod, PlacementPropertiesSection::CollisionLod,
+        PlacementPropertiesSection::Components, PlacementPropertiesSection::DisplayLod, PlacementPropertiesSection::CollisionLod,
     ]);
     for &(entity, section) in &groups {
         let visible = section != PlacementPropertiesSection::Controller;

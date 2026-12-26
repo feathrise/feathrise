@@ -332,6 +332,11 @@ fn pose_bookmark_follows_own_weight_commit_and_rejects_other_changes() {
         let editor = app.world().resource::<WeightEditor>();
         assert!(editor.pose_handoff.is_none() && editor.pose_return.is_some() && editor.problem.is_some());
     }
+    // 重读还会异步刷新旧选区。和画布输入一样，等刷新完成后才设置本轮选区。
+    until(&mut app, "普通权重撤销就绪", |world| {
+        let weights = world.resource::<WeightEditor>();
+        !weights.busy() && !weights.refresh && !world.resource::<AnimationEditorState>().busy()
+    });
     let frame = app.world().resource::<WeightEditor>().pose_return.as_ref().unwrap().bookmark.frame;
     let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
     assert!(animation.weight_rest_active());
@@ -351,8 +356,6 @@ fn pose_bookmark_follows_own_weight_commit_and_rejects_other_changes() {
         session.locks.insert(skin, Arc::new(locks));
         session.drafts[0].original.clone()
     };
-    until(&mut app, "普通权重撤销就绪", |world|
-        !world.resource::<WeightEditor>().busy() && !world.resource::<AnimationEditorState>().busy());
     let mut commands = SystemState::<WeightCommands>::new(app.world_mut());
     // 输入开始时允许撤销，随后同帧发起关闭。拒收的消息在下一帧取消关闭后也不能重放。
     let request = commands.get(app.world()).unwrap().request(EditorAction::Undo).unwrap();
@@ -380,7 +383,8 @@ fn pose_bookmark_follows_own_weight_commit_and_rejects_other_changes() {
     show_and_reload(&mut app, &path);
     let editor = app.world().resource::<WeightEditor>();
     let session = editor.session.as_ref().unwrap();
-    assert!(editor.pose_handoff.is_none() && session.drafts[0].selection.as_ref() == &[0, 1]);
+    assert!(editor.pose_handoff.is_none());
+    assert_eq!(session.drafts[0].selection.as_ref(), &[0, 1]);
     assert!(session.current_locks()[1] && Arc::ptr_eq(&session.drafts[0].original, &original));
     drop(app);
     std::fs::remove_file(&path).unwrap();
