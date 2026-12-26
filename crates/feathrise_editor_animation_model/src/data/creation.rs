@@ -68,17 +68,24 @@ impl AnimationDocument {
 
     fn occupied_targets<'a>(&'a self, clip: &'a Clip) -> (usize, HashSet<(usize, &'a str)>) {
         let preserved = self.preserved_channel_counts.get(clip.source_index).copied().unwrap_or(0);
+        let start = preserved.max(clip.standard_channels().next_back().map_or(0, |channel| channel.source_index + 1));
+        (start, self.clip_targets(clip).collect())
+    }
+
+    /// 建轨查重和整段删除共用目标枚举，覆盖保留的只读原通道与尚未落盘的新增通道。
+    pub(crate) fn clip_targets<'a>(&'a self, clip: &'a Clip) -> impl Iterator<Item = (usize, &'a str)> + 'a {
+        let preserved = self.preserved_channel_counts.get(clip.source_index).copied().unwrap_or(0);
         let source = self.original_clip(clip.source_index).map(|(_, animation)| animation);
-        let mut occupied: HashSet<_> = source.into_iter()
-            .flat_map(|animation| array(animation, "channels").iter().take(preserved))
+        source.into_iter()
+            .flat_map(move |animation| array(animation, "channels").iter().take(preserved))
             .filter_map(|channel| {
                 let target = &channel["target"];
-                Some((index_field(target, "node").ok()?, target["path"].as_str()?))
+                let path = target["path"].as_str()?;
+                // 指针通道只读保留在原文件中。材质等非节点指针不占用关节轨道。
+                if path == "pointer" { return super::structure::pointer_node(channel).ok().flatten(); }
+                Some((index_field(target, "node").ok()?, path))
             })
-            .collect();
-        occupied.extend(clip.channels.iter().map(|channel| (channel.node, channel.path.as_str())));
-        let start = preserved.max(clip.standard_channels().next_back().map_or(0, |channel| channel.source_index + 1));
-        (start, occupied)
+            .chain(clip.channels.iter().map(|channel| (channel.node, channel.path.as_str())))
     }
 
     /// 候选节点已在后台解析时确定，属性面板只读取常量时间的资格。

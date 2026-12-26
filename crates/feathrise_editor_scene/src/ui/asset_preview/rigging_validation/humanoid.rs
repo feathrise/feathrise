@@ -285,7 +285,13 @@ pub(super) fn advance(
                     || embedded_frame(world, &run.assets, OUTPUT).is_some()
                         && capture(world, run, "motion-saved.png", None)?) =>
         {
-            return Ok(Some(if motions {
+            return Ok(Some(if motions && run.collections {
+                // 保存已回读的同一版本用作集合专项基线，不能拿生成前的空骨架比对。
+                let animation = world.resource::<AnimationEditorState>();
+                let saved = animation.sessions.get(&path).ok_or("缺少动作保存后的角色会话")?;
+                run.collection_input = Some(saved.document.disk_bytes().clone());
+                Phase::Generate(Close)
+            } else if motions {
                 Phase::FinishCharacter
             } else {
                 Phase::GltfSkyView
@@ -344,13 +350,14 @@ pub(super) fn advance(
             if !click_entity(world, run, window, button) { return Ok(None); }
             Close
         }
-        Close if !playing && frame(world, &run.assets).is_some_and(|f| f.clip_index == 1 && f.time == 0.)
-            && capture(world, run, "motion-walk-zero.png", None)? =>
+        Close if !run.reopen || (!playing && frame(world, &run.assets).is_some_and(|f| f.clip_index == 1 && f.time == 0.)
+            && capture(world, run, "motion-walk-zero.png", None)?) =>
         {
             let button = original_button(world, AnimationCommand::CloseTimeline);
             if !click_entity(world, run, window, button) { return Ok(None); }
             Rest
         }
+        Rest if ready && !timeline && !run.reopen => return Ok(Some(Phase::GltfSkyView)),
         Rest if ready && !timeline && native_rest_visible(world) == Some(true)
             && capture(world, run, "motion-rest.png", None)? => Clip(2),
         _ => return Ok(None),

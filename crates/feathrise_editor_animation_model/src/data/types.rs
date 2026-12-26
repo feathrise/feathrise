@@ -108,6 +108,7 @@ pub(super) struct Source {
     /// 动画预览可拾取挂点，但权重、IK 和骨骼编号只使用 preview_joints。
     pub preview_markers: Arc<[PreviewJoint]>,
     pub joint_slots: std::collections::HashMap<usize, usize>,
+    pub bone_collections: super::bone_collections::BoneCollections,
     pub rig: super::RigDefinition,
     pub rest_parents: Vec<bevy::math::Mat4>,
     pub animation_nodes: Vec<usize>,

@@ -3,6 +3,16 @@
 use super::{GlbStructure, Hierarchy, Value, index_value, indices, json, list};
 use std::collections::HashSet;
 
+/// 共用节点指针的解析。清理要保护整个节点，建轨、删片和蒙皮分片还需区分具体属性。
+pub(in crate::data) fn pointer_node(channel: &Value) -> Result<Option<(usize, &str)>, &'static str> {
+    let Some(pointer) = channel.pointer("/target/extensions/KHR_animation_pointer") else { return Ok(None); };
+    let path = pointer["pointer"].as_str().filter(|path| path.starts_with('/'))
+        .ok_or("动画指针无效，已取消清理")?;
+    let Some(rest) = path.strip_prefix("/nodes/") else { return Ok(None); };
+    let (node, property) = rest.split_once('/').unwrap_or((rest, ""));
+    Ok(Some((node.parse().map_err(|_| "动画指向的节点无效，已取消清理")?, property)))
+}
+
 /// 脱离空挂点、文件夹和回收摆放都不能让动画失去目标。材质等非节点指针不受节点脱离影响。
 pub(super) fn animation_targets(json: &Value) -> Result<HashSet<usize>, String> {
     let mut used = HashSet::new();
@@ -10,14 +20,7 @@ pub(super) fn animation_targets(json: &Value) -> Result<HashSet<usize>, String> 
         for channel in list(clip, "channels")? {
             let target = &channel["target"];
             used.extend(target.get("node").map(index_value).transpose()?);
-            if let Some(pointer) = target.pointer("/extensions/KHR_animation_pointer") {
-                let path = pointer["pointer"].as_str().filter(|path| path.starts_with('/'))
-                    .ok_or("动画指针无效，已取消清理")?;
-                if let Some(rest) = path.strip_prefix("/nodes/") {
-                    used.insert(rest.split('/').next().unwrap_or_default().parse::<usize>()
-                        .map_err(|_| "动画指向的节点无效，已取消清理")?);
-                }
-            }
+            if let Some((node, _)) = pointer_node(channel)? { used.insert(node); }
         }
     }
     Ok(used)

@@ -19,6 +19,7 @@ mod materials;
 pub use mesh::{EditFace, MeshEditingData};
 pub use mesh::{MeshModifierEdit, MeshModifiers};
 mod loose_placements;
+pub(super) use loose_placements::pointer_node;
 mod author_mesh; // 场景作者配方沿用同一完整 GLB 草稿与历史，不退化成三角网格。
 mod morph;
 mod weights;
@@ -27,6 +28,7 @@ mod sockets;
 mod retarget;
 mod garment;
 pub use skeleton::{JointEdit, is_manual_joint};
+pub(super) use skeleton::joint_set;
 mod transfer;
 pub use mesh::{BevelCorner, ExtrusionSide, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
 pub use mesh::{GlbAuthorSkinParts, GlbAuthoringNode, GlbAuthoringView, GlbSkinPart, GlbSkinPartSource, GlbSkinPartition, GlbSkinParts, GlbWideWeights};
@@ -40,6 +42,10 @@ pub enum GlbParent {
 }
 
 impl GlbParent {
+    fn node(self) -> Option<usize> {
+        match self { Self::Node(index) => Some(index), Self::Scene(_) => None }
+    }
+
     fn location(self) -> (&'static str, usize, &'static str) {
         match self {
             Self::Scene(index) => ("scenes", index, "nodes"),
@@ -408,6 +414,12 @@ impl GlbStructure {
     }
 
     pub fn set_node_transform(&mut self, index: usize, transform: Transform) -> Result<(), String> {
+        self.ensure_bone_unlocked(index)?;
+        self.write_node_transform(index, transform)
+    }
+
+    // 骨架事务通过 BindingEdit 一次核对整批关节，避免逐个补偿子骨时反复解析集合。
+    fn write_node_transform(&mut self, index: usize, transform: Transform) -> Result<(), String> {
         object_at(&self.json, "nodes", index)?;
         let transform = checked_trs(transform)?;
         write_trs(&mut self.json["nodes"][index], transform);
@@ -432,8 +444,9 @@ impl GlbStructure {
         decompose(matrix)
     }
 
-    /// 所有新建网格共用同级名称分配规则，不依赖显示顺序或节点索引。
+    /// 新建网格、人形与分离网格共用父节点检查和同级名称分配规则。
     pub fn new_mesh_name(&self, parent: GlbParent, label: &str) -> Result<String, String> {
+        if let GlbParent::Node(parent) = parent { self.ensure_bone_unlocked(parent)?; }
         let children = self.children(parent)?;
         let names: HashSet<_> = children.iter().map(|node| node.name.as_str()).collect();
         (0..=children.len()).map(|ordinal| {
@@ -448,6 +461,7 @@ impl GlbStructure {
     }
 
     fn append_node(&mut self, parent: GlbParent, node: Value) -> Result<usize, String> {
+        if let GlbParent::Node(parent) = parent { self.ensure_bone_unlocked(parent)?; }
         child_indices(&self.json, parent)?;
         let index = list(&self.json, "nodes")?.len();
         push(&mut self.json, "nodes", node);
@@ -474,11 +488,17 @@ impl GlbStructure {
             return Err("此节点仍被动画引用，不能删除".into());
         }
         let parent = Hierarchy::read(&self.json)?.parent(index)?;
+        self.ensure_bones_unlocked([Some(index), parent.node()].into_iter().flatten())?;
         detach(&mut self.json, parent, index);
         Ok(())
     }
 
     pub fn rename_node(&mut self, index: usize, name: &str) -> Result<(), String> {
+        self.ensure_bone_unlocked(index)?;
+        self.write_node_name(index, name)
+    }
+
+    fn write_node_name(&mut self, index: usize, name: &str) -> Result<(), String> {
         let name = checked_name(name)?;
         object_at(&self.json, "nodes", index)?;
         // 旧模型的普通骨骼或网格也可能叫 Socket_*。只有新名称要成为挂点时才检查挂点约定。
@@ -518,6 +538,8 @@ impl GlbStructure {
         if previous == parent {
             return Ok(());
         }
+        // 换父会同时修改两端的子节点表，源树拖放与骨骼工具必须遵守同一把集合锁。
+        self.ensure_bones_unlocked([Some(index), previous.node(), parent.node()].into_iter().flatten())?;
         let previous_lineage = hierarchy.lineage(previous)?;
         let next_lineage = hierarchy.lineage(parent)?;
         if next_lineage.contains(&index) {

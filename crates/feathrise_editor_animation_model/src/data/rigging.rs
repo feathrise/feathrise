@@ -143,24 +143,34 @@ impl GlbStructure {
         let mut draft = self.clone();
         let mut rig = RigDefinition::decode(&draft.json)?;
         let mut selected = None;
-        match edit {
-            RigEdit::Add(constraint) => rig.constraints.push(constraint),
+        let changed = match edit {
+            RigEdit::Add(constraint) => {
+                rig.constraints.push(constraint);
+                [Some(constraint), None]
+            }
             RigEdit::Replace { index, constraint } => {
                 let previous = rig.constraints.get_mut(index).ok_or("约束已改变，请重新选择")?;
                 if *previous == constraint { return Err("约束设置没有变化".into()); }
-                *previous = constraint;
+                [Some(std::mem::replace(previous, constraint)), Some(constraint)]
             }
             RigEdit::Remove { index } => {
                 if index >= rig.constraints.len() { return Err("约束已改变，请重新选择".into()); }
-                rig.constraints.remove(index);
+                [Some(rig.constraints.remove(index)), None]
             }
             RigEdit::AddController { name, translation } => {
                 let node = draft.append_controller(name, translation)?;
                 rig.controllers.push(node);
                 selected = Some(node);
+                [None, None]
             }
+        };
+        let nodes = read_nodes(&draft.json)?;
+        // 约束可继续读取锁定的目标。只保护修改前后的受控骨与 IK 末端，求值和播放不受影响。
+        for constraint in changed.into_iter().flatten() {
+            let driven = crate::rig::driven(&nodes, constraint)?;
+            self.ensure_bones_unlocked(std::iter::once(constraint.node).chain(driven))?;
         }
-        rig.validate(&draft.json, &read_nodes(&draft.json)?)?;
+        rig.validate(&draft.json, &nodes)?;
         rig.write(&mut draft.json)?;
         *self = draft;
         Ok(selected)

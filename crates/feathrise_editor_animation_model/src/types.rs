@@ -144,6 +144,7 @@ pub struct PoseGesture {
     pub chain: Option<PoseChain>,
     pub scene_frame: Option<(u64, Entity, Mat4)>,
     pub source: PathBuf,
+    pub version: super::resources::AnimationDocumentVersion,
     pub revision: u64,
     pub source_revision: u64,
     pub clip: usize,

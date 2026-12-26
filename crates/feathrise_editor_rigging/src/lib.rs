@@ -6,6 +6,7 @@ use feathrise_editor_scene_model::rigging::{self as context, RigScenes, RigStage
 mod scene;
 mod landmarks;
 mod manual;
+mod collections;
 mod humanoid;
 mod systems;
 
@@ -42,7 +43,7 @@ impl Plugin for RiggingPlugin {
             .add_systems(Update, landmarks::input.in_set(RigStage::Landmarks).in_set(Input))
             .add_systems(Update, systems::poll.in_set(RigStage::Poll).in_set(Tasks))
             .add_systems(Update, systems::sync_sidebar.before(systems::present).in_set(RigStage::Sidebar).in_set(Presentation))
-            .add_systems(Update, (systems::present, landmarks::present, manual::mount, manual::pages)
+            .add_systems(Update, (systems::present, landmarks::present, manual::mount, manual::pages, collections::present)
                 .in_set(RigStage::Present).in_set(Presentation));
     }
 }

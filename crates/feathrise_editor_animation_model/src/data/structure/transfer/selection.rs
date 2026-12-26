@@ -170,6 +170,7 @@ impl AnimationDocument {
             copier.copy_animations(std::slice::from_ref(animation), &mapped, usize::MAX, None)?;
         }
         copier.publish_extensions()?;
+        current.source.bone_collections.project(&mapped, &mut json, None)?;
         if !binary.is_empty() {
             json["buffers"] = json!([{"byteLength": binary.len()}]);
         }

@@ -104,6 +104,16 @@ pub fn test_scene(json: &Value) -> AnimationDocument {
         .expect("人形骨架场景夹具")
 }
 
+/// 骨架、动作及手柄测试都通过真实文档事务建立集合。
+pub fn with_bone_group(document: &AnimationDocument, nodes: &[usize], setting: super::BoneCollectionEdit) -> AnimationDocument {
+    use super::BoneCollectionEdit::*;
+    document.edit_structure(|draft| {
+        draft.edit_bone_collection(Create { name: "身体".into(), color: [32, 120, 160] })?;
+        draft.edit_bone_collection(Add { index: 0, nodes: nodes.into() })?;
+        draft.edit_bone_collection(setting).map(drop)
+    }).unwrap()
+}
+
 #[test]
 fn preview_joins_skin_bones_without_linking_the_scene_root() {
     for with_mesh in [false, true] {

@@ -15,14 +15,18 @@ use feathrise_editor_scene_model::sidebars::{EditorRightSidebarTab, EditorSideba
 
 fn button(action: RigAction) -> impl Scene {
     let border = if action == RigAction::ResetMarks { colors::COPPER_BORDER } else { colors::COPPER_BORDER_WEAK };
-    let colors = if matches!(action, RigAction::Bind | RigAction::ChooseProjectMotion) {
+    let primary = matches!(action, RigAction::Bind | RigAction::ChooseProjectMotion);
+    bsn! { @control(primary, border) ~{action} }
+}
+
+fn control(primary: bool, border: Color) -> impl Scene {
+    let colors = if primary {
         ButtonColors::new(colors::SELECT_BG, colors::SELECT_BG_HOVER, colors::SELECT_BG_PRESSED)
     } else {
         ButtonColors::new(colors::BUTTON_DEV_SMALL_NORMAL, colors::BUTTON_DEV_SMALL_HOVERED, colors::BUTTON_DEV_SMALL_PRESSED)
     };
     bsn! {
         InteractionButton
-        ~{action}
         ~{colors}
         Node {
             display: Display::None,
@@ -182,7 +186,6 @@ fn joint_structure() -> impl Scene {
     bsn! {
         ~{ManualPage::Structure} @section()
         Children [
-            @command(RestPanel, "rig.manual.rest_panel")--
             @joint_text(ManualText::Name, "rig.manual.name")--
             @command(Rename, "rig.manual.rename")--
             @joint_text(ManualText::Prefix, "rig.manual.prefix")--
@@ -197,6 +200,53 @@ fn joint_structure() -> impl Scene {
     }
 }
 
+fn swatch(index: usize) -> impl Scene {
+    let [r, g, b] = COLLECTION_COLORS[index];
+    let color = Color::srgb_u8(r, g, b);
+    bsn! {
+        @control(false, colors::COPPER_BORDER_WEAK) ~{CollectionAction::Color(index)}
+        Children [
+            Pickable::IGNORE ~{FocusPolicy::Pass} BackgroundColor(color)
+            Node { width: px(14), height: px(14), border_radius: BorderRadius::all(px(2)) }
+        ]
+    }
+}
+
+fn joint_collections() -> impl Scene {
+    use CollectionAction::*;
+    let command = |action: CollectionAction, key| bsn! {
+        @control(action == Create, colors::COPPER_BORDER_WEAK) ~{action}
+        Children [@caption(key, colors::TEXT_PRIMARY, ui_metrics::FONT_CONTROL)]
+    };
+    let toggle = |action: CollectionAction, key| bsn! {
+        @control(false, colors::COPPER_BORDER_WEAK) ~{action} ~{EditorChecked(false)}
+        Children [@check_indicator()-- @caption(key, colors::TEXT_PRIMARY, ui_metrics::FONT_CONTROL)]
+    };
+    bsn! {
+        ~{ManualPage::Collections} @section()
+        Children [
+            @heading("rig.collection.open")--
+            @label(RigText::Collection, colors::TEXT_VALUE, false)--
+            @row() Children [@command(Previous, "rig.collection.prev")-- @command(Next, "rig.collection.next")]--
+            @joint_text(ManualText::Collection, "rig.collection.name")--
+            @row() Children [
+                @command(Create, "rig.collection.create")-- @command(Rename, "rig.collection.rename")--
+                @command(Delete, "rig.collection.delete")
+            ]--
+            @row() Children [
+                @command(Add, "rig.collection.add")-- @command(Remove, "rig.collection.remove")--
+                @command(Select, "rig.collection.select")
+            ]--
+            @row() Children [
+                @toggle(Visible, "rig.collection.visible")-- @toggle(Locked, "rig.collection.locked")--
+                @toggle(Solo, "rig.collection.solo")
+            ]--
+            @row() Children [@swatch(0)-- @swatch(1)-- @swatch(2)-- @swatch(3)-- @swatch(4)-- @swatch(5)]--
+            @hint("rig.collection.hint")
+        ]
+    }
+}
+
 fn manual_panel() -> impl Scene {
     use ManualAction::*;
     let command = |action, key| fixed_button(RigAction::Manual(action), key);
@@ -207,8 +257,9 @@ fn manual_panel() -> impl Scene {
             @label(RigText::Manual, colors::TEXT_VALUE, false)--
             @row() Children [@command(Previous, "rig.manual.prev")-- @command(Next, "rig.manual.next")]--
             @row() Children [@command(Root, "rig.manual.root")-- @command(Extrude, "rig.manual.extrude")]--
+            @command(RestPanel, "rig.manual.rest_panel")--
             ~{ManualPage::Rest} @section() Children [
-                @command(Structure, "rig.manual.structure")--
+                @row() Children [@command(Structure, "rig.manual.structure")-- @command(Collections, "rig.collection.open")]--
                 @hint("rig.manual.transform")--
                 ManualFields ~{ManualPage::Rest} Node { min_width: px(0), row_gap: px(2), flex_direction: FlexDirection::Column }--
                 @row() Children [@command(Apply, "rig.manual.apply")-- @command(Parent, "rig.manual.parent")]--
@@ -216,7 +267,8 @@ fn manual_panel() -> impl Scene {
                 @command(Bind, "rig.manual.bind")--
                 @hint("rig.manual.hint")
             ]--
-            @joint_structure()
+            @joint_structure()--
+            @joint_collections()
         ]
     }
 }

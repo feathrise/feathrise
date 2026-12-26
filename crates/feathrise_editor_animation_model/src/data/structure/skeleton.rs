@@ -30,7 +30,7 @@ pub fn is_manual_joint(node: &Value) -> bool {
     node["extras"]["feathrise_joint"] == true
 }
 
-fn joint_set(doc: &Value) -> Result<HashSet<usize>, String> {
+pub(in crate::data) fn joint_set(doc: &Value) -> Result<HashSet<usize>, String> {
     let mut joints = HashSet::new();
     for skin in list(doc, "skins")? { joints.extend(indices(skin, "joints")?); }
     for (index, node) in list(doc, "nodes")?.iter().enumerate() {
@@ -46,9 +46,16 @@ impl GlbStructure {
         if !self.partitioned_skin_sources()?.is_empty() {
             return Err("该模型包含分片蒙皮，不能仅修改局部骨架".into());
         }
+        if matches!(edit, JointEdit::Add { .. } | JointEdit::Insert { .. } | JointEdit::Mirror { .. }) {
+            // 镜像整条分支时只在追加前校验一次，避免逐骨重复解析集合。
+            Self::check_bone_collection_indices(&self.json)?;
+        }
         let mut draft = self.clone();
         let joints = joint_set(&draft.json)?;
-        let check = |node| if joints.contains(&node) { Ok(()) } else { Err("请先选择骨骼关节") };
+        let check = |node| {
+            if !joints.contains(&node) { return Err("请先选择骨骼关节".into()); }
+            self.ensure_bone_unlocked(node)
+        };
         let mut update = BindingEdit::default();
         let selected = match edit {
             JointEdit::Add { parent, offset } => {
@@ -113,7 +120,14 @@ impl GlbStructure {
                 Some(node)
             }
         };
+        // 静置编辑会补偿后代的逆绑定或动画曲线，即使其局部变换没变，也不能绕开集合锁。
+        self.ensure_bones_unlocked(update.corrections.keys().chain(update.frames.keys()).copied()
+            .chain(update.added.iter().map(|slot| slot.reference)))?;
         draft.recheck_rig(self, update.removed)?;
+        if let Some(node) = update.removed {
+            // 溶解后可能保留动画过渡节点，集合只保留仍有骨骼身份的成员。
+            draft.remove_bone_member(self, node)?;
+        }
         draft.refresh_bindings(update)?;
         *self = draft;
         Ok(selected)
@@ -121,6 +135,7 @@ impl GlbStructure {
 
     pub(in crate::data) fn append_controller(&mut self, name: String, translation: Vec3) -> Result<usize, String> {
         let name = checked_name(&name)?.to_owned();
+        Self::check_bone_collection_indices(&self.json)?;
         self.append_joint(None, name, Transform::from_translation(translation), &mut BindingEdit::default())
     }
 
@@ -165,7 +180,7 @@ impl GlbStructure {
                 stack.push((child, invert(local)? * correction * local));
             }
         }
-        self.set_node_transform(node, pose)
+        self.write_node_transform(node, pose)
     }
 
     fn mirror_joint(&mut self, node: usize, joints: &HashSet<usize>, edit: &mut BindingEdit) -> Result<(), String> {

@@ -2,6 +2,7 @@
 use super::super::{AnimationEditorState, DocumentState, gltf_tree::TreeView, structure_edits};
 use crate::{authoring::EditorAuthoringSession, resources::SceneEditorState};
 use bevy::prelude::*;
+use feathrise_editor_animation_model::data::BoneCollectionEdit;
 use feathrise_editor_glb_model::rigging::{RiggingOperations, resources::RiggingState};
 use feathrise_editor_scene_model::rigging::ManualSubmit;
 
@@ -15,9 +16,10 @@ pub(super) fn submit(
     operations: Res<RiggingOperations>,
 ) {
     let Some(request) = requests.read().last() else { return; };
-    let (source, edit, pending) = match request {
+    let (source, edit, pending, collection) = match request {
         ManualSubmit::Status(reason) => { editor.status.clone_from(reason); return; }
-        ManualSubmit::Edit { source, edit, pending } => (source, edit.clone(), *pending),
+        ManualSubmit::Edit { source, edit, pending } => (source, edit.clone(), *pending, None),
+        ManualSubmit::Collection { source, edit } => (source, None, None, Some(edit.clone())),
     };
     let Some(tool) = state.manual.as_mut() else { return; };
     if !std::ptr::eq(tool.source.as_ptr(), std::sync::Arc::as_ptr(source)) { return; }
@@ -29,11 +31,20 @@ pub(super) fn submit(
     };
     let Some(session) = session else { editor.status = "缺少工程文档".into(); return; };
     let bind = operations.bind_manual;
+    let index = collection.as_ref().map(|edit| match edit {
+        BoneCollectionEdit::Create { .. } => source.bone_collections().len(),
+        _ => tool.collection,
+    });
+    // 集合和静置骨架都随当前 GLB 草稿保存。空操作不刷新预览，也不占用撤销历史。
     match structure_edits::queue_from_if_changed(&mut target.p1(), &binding, &session, &documents, source, move |structure| {
+        if let Some(edit) = collection { return structure.edit_bone_collection(edit); }
         if let Some(edit) = edit { structure.edit_joint(edit)?; } else { bind(structure)?; }
         Ok(true)
     }) {
-        Ok(()) => tool.pending = pending,
+        Ok(()) => {
+            tool.pending = pending;
+            tool.pending_collection = index;
+        }
         Err(error) => editor.status = error,
     }
 }

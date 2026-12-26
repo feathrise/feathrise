@@ -107,6 +107,40 @@ fn restructuring_without_unknown_extras_still_saves_real_weights() {
 }
 
 #[test]
+fn bone_collections_allow_repartition_only_for_verified_joint_members() {
+    use crate::data::{BoneCollectionEdit::*, bone_collections::KEY};
+    let mut source = GlbStructure::from_bytes(&fixture::partitioned().unwrap()).unwrap();
+    source.edit_bone_collection(Create { name: "身体".into(), color: [32, 120, 160] }).unwrap();
+    for members in [vec![], vec![1, 2]] {
+        let mut draft = source.clone();
+        draft.edit_bone_collection(Add { index: 0, nodes: members.into() }).unwrap();
+        draft.edit_bone_collection(SetLocked { index: 0, locked: true }).unwrap();
+        let before = draft.json["extras"].clone();
+        merge_parts(&mut draft).unwrap();
+        let reopened = GlbStructure::from_bytes(&draft.encode().unwrap()).unwrap();
+        assert_eq!(reopened.json["extras"], before);
+        let view = reopened.authoring_view(&AtomicBool::new(false)).unwrap();
+        let author = &view.parts().nodes[&0];
+        assert_eq!(author.parts.len(), 1);
+        assert_eq!(u32::from_le_bytes(author.weights[&0].bytes[..4].try_into().unwrap()), 1);
+    }
+    let generated = source.json["extensions"][EXTENSION]["nodes"][0]["parts"][1]["node"].clone();
+    // 同名字段放在其他位置、未知字段或指向待退役节点的非法成员都不能获得豁免。
+    for case in 0..4 {
+        let mut draft = source.clone();
+        match case {
+            0 => draft.json["extras"][KEY]["groups"][0]["nodes"] = json!([generated]),
+            1 => draft.json["extras"][KEY]["future"] = generated.clone(),
+            2 => draft.json["extras"]["vendor"] = generated.clone(),
+            _ => draft.json["asset"]["extras"] = source.json["extras"].clone(),
+        }
+        let before = draft.encode().unwrap();
+        assert!(merge_parts(&mut draft).unwrap_err().contains("附加数据"));
+        assert_eq!(draft.encode().unwrap(), before);
+    }
+}
+
+#[test]
 fn scene_marker_names_require_the_correct_location_and_type() {
     for wrong_location in [false, true] {
         let mut source = GlbStructure::from_bytes(&fixture::partitioned().unwrap()).unwrap();

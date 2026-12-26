@@ -12,7 +12,7 @@ use super::{
 };
 use feathrise_editor_ui::colors;
 use feathrise_editor_scene_model::viewport::{ViewportPointer, ViewportPointerFrame};
-use feathrise_editor_animation_model::gizmo::handles::MoveCamera;
+use feathrise_editor_animation_model::{gizmo::handles::MoveCamera, skeleton::{SELECTED_COLOR, bone_color}};
 
 fn plane_point(camera: MoveCamera, cursor: Vec2, anchor: Vec3, normal: Dir3) -> Option<Vec3> {
     let ray = camera.ray(cursor)?;
@@ -93,9 +93,7 @@ pub fn input(
             || context.mouse_guard.as_ref().is_some_and(|guard| guard.blocked()) { return; }
         let Some(frame) = canvas else { return; };
         let Some(start) = input.start(frame.hovered, frame.cursor) else { return; };
-        let control = keys.as_ref().is_some_and(|keys|
-            keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
-        state.drag = begin_drag(&mut state, frame, start, world_from_model, manual, control, settings.as_deref());
+        state.drag = begin_drag(&mut state, frame, start, world_from_model, manual, keys.as_deref(), settings.as_deref());
         if !mouse.just_released(MouseButton::Left) { return; }
     }
 
@@ -128,7 +126,7 @@ fn begin_drag(
     cursor: Vec2,
     world_from_model: Mat4,
     manual: bool,
-    control: bool,
+    keys: Option<&ButtonInput<KeyCode>>,
     settings: Option<&feathrise_editor_core::EditorSettings>,
 ) -> Option<LandmarkDrag> {
     let camera = frame.camera;
@@ -148,6 +146,16 @@ fn begin_drag(
         })
         .min_by(|a, b| a.2.total_cmp(&b.2));
     let (index, before, _) = nearest?;
+    if manual {
+        let tool = state.manual.as_mut()?;
+        let node = tool.node_at(index)?;
+        let extend = tool.collections_open
+            && keys.is_some_and(|keys| keys.any_pressed([KeyCode::ShiftLeft, KeyCode::ShiftRight]));
+        tool.pick_joint(index, extend);
+        state.mouse_owned = true;
+        // 集合页只改选区，Shift 切换成员。其他页的锁定关节仍可查看，但不进入静置姿态拖动。
+        if tool.collections_open || tool.source.upgrade()?.bone_locked(node) { return None; }
+    }
     let center = camera.ray(Vec2::ZERO)?;
     let anchor = world_from_model.transform_point3(before);
     if !world_from_model.inverse().is_finite() { return None; }
@@ -163,7 +171,7 @@ fn begin_drag(
             })
         })
     };
-    if let Some(draft) = state
+    if !manual && let Some(draft) = state
         .session
         .as_mut()
         .and_then(|session| session.draft.as_mut())
@@ -171,7 +179,6 @@ fn begin_drag(
         draft.selected = Some(index);
     }
     state.mouse_owned = true;
-    if let Some(tool) = state.manual.as_mut() { tool.pick(index); }
     // 中央和侧栏是同一模型画布，拖动都读取当前画布工具栏的吸附设置。
     let (_, rotation, _) = frame.transform.to_scale_rotation_translation();
     let (horizontal, vertical) = if center.direction.y.abs() > 0.999_999 {
@@ -179,6 +186,7 @@ fn begin_drag(
     } else {
         (rotation * Vec3::X, rotation * Vec3::Y)
     };
+    let control = keys.is_some_and(|keys| keys.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
     let snap = feathrise_editor_core::EditorSettings::snapping(settings)
         .translation_snap(control, [anchor.dot(horizontal), anchor.dot(vertical), 0.0]);
     let snap = snap.active().then_some((snap, horizontal, vertical));
@@ -191,7 +199,7 @@ pub(super) fn present(
     locale: Option<Res<EditorLocale>>,
     mut views: ParamSet<(
         ViewportPointer,
-        Query<(&RigLandmarkDot, &mut Node, &mut BackgroundColor)>,
+        Query<(&RigLandmarkDot, &mut Node, &mut BackgroundColor, &mut BorderColor)>,
         Query<(&mut Node, &mut Text), With<RigLandmarkCaption>>,
     )>,
 ) {
@@ -213,11 +221,14 @@ pub(super) fn present(
     })();
     let mut selected_position = None;
     let manual = state.manual.as_ref().filter(|tool| context.rigging_sidebar_shown() && tool.matches(&context.preview));
-    for (dot, mut node, mut color) in &mut views.p1() {
-        // 关节点始终按原件存储，世界摆放只影响投影。
-        let position = manual.and_then(|tool| tool.point(dot.0))
-            .or_else(|| Some(Vec3::from_array(*view?.0.points.get(LANDMARKS[dot.0].0)?)))
-            .and_then(|local| camera?.project(world_from_model.transform_point3(local)))
+    let document = manual.and_then(|tool| tool.source.upgrade());
+    for (dot, mut node, mut color, mut border) in &mut views.p1() {
+        // 隐藏的手动关节不能回退到同槽的人形标记。世界摆放只影响投影。
+        let local = match manual {
+            Some(tool) => tool.point(dot.0),
+            None => view.and_then(|(draft, _)| draft.points.get(LANDMARKS[dot.0].0)).copied().map(Vec3::from_array),
+        };
+        let position = local.and_then(|local| camera?.project(world_from_model.transform_point3(local)))
             .filter(|position| position.abs().max_element() <= 0.5);
         let display = if position.is_some() {
             Display::Flex
@@ -236,23 +247,26 @@ pub(super) fn present(
             node.left = left;
             node.top = top;
         }
-        let selected = manual.is_some_and(|tool| tool.selected() == dot.0)
-            || view.is_some_and(|(draft, _)| draft.selected == Some(dot.0));
-        let shade = if selected {
-            selected_position = Some((dot.0, position));
-            Color::WHITE
-        } else if manual.is_some() || (3..10).contains(&dot.0) {
-            Color::srgb(0.25, 0.82, 0.92)
-        } else if dot.0 >= 10 {
-            Color::srgb(0.99, 0.53, 0.24)
-        } else {
-            colors::TEXT_ACCENT
+        let joint = manual.and_then(|tool| tool.node_at(dot.0));
+        let selected = manual.zip(joint).is_some_and(|(tool, node)| tool.selected_nodes().binary_search(&node).is_ok());
+        let active = match manual {
+            Some(tool) => selected && tool.selected() == dot.0,
+            None => view.is_some_and(|(draft, _)| draft.selected == Some(dot.0)),
         };
-        if color.0 != shade {
-            color.0 = shade;
-        }
+        if active { selected_position = Some((dot.0, position)); }
+        let fallback = if active { Color::WHITE }
+            else if manual.is_some() || (3..10).contains(&dot.0) { Color::srgb(0.25, 0.82, 0.92) }
+            else if dot.0 >= 10 { Color::srgb(0.99, 0.53, 0.24) }
+            else { colors::TEXT_ACCENT };
+        // 保留集合填色；主选白圈，其他已选关节青圈。取消最后一项后不显示主选和名称。
+        let shade = joint.map_or(fallback, |node| bone_color(document.as_deref(), node, fallback));
+        color.set_if_neq(BackgroundColor(shade));
+        let width = UiRect::all(px(if selected { 2 } else { 1 }));
+        if node.border != width { node.border = width; }
+        border.set_if_neq(BorderColor::all(if !selected { colors::PANEL_BG_STRONG }
+            else if active { Color::WHITE } else { SELECTED_COLOR }));
     }
-    // 整个画布只挂一个名称，复用白点的投影。靠右时翻到左侧，避免名称越过画布边缘。
+    // 整个画布只挂一个名称，复用主选点的投影。靠右时翻到左侧，避免名称越过画布边缘。
     for (mut node, mut text) in &mut views.p2() {
         let (Some((index, position)), Some(camera)) = (selected_position, camera) else {
             if node.display != Display::None { node.display = Display::None; }
@@ -288,6 +302,55 @@ mod tests {
         let mut world = World::new();
         let mut system = IntoSystem::into_system(present);
         system.initialize(&mut world); // 锁定真实系统参数；Node 重叠时 Bevy 在此报告 B0001。
+    }
+
+    #[test]
+    fn bone_collection_manual_markers_respect_shift_lock_visibility_and_active_page() {
+        use feathrise_editor_animation_model::data::{AnimationDocument, BoneCollectionEdit::{Add, Create, SetLocked, SetVisible}};
+        use feathrise_editor_glb_model::rigging::manual::Tool;
+        use std::{path::Path, sync::Arc};
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_rig.glb");
+        let original = Arc::new(AnimationDocument::load(&path).unwrap());
+        let transform = GlobalTransform::from(Transform::from_xyz(0., 0., 5.));
+        let camera = MoveCamera::from_projection(&Projection::default(), &transform, Vec2::splat(800.), 1.).unwrap();
+        let frame = ViewportPointerFrame { camera_entity: Entity::PLACEHOLDER, camera, transform,
+            cursor: None, cursor_over: true, hovered: true };
+        let mut tool = Tool::default();
+        tool.select(0, &original);
+        let cursors = [0, 1, 2].map(|node|
+            camera.project(tool.point(original.joint_slot(node).unwrap()).unwrap()).unwrap());
+        let doc = Arc::new(original.edit_structure(|draft| {
+            for (index, (name, node)) in [("Upper", 1), ("Lower", 2)].into_iter().enumerate() {
+                draft.edit_bone_collection(Create { name: name.into(), color: [35, 140, 90] })?;
+                draft.edit_bone_collection(Add { index, nodes: Arc::from([node]) })?;
+            }
+            draft.edit_bone_collection(SetLocked { index: 0, locked: true })?;
+            draft.edit_bone_collection(SetVisible { index: 1, visible: false }).map(drop)
+        }).unwrap());
+        tool.select(0, &doc);
+        let mut state = RiggingState::default();
+        state.manual = Some(tool);
+        let click = |state: &mut RiggingState, node: usize, extend: bool| {
+            state.mouse_owned = false;
+            let mut keys = ButtonInput::default();
+            if extend { keys.press(KeyCode::ShiftLeft); }
+            begin_drag(state, frame, cursors[node], Mat4::IDENTITY, true, Some(&keys), None)
+        };
+        assert!(click(&mut state, 1, false).is_none() && state.mouse_owned);
+        assert_eq!(state.manual.as_ref().unwrap().selected_nodes(), &[1]);
+        assert!(click(&mut state, 2, false).is_none() && !state.mouse_owned);
+        state.manual.as_mut().unwrap().collections_open = true;
+        assert!(click(&mut state, 0, true).is_none() && state.mouse_owned);
+        assert_eq!(state.manual.as_ref().unwrap().selected_nodes(), &[0, 1]);
+        assert!(click(&mut state, 1, true).is_none());
+        assert!(click(&mut state, 0, true).is_none());
+        assert!(state.manual.as_ref().unwrap().selected_nodes().is_empty());
+        assert!(click(&mut state, 0, false).is_none() && state.mouse_owned);
+        state.manual.as_mut().unwrap().collections_open = false;
+        assert!(click(&mut state, 0, true).is_some());
+        assert_eq!(state.manual.as_ref().unwrap().selected_nodes(), &[0]);
     }
 
     #[test]

@@ -51,15 +51,25 @@ pub enum RigAction {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ManualAction {
     Open, FromMarkers, Close, Root, Extrude, Previous, Next, Parent, Apply, Mirror, Delete, Bind,
-    Structure, RestPanel, Rename, RenameBranch, Insert, Roll, Dissolve, MergeParent,
+    Structure, RestPanel, Rename, RenameBranch, Insert, Roll, Dissolve, MergeParent, Collections,
 }
 
-/// 两页共享同一活动骨骼和操作票据，切页不修改静置姿态。
+/// 各页共享同一活动骨骼和操作票据，切页不修改静置姿态。
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub enum ManualPage { Rest, Structure }
+pub enum ManualPage { Rest, Structure, Collections }
 
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
-pub enum ManualText { Name, Prefix, Suffix }
+pub enum ManualText { Name, Prefix, Suffix, Collection }
+
+/// 色板和文件都使用 sRGB 字节，加载自定义颜色时无需量化到色板。
+pub const COLLECTION_COLORS: [[u8; 3]; 6] = [
+    [83, 169, 255], [246, 171, 67], [88, 207, 143], [211, 146, 253], [249, 106, 120], [85, 215, 224],
+];
+
+#[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CollectionAction {
+    Create, Rename, Delete, Add, Remove, Select, Visible, Locked, Solo, Previous, Next, Color(usize),
+}
 
 #[derive(Component, Clone, Copy, Default)]
 pub struct ManualPanel;
@@ -79,6 +89,7 @@ pub struct RigMarkerTools;
 #[derive(Component, Clone, Copy)]
 pub enum RigText {
     Manual,
+    Collection,
     Launch,
     Close,
     Backend,

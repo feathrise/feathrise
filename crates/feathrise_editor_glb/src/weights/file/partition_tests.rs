@@ -47,9 +47,25 @@ fn weight_edit_preserves_existing_partition_boundaries_when_they_still_fit() {
     // 第一个旧片已接近局部槽上限，同时加入两根原本在另一片的关节必须重新分组。
     overflow[0].joints = [0, JOINTS - 2, JOINTS - 1, 0];
     overflow[0].weights = [0.5, 0.25, 0.25, 0.0];
-    let error = encode_bytes(&reopened, &[overflow.into()], &cancel).unwrap_err();
+    let overflow = [Arc::from(overflow)];
+    let error = encode_bytes(&reopened, &overflow, &cancel).unwrap_err();
     assert!(error.contains("附加数据"), "无法保留旧身份时必须明确保留草稿：{error}");
     assert_eq!(reopened.structure.encode().unwrap(), *first);
+
+    // 同一溢出草稿移除未知作者数据，改用已知骨骼集合。集合锁不能阻止重新分片或改变全局关节编号。
+    use feathrise_editor_animation_model::data::BoneCollectionEdit::*;
+    let mut grouped = (*reopened.structure).clone();
+    grouped.clear_node_extras(0).unwrap();
+    for edit in [
+        Create { name: "衣摆".into(), color: [32, 120, 160] },
+        Add { index: 0, nodes: Arc::from([1, JOINTS]) },
+        SetLocked { index: 0, locked: true },
+    ] { grouped.edit_bone_collection(edit).unwrap(); }
+    let grouped = decode(Arc::new(grouped), &cancel).unwrap();
+    let saved = encode_bytes(&grouped, &overflow, &cancel).unwrap();
+    let after = decode(Arc::new(GlbStructure::from_bytes(&saved).unwrap()), &cancel).unwrap();
+    assert_eq!(after.structure.json()["extras"], grouped.structure.json()["extras"]);
+    assert_eq!(after.surfaces[0].info.original[0], overflow[0][0]);
 }
 
 /// 所有旧关节均有实际顶点影响，额外一个关节只在用户修改后参与绘制。

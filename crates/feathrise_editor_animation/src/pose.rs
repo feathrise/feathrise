@@ -88,6 +88,8 @@ impl RigPoseTargets<'_, '_> {
         &self, state: &AnimationEditorState, runtime: &PreviewRuntime, pose: &Pose, node: usize,
     ) -> Option<(Vec3, Mat4)> {
         let session = state.current()?;
+        // 隐藏骨骼仍参与姿势求值；锁定骨骼可选中查看。两者均不绘制或拾取变换手柄。
+        if !session.document.bone_visible(node) || session.document.bone_locked(node) { return None; }
         if !state.retargeting() {
             let origin = pose.world.get(node)?.transform_point3(Vec3::ZERO);
             let parent = session.document.nodes.get(node)?.parent
@@ -182,18 +184,23 @@ pub(super) fn input(
         // 编辑权限随动作和工具页变化，失效时还原按下前的姿势，禁止松手自动插帧。
         let valid = available
             && state.editable()
+            && !state.busy()
             && !escape
             && gesture.scene_frame == scene_frame
             && state.source() == Some(gesture.source.as_path())
             && state.revision == gesture.revision
             && state.source_revision == gesture.source_revision
             && state.active_clip() == gesture.clip
+            && state.current().is_some_and(|s| gesture.version.matches(s))
             && (!state.in_place_rig_preview() || runtime.published_pose.as_ref()
                 .is_some_and(|pose| targets.frame(&state, &runtime, pose, gesture.node).is_some()))
             && primary && camera.is_some_and(|(camera, ..)| gesture.camera == camera);
         if !valid {
-            if let Some(s) = state.sessions.get_mut(&gesture.source) {
-                s.pose = gesture.previous;
+            // 同路径重开不能回填旧稿；同会话切换到新集合版本时丢弃拖动中的临时姿势。
+            if let Some(s) = state.sessions.get_mut(&gesture.source)
+                && gesture.version.same_session(s) && s.clip == gesture.clip
+            {
+                s.pose = if gesture.version.matches(s) { gesture.previous } else { None };
             }
             state.changed();
             return;
@@ -281,6 +288,12 @@ pub(super) fn input(
             let chain = if s.ik_enabled && handle.mode() == PoseTool::Move && !state.retargeting() {
                 let root = scene_frame.map_or(Mat4::IDENTITY, |(_, _, world)| world);
                 match super::kinematics::chain(&s.document, node, &pose.local, &pose.world, root) {
+                    // 末端手柄会同时写入两个祖先的旋转，任一锁定时不启动整次拖动。
+                    Ok(chain) if chain.nodes.iter().any(|&i| s.document.bone_locked(i)) => {
+                        state.pose_mouse_owned = true;
+                        state.status = feathrise_editor_animation_model::data::BONE_LOCKED.into();
+                        return;
+                    }
                     Ok(chain) => Some(chain),
                     Err(error) => {
                         state.pose_mouse_owned = true;
@@ -292,6 +305,7 @@ pub(super) fn input(
             let gesture = PoseGesture {
                 chain,
                 source: state.source().expect("已验证当前动画源").to_owned(),
+                version: AnimationDocumentVersion::capture(s),
                 revision: state.revision,
                 source_revision: state.source_revision,
                 clip: s.clip,
@@ -795,6 +809,59 @@ mod tests {
             let state = app.world().resource::<AnimationEditorState>();
             if cancel { assert!(state.pending.is_none() && state.current().unwrap().pose.is_none()); }
             else { assert!(matches!(state.pending, Some(PendingAction::Command(super::super::types::Command::Pose { .. })))); }
+        }
+    }
+
+    #[test]
+    fn bone_collection_lock_rejects_handles_numeric_pose_and_partial_ik() {
+        use super::super::{kinematics_tests, components::AnimationAction, control};
+        use feathrise_editor_animation_model::data::{BONE_LOCKED, BoneCollectionEdit::*, tests::with_bone_group};
+        for (member, setting) in [
+            (3, SetVisible { index: 0, visible: false }),
+            (3, SetLocked { index: 0, locked: true }),
+            (2, SetLocked { index: 0, locked: true }),
+        ] {
+            let (mut app, canvas, _) = fixture(true);
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            let doc = with_bone_group(&kinematics_tests::legs(), &[member], setting);
+            *state.current_mut().unwrap() = Session::new(doc);
+            state.select_current_clip();
+            state.select_pose_node(3);
+            if member == 2 { control::action(&mut state, AnimationAction::ToggleIk); }
+            if state.current().unwrap().document.bone_locked(3) {
+                state.edit_pose(3, Transform::IDENTITY, Transform::from_translation(Vec3::X));
+                assert_eq!(state.status, BONE_LOCKED);
+            }
+            let runtime = super::super::preview::for_input_tests(state.document_snapshot().unwrap());
+            app.insert_resource(runtime);
+            click_move_node(&mut app, canvas, 3);
+            let state = app.world().resource::<AnimationEditorState>();
+            if member == 2 { assert_eq!(state.status, BONE_LOCKED); }
+            assert!(app.world().resource::<PoseInputState>().gesture.is_none());
+            assert!(state.pending.is_none() && state.current().unwrap().pose.is_none());
+        }
+    }
+
+    #[test]
+    fn pose_drag_cannot_publish_or_restore_into_a_replaced_document() {
+        for reopen in [false, true] {
+            let (mut app, canvas, at) = fixture(true);
+            begin_move(&mut app, canvas, at);
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            let session = state.current_mut().unwrap();
+            let replacement = (*session.document).clone();
+            if reopen {
+                *session = Session::new(replacement);
+                session.set_pose(1, Transform::IDENTITY, PoseProperty::Rotation);
+            } else {
+                session.document = std::sync::Arc::new(replacement);
+            }
+            app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+            app.update();
+            let state = app.world().resource::<AnimationEditorState>();
+            assert!(state.pending.is_none() && app.world().resource::<PoseInputState>().gesture.is_none());
+            let draft = state.current().unwrap().pose.as_ref();
+            if reopen { assert!(draft.unwrap().get(1).is_some()); } else { assert!(draft.is_none()); }
         }
     }
 

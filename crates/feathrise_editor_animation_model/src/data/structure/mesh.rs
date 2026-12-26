@@ -225,6 +225,7 @@ impl GlbStructure {
                 poses.push((child, local));
             }
         }
+        self.ensure_bones_unlocked(poses.iter().map(|&(node, _)| node))?;
         Ok(poses)
     }
 

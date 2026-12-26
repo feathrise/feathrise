@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 
-use super::gizmo::GizmoCamera;
+use super::{data::AnimationDocument, gizmo::GizmoCamera};
 
 mod buffers;
 pub use buffers::{SkeletonBuffers, has_lines, spawn_skeleton_lines};
@@ -19,6 +19,12 @@ const JOINT_RADIUS_PX: f32 = 3.5;
 const SELECTED_JOINT_RADIUS_PX: f32 = 5.0;
 const MIN_JOINT_RADIUS_PX: f32 = 1.5;
 
+/// 动作、权重和手动标记均按 GLB 节点号取集合色，未分组的关节保留原工具配色。
+pub fn bone_color(document: Option<&AnimationDocument>, node: usize, fallback: Color) -> Color {
+    document.and_then(|doc| doc.bone_color(node))
+        .map_or(fallback, |[r, g, b]| Color::srgb_u8(r, g, b))
+}
+
 #[derive(Clone, Copy)]
 pub struct JointGlyph {
     pub origin: Vec3,
@@ -30,6 +36,13 @@ pub struct JointGlyph {
 }
 
 impl JointGlyph {
+    /// 隐藏只清空投影槽，骨段两端有任一隐藏时就不能画线或拾取，蒙皮和动画的索引不变。
+    pub fn project_bone(document: Option<&AnimationDocument>, node: usize,
+        camera: GizmoCamera, origin: Vec3, selected: bool) -> Option<Self> {
+        if document.is_some_and(|doc| !doc.bone_visible(node)) { return None; }
+        Self::project(camera, origin, selected)
+    }
+
     pub fn project(camera: GizmoCamera, origin: Vec3, selected: bool) -> Option<Self> {
         let screen = camera.project(origin)? * camera.size * camera.inverse_scale;
         let [top_left, top_right, _, bottom_left] = camera.screen_square(origin, 1.0)?;

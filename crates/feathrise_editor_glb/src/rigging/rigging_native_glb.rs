@@ -1032,6 +1032,8 @@ fn joint_nodes(
     }
     drop(names);
     validate_joint_parents(joints, cancel)?;
+    // 新骨架沿用原文件的顶层 extras，先阻止旧集合的越界成员命中新根。
+    GlbStructure::check_bone_collection_indices(document)?;
     let start = list(document, "nodes")?.len();
     start.checked_add(joints.len()).and_then(|end| end.checked_add(1))
         .ok_or("加入骨架后的节点索引超出可表示范围")?;

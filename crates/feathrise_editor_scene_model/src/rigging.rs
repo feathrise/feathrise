@@ -241,7 +241,7 @@ impl Context<'_, '_> {
 
 use crate::tree::{SceneMenuAction, TreeItemBinding};
 use feathrise_editor_animation_model::{
-    data::{AnimationDocument, HumanoidSpec, JointEdit},
+    data::{AnimationDocument, BoneCollectionEdit, HumanoidSpec, JointEdit},
     motion::MotionRequest,
 };
 use std::sync::Arc;
@@ -271,4 +271,5 @@ pub enum HumanoidSubmit {
 pub enum ManualSubmit {
     Status(String),
     Edit { source: Arc<AnimationDocument>, edit: Option<JointEdit>, pending: Option<usize> },
+    Collection { source: Arc<AnimationDocument>, edit: BoneCollectionEdit },
 }

@@ -46,6 +46,8 @@ impl GlbStructure {
             (preserved_local(&self.json, index, basis)?, None)
         };
         let subtree = subtree_indices(&self.json, index)?;
+        self.ensure_bones_unlocked(subtree.iter().copied().chain(source_parent.node()))?;
+        if let GlbParent::Node(parent) = parent { destination.ensure_bone_unlocked(parent)?; }
         check_unbound(&self.json, &subtree)?;
         self.check_rig_detach(|i| subtree.contains(&i))?;
 
@@ -92,9 +94,11 @@ impl GlbStructure {
         copier.publish_extensions()?;
         let inserted = node_indices[&index];
         attach(&mut draft, parent, inserted);
+        let remaining = self.transfer_bone_collections(&node_indices, destination, &mut draft)?;
         destination.adopt_output(draft, output)?;
         // 源子树从可见层级脱离，保留原索引和未使用的标准资源，避免重新编号破坏其他引用。
         detach(&mut self.json, source_parent, index);
+        if let Some(groups) = remaining { self.json["extras"][crate::data::bone_collections::KEY] = groups; }
         Ok(inserted)
     }
 }

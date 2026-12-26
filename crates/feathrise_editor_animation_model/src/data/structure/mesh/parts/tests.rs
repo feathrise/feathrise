@@ -105,6 +105,21 @@ fn separate_partial_primitive_copies_attributes_and_seams_then_joins_at_original
 }
 
 #[test]
+fn bone_collection_lock_preserves_children_when_splitting_or_joining_meshes() {
+    use crate::data::{BONE_LOCKED, BoneCollectionEdit::SetLocked, tests::with_bone_group};
+    let mut glb = fixture();
+    glb.json["scenes"][0]["nodes"] = json!([0, 2]);
+    glb.json["nodes"][2]["children"] = json!([1]);
+    let doc = AnimationDocument::from_glb_bytes(Path::new("parts.glb"), glb.encode().unwrap()).unwrap();
+    let doc = with_bone_group(&doc, &[2], SetLocked { index: 0, locked: true });
+    let glb = doc.source_structure();
+    assert_eq!(glb.separate_mesh_faces(1, &[(1, 1)], &CANCEL).unwrap_err(), BONE_LOCKED);
+    let join = |copy| glb.join_mesh_nodes(0, 1, None, false, copy, &CANCEL, |_, _| Ok(()));
+    assert_eq!(join(false).unwrap_err(), BONE_LOCKED);
+    assert_eq!(join(true).unwrap().node(2).unwrap().children, [1]);
+}
+
+#[test]
 fn joining_meshes_cannot_consume_a_constraint_target_but_copying_is_safe() {
     use crate::data::{RigConstraint, RigEdit, RigKind};
     let mut glb = fixture();

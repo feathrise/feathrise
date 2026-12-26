@@ -26,6 +26,7 @@ impl GlbStructure {
 
     pub(super) fn rename_joints(&mut self, names: Vec<(usize, String)>) -> Result<(), String> {
         let targets: HashSet<_> = names.iter().map(|&(node, _)| node).collect();
+        self.ensure_bones_unlocked(targets.iter().copied())?;
         // 先释放本次改名覆盖的所有旧名，避免 A→AA、AA→AAA 被中间状态误判为重复。
         let mut occupied: HashSet<_> = list(&self.json, "nodes")?.iter().enumerate()
             .filter(|(index, _)| !targets.contains(index))
@@ -35,7 +36,7 @@ impl GlbStructure {
             let name = checked_name(&name)?;
             if !occupied.insert(name.to_lowercase()) { return Err(format!("骨骼名称重复：{name}")); }
             if self.json["nodes"][index]["name"] != name {
-                self.rename_node(index, name)?;
+                self.write_node_name(index, name)?;
                 changed = true;
             }
         }
@@ -61,6 +62,8 @@ impl GlbStructure {
     }
 
     fn replace_child(&mut self, parent: usize, node: usize, replacements: &[usize]) -> Result<(), String> {
+        // 溶解零偏移关节时无需换算 TRS，但提级仍然改变子关节的直属父级。
+        self.ensure_bones_unlocked(std::iter::once(parent).chain(replacements.iter().copied()))?;
         let source = &mut self.json["nodes"][parent];
         let children = source["children"].as_array_mut().ok_or("父骨骼缺少子节点列表")?;
         let slot = children.iter().position(|v| v.as_u64() == Some(node as u64)).ok_or("父骨骼缺少目标关节")?;
@@ -91,6 +94,7 @@ impl GlbStructure {
         edit.removed = Some(node);
         if leaf_only {
             tree.lineage(parent)?;
+            if let GlbParent::Node(parent) = parent { self.ensure_bone_unlocked(parent)?; }
             detach(&mut self.json, parent, node);
         } else {
             let parent = bone_parent(&tree, joints, node)?;

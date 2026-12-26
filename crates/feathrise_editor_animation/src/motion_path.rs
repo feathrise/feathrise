@@ -60,6 +60,7 @@ impl Display {
             let s = state.current()?;
             let node = view.selected?;
             if !s.show_motion_path
+                || !s.document.bone_visible(node)
                 || !state.editable()
                 || !runtime.complete
                 || runtime.published_skeleton_view?.selected != Some(node)
@@ -207,6 +208,39 @@ fn build(document: &AnimationDocument, source: Source, cancel: &AtomicBool) -> O
     let mut lines = GizmoAsset::default();
     lines.linestrip_gradient(points);
     Some(lines)
+}
+
+#[cfg(test)]
+#[test]
+fn bone_collection_retires_hidden_motion_path_while_solo_member_keeps_it() {
+    use super::{data::{BoneCollectionEdit::SetSolo, tests::with_bone_group},
+        kinematics_tests::legs, preview::for_input_tests, resources::Session};
+    use feathrise_editor_animation_model::gizmo::GizmoCamera;
+    let doc = with_bone_group(&legs(), &[3], SetSolo { index: 0, solo: true });
+    let path = doc.source_path().to_owned();
+    let mut editor = AnimationEditorState { active: Some(path.clone()), visible: true, ..default() };
+    editor.sessions.insert(path, Session::new(doc));
+    assert!(editor.select_current_clip() && editor.enter_animation_edit());
+    editor.current_mut().unwrap().show_motion_path = true;
+    let doc = editor.document_snapshot().unwrap();
+    let mut runtime = for_input_tests(doc.clone());
+    runtime.complete = true;
+    let camera = GizmoCamera::from_projection(&Projection::default(), &GlobalTransform::IDENTITY,
+        Vec2::splat(400.), 1.).unwrap();
+    let root = Mat4::IDENTITY;
+    let mut world = World::new();
+    for node in [3, 6] {
+        editor.current_mut().unwrap().selected_node = Some(node);
+        let view = SkeletonView { camera, selected: Some(node), onion: None };
+        runtime.published_skeleton_view = Some(view);
+        let source = Source { node, clip: 0, fps: editor.fps, root, resolution: 400 };
+        let entity = world.spawn(MotionPath).id();
+        let mut display = Display { shown: Some((source, Arc::downgrade(&doc), entity)), ..default() };
+        display.update(&mut world.commands(), &mut Assets::default(), &editor, &runtime, Some(view), root);
+        world.flush();
+        assert_eq!(world.get::<MotionPath>(entity).is_some(), node == 3);
+        assert!(display.job.is_none());
+    }
 }
 
 #[cfg(test)]

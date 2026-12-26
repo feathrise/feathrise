@@ -21,9 +21,10 @@ use bevy::{
 use bevy::camera::visibility::RenderLayers;
 use feathrise_editor_animation_model::{
     assembly::AnimationSystems,
+    data::AnimationDocument,
     preview::{Pose, PoseDependency},
     skeleton::{BONE_COLOR, JOINT_COLOR, JointGlyph, PICK_PADDING_PX, SELECTED_COLOR,
-        SkeletonBuffers, fit_connected_joints, has_lines, triangle_distance_squared},
+        SkeletonBuffers, bone_color, fit_connected_joints, has_lines, triangle_distance_squared},
 };
 use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_WEIGHT_SKELETON_LAYERS as LAYERS;
 use feathrise_editor_glb_model::weights::{Joint, Tool, WeightDocument};
@@ -58,6 +59,8 @@ struct BoneFrame {
     camera_origin: Vec3,
     camera_forward: Vec3,
     document: Arc<dyn WeightDocument>,
+    /// 权重关节按目标模型节点编号，即使播放外部动作也只读取模型的集合。
+    source: Arc<AnimationDocument>,
     locks: Arc<Vec<bool>>,
     pose: Option<Arc<Pose>>,
     embedded: bool,
@@ -87,6 +90,7 @@ impl BoneFrame {
             && self.root_world == other.root_world
             && self.camera_entity == other.camera_entity && self.camera == other.camera
             && Arc::ptr_eq(&self.document, &other.document)
+            && Arc::ptr_eq(&self.source, &other.source)
             && Arc::ptr_eq(&self.locks, &other.locks) && self.embedded == other.embedded
             && match (&self.pose, &other.pose) {
                 (None, None) => true,
@@ -105,6 +109,7 @@ impl BoneFrame {
             && self.tab == session.key.tab && self.surface == session.surface
             && self.selected == session.joint && self.camera == camera
             && Arc::ptr_eq(&self.document, &session.doc)
+            && Arc::ptr_eq(&self.source, &session.source)
             && Arc::ptr_eq(&self.locks, session.current_locks())
             && match (&self.pose, pose) {
                 (None, None) => true,
@@ -288,12 +293,13 @@ fn pick_glyph(glyphs: &[Option<JointGlyph>], joints: &[Joint], frame: &BoneFrame
 
 fn build(frame: BoneFrame, cancel: &AtomicBool) -> Option<Prepared> {
     let joints = &frame.document.surface(frame.surface).skin.joints;
+    let source = Some(frame.source.as_ref());
     let mut glyphs = Vec::with_capacity(joints.len());
     for (index, joint) in joints.iter().enumerate() {
         if index % JOINTS_PER_BATCH == 0 && cancel.load(Ordering::Acquire) { return None; }
         let point = frame.joint_origin(joint)?;
         if !point.is_finite() { return None; }
-        glyphs.push(JointGlyph::project(*frame.camera, point, index == frame.selected));
+        glyphs.push(JointGlyph::project_bone(source, joint.node, *frame.camera, point, index == frame.selected));
     }
     for (index, joint) in joints.iter().enumerate() {
         if index % JOINTS_PER_BATCH == 0 && cancel.load(Ordering::Acquire) { return None; }
@@ -309,7 +315,9 @@ fn build(frame: BoneFrame, cancel: &AtomicBool) -> Option<Prepared> {
             let index = batch * JOINTS_PER_BATCH + offset;
             let Some(glyph) = glyphs[index] else { continue };
             let active = index == frame.selected;
-            lines[usize::from(active)].linestrip(glyph.diamond(), if active { SELECTED_COLOR } else { JOINT_COLOR });
+            let color = if active { SELECTED_COLOR } else { bone_color(source, joint.node, JOINT_COLOR) };
+            lines[usize::from(active)].linestrip(glyph.diamond(), color);
+            // 锁图标仅表示修权锁；骨骼集合锁不改变权重保护区。
             if frame.locks[index] {
                 let anchor = Vec2::new(glyph.radius + 6.0, -5.0);
                 for pair in LOCK_BODY.windows(2).chain(LOCK_SHACKLE.windows(2)) {
@@ -320,7 +328,8 @@ fn build(frame: BoneFrame, cancel: &AtomicBool) -> Option<Prepared> {
                 && let Some(outline) = glyphs[parent].and_then(|head| head.bone_to(glyph))
             {
                 let active = parent == frame.selected;
-                lines[usize::from(active)].linestrip(outline, if active { SELECTED_COLOR } else { BONE_COLOR });
+                let color = if active { SELECTED_COLOR } else { bone_color(source, joints[parent].node, BONE_COLOR) };
+                lines[usize::from(active)].linestrip(outline, color);
             }
         }
         if lines.iter().any(has_lines) { batches.push_back(lines); }
@@ -464,7 +473,7 @@ fn draw(
                 surface: session.surface, selected: session.joint, skin: skin_entity, skin_revision: skin.last_changed(),
                 tree_revision: tree.last_changed(), hierarchy: Some(hierarchy), binding_revision: revision, root_world: root_world.to_matrix(),
                 camera_entity: view.camera_entity, camera: view.camera, camera_origin: view.transform.translation(),
-                camera_forward: *view.transform.forward(), document: session.doc.clone(),
+                camera_forward: *view.transform.forward(), document: session.doc.clone(), source: session.source.clone(),
                 locks: session.current_locks().clone(), pose, embedded })
         };
         let moving = animation.as_deref().is_some_and(AnimationEditorState::weight_motion_active);
@@ -640,24 +649,61 @@ mod tests {
         IntoSystem::into_system(poll_pick).initialize(&mut world);
     }
 
+    fn test_frame(world: &mut World, session: &Session, motion: &AnimationPreviewRuntime,
+        binding: &WeightBinding, mesh: Entity) -> BoneFrame {
+        let root = session.owner.root;
+        let camera_entity = world.spawn_empty().id();
+        let transform = GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 10.0));
+        let camera = MoveCamera::from_projection(&Projection::default(), &transform, Vec2::splat(800.0), 1.0).unwrap();
+        let skin_revision = world.entity(mesh).get_ref::<SkinnedMesh>().unwrap().last_changed();
+        let tree_revision = world.entity(root).get_ref::<TransformTreeChanged>().unwrap().last_changed();
+        BoneFrame { root, visible_root: root, generation: session.owner.generation, tab: session.key.tab,
+            surface: session.surface, selected: session.joint, skin: mesh, skin_revision, tree_revision,
+            hierarchy: None, binding_revision: Some(binding.revision), root_world: world.get::<GlobalTransform>(root).unwrap().to_matrix(),
+            camera_entity, camera, camera_origin: transform.translation(), camera_forward: *transform.forward(),
+            document: session.doc.clone(), source: session.source.clone(), locks: session.current_locks().clone(),
+            pose: motion.published_pose.clone(), embedded: true }
+    }
+
+    #[test]
+    fn bone_collection_solo_filters_model_joints_without_affecting_weight_lock() {
+        use feathrise_editor_mesh_projection_model::test_glb::glb;
+        use serde_json::json;
+        let (mut world, session, motion, binding, _, mesh) = super::super::posed::tests::large_capture();
+        let frame = test_frame(&mut world, &session, &motion, &binding, mesh);
+        let joints = &frame.document.surface(frame.surface).skin.joints;
+        let nodes: Vec<_> = joints.iter().map(|joint| json!({"translation":joint.rest.to_array()})).collect();
+        let indices: Vec<_> = joints.iter().map(|joint| joint.node).collect();
+        let bytes = glb(json!({
+            "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":indices}], "nodes":nodes,
+            "skins":[{"joints":indices}],
+            "extras":{"feathriseBoneCollections":{"solo":0, "groups":[
+                {"name":"Arm", "nodes":[1], "color":[35,140,90], "visible":true, "locked":true}
+            ]}}
+        }));
+        let source = AnimationDocument::from_glb_bytes(frame.source.source_path(), bytes).unwrap();
+        let solo = BoneFrame { source: Arc::new(source), ..frame.clone() };
+        assert!(!frame.same(&solo));
+        assert!(!solo.visual_current(&session, frame.camera, frame.pose.as_ref()));
+        let prepared = build(solo, &AtomicBool::new(false)).unwrap();
+        assert_eq!(prepared.glyphs.len(), joints.len());
+        assert_eq!(prepared.glyphs.iter().flatten().count(), 1);
+        let cursor = prepared.glyphs[1].unwrap().screen;
+        assert_eq!(pick_glyph(&prepared.glyphs, joints, &prepared.frame, cursor), Some(1));
+        assert_eq!(prepared.batches.len(), 1);
+        let data = prepared.batches[0][0].buffer().buffer();
+        assert!(data.strip_colors.contains(&LinearRgba::from(Color::srgb_u8(35, 140, 90))));
+        assert!(data.list_positions.is_empty());
+    }
+
     #[test]
     fn large_skeleton_checks_all_nodes_before_staging_and_rejects_new_camera_or_instance() {
         let (mut world, session, motion, mut binding, _, mesh) = super::super::posed::tests::large_capture();
         let root = session.owner.root;
         binding.banks[0].root = Some(root);
-        let camera_entity = world.spawn_empty().id();
-        let transform = GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 10.0));
-        let camera = MoveCamera::from_projection(&Projection::default(), &transform, Vec2::splat(800.0), 1.0).unwrap();
+        let frame = test_frame(&mut world, &session, &motion, &binding, mesh);
         let mut system = SystemState::<BoneReadback>::new(&mut world);
         let readback = system.get(&world).unwrap();
-        let (_, skin, _) = readback.skins.get(mesh).unwrap();
-        let (tree, root_world) = readback.trees.get(root).unwrap();
-        let frame = BoneFrame { root, visible_root: root, generation: session.owner.generation, tab: session.key.tab,
-            surface: session.surface, selected: session.joint, skin: mesh, skin_revision: skin.last_changed(),
-            tree_revision: tree.last_changed(), hierarchy: None, binding_revision: Some(binding.revision), root_world: root_world.to_matrix(),
-            camera_entity, camera, camera_origin: transform.translation(), camera_forward: *transform.forward(),
-            document: session.doc.clone(), locks: session.current_locks().clone(),
-            pose: motion.published_pose.clone(), embedded: true };
         let mut proof = MappingProof { frame: frame.clone(), cursor: 0 };
         assert!(!proof.advance(&readback, |_| None, Some(&binding)).unwrap());
         assert_eq!(proof.cursor, JOINTS_PER_BATCH);
@@ -726,17 +772,8 @@ mod tests {
             assert!(watch.watch_weight_primitive(ticket, mesh));
         }
         let mut preview = WeightPreview::with_test_hierarchy(ticket);
-        let camera_entity = world.spawn_empty().id();
-        let transform = GlobalTransform::from(Transform::from_xyz(0.0, 0.0, 10.0));
-        let camera = MoveCamera::from_projection(&Projection::default(), &transform, Vec2::splat(800.0), 1.0).unwrap();
-        let skin_revision = world.entity(mesh).get_ref::<SkinnedMesh>().unwrap().last_changed();
-        let tree_revision = world.entity(root).get_ref::<TransformTreeChanged>().unwrap().last_changed();
-        let frame = BoneFrame { root, visible_root: root, generation: session.owner.generation, tab: session.key.tab,
-            surface: session.surface, selected: session.joint, skin: mesh, skin_revision, tree_revision,
-            hierarchy: Some(ticket), binding_revision: Some(binding.revision), root_world: Mat4::IDENTITY,
-            camera_entity, camera, camera_origin: transform.translation(), camera_forward: *transform.forward(),
-            document: session.doc.clone(), locks: session.current_locks().clone(),
-            pose: motion.published_pose.clone(), embedded: true };
+        let mut frame = test_frame(&mut world, &session, &motion, &binding, mesh);
+        frame.hierarchy = Some(ticket);
         assert!(frame.hierarchy_current(&preview, world.get_resource::<HierarchyWatch>()));
         let (sender, receiver) = std::sync::mpsc::sync_channel(1);
         let task = AsyncComputeTaskPool::get_or_init(Default::default).spawn(async move { receiver.recv().ok() });

@@ -222,6 +222,10 @@ impl AnimationDocument {
             );
         }
         let (preview_joints, preview_markers) = read_preview_joints(json, &nodes);
+        let bone_collections = super::bone_collections::BoneCollections::read(json).unwrap_or_else(|error| {
+            warnings.push(format!("骨骼集合只读保留：{error}"));
+            Default::default()
+        });
         let rig = super::RigDefinition::read(json, &nodes).unwrap_or_else(|error| {
             warnings.push(format!("骨骼约束只读保留：{error}"));
             super::RigDefinition::default()
@@ -265,6 +269,7 @@ impl AnimationDocument {
                 joint_slots: preview_joints.iter().enumerate().map(|(i, joint)| (joint.node, i)).collect(),
                 preview_joints,
                 preview_markers,
+                bone_collections,
                 rig,
                 rest_parents,
                 animation_nodes,

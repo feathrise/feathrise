@@ -1,7 +1,7 @@
 //! 用与蒙皮权重相同的轮廓显示已发布的动作姿态，并复用轮廓完成选骨。
 
 use super::preview::{OnionSkin, Pose, SkeletonFrame, SkeletonView, sampled_local};
-use super::data::world_matrices_under;
+use super::data::{AnimationDocument, world_matrices_under};
 use bevy::{ecs::system::SystemParam, prelude::*};
 #[cfg(any(test, feature = "validation"))]
 use bevy::camera::visibility::RenderLayers;
@@ -13,7 +13,7 @@ use feathrise_editor_animation_model::{
     },
     skeleton::{
         BONE_COLOR, JOINT_COLOR, JointGlyph, PICK_PADDING_PX, SELECTED_COLOR, SkeletonBuffers,
-        fit_connected_joints, has_lines, triangle_distance_squared,
+        bone_color, fit_connected_joints, has_lines, triangle_distance_squared,
     },
 };
 use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ANIMATION_SKELETON_LAYERS;
@@ -138,7 +138,7 @@ impl SkeletonPresentation<'_, '_> {
     }
 }
 
-fn glyphs(pose: &Pose, world: &[Mat4], view: SkeletonView) -> Vec<Option<JointGlyph>> {
+fn glyphs(pose: &Pose, document: Option<&AnimationDocument>, world: &[Mat4], view: SkeletonView) -> Vec<Option<JointGlyph>> {
     let mut selected = None;
     let mut glyphs: Vec<_> = pose
         .skeleton
@@ -149,7 +149,8 @@ fn glyphs(pose: &Pose, world: &[Mat4], view: SkeletonView) -> Vec<Option<JointGl
             if active {
                 selected = Some(index);
             }
-            let mut glyph = JointGlyph::project(view.camera, world[joint.node].transform_point3(Vec3::ZERO), active)?;
+            let mut glyph = JointGlyph::project_bone(document, joint.node, view.camera,
+                world[joint.node].transform_point3(Vec3::ZERO), active)?;
             if pose.rig.controllers.contains(&joint.node) { glyph.radius *= 1.8; }
             else if joint.socket { glyph.radius *= 1.5; }
             Some(glyph)
@@ -166,9 +167,11 @@ fn glyphs(pose: &Pose, world: &[Mat4], view: SkeletonView) -> Vec<Option<JointGl
 /// 各层复用同一套关节轮廓、跨批骨段连接及线宽。重影不复制关节拓扑，也不注册拾取对象。
 fn append_layer(
     batches: &mut VecDeque<[GizmoAsset; 2]>, pose: &Pose, world: &[Mat4], view: SkeletonView,
-    batch_size: usize, tint: Option<Color>,
+    batch_size: usize, document: Option<&AnimationDocument>, tint: Option<Color>,
 ) {
-    let glyphs = glyphs(pose, world, view);
+    let glyphs = glyphs(pose, document, world, view);
+    // 当前姿势使用集合色，选中和前后帧继续用原高亮色区分。
+    let shade = |node, fallback| tint.unwrap_or_else(|| bone_color(document, node, fallback));
     for (batch, joints) in pose.skeleton.chunks(batch_size).enumerate() {
         if batch == batches.len() { batches.push_back(Default::default()); }
         let lines = &mut batches[batch];
@@ -183,13 +186,14 @@ fn append_layer(
             } else { glyph.diamond() };
             let color = if controller { Color::srgb(1., 0.68, 0.14) }
                 else if joint.socket { Color::srgb(0.14, 0.96, 0.86) } else { JOINT_COLOR };
-            lines[usize::from(active)].linestrip(outline, if active { SELECTED_COLOR } else { tint.unwrap_or(color) });
+            lines[usize::from(active)].linestrip(outline, if active { SELECTED_COLOR } else { shade(joint.node, color) });
             if let Some(parent) = joint.parent
                 && let Some(outline) = glyphs[parent].and_then(|head| head.bone_to(glyph))
             {
-                let active = Some(pose.skeleton[parent].node) == view.selected;
+                let node = pose.skeleton[parent].node;
+                let active = Some(node) == view.selected;
                 lines[usize::from(active)]
-                    .linestrip(outline, if active { SELECTED_COLOR } else { tint.unwrap_or(BONE_COLOR) });
+                    .linestrip(outline, if active { SELECTED_COLOR } else { shade(node, BONE_COLOR) });
             }
         }
     }
@@ -200,8 +204,9 @@ fn append_layer(
 pub(super) fn build(pose: &Pose, view: SkeletonView) -> SkeletonFrame {
     let mut batches = VecDeque::new();
     let mut batch_size = JOINTS_PER_BATCH;
+    let document = pose.document.upgrade();
     if let Some(onion) = view.onion
-        && let Some(document) = pose.document.upgrade()
+        && let Some(document) = document.as_deref()
         && let Some(clip) = document.clips.get(pose.clip)
     {
         let end = document.clip_duration(clip);
@@ -217,13 +222,14 @@ pub(super) fn build(pose: &Pose, view: SkeletonView) -> SkeletonFrame {
             let Some(time) = time else { continue; };
             let mut local = sampled_local(&document.nodes, &clip.channels, time);
             if !document.rig_is_baked(pose.clip) && !document.rig().constraints.is_empty()
-                && feathrise_editor_animation_model::rig::solve(&document, &document.rig().constraints,
+                && feathrise_editor_animation_model::rig::solve(document, &document.rig().constraints,
                     &mut local, &mut Default::default(), 0.).is_err() { continue; }
             let world = world_matrices_under(&document.nodes, &local, onion.root);
-            append_layer(&mut batches, pose, &world, SkeletonView { selected: None, ..view }, batch_size, Some(color));
+            append_layer(&mut batches, pose, &world, SkeletonView { selected: None, ..view },
+                batch_size, Some(document), Some(color));
         }
     }
-    append_layer(&mut batches, pose, &pose.world, view, batch_size, None);
+    append_layer(&mut batches, pose, &pose.world, view, batch_size, document.as_deref(), None);
     batches.retain(|lines| lines.iter().any(has_lines));
     SkeletonFrame { view, batches }
 }
@@ -231,7 +237,7 @@ pub(super) fn build(pose: &Pose, view: SkeletonView) -> SkeletonFrame {
 pub(super) fn pick(pose: &Pose, view: SkeletonView, at: Vec2) -> Option<usize> {
     let point = at * view.camera.size * view.camera.inverse_scale;
     // 选骨只投影当前已发布姿势，绝不把前后帧轮廓当作可命中的关节。
-    let glyphs = glyphs(pose, &pose.world, view);
+    let glyphs = glyphs(pose, pose.document.upgrade().as_deref(), &pose.world, view);
     let joint = glyphs
         .iter()
         .enumerate()
@@ -300,7 +306,7 @@ pub(super) fn onion_skin(world: &World) -> Option<[usize; 2]> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{data::{AnimationDocument, tests::test_scene}, preview::for_input_tests_at};
+    use crate::{data::tests::test_scene, preview::for_input_tests_at};
     use bevy::ecs::system::SystemState;
     use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER;
     use serde_json::json;
@@ -387,6 +393,46 @@ mod tests {
             let point = Vec3::new(0.5, 0., -5.);
             assert!(pose.world[1].transform_point3(Vec3::ZERO).abs_diff_eq(point, 1e-5));
             assert_eq!(pick(&pose, view, view.camera.project(point).unwrap()), Some(1));
+        }
+    }
+
+    #[test]
+    fn bone_collection_filters_joint_both_segment_ends_and_onion_without_changing_pose() {
+        for visible in [0, 1] {
+            let mut doc = test_scene(&json!({
+                "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+                "nodes":[
+                    {"name":"Upper", "children":[1], "translation":[-0.5,0.,-5.], "extras":{"feathrise_joint":true}},
+                    {"name":"Lower", "translation":[1.,0.,0.], "extras":{"feathrise_joint":true}}
+                ],
+                "extras":{"feathriseBoneCollections":{"solo":0, "groups":[
+                    {"name":"Solo", "nodes":[visible], "color":[35,140,90], "visible":true, "locked":true}
+                ]}}
+            }));
+            doc.clips.push(doc.create_clip().unwrap());
+            let document = Arc::new(doc);
+            let pose = for_input_tests_at(document.clone(), 0, 0.5, None).published_pose.unwrap();
+            let (_, _, mut view, _) = renderer();
+            view.onion = Some(OnionSkin { seconds: 0.25, root: Mat4::IDENTITY });
+            view.selected = Some(1 - visible);
+            let frame = build(&pose, view);
+            assert_eq!(pose.skeleton.len(), 2);
+            assert_eq!(frame.batches.len(), 1);
+            assert!(!has_lines(&frame.batches[0][1]));
+            let data = frame.batches[0][0].buffer().buffer();
+            let points: Vec<_> = data.strip_positions.iter().zip(data.strip_colors)
+                .filter_map(|(p, c)| p.is_finite().then_some(*c)).collect();
+            // 每层只剩一个五点关节，没有伸向隐藏父骨或子骨的骨段。
+            assert_eq!(points.len(), 15);
+            for color in [ONION_COLORS[0], ONION_COLORS[1], Color::srgb_u8(35, 140, 90)] {
+                assert_eq!(points.iter().filter(|&&c| c == LinearRgba::from(color)).count(), 5);
+            }
+            for (node, x) in [-0.5, 0.5].into_iter().enumerate() {
+                let point = Vec3::new(x, 0., -5.);
+                assert!(pose.world[node].transform_point3(Vec3::ZERO).abs_diff_eq(point, 1e-6));
+                assert_eq!(pick(&pose, view, view.camera.project(point).unwrap()), (node == visible).then_some(node));
+            }
+            assert_eq!(pick(&pose, view, Vec2::ZERO), None);
         }
     }
 

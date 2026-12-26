@@ -10,7 +10,7 @@ pub mod two_bone;
 use crate::data::{AnimationDocument, GlbStructure, JointLimit, RigConstraint, RigKind};
 use bevy::prelude::*;
 pub use graph::{channels, dependencies, validate};
-pub(crate) use graph::preserve_chains;
+pub(crate) use graph::{driven, preserve_chains};
 use std::sync::Arc;
 
 /// 主线程交接后台姿势时只复制共享引用。图或文档换代后，弹簧不能接续上一版速度。

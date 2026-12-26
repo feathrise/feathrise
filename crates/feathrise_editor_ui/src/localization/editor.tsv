@@ -2022,6 +2022,25 @@ rig.file.reference	参考骨架	Reference
 rig.file.humanoid	内置标准人形。可从左侧「文件」改选参考动作。	Built-in humanoid. Select a reference animation under Files to switch rigs.
 rig.file.use_humanoid	改用内置标准人形	Use Built-in Humanoid
 rig.manual.open	手动编辑骨架	Edit Skeleton
+rig.collection.open	骨骼集合	Bone Collections
+rig.collection.empty	输入集合名后新建集合，再加入选中的骨骼。	Enter a name, create a collection, then add the selected joints.
+rig.collection.status	{index} / {total}　{name}　成员 {members}　已选 {selected}	{index} / {total}  {name}  Members {members}  Selected {selected}
+rig.collection.solo_name	正在单显「{name}」	Soloing “{name}”
+rig.collection.name	集合名	Name
+rig.collection.prev	上一集合	Previous Collection
+rig.collection.next	下一集合	Next Collection
+rig.collection.create	新建	Create
+rig.collection.rename	重命名	Rename
+rig.collection.delete	删除集合	Delete Collection
+rig.collection.add	加入所选	Add Selected
+rig.collection.remove	移出所选	Remove Selected
+rig.collection.select	选中整组	Select Group
+rig.collection.visible	显示	Show
+rig.collection.locked	锁定	Lock
+rig.collection.is_hidden	（已隐藏）	(Hidden)
+rig.collection.is_locked	（已锁定）	(Locked)
+rig.collection.solo	单独显示	Solo
+rig.collection.hint	按住 Shift 点击关节或关节切换按钮多选。点色块更改骨骼颜色。锁定保护骨架和动作，修权锁单独设置。	Shift-click joints or the joint navigation buttons to toggle selection. Swatches set bone color. Lock protects rig and animation edits. Weight locks are separate.
 rig.manual.structure	名称与骨架结构	Names & Structure
 rig.manual.rest_panel	返回静置姿态	Back to Rest Pose
 rig.manual.name	骨骼名	Name

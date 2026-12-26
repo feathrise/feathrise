@@ -1034,7 +1034,11 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                 let expected = snapshot.clone();
                 let mut action = action;
                 let mut document = (*snapshot).clone(); // 大曲线复制发生在后台；原草稿在失败时仍完整可用。
-                let result = edit.apply(&mut document, forward);
+                let result = if matches!(action, PendingAction::Edit(_)) {
+                    edit.apply(&mut document, true)
+                } else {
+                    edit.replay(&mut document, forward)
+                };
                 let key = result.as_ref().ok().copied().flatten();
                 // 历史记录保存实际归一化值及完整样条切线，重做不依赖事后曲线重采样。
                 if let (

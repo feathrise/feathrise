@@ -56,6 +56,7 @@ impl GlbStructure {
         }
         if roles.len() != definition.len() { return Err(invalid.into()); }
         let changed = !changes.is_empty();
+        self.ensure_bones_unlocked(changes.iter().map(|(node, _)| *node))?;
         for (node, next) in changes { self.set_node_extra(node, humanoid::KEY, next)?; }
         Ok(changed)
     }

@@ -1,6 +1,7 @@
 //! 人形绑骨真窗口验收。只在显式 validation 及本轮自有工程启用，走原按钮、后台和发布流程。
 
 mod character_motion;
+mod collections;
 mod structure;
 mod humanoid;
 use crate::authoring::mesh_edit::character_validation;
@@ -88,6 +89,7 @@ enum Phase {
     CharacterImage,
     CheckHumanoid,
     OpenManual,
+    Collections(collections::Step),
     Structure(structure::Step),
     SaveJoint,
     ConfirmJoint,
@@ -211,6 +213,8 @@ struct Run {
     generate: bool,
     motions: bool,
     outfit: bool,
+    collections: bool,
+    collection_input: Option<std::sync::Arc<[u8]>>,
     pointer: Option<(DVec2, u8)>,
     previous_output: Option<String>,
     click: Option<(Entity, bool)>,
@@ -256,7 +260,8 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
         .and_then(|path| PathBuf::from(path).canonicalize().ok());
     let mode = std::env::var("FEATHRISE_CHARACTER_VALIDATION");
     let outfit = mode.as_deref() == Ok("outfit");
-    let motions = outfit || mode.as_deref() == Ok("motion");
+    let collections = mode.as_deref() == Ok("collections");
+    let motions = outfit || collections || mode.as_deref() == Ok("motion");
     let generate = motions || mode.as_deref() == Ok("humanoid");
     let character = generate || mode.as_deref() == Ok("1");
     let (prefs, plugins) = if character {
@@ -331,7 +336,7 @@ pub fn install(app: &mut App, project: &Path, assets: &Path) -> Result<(), Strin
         (None, backend)
     };
     app.insert_resource(Run {
-        generate, motions, outfit, pointer: None,
+        generate, motions, outfit, collections, collection_input: None, pointer: None,
         source_hashes: if character { None } else { Some(hashes(&assets)?) },
         root,
         assets,
@@ -400,7 +405,7 @@ fn drive(world: &mut World) {
         let short_phase = matches!(
             run.phase,
             Phase::CreateBlank | Phase::WaitBlank(_) | Phase::Generate(_) | Phase::CharacterImage | Phase::CheckHumanoid
-                | Phase::OpenManual | Phase::Structure(_) | Phase::SaveJoint | Phase::ConfirmJoint
+                | Phase::OpenManual | Phase::Structure(_) | Phase::Collections(_) | Phase::SaveJoint | Phase::ConfirmJoint
                 | Phase::NavigateScene | Phase::GltfSkyView | Phase::HidePictureGrid | Phase::GltfTreeImage
                 | Phase::RestorePictureGrid | Phase::ToggleGrid | Phase::RestoreGrid | Phase::VerifyGridCycle
                 | Phase::SelectWire | Phase::RestoreShading | Phase::OpenShadingMenu | Phase::CloseShadingMenu
@@ -580,7 +585,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Ok(None);
             }
             if attached { return Ok(None); }
-            if character { Phase::CharacterImage } else { Phase::GltfTreeImage }
+            if run.collection_input.is_some() { Phase::SelectModelRoot }
+            else if character { Phase::CharacterImage } else { Phase::GltfTreeImage }
         }
         Phase::CharacterImage => {
             if !gltf_tree_validation(world).is_some_and(|(path, _)| path == input)
@@ -591,7 +597,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if !capture(world, run, name, region)? { return Ok(None); }
             if run.reopen && run.motions {
                 run.tabs = active_model_tab(world, OUTPUT);
-                Phase::Generate(humanoid::Step::Clip(0))
+                if run.collections { Phase::SelectModelRoot } else { Phase::Generate(humanoid::Step::Clip(0)) }
             } else if run.reopen { Phase::FinishCharacter } else { Phase::Launch }
         }
         Phase::GltfTreeImage => {
@@ -749,7 +755,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             if !click_entity(world, run, window, button) {
                 return Ok(None);
             }
-            if run.motions {Phase::Generate(humanoid::Step::Root)} else {Phase::OpenMotionPicker}
+            if run.collections && (run.reopen || run.collection_input.is_some()) { Phase::OpenManual }
+            else if run.motions { Phase::Generate(humanoid::Step::Root) } else { Phase::OpenMotionPicker }
         }
         Phase::OpenMotionPicker => {
             if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(OUTPUT)
@@ -1069,7 +1076,12 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let Some(model) = animation.sessions.get(&path) else { return Ok(None); };
             if animation.busy() || model.document.skin_preview_topology().len() != 65 { return Ok(None); }
             if !click(world, run, window, RigAction::Manual(ManualAction::Open)) { return Ok(None); }
-            Phase::Structure(structure::Step::Extrude)
+            if run.collections { Phase::Collections(collections::Step::Open) }
+            else { Phase::Structure(structure::Step::Extrude) }
+        }
+        Phase::Collections(step) => {
+            let Some(next) = collections::advance(world, run, window, step)? else { return Ok(None); };
+            next
         }
         Phase::Structure(step) => {
             let Some(next) = structure::advance(world, run, window, step)? else { return Ok(None); };
@@ -1079,7 +1091,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             let animation = world.resource::<super::AnimationEditorState>();
             let path = world.resource::<DocumentState>().asset_root().join(OUTPUT);
             let Some(model) = animation.sessions.get(&path) else { return Ok(None); };
-            if animation.busy() || !model.dirty() || model.document.skin_preview_topology().len() != 66 {
+            let joints = if run.collections { 65 } else { 66 };
+            if animation.busy() || !model.dirty() || model.document.skin_preview_topology().len() != joints {
                 if run.phase_started.elapsed() > Duration::from_secs(3) {
                     capture_waiting(world, run, "manual-edit-wait.png");
                 }
@@ -1097,7 +1110,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 || !animation.project_save_receipt.as_ref().is_some_and(|(source, result)| source == &path && result.is_ok()) {
                 return Ok(None);
             }
-            if !capture(world, run, "manual-joint.png", None)? { return Ok(None); }
+            let name = if run.collections { "collections-saved.png" } else { "manual-joint.png" };
+            if !capture(world, run, name, None)? { return Ok(None); }
             Phase::FinishCharacter
         }
         Phase::FinishCharacter => {
@@ -1106,6 +1120,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
             }
             let assets = run.assets.clone();
             let reopen = run.reopen;
+            let window = world.get::<Window>(window).ok_or("缺少编辑器窗口")?.title.clone();
             if run.generate {
                 let expected = if run.motions {
                     let state = world.resource::<super::AnimationEditorState>();
@@ -1113,6 +1128,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 } else { None };
                 let playback = run.motion.take();
                 let outfit = run.outfit;
+                let collections = run.collections;
+                let before = run.collection_input.take();
+                let root = run.root.clone();
                 let mesh_ops = *world.resource::<feathrise_editor_mesh_model::MeshOperations>();
                 let operations = *world.resource::<feathrise_editor_glb_model::weights::WeightOperations>();
                 run.verify = Some(IoTaskPool::get().spawn(async move {
@@ -1123,7 +1141,16 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                         let clothed = character_validation::outfit::author(&path, &mesh_ops)?;
                         Some(character_motion::adjust_and_save(&path, clothed, operations).await?)
                     } else { None };
-                    let mut proof = humanoid::verify(&assets, expected)?;
+                    let mut proof = humanoid::verify(&assets, expected.clone())?;
+                    proof["pid"] = json!(std::process::id());
+                    proof["window"] = json!(window);
+                    if collections {
+                        // 留存集合编辑前已正式保存的角色，供窗口外独立核验蒙皮、节点与全部动作数据。
+                        if let Some(bytes) = before {
+                            fs::write(root.join("collections-before.glb"), bytes).map_err(|e| e.to_string())?;
+                        }
+                        proof["collections"] = collections::evidence(expected.as_deref().ok_or("缺少集合作者会话")?)?;
+                    }
                     if outfit { proof["outfit"] = character_validation::outfit::verify(&path)?; }
                     if let Some(adjustment) = adjustment { proof["adjustment"] = adjustment; }
                     if let Some(playback) = playback { proof["playback"] = playback; }
@@ -1132,7 +1159,6 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Value>, String> {
                 return Ok(None);
             }
             let operations = *world.resource::<feathrise_editor_glb_model::weights::WeightOperations>();
-            let window = world.get::<Window>(window).ok_or("缺少编辑器窗口")?.title.clone();
             run.verify = Some(IoTaskPool::get().spawn(async move {
                 let motion = if reopen { Value::Null } else {
                     character_motion::author(&assets, OUTPUT, operations).await?
@@ -1546,6 +1572,10 @@ fn diagnostics(world: &mut World, run: &Run) -> Value {
         let status = state.validation_status();
         json!({"open": status.open, "busy": status.busy, "source": status.source,
             "reference": status.reference, "landmarks": status.landmarks, "native": status.native,
+            "manual": state.manual.as_ref().map(|tool| json!({
+                "slot":tool.slot, "selection":tool.selected_nodes(), "collection":tool.collection,
+                "panel":tool.collections_open, "groups":tool.source.upgrade().map(|doc| json!(doc.bone_collections())),
+            })),
             "notice": status.notice, "mirror_enabled": state.validation_mirror_enabled()})
     });
     let preview = world.get_resource::<AssetPreviewState>().map(|preview| json!({

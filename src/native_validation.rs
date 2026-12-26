@@ -141,7 +141,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         .canonicalize()
         .map_err(|e| e.to_string())?;
     let control = BuildControl::default();
-    if matches!(std::env::var("FEATHRISE_CHARACTER_VALIDATION").as_deref(), Ok("1" | "humanoid" | "motion" | "outfit")) {
+    if matches!(std::env::var("FEATHRISE_CHARACTER_VALIDATION").as_deref(), Ok("1" | "humanoid" | "motion" | "outfit" | "collections")) {
         return character::run(&work, &repository, &target, &report);
     }
     let before = protected_files(&repository)?;

@@ -81,7 +81,10 @@ impl GlbStructure {
         if !retain_source && !self.node(source)?.children.is_empty() {
             return Err("来源网格还有子节点，请先移出子节点".into());
         }
-        if !retain_source { self.check_rig_detach(|i| i == source)?; }
+        if !retain_source {
+            self.ensure_bones_unlocked([Some(source), parent.node()].into_iter().flatten())?;
+            self.check_rig_detach(|i| i == source)?;
+        }
         check_static_ancestors(&self.json, target_path.iter().chain(&source_path).copied())
             .map_err(|_| "两个网格或其上级含有变换动画，无法安全合并")?;
         let transform = match source_to_target {

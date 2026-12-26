@@ -182,6 +182,29 @@ impl Edit {
         doc: &mut AnimationDocument,
         forward: bool,
     ) -> Result<Option<usize>, String> {
+        // 时间轴、曲线、属性和整组姿势共用入口。先检查全部写入目标，避免锁定轨道只挡住半次多选编辑。
+        if forward && !doc.bone_collections().is_empty() {
+            let locked = |node, path: &str| PoseProperty::from_path(path).is_some() && doc.bone_locked(node);
+            let locked_channel = |channel: &Channel| locked(channel.node, &channel.path);
+            let blocked = match self {
+                Self::JointLimit { node, .. } => doc.bone_locked(*node),
+                Self::ClipSlot { position, insert_forward: false, .. } => doc.clips.get(*position)
+                    .is_some_and(|clip| doc.clip_targets(clip).any(|(node, path)| locked(node, path))),
+                Self::Key { clip, channel, .. } | Self::Interpolation { clip, channel, .. } =>
+                    doc.clips.get(*clip).and_then(|clip| clip.channels.get(*channel)).is_some_and(locked_channel),
+                Self::Channels { clip, values, appended, .. } => {
+                    let channels = &doc.clips.get(*clip).ok_or("动作已改变")?.channels;
+                    values.iter().filter_map(|(i, ..)| channels.get(*i)).chain(appended.iter()).any(locked_channel)
+                }
+                _ => false,
+            };
+            if blocked { return Err(BONE_LOCKED.into()); }
+        }
+        self.replay(doc, forward)
+    }
+
+    /// 已提交的历史恢复原文档，不能按当前集合锁再过滤关键帧。
+    pub fn replay(&self, doc: &mut AnimationDocument, forward: bool) -> Result<Option<usize>, String> {
         let selected = self.apply_inner(doc, forward)?;
         // 删除、移动最后一帧也可能缩短动作。不能留下只能在编辑器看见、游戏永远播不到的事件。
         if matches!(self, Self::Key { .. } | Self::Channels { .. }) {
@@ -575,6 +598,7 @@ impl Session {
     }
 
     pub fn set_pose(&mut self, node: usize, mut transform: Transform, property: PoseProperty) -> bool {
+        if self.document.bone_locked(node) { return false; }
         // 手柄、属性栏与 IK 都经此处，保证临时姿势与最终写入关节键的方向一致。
         if property == PoseProperty::Rotation || self.pose.as_ref().and_then(|p| p.get(node))
             .is_some_and(|p| p.contains(PoseProperty::Rotation)) {
@@ -1838,6 +1862,10 @@ impl AnimationEditorState {
         if before == after || !self.editable() || self.busy() { return; }
         let Some(session) = self.current_mut() else { return; };
         if session.document.clips.get(session.clip).is_none() || !session.document.can_animate_node(node) { return; }
+        if session.document.bone_locked(node) {
+            self.status = BONE_LOCKED.into();
+            return;
+        }
         if session.selected_node != Some(node) { session.select_node(node); }
         for (changed, property) in [
             (after.translation != before.translation, PoseProperty::Translation),

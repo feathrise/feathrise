@@ -1,8 +1,10 @@
 //! 角色专项沿用真实可见控件，先在辅助骨中间插入关节，再溶解、改名和滚转后保存。
 use super::*;
 use bevy::{input::keyboard::{Key, KeyboardInput}, input_focus::InputFocus, text::EditableText};
-use feathrise_editor_glb_model::rigging::types::{ManualField, ManualText};
+use feathrise_editor_glb_model::rigging::{manual::Tool, types::{ManualField, ManualText}};
 use crate::standalone::validation_fixture::{key_state, type_numeric};
+use feathrise_editor_animation_model::data::AnimationDocument;
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Step {
@@ -10,22 +12,26 @@ pub(super) enum Step {
     Angle, Degrees(Entity), Roll, Verify,
 }
 
+pub(super) fn manual_document(world: &World) -> Option<(Arc<AnimationDocument>, &Tool)> {
+    let path = world.resource::<DocumentState>().asset_root().join(OUTPUT);
+    // 结构历史先于可见根换代。下一次点击必须等树、显示和表单指向同一个新版本。
+    let animation = world.resource::<super::super::AnimationEditorState>();
+    let model = animation.sessions.get(&path)?;
+    let preview = world.resource::<AssetPreviewState>();
+    let shown = preview.displayed_model_document(&model.document)?;
+    let tool = world.resource::<RiggingState>().manual.as_ref()?;
+    if animation.busy() || model.source_changed || animation.author_path() != Some(path.as_path())
+        || !animation.model_generation.as_ref().is_some_and(|(file, generation)| file == &path && *generation == shown.generation)
+        || gltf_tree::validation_file_index(world, &path).is_none()
+        || !std::ptr::eq(tool.source.as_ptr(), Arc::as_ptr(&model.document)) { return None; }
+    Some((model.document.clone(), tool))
+}
+
 pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: Step)
     -> Result<Option<Phase>, String> {
     use Step::*;
     capture_waiting(world, run, "joint-structure-wait.png");
-    let path = world.resource::<DocumentState>().asset_root().join(OUTPUT);
-    // 结构历史先于可见根换代。下一次点击必须等树、显示和表单指向同一个新版本。
-    let animation = world.resource::<super::super::AnimationEditorState>();
-    let Some(model) = animation.sessions.get(&path) else { return Ok(None); };
-    let preview = world.resource::<AssetPreviewState>();
-    let Some(shown) = preview.displayed_model_document(&model.document) else { return Ok(None); };
-    let Some(tool) = &world.resource::<RiggingState>().manual else { return Ok(None); };
-    if animation.busy() || model.source_changed || animation.author_path() != Some(path.as_path())
-        || !animation.model_generation.as_ref().is_some_and(|(file, generation)| file == &path && *generation == shown.generation)
-        || gltf_tree::validation_file_index(world, &path).is_none()
-        || !std::ptr::eq(tool.source.as_ptr(), std::sync::Arc::as_ptr(&model.document)) { return Ok(None); }
-    let doc = model.document.clone();
+    let Some((doc, tool)) = manual_document(world) else { return Ok(None); };
     let joints = doc.skin_preview_topology();
     let slot = tool.slot;
     let angle = tool.values[8];

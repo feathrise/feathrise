@@ -76,26 +76,39 @@ fn file(document: &Value, binary: &[u8]) -> Vec<u8> {
     file
 }
 
+fn bind_one_joint(doc: &GlbStructure) -> Result<(), String> {
+    let cancel = AtomicBool::new(false);
+    let model = decode(doc.encode()?, &cancel)?;
+    let joint = Joint { name: "joint".into(), parent: None, position: Vec3::ZERO, rotation: Quat::IDENTITY };
+    let weights = vec![VertexSkin { joints: [0; 4], weights: [1., 0., 0., 0.] }; model.geometry.vertices.len()];
+    encode(model, &[joint], &weights, &cancel).map(drop)
+}
+
+#[test]
+fn bone_collection_native_rigging_does_not_inherit_a_stale_lock() {
+    let (mut source, binary) = fixture();
+    let next = source["nodes"].as_array().unwrap().len();
+    source["extras"]["feathriseBoneCollections"] = json!({"groups": [{
+        "name": "旧骨架", "nodes": [next], "color": [35, 140, 90], "visible": false, "locked": true,
+    }]});
+    let document = GlbStructure::from_bytes(&file(&source, &binary)).unwrap();
+    assert!(bind_one_joint(&document).unwrap_err().contains("集合成员"));
+    source["extras"]["feathriseBoneCollections"]["groups"][0]["nodes"] = json!([]);
+    bind_one_joint(&GlbStructure::from_bytes(&file(&source, &binary)).unwrap()).unwrap();
+}
+
 #[test]
 fn native_rigging_respects_mesh_modifiers_before_writing_skin_attributes() {
     use feathrise_editor_animation_model::data::{MeshModifierEdit, MeshModifiers};
-    let cancel = AtomicBool::new(false);
     let (source, binary) = fixture();
     let mut draft = GlbStructure::from_bytes(&file(&source, &binary)).unwrap();
-    let bind = |doc: &GlbStructure| -> Result<(), String> {
-        let model = decode(doc.encode()?, &cancel)?;
-        let joint = Joint { name: "joint".into(), parent: None, position: Vec3::ZERO, rotation: Quat::IDENTITY };
-        let weights = vec![VertexSkin { joints: [0; 4], weights: [1., 0., 0., 0.] }; model.geometry.vertices.len()];
-        encode(model, &[joint], &weights, &cancel)?;
-        Ok(())
-    };
     let options = MeshModifiers { mirror_x: true, ..Default::default() };
     draft.edit_mesh_modifiers(1, 0, MeshModifierEdit::Set(options), |_, _, _| Ok(())).unwrap();
-    assert!(bind(&draft).unwrap_err().contains("修改器"));
+    assert!(bind_one_joint(&draft).unwrap_err().contains("修改器"));
     let mesh = draft.node(1).unwrap().mesh.unwrap();
     let base = MeshModifierEdit::Set(MeshModifiers { show_base: true, ..options });
     draft.edit_mesh_modifiers(1, mesh, base, |_, _, _| unreachable!()).unwrap();
-    bind(&draft).unwrap();
+    bind_one_joint(&draft).unwrap();
 }
 
 #[test]

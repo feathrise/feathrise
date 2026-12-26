@@ -24,7 +24,7 @@ use super::{
     GlbStructure, accessor::AttributeData, append_indices, index_field, index_value, list,
     object_at, push,
 };
-use crate::data::writer::AppendBuffer;
+use crate::data::{structure::pointer_node, writer::AppendBuffer};
 use bevy::prelude::Mat4;
 use serde_json::{Value, json};
 use std::{
@@ -766,7 +766,7 @@ fn weight_channels(draft: &Value, source: usize) -> Result<Vec<(usize, Value)>, 
     for (index, animation) in list(draft, "animations")?.iter().enumerate() {
         let channels = list(animation, "channels")?;
         if channels.iter().any(|channel| {
-            metadata::pointer_node(channel).is_some_and(|(node, path)| {
+            pointer_node(channel).ok().flatten().is_some_and(|(node, path)| {
                 node == source && (path == "weights" || path.starts_with("weights/"))
             })
         }) {

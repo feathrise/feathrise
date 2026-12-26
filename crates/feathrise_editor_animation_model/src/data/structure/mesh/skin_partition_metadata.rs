@@ -572,7 +572,7 @@ fn check_channels(
         active(cancel)?;
         let mut matched = BTreeSet::new();
         for channel in list(animation, "channels")? {
-            if pointer_node(channel).is_some_and(|(node, _)| generated.contains(&node)) {
+            if super::pointer_node(channel).ok().flatten().is_some_and(|(node, _)| generated.contains(&node)) {
                 return Err("派生分片带有额外的动画指针".into());
             }
             let Some(target) = target_node(channel).filter(|node| generated.contains(node)) else {
@@ -589,14 +589,6 @@ fn check_channels(
         }
     }
     Ok(())
-}
-
-pub(super) fn pointer_node(channel: &Value) -> Option<(usize, &str)> {
-    let pointer = channel
-        .pointer("/target/extensions/KHR_animation_pointer/pointer")?
-        .as_str()?;
-    let (node, path) = pointer.strip_prefix("/nodes/")?.split_once('/')?;
-    Some((node.parse().ok()?, path))
 }
 
 fn view_bytes(structure: &GlbStructure, index: usize) -> Result<&[u8], String> {

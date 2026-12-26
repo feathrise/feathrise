@@ -1,6 +1,6 @@
 //! 真实 GLB 的骨架编辑往返。比较静置矩阵、关键帧之间的实际姿态及网格的最终蒙皮变换。
 use super::{JointEdit::*, *};
-use crate::data::{world_matrices_under, writer::append_accessor};
+use crate::data::{BONE_LOCKED, BoneCollectionEdit::SetLocked, tests::with_bone_group, world_matrices_under, writer::append_accessor};
 use std::path::Path;
 
 fn source(weighted: bool, animated: bool) -> AnimationDocument {
@@ -106,6 +106,156 @@ fn rejected(doc: &AnimationDocument, actions: impl IntoIterator<Item = JointEdit
 }
 
 #[test]
+fn bone_collection_lock_protects_direct_and_indirect_joint_changes() {
+    use crate::data::{RigConstraint, RigEdit, RigKind};
+    let original = source(true, false);
+    let doc = with_bone_group(&original, &[2], SetLocked { index: 0, locked: true });
+    unchanged(&original, &doc);
+    let mut draft = doc.source_structure().clone();
+    let before = draft.encode().unwrap();
+    for action in [
+        Delete { node: 2 }, Add { parent: Some(2), offset: Vec3::Z },
+        RenameBranch { node: 1, prefix: "L_".into(), suffix: String::new() },
+        Roll { node: 1, degrees: 20. }, Dissolve { node: 1 },
+    ] {
+        assert_eq!(draft.edit_joint(action), Err(BONE_LOCKED.into()));
+    }
+    assert_eq!(draft.rename_node(2, "Hand"), Err(BONE_LOCKED.into()));
+    assert_eq!(draft.move_node(2, GlbParent::Node(0)), Err(BONE_LOCKED.into()));
+    assert_eq!(draft.set_node_transform(2, Transform::IDENTITY), Err(BONE_LOCKED.into()));
+    assert_eq!(draft.append_humanoid(GlbParent::Node(2), HumanoidSpec::default()), Err(BONE_LOCKED.into()));
+    let roles = std::collections::BTreeMap::from([(1, "LeftArm".into()), (2, "LeftHand".into())]);
+    assert_eq!(draft.set_joint_definition(&[1, 2], &roles), Err(BONE_LOCKED.into()));
+    assert_eq!(draft.encode().unwrap(), before, "失败的整批操作不能改写未锁定的父骨");
+    let controller = draft.edit_rig(RigEdit::AddController { name: "Ctrl".into(), translation: Vec3::ZERO }).unwrap().unwrap();
+    let c = RigConstraint { node: controller, target: 2, weight: 1., enabled: true, kind: RigKind::Parent };
+    draft.edit_rig(RigEdit::Add(c)).expect("允许读取锁定的目标");
+    let changed = RigConstraint { node: 2, target: controller, ..c };
+    assert_eq!(draft.edit_rig(RigEdit::Replace { index: 0, constraint: changed }), Err(BONE_LOCKED.into()));
+}
+
+#[test]
+fn bone_collection_lock_protects_mirror_target_and_inherited_bind_corrections() {
+    let before = crate::data::tests::test_scene(&json!({
+        "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+        "nodes":[{"name":"Root", "children":[1,2], "extras":{"feathrise_joint":true}},
+            {"name":"Arm.L", "translation":[1.,0.,0.], "extras":{"feathrise_joint":true}},
+            {"name":"Arm.R", "translation":[-2.,0.,0.], "extras":{"feathrise_joint":true}}]
+    }));
+    let doc = with_bone_group(&before, &[2], SetLocked { index: 0, locked: true });
+    let mut draft = doc.source_structure().clone();
+    let rest = Rest { node: 0, translation: Vec3::Y, rotation: Quat::IDENTITY };
+    for action in [Mirror { node: 1 }, rest] {
+        assert_eq!(draft.edit_joint(action), Err(BONE_LOCKED.into()));
+    }
+    assert_eq!(draft.json(), doc.source_structure().json());
+    draft.edit_joint(Rename { node: 1, name: "Hand.L".into() }).unwrap();
+}
+
+#[test]
+fn bone_collection_lock_checks_only_the_deleted_clips_actual_targets() {
+    use crate::resources::Edit;
+    let source = source(true, false);
+    let delete = |doc: &AnimationDocument| Edit::ClipSlot {
+        position: 0, snapshot: doc.snapshot_clip(0).unwrap(), insert_forward: false,
+    };
+    let mut doc = with_bone_group(&source, &[2], SetLocked { index: 0, locked: true });
+    let before = doc.clips.clone();
+    assert_eq!(delete(&doc).apply(&mut doc, true), Err(BONE_LOCKED.into()));
+    assert_eq!(doc.clips, before);
+    for edit in [
+        Edit::ClipSlot { position: 1, snapshot: doc.duplicate_clip(0).unwrap(), insert_forward: true },
+        Edit::AppendClip(Arc::new(doc.create_clip().unwrap())),
+    ] {
+        edit.apply(&mut doc, true).unwrap();
+        let appended = doc.clips.clone();
+        assert_eq!(appended.len(), 2);
+        edit.replay(&mut doc, false).unwrap();
+        assert_eq!(doc.clips, before);
+        edit.replay(&mut doc, true).unwrap();
+        assert_eq!(doc.clips, appended);
+        edit.replay(&mut doc, false).unwrap();
+    }
+    // 原片段只含末端的曲线，锁定它的父骨并不禁止删除。
+    let mut doc = with_bone_group(&source, &[1], SetLocked { index: 0, locked: true });
+    let edit = delete(&doc);
+    edit.apply(&mut doc, true).unwrap();
+    assert!(doc.clips.is_empty());
+    edit.replay(&mut doc, false).unwrap();
+    assert_eq!(doc.clips, before);
+    edit.replay(&mut doc, true).unwrap();
+    assert!(doc.clips.is_empty());
+}
+
+#[test]
+fn bone_collection_lock_checks_preserved_node_pointers_but_allows_material_pointers() {
+    use crate::{resources::Edit, types::PoseProperty};
+    let locked = with_bone_group(&source(true, false), &[2], SetLocked { index: 0, locked: true });
+    for (pointer, protected) in [("/nodes/2/rotation", true), ("/nodes/1/rotation", false),
+        ("/materials/0/pbrMetallicRoughness/baseColorFactor", false)] {
+        // 唯一可编辑的通道属于未锁的父骨，锁检查还必须覆盖保留在原 GLB 中的只读指针。
+        let mut draft = locked.source_structure().clone();
+        draft.json["extensionsUsed"] = json!(["KHR_animation_pointer"]);
+        draft.json["materials"] = json!([{"pbrMetallicRoughness":{"baseColorFactor":[0.,0.,0.,1.]}}]);
+        let channels = &mut draft.json["animations"][0]["channels"];
+        channels[0]["target"]["node"] = json!(1);
+        channels[1]["target"] = json!({"path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":pointer}}});
+        let bytes = draft.encode().unwrap();
+        let mut doc = AnimationDocument::from_glb_bytes(Path::new("pointer.glb"), bytes.clone()).unwrap();
+        assert_eq!(doc.clips[0].channels.len(), 1);
+        let delete = Edit::ClipSlot { position: 0, snapshot: doc.snapshot_clip(0).unwrap(), insert_forward: false };
+        if protected {
+            assert_eq!(delete.apply(&mut doc, true), Err(BONE_LOCKED.into()));
+            assert!(doc.create_pose_tracks(&doc.clips[0], &[(2, PoseProperty::Rotation)]).is_err());
+        } else {
+            delete.apply(&mut doc, true).unwrap();
+            assert!(doc.clips.is_empty());
+            delete.replay(&mut doc, false).unwrap();
+        }
+        assert_eq!(doc.encode().unwrap(), bytes);
+    }
+}
+
+#[test]
+fn bone_collection_lock_rejects_whole_key_edits_but_replays_history() {
+    use crate::{data::JointLimit, resources::{Edit, Session}, types::PoseProperty};
+    let mut doc = with_bone_group(&source(true, true), &[2], SetLocked { index: 0, locked: true });
+    let before = doc.clips.clone();
+    let tracks = &before[0].channels;
+    let values = [2usize, 0].map(|index| {
+        let old = tracks[index].keys.clone();
+        let mut next = old.clone();
+        next[1].time = 0.75;
+        (index, old, next)
+    });
+    let batch = Edit::Channels { clip: 0, values: Arc::new(values.into()), duration: None,
+        preserve_pose_bone: false, appended: Arc::default(), first_appended: tracks.len() };
+    let mut scale = tracks[0].clone();
+    scale.path = "scale".into();
+    for edit in [
+        Edit::Key { clip: 0, channel: 0, before: Some(tracks[0].keys[0].clone()), after: None },
+        Edit::Interpolation { clip: 0, channel: 1, before: "LINEAR".into(), after: "STEP".into() },
+        Edit::JointLimit { node: 2, before: None, after: Some(JointLimit { axis: 1, min: -20., max: 20. }) },
+        Edit::Channels { clip: 0, values: Arc::default(), duration: None,
+            preserve_pose_bone: true, appended: Arc::from([scale]), first_appended: tracks.len() },
+        batch.clone(),
+    ] {
+        assert_eq!(edit.apply(&mut doc, true), Err(BONE_LOCKED.into()));
+        assert_eq!(doc.clips, before);
+    }
+    batch.replay(&mut doc, true).unwrap();
+    assert_ne!(doc.clips, before);
+    batch.replay(&mut doc, false).unwrap();
+    assert_eq!(doc.clips, before);
+    let mut session = Session::new(doc);
+    session.select_node(2);
+    assert_eq!(session.selected_node, Some(2));
+    assert!(!session.set_pose(2, Transform::IDENTITY, PoseProperty::Rotation));
+    assert!(session.pose.is_none());
+    assert!(session.set_pose(1, Transform::IDENTITY, PoseProperty::Rotation));
+}
+
+#[test]
 fn insert_and_dissolve_compensate_cubic_keys_without_offsetting_tangents() {
     let doc = source(true, true);
     let inserted = edit(&doc, Insert {node:2, factor:0.4});
@@ -137,6 +287,21 @@ fn merge_combines_weights_and_compacts_nonterminal_slots_without_touching_shared
     assert_eq!(raw["nodes"][4]["mesh"], 0);
     assert_ne!(raw["nodes"][3]["mesh"], 0);
     unchanged(&doc, &merged);
+}
+
+#[test]
+fn bone_collections_do_not_change_skin_or_animation_and_exclude_dissolved_bridges() {
+    use crate::data::BoneCollectionEdit::SetVisible;
+    let original = source(false, true);
+    let grouped = with_bone_group(&original, &[1, 2], SetVisible { index: 0, visible: false });
+    let read = load(grouped.encode().unwrap());
+    assert!(!read.bone_visible(1) && !read.bone_visible(2));
+    assert_eq!(read.clips, original.clips);
+    unchanged(&original, &read);
+    let dissolved = edit(&read, Dissolve { node: 1 });
+    assert_eq!(&*dissolved.bone_collections()[0].nodes, &[2]);
+    assert_eq!(dissolved.clips, original.clips);
+    unchanged(&original, &dissolved);
 }
 
 #[test]

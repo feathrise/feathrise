@@ -371,7 +371,10 @@ pub(super) fn present(
                 ManualAction::Open => context.central() && context.manual_path().is_some()
                     && !busy && !context.preview.sidebar_model_tools_hidden,
                 ManualAction::FromMarkers => !busy && !motion_page && session.is_some(),
-                ManualAction::Root | ManualAction::Close => manual.is_some(),
+                ManualAction::Root => manual.is_some_and(|tool| !tool.collections_open),
+                ManualAction::Extrude => manual.is_some_and(|tool| !tool.collections_open && tool.count() > 0),
+                ManualAction::RestPanel => manual.is_some_and(|tool| tool.structure || tool.collections_open),
+                ManualAction::Collections | ManualAction::Close => manual.is_some(),
                 _ => manual.is_some_and(|tool| tool.count() > 0),
             }
         } else if panel {
@@ -424,6 +427,8 @@ pub(super) fn present(
     for (kind, mut text, mut node) in &mut labels {
         let wanted = match (kind, session) {
             (RigText::Manual, _) => manual.map_or_else(String::new, |tool| super::manual::caption(tool, locale)),
+            (RigText::Collection, _) => manual.filter(|tool| tool.collections_open)
+                .map_or_else(String::new, |tool| super::collections::caption(tool, locale)),
             (RigText::Launch, _) => locale
                 .text(
                     if has_motion {

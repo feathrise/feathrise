@@ -66,7 +66,7 @@ impl Plan {
     }
 }
 
-fn driven(nodes: &[Node], c: RigConstraint) -> Result<Vec<usize>, String> {
+pub(crate) fn driven(nodes: &[Node], c: RigConstraint) -> Result<Vec<usize>, String> {
     if c.node >= nodes.len() || c.target >= nodes.len() || c.node == c.target {
         return Err("请为约束选择两个不同的有效节点".into());
     }

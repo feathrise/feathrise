@@ -97,13 +97,13 @@ impl BindingEdit {
         if uniform(frame.scale) { return self.reframe_uniform(glb, node, frame); }
         let next = decompose(basis * glb.node_transform(node)?.to_matrix())?;
         self.frames.insert(node, JointFrame::Parent(frame));
-        glb.set_node_transform(node, next)
+        glb.write_node_transform(node, next)
     }
 
     fn reframe_uniform(&mut self, glb: &mut GlbStructure, node: usize, frame: Transform) -> Result<(), String> {
         let rest = glb.node_transform(node)?;
         self.frames.insert(node, JointFrame::Parent(frame));
-        glb.set_node_transform(node, Transform { translation: frame.transform_point(rest.translation),
+        glb.write_node_transform(node, Transform { translation: frame.transform_point(rest.translation),
             rotation: frame.rotation * rest.rotation, scale: frame.scale * rest.scale })
     }
 
@@ -209,7 +209,7 @@ impl GlbStructure {
         // 避免从浮点矩阵重取轴长，把 1.0000001 等舍入误差写回子骨的缩放动画。
         let inverse = Transform::from_rotation(rotation.inverse())
             .with_translation(invert(pose.to_matrix())?.transform_vector3(before.translation - pose.translation));
-        self.set_node_transform(node, pose)?;
+        self.write_node_transform(node, pose)?;
         edit.frames.insert(node, frame);
         edit.corrections.insert(node, inverse.to_matrix());
         for child in indices(&self.json["nodes"][node], "children")? { edit.reframe_uniform(self, child, inverse)?; }

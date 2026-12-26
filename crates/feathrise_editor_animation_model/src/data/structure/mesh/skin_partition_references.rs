@@ -1,6 +1,7 @@
 //! 核对外部扩展没有借用将被重新分片的节点或资源，不能只信任自身摘要。
 
-use super::{GlbSkinParts, active, index_value, list};
+use super::{GlbSkinParts, GlbStructure, active, index_value, list};
+use crate::data::bone_collections::KEY as BONE_COLLECTIONS;
 use serde_json::Value;
 use std::{collections::BTreeSet, sync::atomic::AtomicBool};
 
@@ -16,11 +17,11 @@ fn part_pointer(pointer: &str, meshes: &BTreeSet<usize>, skins: &BTreeSet<usize>
     }
 }
 
+#[derive(Clone, Copy)]
+enum Location { Root, Node, Other }
+
 /// extras 可用任意编码引用节点、网格或缓冲，不能仅识别数字和 JSON 指针。
 pub(super) fn opaque_extras(json: &Value, cancel: &AtomicBool) -> Result<Option<String>, String> {
-    #[derive(Clone, Copy)]
-    enum Location { Root, Node, Other }
-
     let mut stack = vec![(json, Location::Root)];
     let mut visited = 0usize;
     while let Some((value, location)) = stack.pop() {
@@ -30,7 +31,7 @@ pub(super) fn opaque_extras(json: &Value, cancel: &AtomicBool) -> Result<Option<
             Value::Object(fields) => for (index, (key, child)) in fields.iter().enumerate() {
                 if index % 256 == 0 { active(cancel)?; }
                 if key == "extras" {
-                    if let Some(field) = opaque_extra_field(child, matches!(location, Location::Node)) {
+                    if let Some(field) = opaque_extra_field(child, location, json) {
                         return Ok(Some(field.to_owned()));
                     }
                 } else if matches!(location, Location::Root) && key == "nodes" {
@@ -58,22 +59,21 @@ pub(super) fn opaque_extras(json: &Value, cancel: &AtomicBool) -> Result<Option<
     Ok(None)
 }
 
-fn opaque_extra_field(extras: &Value, node: bool) -> Option<&str> {
+fn opaque_extra_field<'a>(extras: &'a Value, location: Location, json: &Value) -> Option<&'a str> {
     match extras {
         Value::Null => None,
         Value::Array(items) if items.is_empty() => None,
-        Value::Object(fields) if fields.is_empty() => None,
-        Value::Object(fields) if node => fields.iter().find_map(|(key, value)| {
-            // 只放行已知语义和类型的场景标记；同名字段位于其他资源时不作此假设。
-            let safe = match key.as_str() {
-                "feathrise_id" | "feathrise_scene_id" | "feathrise_geometry_hash" => value.is_string(),
-                "feathrise_scene_version" => value.as_u64().is_some(),
-                "feathrise_folder" => value.is_boolean(),
+        Value::Object(fields) => fields.iter().find_map(|(key, value)| {
+            // 上游已排除派生片兼作蒙皮关节或携带手工骨标记。仅有效顶层集合可证明只引用保留的关节。
+            let safe = match (location, key.as_str()) {
+                (Location::Root, BONE_COLLECTIONS) => GlbStructure::check_bone_collection_indices(json).is_ok(),
+                (Location::Node, "feathrise_id" | "feathrise_scene_id" | "feathrise_geometry_hash") => value.is_string(),
+                (Location::Node, "feathrise_scene_version") => value.as_u64().is_some(),
+                (Location::Node, "feathrise_folder") => value.is_boolean(),
                 _ => false,
             };
             (!safe).then_some(key.as_str())
         }),
-        Value::Object(fields) => fields.keys().next().map(String::as_str),
         _ => Some("extras"),
     }
 }
