@@ -242,7 +242,8 @@ impl Assembly {
         let Some(mesh) = meshes.get(&pending.mesh) else {
             return Ok(None);
         };
-        if feathrise_scene::direct_primitive_requires_skinning(mesh) {
+        if feathrise_scene_content::mesh::has_complete_skinning_attributes(mesh)
+            .map_err(|_| format!("部件 {} 的顶点属性无法读取", part.part_id))? {
             return Err(format!("部件 {} 依赖骨架，无法独立绘制", part.part_id));
         }
         let Some((min, max)) = advance_primitive_bounds(&mut pending.bounds, mesh)? else {

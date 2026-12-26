@@ -351,7 +351,12 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     wait_ready(&mut app, true);
     assert_eq!(app.world().resource::<AssetPreviewNavigation>().view, before);
     // 中央子模型入口沿用原函数和原材质；之后把唯一视图借给另一文件，验证完整恢复链。
-    super::interaction::inspect_primitive(app.world_mut(), MODEL_GLTF, AssetPreviewPrimitiveId { mesh: 0, primitive: 0 });
+    // 让右栏和实际加载器读取同一份夹具，防止合成目录漏写原材质而显示 DefaultMaterial。
+    let inspect_first = |world: &mut World, path: &str| {
+        let json = crate::ui::gltf_browser::content::read_json(&root, path, &default()).unwrap();
+        super::interaction::inspect_indexed_primitive(world, path, AssetPreviewPrimitiveId { mesh: 0, primitive: 0 }, &json);
+    };
+    inspect_first(app.world_mut(), MODEL_GLTF);
     let button = app
         .world_mut()
         .spawn((feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed, AssetPreviewAction::PreviewSelected))
@@ -360,7 +365,13 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         .run_system_once(super::interaction::handle_asset_preview_actions)
         .unwrap();
     app.world_mut().entity_mut(button).despawn();
+    // 即使 Scene0 已缓存网格，按钮也只登记请求，必须等实际单体和原材质一起就绪。
+    assert!(app.world().resource::<AssetPreviewState>().placement_target_for(MODEL_GLTF).is_err());
     wait_ready(&mut app, true);
+    let expected_placement = feathrise_scene_content::ScenePlacementAssetTarget::Primitive {
+        mesh: 0, primitive: 0, material: Some(0), collision: false,
+    };
+    assert_eq!(app.world().resource::<AssetPreviewState>().placement_target_for(MODEL_GLTF).unwrap(), expected_placement);
     let primitive = AssetPreviewModelTarget::Primitive(AssetPreviewPrimitiveId {
         mesh: 0,
         primitive: 0,
@@ -416,6 +427,7 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
         app.world().resource::<AssetPreviewState>().scene_root(),
         Some(model_root)
     );
+    assert_eq!(app.world().resource::<AssetPreviewState>().placement_target_for(MODEL_GLTF).unwrap(), expected_placement);
     assert_eq!(
         {
             let world = app.world_mut();
@@ -466,10 +478,12 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     let surface = world.query_filtered::<Entity, With<crate::viewport::components::MediaSurface>>().single(world).unwrap();
     assert_eq!(world.get::<ChildOf>(surface).unwrap().parent(), document);
     assert_eq!(world.query_filtered::<Entity, With<crate::ui::viewport_toolbar::ViewportToolbarShell>>().single(world).unwrap(), toolbar);
-    super::interaction::inspect_primitive(app.world_mut(), EMPTY_SCENE_GLB, AssetPreviewPrimitiveId { mesh: 0, primitive: 0 });
+    inspect_first(app.world_mut(), EMPTY_SCENE_GLB);
     frames(&mut app, 2);
     let preview_button = {
         let world = app.world_mut();
+        let reference = world.query_filtered::<&Text, With<AssetPreviewMaterialReferenceText>>().single(world).unwrap();
+        assert_eq!(reference.as_str(), format!("{EMPTY_SCENE_GLB}#Material0/std"));
         let (button, _, computed) = world.query::<(Entity, &AssetPreviewAction, &ComputedNode)>()
             .iter(world).find(|(_, action, _)| matches!(action, AssetPreviewAction::PreviewSelected)).unwrap();
         assert!(!computed.is_empty());
@@ -494,6 +508,8 @@ fn gpu_asset_center_image_and_model_real_load_expand_restore() {
     assert_eq!(server.get_handle::<Mesh>(format!("{EMPTY_SCENE_GLB}#Mesh0/Primitive0")).as_ref(), Some(mesh));
     assert_eq!(server.get_handle::<StandardMaterial>(format!("{EMPTY_SCENE_GLB}#Material0/std")).as_ref(), Some(material));
     assert!(server.is_loaded_with_dependencies(mesh.id()) && server.is_loaded_with_dependencies(material.id()));
+    // 空 Scene0 曾经预览失败，不能阻止独立、已核验的图元成为摆放目标。
+    assert_eq!(world.resource::<AssetPreviewState>().placement_target_for(EMPTY_SCENE_GLB).unwrap(), expected_placement);
     assert_eq!(world.get::<Visibility>(empty_scene), Some(&Visibility::Hidden));
     assert_eq!(world.get::<bevy::ui::widget::ViewportNode>(viewport).unwrap().camera, Some(model_camera));
     assert!(world.get::<Camera>(model_camera).unwrap().is_active);

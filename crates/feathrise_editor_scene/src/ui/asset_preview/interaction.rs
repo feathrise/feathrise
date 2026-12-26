@@ -172,4 +172,4 @@ pub(super) fn handle_asset_preview_actions(
 #[path = "interaction_tests.rs"] // 测试夹具保持生产文件低于模块拆分阈值。
 mod tests; // 覆盖Scene0/primitive完整引用和分页边界。
 #[cfg(test)]
-pub(super) use tests::inspect_primitive;
+pub(super) use tests::{inspect_indexed_primitive, inspect_primitive};

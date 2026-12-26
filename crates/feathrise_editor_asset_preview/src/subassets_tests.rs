@@ -83,10 +83,7 @@ fn catalog_enumeration_is_bounded_and_preserves_materials() {
     assert_eq!(catalog.choices[1].material, None); // 省略材质保持DefaultMaterial语义。
 }
 
-#[test] // 目录必须从真实顶点布局识别蒙皮primitive，供UI在生成实体前阻止选择。
-fn catalog_marks_joint_weight_mesh_as_requiring_skinning() {
-    // 覆盖截图中Mixamo身体网格的关键属性组合。
-    let mut primitive_mesh_assets = Assets::<Mesh>::default(); // 建立主世界Mesh容器。
+fn skinned_mesh() -> Mesh {
     let mut skinned_mesh = Mesh::new(
         // 创建不需要GPU的最小蒙皮顶点布局。
         PrimitiveTopology::TriangleList, // 拓扑不参与蒙皮分类。
@@ -102,7 +99,13 @@ fn catalog_marks_joint_weight_mesh_as_requiring_skinning() {
         Mesh::ATTRIBUTE_JOINT_WEIGHT, // 与关节索引齐全时PBR选择skinned_mesh_layout。
         VertexAttributeValues::Float32x4(vec![[1.0_f32, 0.0_f32, 0.0_f32, 0.0_f32]]), // 显式匹配Bevy权重格式。
     ); // 完成截图资产同类的JOINTS与WEIGHTS组合。
-    let skinned_handle = primitive_mesh_assets.add(skinned_mesh); // 冻结真实Mesh资产身份。
+    skinned_mesh
+}
+
+#[test] // 目录必须从真实顶点布局识别蒙皮primitive，供UI在生成实体前阻止选择。
+fn catalog_marks_joint_weight_mesh_as_requiring_skinning() {
+    let mut primitive_mesh_assets = Assets::<Mesh>::default();
+    let skinned_handle = primitive_mesh_assets.add(skinned_mesh());
     let mut gltf_mesh_assets = Assets::<GltfMesh>::default(); // 建立GLTF网格元数据容器。
     let gltf_mesh = gltf_mesh_assets.add(GltfMesh {
         // Mesh0只包含当前蒙皮primitive。
@@ -113,7 +116,7 @@ fn catalog_marks_joint_weight_mesh_as_requiring_skinning() {
             index: 0,                // Primitive0正式编号。
             parent_mesh_index: 0,    // 父网格为Mesh0。
             name: "Body".to_owned(), // 名称不参与安全判定。
-            mesh: skinned_handle,    // 指向含关节和权重属性的真实Mesh。
+            mesh: skinned_handle.clone(), // 指向含关节和权重属性的真实Mesh。
             material: None,          // 默认材质不影响蒙皮能力。
             extras: None,            // 不需要GLTF扩展数据。
             material_extras: None,   // 不需要材质扩展数据。
@@ -138,7 +141,363 @@ fn catalog_marks_joint_weight_mesh_as_requiring_skinning() {
     ); // 完成一次原子目录构建。
     assert_eq!(catalog.choices.len(), 1); // 仍保留蒙皮行供作者理解文件结构。
     assert!(catalog.choices[0].requires_skinning); // 关键结果：该行不能生成裸Mesh3d。
+
+    // 同一网格移交 GPU 后，不能把无法核对布局误报为确认蒙皮。
+    primitive_mesh_assets.get_mut(&skinned_handle).unwrap().take_gpu_data().unwrap();
+    let mut unreadable = AssetPreviewModelCatalog::new(Handle::default());
+    let error = collect_catalog(&mut unreadable, &root, &gltf_mesh_assets, &primitive_mesh_assets).unwrap_err();
+    assert!(error.contains("顶点属性无法读取"));
+    assert!(unreadable.choices.is_empty());
 } // 测试没有实例化Scene或启动渲染器。
+
+fn primitive_preview_app() -> App {
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_asset::<Mesh>()
+        .init_asset::<StandardMaterial>();
+    install_primitive_checks(&mut app);
+    app.finish();
+    app.cleanup();
+    app
+}
+
+fn waiting_primitive(path: &str, load: AssetPreviewPrimitiveLoad) -> AssetPreviewState {
+    let choice = load.choice;
+    let mut model = AssetPreviewModelSession::new(2, Handle::default());
+    model.catalog.phase = AssetPreviewCatalogPhase::Ready;
+    model.catalog.choices.push(choice);
+    model.target = AssetPreviewModelTarget::Primitive(choice.id);
+    model.selected_primitive = Some(choice);
+    model.primitive_load = Some(load);
+    AssetPreviewState {
+        selected_path: Some(path.into()),
+        content: AssetPreviewContent::Model {
+            root: Entity::PLACEHOLDER, handle: default(), phase: AssetPreviewPhase::Loading,
+        },
+        model: Some(model),
+        ..default()
+    }
+}
+
+fn static_triangle() -> Mesh {
+    Mesh::new(PrimitiveTopology::TriangleList, Default::default()).with_inserted_attribute(
+        Mesh::ATTRIBUTE_POSITION, vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.]],
+    )
+}
+
+#[test]
+fn selected_primitive_preserves_mesh_primitive_and_material_indices() {
+    use feathrise_scene_content::ScenePlacementAssetTarget;
+
+    let mut app = primitive_preview_app();
+    let path = "gltf/plant.glb";
+    let choice = AssetPreviewPrimitiveChoice {
+        id: AssetPreviewPrimitiveId { mesh: 6, primitive: 2 },
+        material: Some(4),
+        requires_skinning: false,
+    };
+    let server = app.world().resource::<AssetServer>();
+    let mesh = server.add(static_triangle());
+    let broken = server.add(Mesh::new(PrimitiveTopology::TriangleList, Default::default()));
+    let material = server.add(StandardMaterial::default());
+    let failed_mesh = server.add_async::<Mesh, _>(async { Err(std::io::Error::other("网格加载故障")) });
+    let failed_material = server.add_async::<StandardMaterial, _>(async { Err(std::io::Error::other("材质加载故障")) });
+    let request = |mesh, material| waiting_primitive(path, AssetPreviewPrimitiveLoad {
+        generation: 2, choice, mesh, material, bounds: default(),
+    });
+    // 分别让网格和材质停在等待态，或让实网格在计算边界时失败。都不能写回旧编号。
+    for (source, original, expected) in [
+        (Handle::default(), material.clone(), AssetPreviewPhase::Loading),
+        (mesh.clone(), Handle::default(), AssetPreviewPhase::Loading),
+        (broken, material.clone(), AssetPreviewPhase::Failed),
+    ] {
+        app.insert_resource(request(source, original));
+        assert!(app.world().resource::<AssetPreviewState>().placement_target_for(path).is_err());
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        assert!(matches!(state.content, AssetPreviewContent::Model { phase, .. } if phase == expected));
+        assert!(state.placement_target_for(path).is_err());
+        assert_eq!(state.placement_target_for("gltf/other.glb").unwrap(), ScenePlacementAssetTarget::Scene0);
+    }
+    // 由 AssetServer 发布真实异步失败。即使加载请求已释放，也不能恢复旧目录的摆放资格。
+    for (source, original, failure) in [
+        (failed_mesh, material.clone(), "网格加载失败"),
+        (mesh.clone(), failed_material, "关联材质加载失败"),
+    ] {
+        app.insert_resource(request(source, original));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            app.update();
+            let state = app.world().resource::<AssetPreviewState>();
+            let reason = state.placement_target_for(path).unwrap_err();
+            if state.model.as_ref().unwrap().primitive_load.is_none() {
+                assert!(reason.contains(failure), "{reason}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "{failure}未回执");
+            std::thread::yield_now();
+        }
+    }
+    app.insert_resource(request(mesh.clone(), material.clone()));
+    app.update();
+    let state = app.world().resource::<AssetPreviewState>();
+    let root = state.model.as_ref().unwrap().primitive_root.unwrap();
+    assert_eq!(app.world().get::<Mesh3d>(root).unwrap().0, mesh);
+    assert_eq!(app.world().get::<MeshMaterial3d<StandardMaterial>>(root).unwrap().0, material);
+    assert_eq!(state.placement_target_for(path).unwrap(), ScenePlacementAssetTarget::Primitive {
+        mesh: 6, primitive: 2, material: Some(4), collision: false,
+    });
+}
+
+#[test]
+fn in_flight_bounds_restart_on_shorter_or_same_length_mesh_replacement() {
+    let mut app = primitive_preview_app();
+    let path = "gltf/changing.glb";
+    let count = PRIMITIVE_VERTICES_PER_FRAME + 2;
+    let large = |offset: f32| {
+        let mut positions = vec![[offset, 1., 2.]; count];
+        positions[0] = [offset - 1., 0., 0.];
+        Mesh::new(PrimitiveTopology::TriangleList, Default::default())
+            .with_inserted_attribute(Mesh::ATTRIBUTE_POSITION, positions)
+    };
+    for shorter in [true, false] {
+        let server = app.world().resource::<AssetServer>();
+        let mesh = server.add(large(-100.));
+        let other = server.add(static_triangle());
+        let request = AssetPreviewPrimitiveLoad {
+            generation: 2, mesh: mesh.clone(), material: server.add(StandardMaterial::default()),
+            choice: AssetPreviewPrimitiveChoice {
+                id: AssetPreviewPrimitiveId { mesh: 0, primitive: 1 }, material: None, requires_skinning: false,
+            },
+            bounds: default(),
+        };
+        app.insert_resource(waiting_primitive(path, request));
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        let load = state.model.as_ref().unwrap().primitive_load.as_ref().unwrap();
+        assert_eq!(load.bounds.cursor, PRIMITIVE_VERTICES_PER_FRAME);
+        assert_eq!(load.bounds.minimum.x, -101.);
+        assert!(state.placement_target_for(path).is_err());
+
+        // 仅替换同一 Mesh。既不重建 GLTF 目录，也不由测试主动重置扫描。
+        *app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&mesh).unwrap() =
+            if shorter { static_triangle() } else { large(10.) };
+        app.update();
+        if !shorter {
+            let state = app.world().resource::<AssetPreviewState>();
+            let load = state.model.as_ref().unwrap().primitive_load.as_ref().unwrap();
+            assert_eq!(load.bounds.cursor, PRIMITIVE_VERTICES_PER_FRAME);
+            assert_eq!(load.bounds.minimum.x, 9.);
+            assert!(state.placement_target_for(path).is_err());
+            // 无关网格写入和本句柄的依赖通知不能使分片反复从零开始。
+            *app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&other).unwrap() = static_triangle();
+            app.world_mut().write_message(AssetEvent::<Mesh>::LoadedWithDependencies { id: mesh.id() });
+            app.update();
+        }
+        let state = app.world().resource::<AssetPreviewState>();
+        let bounds = state.model_bounds.unwrap();
+        let expected = if shorter { (Vec3::ZERO, Vec3::new(1., 1., 0.)) }
+            else { (Vec3::new(9., 0., 0.), Vec3::new(10., 1., 2.)) };
+        assert_eq!((bounds.minimum, bounds.maximum), expected);
+        let root = state.model.as_ref().unwrap().primitive_root.unwrap();
+        assert_eq!(aabb_extents(app.world().get::<Aabb>(root).unwrap()), expected);
+        assert!(state.placement_target_for(path).is_ok());
+        app.update();
+        assert!(app.world().resource::<MeshAssetVersions>().content_pair(mesh.id(), mesh.id()).is_none());
+    }
+}
+
+#[test]
+fn mesh_change_during_material_wait_discards_only_its_cached_scene_bounds() {
+    let mut app = primitive_preview_app();
+    let server = app.world().resource::<AssetServer>();
+    let mesh = server.add(static_triangle());
+    let other = server.add(static_triangle());
+    let material = server.add(StandardMaterial::default());
+    app.insert_resource(waiting_primitive("gltf/cached.glb", AssetPreviewPrimitiveLoad {
+        generation: 2, mesh: mesh.clone(), material: default(), bounds: default(),
+        choice: AssetPreviewPrimitiveChoice {
+            id: AssetPreviewPrimitiveId { mesh: 0, primitive: 0 }, material: None, requires_skinning: false,
+        },
+    }));
+    app.update();
+    let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
+    let model = state.model.as_mut().unwrap();
+    let old = Aabb::from_min_max(Vec3::splat(-10.), Vec3::splat(10.));
+    model.local_bounds.extend([(mesh.id(), old), (other.id(), old)]);
+    *app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&mesh).unwrap() = static_triangle();
+    app.update();
+    let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
+    let model = state.model.as_mut().unwrap();
+    assert!(!model.local_bounds.contains_key(&mesh.id()));
+    assert!(model.local_bounds.contains_key(&other.id()));
+    model.primitive_load.as_mut().unwrap().material = material;
+    app.update();
+    let bounds = app.world().resource::<AssetPreviewState>().model_bounds.unwrap();
+    assert_eq!((bounds.minimum, bounds.maximum), (Vec3::ZERO, Vec3::new(1., 1., 0.)));
+}
+
+#[test]
+fn adopted_primitive_loses_placement_only_when_its_mesh_becomes_invalid() {
+    let mut app = primitive_preview_app();
+    let path = "gltf/current.glb";
+    #[derive(Resource, Default)]
+    struct Probe {
+        can_place_in_update: bool,
+        replace_after_input: Option<Handle<Mesh>>,
+    }
+    // 在真实摆放所在的 Update 阶段读取资格，并允许模拟同一帧后续系统的网格写入。
+    app.init_resource::<Probe>().add_systems(Update, move |
+        state: Res<AssetPreviewState>, mut probe: ResMut<Probe>, mut meshes: ResMut<Assets<Mesh>>,
+    | {
+        probe.can_place_in_update = state.placement_target_for(path).is_ok();
+        if let Some(handle) = probe.replace_after_input.take() {
+            *meshes.get_mut(&handle).unwrap() = skinned_mesh();
+        }
+    });
+    let choice = AssetPreviewPrimitiveChoice {
+        id: AssetPreviewPrimitiveId { mesh: 3, primitive: 1 }, material: None, requires_skinning: false,
+    };
+    for failure in ["蒙皮", "无法读取", "已移除"] {
+        let server = app.world().resource::<AssetServer>();
+        let mesh = server.add(static_triangle());
+        let other = server.add(static_triangle());
+        let material = server.add(StandardMaterial::default());
+        let request = AssetPreviewPrimitiveLoad {
+            generation: 2, choice, mesh: mesh.clone(), material: material.clone(),
+            bounds: default(),
+        };
+        app.insert_resource(waiting_primitive(path, request));
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        let root = state.model.as_ref().unwrap().primitive_root.unwrap();
+        let target = state.placement_target_for(path).unwrap();
+
+        // 无关网格变成蒙皮，当前网格仍是静态，既有选择和实体要保持原样。
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        *meshes.get_mut(&other).unwrap() = skinned_mesh();
+        *meshes.get_mut(&mesh).unwrap() = static_triangle();
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        assert_eq!(state.model.as_ref().unwrap().primitive_root, Some(root));
+        assert_eq!(state.placement_target_for(path).unwrap(), target);
+        assert!(app.world().resource::<Probe>().can_place_in_update);
+
+        // 只写真实 Mesh 表，不发送 Gltf 或 GltfMesh 消息。
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        match failure {
+            "蒙皮" => *meshes.get_mut(&mesh).unwrap() = skinned_mesh(),
+            "无法读取" => { meshes.get_mut(&mesh).unwrap().take_gpu_data().unwrap(); }
+            _ => { meshes.remove(mesh.id()).unwrap(); }
+        }
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        assert!(!app.world().resource::<Probe>().can_place_in_update);
+        assert!(state.placement_target_for(path).unwrap_err().contains(failure));
+        assert!(state.model.as_ref().unwrap().primitive_root.is_none());
+        assert!(state.model_bounds.is_none() && app.world().get_entity(root).is_err());
+        assert_eq!(state.model.as_ref().unwrap().catalog.primitive(choice.id).unwrap().requires_skinning, failure == "蒙皮");
+        if failure != "蒙皮" { continue; }
+
+        *app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&mesh).unwrap() = static_triangle();
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        assert_eq!(state.model.as_ref().unwrap().catalog.primitive(choice.id), Some(choice));
+        assert!(state.placement_target_for(path).is_err(), "恢复可选状态不等于恢复摆放资格");
+        let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
+        state.model.as_mut().unwrap().primitive_load = Some(AssetPreviewPrimitiveLoad {
+            generation: 2, choice, mesh: mesh.clone(), material, bounds: default(),
+        });
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        assert_eq!(state.placement_target_for(path).unwrap(), target);
+        assert_ne!(state.model.as_ref().unwrap().primitive_root, Some(root));
+
+        // 输入之后才换代，且本帧有大量无关事件，仍应在渲染提取前撤销旧根。
+        for _ in 0..=HOT_RELOAD_EVENTS_PER_FRAME {
+            app.world_mut().write_message(AssetEvent::<Mesh>::Modified { id: other.id() });
+        }
+        app.world_mut().resource_mut::<Probe>().replace_after_input = Some(mesh.clone());
+        app.update();
+        assert!(app.world().resource::<Probe>().can_place_in_update);
+        assert!(app.world().resource::<AssetPreviewState>().placement_target_for(path).is_err());
+
+        // 切换到同一文件的其他静态图元后，旧图元的恢复不能覆盖新选择，也不能永久禁用旧行。
+        let server = app.world().resource::<AssetServer>();
+        let sibling = AssetPreviewPrimitiveChoice { id: AssetPreviewPrimitiveId { mesh: 4, primitive: 0 }, ..choice };
+        let load = AssetPreviewPrimitiveLoad {
+            generation: 2, choice: sibling, mesh: server.add(static_triangle()),
+            material: server.add(StandardMaterial::default()), bounds: default(),
+        };
+        let mut state = app.world_mut().resource_mut::<AssetPreviewState>();
+        let model = state.model.as_mut().unwrap();
+        model.catalog.choices.push(sibling);
+        model.target = AssetPreviewModelTarget::Primitive(sibling.id);
+        model.selected_primitive = Some(sibling);
+        model.primitive_load = Some(load);
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        let sibling_target = state.placement_target_for(path).unwrap();
+        assert_ne!(sibling_target, target);
+        *app.world_mut().resource_mut::<Assets<Mesh>>().get_mut(&mesh).unwrap() = static_triangle();
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        assert_eq!(state.placement_target_for(path).unwrap(), sibling_target);
+        assert_eq!(state.model.as_ref().unwrap().catalog.primitive(choice.id), Some(choice));
+    }
+}
+
+#[test]
+fn late_primitive_skinning_check_revokes_only_the_current_static_placement() {
+    let mut app = primitive_preview_app();
+    let path = "gltf/character.glb";
+    let choice = AssetPreviewPrimitiveChoice {
+        id: AssetPreviewPrimitiveId { mesh: 7, primitive: 4 },
+        material: Some(3),
+        requires_skinning: false,
+    };
+    let sibling = AssetPreviewPrimitiveChoice { id: AssetPreviewPrimitiveId { mesh: 7, primitive: 1 }, ..choice };
+    for (extracted, with_material) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut source = skinned_mesh();
+        if extracted { source.take_gpu_data().unwrap(); }
+        let server = app.world().resource::<AssetServer>();
+        let mesh = server.add(source);
+        // 材质始终在途时，也要立即撤销实网格已否定的静态选择。
+        let material = if with_material { server.add(StandardMaterial::default()) } else { Handle::default() };
+        let load = |generation| AssetPreviewPrimitiveLoad {
+            generation, choice, mesh: mesh.clone(), material: material.clone(), bounds: default(),
+        };
+        let mut state = waiting_primitive(path, load(1));
+        state.model.as_mut().unwrap().catalog.choices.insert(0, sibling);
+        app.insert_resource(state);
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        let current = state.model.as_ref().unwrap();
+        assert_eq!(current.selected_primitive, Some(choice));
+        assert_eq!(current.catalog.primitive(choice.id), Some(choice));
+        assert!(state.placement_target_for(path).is_err(), "旧代回执不能授权当前图元摆放");
+
+        // 只有同一代实际采用的网格可以撤销目录曾经允许的静态摆放。
+        app.world_mut().resource_mut::<AssetPreviewState>().model.as_mut().unwrap().primitive_load = Some(load(2));
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        let current = state.model.as_ref().unwrap();
+        assert!(matches!(state.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Failed, .. }));
+        assert!(current.primitive_root.is_none() && current.primitive_load.is_none());
+        assert_eq!(current.catalog.primitive(sibling.id), Some(sibling));
+        let reason = state.placement_target_for(path).unwrap_err();
+        if extracted {
+            assert_eq!(current.selected_primitive, Some(choice));
+            assert_eq!(current.catalog.primitive(choice.id), Some(choice));
+            assert!(state.status.contains("顶点属性无法读取") && reason.contains("顶点属性无法读取"));
+        } else {
+            let skinned = AssetPreviewPrimitiveChoice { requires_skinning: true, ..choice };
+            assert_eq!(current.selected_primitive, Some(skinned));
+            assert_eq!(current.catalog.primitive(choice.id), Some(skinned));
+            assert!(state.status.contains("蒙皮网格") && reason.contains("蒙皮"));
+        }
+    }
+}
 
 #[test] // 官方加载器端到端证明真实Mesh与Material索引能形成完整目录。
 fn real_gltf_loader_catalog_preserves_mesh_and_material_indices() {

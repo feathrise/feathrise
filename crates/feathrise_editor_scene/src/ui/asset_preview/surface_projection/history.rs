@@ -301,7 +301,7 @@ impl RecoveryWatch {
             }
             let mesh = world.get::<Mesh3d>(live).and_then(|mesh| world.get_resource::<Assets<Mesh>>()?.get(&mesh.0))
                 .ok_or("原图元网格尚未就绪")?;
-            if mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some() || mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_some() {
+            if feathrise_scene_content::mesh::has_any_skinning_attribute(mesh).map_err(|_| "原图元网格顶点属性无法读取")? {
                 return Err("蒙皮实例尚需骨架来源证明，已保留草稿".into());
             }
             match (source.get::<MeshMorphWeights>(actual), reference.get::<MeshMorphWeights>(expected),

@@ -16,20 +16,20 @@ pub const START_PREVIEW: feathrise_editor_scene_model::preview::StartPreview = f
 pub struct AssetPreviewPlugin;
 impl Plugin for AssetPreviewPlugin {
     fn build(&self, app: &mut App) {
+        subassets::install_primitive_checks(app);
         app.insert_resource(START_PREVIEW).init_resource::<ImageInput>()
             .configure_sets(Update, (Stage::Input, Stage::ImageGesture).chain().in_set(SceneEditorSystemSet::Input))
             .add_systems(Update, navigation::control_asset_preview.in_set(Stage::ImageGesture))
             // 先核对标签身份，再恢复目标。热更后重新枚举目录，最后按正式画布更新尺寸。
             .configure_sets(Update, (
                 Stage::Activity, Stage::Restore, Stage::Source, Stage::Invalidate, Stage::Catalog,
-                Stage::Embedded, Stage::Poll, Stage::Primitive, Stage::View,
+                Stage::Embedded, Stage::Poll, Stage::View,
             ).chain().in_set(AssetPreviewLoading).in_set(SceneEditorSystemSet::Tasks))
             .add_systems(Update, (
                 workspace::restore_navigation.in_set(Stage::Restore),
                 subassets::invalidate_model_hot_reload.in_set(Stage::Invalidate),
                 subassets::advance_model_catalog.in_set(Stage::Catalog),
                 loading::poll_asset_preview_loading.in_set(Stage::Poll),
-                subassets::advance_primitive_preview.in_set(Stage::Primitive),
                 navigation::sync_asset_preview_view.in_set(Stage::View),
             ))
         .add_systems(

@@ -3443,7 +3443,7 @@ dependencies = [
  "feathrise_editor_scene_model",
  "feathrise_editor_thumbnails_model",
  "feathrise_editor_ui",
- "feathrise_scene",
+ "feathrise_scene_content",
  "feathrise_scene_core",
 ]
 
@@ -3873,7 +3873,6 @@ dependencies = [
  "feathrise_editor_mesh_model",
  "feathrise_editor_scene_model",
  "feathrise_editor_ui",
- "feathrise_scene",
  "feathrise_scene_content",
  "serde_json",
 ]

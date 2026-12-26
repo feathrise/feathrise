@@ -5,7 +5,8 @@ use bevy::camera::visibility::{NoAutoAabb, RenderLayers}; // 禁止同步重扫�
 use bevy::gltf::{Gltf, GltfMesh}; // 根与网格元数据提供真实primitive及材质关联。
 use bevy::prelude::*; // ECS、Assets、Mesh3d与StandardMaterial。
 use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER; // 与Scene0共用唯一隔离层。
-use feathrise_scene::direct_primitive_requires_skinning; // 与正式摆放共用Bevy蒙皮顶点属性安全判定。
+use feathrise_scene_content::mesh::has_complete_skinning_attributes;
+use feathrise_scene_core::mesh_asset_versions::{self, MeshAssetVersions, MeshVersions};
 
 use feathrise_editor_animation_model::media::*;
 pub use feathrise_editor_scene_model::preview::subassets::*;
@@ -55,7 +56,9 @@ fn collect_catalog(
                     primitive: primitive.index,        // 使用真实网格内primitive编号。
                 },
                 material, // 保留这个primitive自己的原材质。
-                requires_skinning: direct_primitive_requires_skinning(primitive_mesh), // 蒙皮单体只能回到完整Scene0取得Skin与关节层级。
+                requires_skinning: has_complete_skinning_attributes(primitive_mesh).map_err(|_| format!(
+                    "Mesh{}/Primitive{}顶点属性无法读取", primitive.parent_mesh_index, primitive.index
+                ))?,
             }); // 候选只保存POD身份，不复制Mesh或名称。
             catalog.cursor.primitive += 1; // 下一帧预算从下一primitive继续。
         } else {
@@ -254,6 +257,117 @@ pub fn invalidate_model_hot_reload(
     };
 }
 
+fn verify_primitive_layout(state: &mut ResMut<AssetPreviewState>, id: AssetId<Mesh>, mesh: &Mesh) -> Result<(), String> {
+    match has_complete_skinning_attributes(mesh) {
+        Ok(false) => Ok(()),
+        Ok(true) => {
+            let model = state.model.as_mut().expect("当前模型仍存在");
+            if let Some(choice) = &mut model.selected_primitive {
+                choice.requires_skinning = true;
+                model.catalog.rejected_skin = Some((choice.id, id));
+            }
+            Err("该primitive是蒙皮网格，必须选择完整场景Scene0预览".into())
+        }
+        // 无法读取不代表确认蒙皮，保留目录身份供重试。
+        Err(_) => Err("当前图元顶点属性无法读取，请重试或选择完整场景Scene0".into()),
+    }
+}
+
+fn fail_primitive(state: &mut AssetPreviewState, error: String) {
+    if let AssetPreviewContent::Model { phase, .. } = &mut state.content {
+        *phase = AssetPreviewPhase::Failed;
+    }
+    state.model_bounds = None;
+    state.status = error;
+}
+
+/// 资源到达后先于本帧作者输入复验。帧内又有变动时，在渲染提取前沿用同一检查。
+pub(super) fn install_primitive_checks(app: &mut App) {
+    use feathrise_editor_scene_model::preview::PreviewStage;
+
+    mesh_asset_versions::install(app);
+    app.add_systems(PreUpdate, revalidate_primitive_mesh
+        .after(bevy::asset::AssetTrackingSystems).run_if(resource_changed::<Assets<Mesh>>))
+        .add_systems(PostUpdate, revalidate_primitive_mesh
+            .after(bevy::asset::AssetEventSystems).run_if(on_message::<AssetEvent<Mesh>>))
+        // 分片前必须先收到当前帧的 Mesh 写入。新根在下一帧相机取景后才可见。
+        .add_systems(PostUpdate, advance_primitive_preview.in_set(PreviewStage::Primitive)
+            .after(mesh_asset_versions::collect).after(PreviewStage::Reveal).after(revalidate_primitive_mesh));
+}
+
+/// 同句柄替换 Mesh 不一定引发 GltfMesh 事件。只复验当前单体，目录纠正另保留一个可重试的弱身份。
+fn revalidate_primitive_mesh(
+    mut commands: Commands,
+    meshes: Res<Assets<Mesh>>,
+    roots: Query<&Mesh3d, With<AssetPreviewPrimitiveRoot>>,
+    mut state: ResMut<AssetPreviewState>,
+) {
+    let Some(model) = state.model.as_ref() else { return; };
+    let root = model.primitive_root;
+    // 恢复为静态只允许重试。若已切换到其他单体，只纠正目录，不干扰正在显示的对象。
+    if let Some((blocked, mesh)) = model.catalog.rejected_skin
+        && meshes.get(mesh).is_some_and(|mesh| matches!(has_complete_skinning_attributes(mesh), Ok(false)))
+    {
+        let model = state.model.as_mut().unwrap();
+        model.catalog.rejected_skin = None;
+        if let Some(choice) = &mut model.selected_primitive && choice.id == blocked {
+            choice.requires_skinning = false;
+            state.status = "图元已恢复为静态网格，请重新选择后摆放".into();
+        }
+    }
+    let Some(root) = root else { return; };
+    let Ok(mesh) = roots.get(root) else { return; };
+    let id = mesh.0.id();
+    let result = match meshes.get(id) {
+        Some(mesh) => verify_primitive_layout(&mut state, id, mesh),
+        None => Err("当前图元网格已移除，请重新选择图元或完整场景Scene0".into()),
+    };
+    if let Err(error) = result {
+        let model = state.model.as_mut().unwrap();
+        model.primitive_root = None;
+        model.local_bounds.remove(&id);
+        commands.entity(root).try_despawn();
+        fail_primitive(&mut state, error);
+    }
+}
+
+// 本代的网格一旦可用就复核布局。等待关联材质或材质加载失败都不应延长错误的静态摆放资格。
+fn ready_primitive_mesh<'a>(
+    load: &AssetPreviewPrimitiveLoad,
+    state: &mut ResMut<AssetPreviewState>,
+    server: &AssetServer,
+    meshes: &'a Assets<Mesh>,
+    materials: &Assets<StandardMaterial>,
+) -> Result<Option<&'a Mesh>, String> {
+    if !asset_ready(server, load.mesh.id().untyped(), "primitive网格")? {
+        return Ok(None);
+    }
+    let Some(mesh) = meshes.get(&load.mesh) else { return Ok(None); };
+    verify_primitive_layout(state, load.mesh.id(), mesh)?;
+    let ready = asset_ready(server, load.material.id().untyped(), "primitive关联材质")?
+        && materials.contains(load.material.id());
+    Ok(ready.then_some(mesh))
+}
+
+// Scene0 的局部边界来自加载器，只能跨帧复用没有换代的条目。事件超预算时放弃缓存，
+// 后续按需分片计算当前图元，不遍历网格表，也不清空整个模型会话。
+fn invalidate_cached_bounds(events: &mut MessageReader<AssetEvent<Mesh>>, state: &mut ResMut<AssetPreviewState>) {
+    if state.model.as_ref().is_none_or(|model| model.local_bounds.is_empty()) {
+        events.clear();
+    } else if events.len() > HOT_RELOAD_EVENTS_PER_FRAME {
+        state.model.as_mut().unwrap().local_bounds = default();
+        events.clear();
+    } else {
+        for event in events.read() {
+            if let AssetEvent::Modified { id } | AssetEvent::Removed { id } | AssetEvent::Added { id } = event
+                && state.model.as_ref().unwrap().local_bounds.contains_key(id)
+            {
+                state.model.as_mut().unwrap().local_bounds.remove(id);
+            }
+        }
+    }
+}
+
 /// 非阻塞加载并显示当前唯一primitive，原材质和完整边界同时就绪后才生成实体。
 pub fn advance_primitive_preview(
     mut commands: Commands,                   // 最终完整采用时只生成一个预览实体。
@@ -261,13 +375,19 @@ pub fn advance_primitive_preview(
     meshes: Res<Assets<Mesh>>,                // 固定预算读取位置数组。
     materials: Res<Assets<StandardMaterial>>, // 确认/std真实存在再渲染。
     mut state: ResMut<AssetPreviewState>,     // 当前目标、代号和画布阶段。
+    mut versions: ResMut<MeshAssetVersions>,
+    mut scan: Local<Option<(AssetId<Mesh>, MeshVersions)>>,
+    mut events: MessageReader<AssetEvent<Mesh>>,
 ) {
-    if !state
-        .model
-        .as_ref()
-        .is_some_and(|model| model.primitive_load.is_some())
-    {
-        return; // 稳定Scene0或单体帧只读退出，不把资源误标为Changed并重复刷新固定UI。
+    invalidate_cached_bounds(&mut events, &mut state);
+    let pending = state.model.as_ref().and_then(|model| model.primitive_load.as_ref());
+    // 只监听实际跨帧的单个网格。切换文件、取消或完成后释放，不持有强句柄。
+    if let Some((id, _)) = *scan && pending.is_none_or(|load| load.mesh.id() != id || load.bounds.cursor == 0) {
+        versions.unwatch(id);
+        *scan = None;
+    }
+    if pending.is_none() || !versions.caught_up(meshes.last_changed()) {
+        return;
     }
     let Some(mut load) = state
         .model // 图片、Scene0模式和稳定单体帧立即退出。
@@ -284,44 +404,19 @@ pub fn advance_primitive_preview(
     if !current {
         return; // 迟到句柄或扫描直接释放，不产生实体或状态副作用。
     }
-    for (id, description) in [
-        (load.mesh.id().untyped(), "primitive网格"), // 精确Mesh子资产。
-        (load.material.id().untyped(), "primitive关联材质"), // 精确StandardMaterial派生资产。
-    ] {
-        match asset_ready(&server, id, description) {
-            Ok(true) => {} // 继续验证主世界Assets。
-            Ok(false) => {
-                state.model.as_mut().expect("当前模型仍存在").primitive_load = Some(load); // 保留唯一在途状态。
-                return; // 本帧不阻塞等待IO。
-            }
-            Err(error) => {
-                if let AssetPreviewContent::Model { phase, .. } = &mut state.content {
-                    *phase = AssetPreviewPhase::Failed; // 当前单体不可显示，但Scene0按钮仍可恢复。
-                }
-                state.model_bounds = None; // 不使用上一个目标范围。
-                state.status = error; // 显示真实Mesh或材质失败。
-                return; // 失败不生成半材质实体。
-            }
+    // 同句柄甚至同顶点数也可能换了内容。依赖就绪通知不改变内容代次。
+    if let Some((id, version)) = *scan && versions.content_pair(id, id) != Some(version) {
+        load.bounds = default();
+        state.model.as_mut().unwrap().local_bounds.remove(&id);
+    }
+    let mesh = match ready_primitive_mesh(&load, &mut state, &server, &meshes, &materials) {
+        Ok(Some(mesh)) => mesh,
+        Ok(None) => {
+            state.model.as_mut().unwrap().primitive_load = Some(load);
+            return; // 主世界资产和关联材质均就绪后才能创建实体。
         }
-    }
-    if !materials.contains(load.material.id()) {
-        state.model.as_mut().expect("当前模型仍存在").primitive_load = Some(load); // Loaded到Assets采用允许一帧窗口。
-        return; // 不用默认白材质掩盖关联材质尚未到达。
-    }
-    let Some(mesh) = meshes.get(&load.mesh) else {
-        state.model.as_mut().expect("当前模型仍存在").primitive_load = Some(load); // 等待主世界采用真实Mesh。
-        return; // 不同步重载或复制网格。
+        Err(error) => return fail_primitive(&mut state, error),
     };
-    if direct_primitive_requires_skinning(mesh) {
-        // 最终生成前复验真实顶点布局，防止热更或异常状态绕过目录分类。
-        if let AssetPreviewContent::Model { phase, .. } = &mut state.content {
-            // 保留Scene0恢复按钮和当前文件会话。
-            *phase = AssetPreviewPhase::Failed; // 蒙皮Mesh绝不进入缺少SkinnedMesh组件的渲染管线。
-        } // 失败态只阻止当前单体，不销毁已加载的完整Scene0。
-        state.model_bounds = None; // 不把Scene0或上一个静态单体范围冒充当前结果。
-        state.status = "该primitive是蒙皮网格，必须选择完整场景Scene0预览".to_owned(); // 给作者明确恢复路径而不是触发GPU校验崩溃。
-        return; // 不生成裸Mesh3d，因此RenderApp不会取得不兼容的model-only绑定组。
-    } // 静态primitive继续使用原句柄和固定预算边界路径。
     let cached = state
         .model
         .as_ref()
@@ -331,29 +426,22 @@ pub fn advance_primitive_preview(
         Some(bounds) => Some(bounds), // 常见Scene0成员无需再次读取顶点。
         None => match advance_primitive_bounds(&mut load.bounds, mesh) {
             Ok(bounds) => bounds, // Scene0外孤立primitive按固定切片推进。
-            Err(error) => {
-                if let AssetPreviewContent::Model { phase, .. } = &mut state.content {
-                    *phase = AssetPreviewPhase::Failed; // 数据格式失败保持Scene0恢复入口。
-                }
-                state.model_bounds = None; // 坏范围不进入相机。
-                state.status = error; // 精确说明失败原因。
-                return; // 不创建不可取景实体。
-            }
+            Err(error) => return fail_primitive(&mut state, error),
         },
     };
     let Some((minimum, maximum)) = bounds else {
+        let id = load.mesh.id();
+        if scan.is_none() {
+            versions.watch_caught_up(id, meshes.last_changed()).expect("本次扫描已确认网格事件收口");
+        }
+        *scan = Some((id, versions.content_pair(id, id).expect("分片扫描已监听当前网格")));
         let cursor = load.bounds.cursor; // 移回状态前读取小型进度值。
         state.model.as_mut().expect("当前模型仍存在").primitive_load = Some(load); // 跨帧继续同一Mesh。
         state.status = format!("正在分帧计算primitive取景范围 · 已检查{cursor}个顶点"); // 不扫描总目录。
         return; // 固定预算耗尽立即让出主线程。
     };
     if !minimum.is_finite() || !maximum.is_finite() || minimum.cmpgt(maximum).any() {
-        if let AssetPreviewContent::Model { phase, .. } = &mut state.content {
-            *phase = AssetPreviewPhase::Failed; // 非法范围不能进入投影数学。
-        }
-        state.model_bounds = None; // 保留显式失败而非旧画面。
-        state.status = "primitive边界无效，无法自动取景".to_owned(); // 作者可回Blender检查网格。
-        return; // 不创建实体。
+        return fail_primitive(&mut state, "primitive边界无效，无法自动取景".into());
     }
     let aabb = Aabb::from_min_max(minimum, maximum); // 已完整计算的局部范围一次采用。
     let root = commands

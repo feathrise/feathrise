@@ -125,13 +125,8 @@ fn copy(capture: ClipboardCapture) -> Result<Arc<ClipboardData>, String> {
             Vec3::from_array(record.translation)
         };
         if let Some(geometry) = record.asset_target.editable_geometry() {
-            let local_bottom = geometry
-                .vertices()
-                .iter()
-                .map(|point| point[1])
-                .min()
-                .unwrap() as f32
-                * 0.0005;
+            // 作者几何已缓存局部极值，批量摆放不再逐点扫描每份网格。
+            let local_bottom = feathrise_scene_content::mesh::author_position(geometry.bounds_half_mm().0).y;
             lowest_bottom = lowest_bottom.min(position.y + local_bottom * record.scale[1]);
         } else {
             builtin_only = false;

@@ -42,7 +42,7 @@ pub fn advance_primitive_bounds(
         return Ok(Some(aabb_extents(&aabb))); // 不再访问顶点数组。
     }
     let Some(VertexAttributeValues::Float32x3(positions)) =
-        mesh.attribute(Mesh::ATTRIBUTE_POSITION)
+        mesh.try_attribute(Mesh::ATTRIBUTE_POSITION).ok()
     else {
         return Err("primitive缺少Float32x3位置属性，无法安全计算预览范围".to_owned()); // 不伪造单位方盒。
     };
@@ -53,7 +53,8 @@ pub fn advance_primitive_bounds(
         .cursor
         .saturating_add(PRIMITIVE_VERTICES_PER_FRAME)
         .min(positions.len()); // 单帧工作量有明确上限。
-    for position in &positions[bounds.cursor..end] {
+    let slice = positions.get(bounds.cursor..end).ok_or("图元网格已变化，原顶点扫描范围失效")?;
+    for position in slice {
         let position = Vec3::from(*position); // 一个顶点只做常数次比较。
         if !position.is_finite() {
             return Err("primitive包含NaN或无穷位置，无法自动取景".to_owned()); // 坏数据不能污染相机矩阵。

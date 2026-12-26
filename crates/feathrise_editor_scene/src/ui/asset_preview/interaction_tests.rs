@@ -9,12 +9,18 @@ use bevy::world_serialization::WorldAsset; // 构造最小Scene0内容句柄。
 
 /// 这些回归隔离预览操作；所选目标沿用生产文件索引对图元行的属性和身份解析。
 pub(in crate::ui::asset_preview) fn inspect_primitive(world: &mut World, path: &str, id: AssetPreviewPrimitiveId) {
-    use crate::ui::gltf_browser::content::{self, Kind};
-    use feathrise_editor_animation_model::request::GlbTreeSelection;
     let mut meshes = vec![serde_json::json!({}); id.mesh + 1];
     meshes[id.mesh] = serde_json::json!({"primitives": vec![serde_json::json!({}); id.primitive + 1]});
     let json = serde_json::to_vec(&serde_json::json!({"meshes": meshes})).unwrap();
-    let index = content::decode(&json, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    inspect_indexed_primitive(world, path, id, &json);
+}
+
+pub(in crate::ui::asset_preview) fn inspect_indexed_primitive(
+    world: &mut World, path: &str, id: AssetPreviewPrimitiveId, json: &[u8],
+) {
+    use crate::ui::gltf_browser::content::{self, Kind};
+    use feathrise_editor_animation_model::request::GlbTreeSelection;
+    let index = content::decode(json, &std::sync::atomic::AtomicBool::new(false)).unwrap();
     let raw = (0..index.len()).find(|&raw| index.get(raw).is_some_and(|row|
         matches!(row.kind, Kind::Primitive { mesh } if mesh == id.mesh) && row.index == id.primitive)).unwrap();
     world.init_resource::<crate::ui::asset_preview::DocumentState>();
@@ -150,6 +156,7 @@ fn primitive_selection_is_preview_only_and_scene0_is_restorable() {
             Some(choice)
         ); // 原材质身份同时冻结。
         assert!(preview.model.as_ref().unwrap().primitive_load.is_some()); // 同时最多一个在途组合。
+        assert!(preview.placement_target_for("models/tree.glb").is_err()); // 点选就绪前不能写入场景或建筑预设。
         assert!(preview.model_bounds.is_none()); // 不能暂用Scene0范围冒充单体居中。
         assert!(matches!(
             preview.content,
@@ -185,6 +192,7 @@ fn primitive_selection_is_preview_only_and_scene0_is_restorable() {
         preview.model.as_ref().unwrap().target,
         AssetPreviewModelTarget::Scene0
     ); // 默认目标已恢复。
+    assert_eq!(preview.placement_target_for("models/tree.glb").unwrap(), feathrise_scene_content::ScenePlacementAssetTarget::Scene0);
     assert!(preview.model.as_ref().unwrap().primitive_root.is_none()); // 会话不再保留旧单体。
     assert!(preview.model_bounds.is_some()); // 同代Scene0直接复用完整缓存。
     assert!(matches!(

@@ -331,8 +331,8 @@ impl NodeSurfaces {
             }
             let has_skin_attributes = world.get::<Mesh3d>(child).and_then(|handle|
                 world.get_resource::<Assets<Mesh>>().and_then(|meshes| meshes.get(&handle.0)))
-                .is_some_and(|mesh| mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_some()
-                    || mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_some());
+                .map(feathrise_scene_content::mesh::has_any_skinning_attribute)
+                .transpose().map_err(|_| "原图元网格顶点属性无法读取")?.unwrap_or(false);
             let requires_unskinned = world.get::<SkinnedMesh>(child).is_some() || has_skin_attributes;
             let forced_tick = if self.direct.is_none() {
                 world.entity(child).get_ref::<Visibility>()

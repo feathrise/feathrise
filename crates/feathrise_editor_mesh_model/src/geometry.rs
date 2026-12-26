@@ -103,7 +103,7 @@ mod fixtures {
 /// 空气墙从领域记录导入一次。每个面角保留原三角编号，与 GLB 使用相同的工作拓扑。
 pub fn record_parts(record: &ScenePlacementRecord) -> Option<(Vec<(Vec<Vec3>, Vec<u32>)>, Arc<MeshEditingData>)> {
     let geometry = record.asset_target.editable_geometry()?;
-    let positions = geometry.vertices().iter().map(|point| Vec3::from_array(point.map(|v| v as f32 * 0.0005))).collect();
+    let positions = geometry.vertices().iter().copied().map(feathrise_scene_content::mesh::author_position).collect();
     let mut indices = Vec::new();
     let mut editing = MeshEditingData::default();
     for (i, face) in geometry.faces().iter().enumerate() {

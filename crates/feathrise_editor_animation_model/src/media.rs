@@ -266,7 +266,9 @@ pub struct AssetPreviewModelCatalog {
     pub cursor: AssetPreviewCatalogCursor, // 跨帧继续而非每帧从头扫描。
     pub material_indices: HashMap<AssetId<GltfMaterial>, usize>, // primitive关联材质O(1)映射到MaterialN。
     pub mesh_ids: HashSet<AssetId<GltfMesh>>, // 热更事件只使当前GLTF真实网格失效。
-    pub choices: Vec<AssetPreviewPrimitiveChoice>, // 完整候选采用后只读。
+    pub choices: Vec<AssetPreviewPrimitiveChoice>, // 同一代原始目录只读。
+    // 实网格晚于目录变成蒙皮时只修正当前图元。弱身份用于恢复可选状态，不能保活资产或授权摆放。
+    pub rejected_skin: Option<(AssetPreviewPrimitiveId, AssetId<Mesh>)>,
     pub scene_count: usize, // 明确告诉作者Scene0不是多Scene文件的全部内容。
     pub status: String,     // 子列表自己的加载或失败诊断，不覆盖画布状态。
 }
@@ -276,7 +278,9 @@ impl AssetPreviewModelCatalog {
     pub fn primitive(&self, id: AssetPreviewPrimitiveId) -> Option<AssetPreviewPrimitiveChoice> {
         let index = self.choices.binary_search_by_key(&(id.mesh, id.primitive),
             |choice| (choice.id.mesh, choice.id.primitive)).ok()?;
-        self.choices.get(index).copied()
+        let mut choice = self.choices[index];
+        choice.requires_skinning |= self.rejected_skin.is_some_and(|(blocked, _)| blocked == id);
+        Some(choice)
     }
 
     /// 新文件从真实根加载开始，绝不沿用上一个GLB的候选或页码。
@@ -288,6 +292,7 @@ impl AssetPreviewModelCatalog {
             material_indices: HashMap::new(),             // 真实元数据到达前没有猜测索引。
             mesh_ids: HashSet::new(), // 每次首次访问一个真实GltfMesh时增量登记。
             choices: Vec::new(),      // 候选按实际primitive数量增长，不预设产品上限。
+            rejected_skin: None,
             scene_count: 0,           // 完成根读取后一次发布真实数量。
             status: "正在加载GLTF子资产目录".to_owned(), // 与Scene0画布加载并行说明。
         }
@@ -633,7 +638,7 @@ impl AssetPreviewState {
     }
 
     pub fn preview_rendering(&self) -> bool { self.render_visible }
-    /// 把当前预览目标转换为可持久化摆放值；文件身份不匹配时安全回退Scene0。
+    /// 同文件的单体必须已采用实网格和原材质。旧文件的预览不能改变新文件的默认目标。
     pub fn placement_target_for(
         &self,
         selected_path: &str,
@@ -652,7 +657,15 @@ impl AssetPreviewState {
                 if choice.requires_skinning {
                     // 防御绕过点击入口构造出的蒙皮单体会话。
                     return Err("蒙皮primitive依赖骨骼层级，必须选择完整场景Scene0".to_owned()); // 不把缺失Skin的数据写进场景文件。
-                } // 静态primitive继续沿用既有精确编号持久化。
+                }
+                // 点选时只冻结目录编号。只有同代网格、材质与边界核验通过后才会发布单体根，
+                // 不必等待下一帧相机解除隐藏，也不能把失败或在途选择改成整个 Scene0。
+                if matches!(self.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Failed, .. }) {
+                    return Err(format!("当前图元预览失败，无法摆放。{}", self.status));
+                }
+                if model.primitive_load.is_some() || model.primitive_root.is_none() {
+                    return Err("当前图元尚未完成验证，请等待网格和材质加载".to_owned());
+                }
                 let mesh = u32::try_from(id.mesh)
                     .map_err(|_| "当前Mesh编号超出场景摆放格式范围".to_owned())?;
                 let primitive = u32::try_from(id.primitive)
@@ -669,7 +682,10 @@ impl AssetPreviewState {
                     collision: false,
                 })
             }
-            _ => Ok(ScenePlacementAssetTarget::Scene0), // Scene0和任何不完整单体身份都不猜测子资产。
+            (AssetPreviewModelTarget::Primitive(_), _) => {
+                Err("当前图元与选择不一致，请重新选择图元或完整场景Scene0".to_owned())
+            }
+            (AssetPreviewModelTarget::Scene0, _) => Ok(ScenePlacementAssetTarget::Scene0),
         }
     }
 
