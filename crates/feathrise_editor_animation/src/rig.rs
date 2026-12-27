@@ -42,12 +42,22 @@ pub(super) fn request(state: &mut AnimationEditorState, edit: RigEdit) -> Result
 
 /// 新控制器是独立的模型空间节点。只有对应结构候选入栈后，才允许视口和轨道转向它。
 pub(super) fn after_structure(session: &mut Session, previous: &AnimationDocument) {
+    // 单行提交成功后再翻到新增行。撤销、删除或换代后不沿用上份文档的临时端点。
+    let count = session.document.rig().colliders.len();
+    let controls = &mut session.rig_controls;
+    controls.collider_draft = None;
+    controls.collider_index = if count > previous.rig().colliders.len() {
+        count - 1
+    } else {
+        controls.collider_index.min(count.saturating_sub(1))
+    };
     let nodes = &session.document.rig().controllers;
     if nodes.len() > previous.rig().controllers.len() && let Some(&node) = nodes.last() {
         session.select_node(node);
     } else {
         // 保存后源身份可能继续沿用。结构事务变化以已采用的新文档重建表单，避免旧索引改写新约束。
         session.rig_controls.draft = None;
+        session.rig_controls.new_constraint_edited = false;
     }
 }
 

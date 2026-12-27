@@ -43,11 +43,11 @@ pub enum LibraryAction { Previous, Next, Save, Apply, Copy, Paste, Rename, Delet
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RigAction {
     Toggle, Previous, Next, Controller, SetNode, SetTarget, SetPole, ClearPole, Kind, Enabled,
-    Axis, Translation, Rotation, Scale, Add, Apply, Reset, Remove, Bake,
+    Axis, Translation, Rotation, Scale, Add, Apply, Reset, Remove, Bake, Colliders, ClearEnd,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RigField { Weight, Length, Stiffness, Damping }
+pub enum RigField { Weight, Length, Stiffness, Damping, Radius }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MixAction {

@@ -8,7 +8,7 @@ mod tests;
 
 use super::{AnimationDocument, GlbParent, GlbStructure, Node, is_manual_joint, reader::read_nodes, verify_scene_mesh_edit};
 use bevy::prelude::Vec3;
-pub use feathrise_scene_content::rig::{RigConstraint, RigDefinition, RigKind};
+pub use feathrise_scene_content::rig::{BodyCollider, RigConstraint, RigDefinition, RigKind};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -21,6 +21,9 @@ pub enum RigEdit {
     Replace { index: usize, constraint: RigConstraint },
     Remove { index: usize },
     AddController { name: String, translation: Vec3 },
+    AddCollider(BodyCollider),
+    ReplaceCollider { index: usize, collider: BodyCollider },
+    RemoveCollider { index: usize },
 }
 
 impl AnimationDocument {
@@ -59,12 +62,14 @@ impl RigStorage for RigDefinition {
                 return Err("控制骨骼已失效或被重复登记".into());
             }
         }
-        if !self.constraints.is_empty() { crate::rig::validate(nodes, &self.constraints)?; }
+        if !self.constraints.is_empty() || !self.colliders.is_empty() {
+            crate::rig::validate_with_colliders(nodes, &self.constraints, &self.colliders)?;
+        }
         Ok(())
     }
 
     fn write(&self, json: &mut Value) -> Result<(), String> {
-        if self.controllers.is_empty() && self.constraints.is_empty() {
+        if self.controllers.is_empty() && self.constraints.is_empty() && self.colliders.is_empty() {
             if let Some(extras) = json.get_mut("extras").and_then(Value::as_object_mut) {
                 extras.remove(RIG);
                 if extras.is_empty() { json.as_object_mut().unwrap().remove("extras"); }
@@ -83,7 +88,7 @@ impl GlbStructure {
     pub(super) fn check_rig_detach(&self, contains: impl Fn(usize) -> bool) -> Result<(), String> {
         let rig = RigDefinition::decode(&self.json)?;
         if rig.references(&contains) {
-            return Err("关节仍被骨骼约束引用，请先移除关联约束".into());
+            return Err("节点仍被骨骼约束或身体碰撞体引用，请先移除关联项".into());
         }
         if rig.controllers.iter().copied().any(contains) {
             return Err("控制器属于当前 GLB，不能随子树移出文件".into());
@@ -98,7 +103,7 @@ impl GlbStructure {
         let before = read_nodes(&self.json)?;
         let mut after = before.clone();
         after[node].parent = match parent { GlbParent::Node(i) => Some(i), GlbParent::Scene(_) => None };
-        crate::rig::validate(&after, &rig.constraints)?;
+        crate::rig::validate_with_colliders(&after, &rig.constraints, &rig.colliders)?;
         crate::rig::preserve_chains(&before, &after, &rig.constraints)
     }
 
@@ -107,6 +112,11 @@ impl GlbStructure {
         verify_scene_mesh_edit(self)?;
         let mut draft = self.clone();
         let mut rig = RigDefinition::decode(&draft.json)?;
+        // 碰撞端点只读，允许来自锁定集合。修改公共碰撞体会改变所有弹簧受控骨的约束。
+        if matches!(&edit, RigEdit::AddCollider(_) | RigEdit::ReplaceCollider { .. } | RigEdit::RemoveCollider { .. }) {
+            self.ensure_bones_unlocked(rig.constraints.iter()
+                .filter(|c| matches!(c.kind, RigKind::Spring { .. })).map(|c| c.node))?;
+        }
         let mut selected = None;
         let changed = match edit {
             RigEdit::Add(constraint) => {
@@ -121,6 +131,21 @@ impl GlbStructure {
             RigEdit::Remove { index } => {
                 if index >= rig.constraints.len() { return Err("约束已改变，请重新选择".into()); }
                 [Some(rig.constraints.remove(index)), None]
+            }
+            RigEdit::AddCollider(collider) => {
+                rig.colliders.push(collider);
+                [None, None]
+            }
+            RigEdit::ReplaceCollider { index, collider } => {
+                let previous = rig.colliders.get_mut(index).ok_or("身体碰撞体已改变，请重新选择")?;
+                if *previous == collider { return Err("身体碰撞体设置没有变化".into()); }
+                *previous = collider;
+                [None, None]
+            }
+            RigEdit::RemoveCollider { index } => {
+                if index >= rig.colliders.len() { return Err("身体碰撞体已改变，请重新选择".into()); }
+                rig.colliders.remove(index);
+                [None, None]
             }
             RigEdit::AddController { name, translation } => {
                 let node = draft.append_controller(name, translation)?;
@@ -147,7 +172,7 @@ impl GlbStructure {
         let mut rig = RigDefinition::decode(&self.json)?;
         if let Some(node) = removed {
             if rig.references(|i| i == node) {
-                return Err("关节仍被骨骼约束引用，请先移除关联约束".into());
+                return Err("节点仍被骨骼约束或身体碰撞体引用，请先移除关联项".into());
             }
             if let Some(index) = rig.controllers.iter().position(|&id| id == node) {
                 rig.controllers.remove(index);

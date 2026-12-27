@@ -161,6 +161,116 @@ fn rig_controller_constraint_navigation_and_bake_use_one_file_history() {
 }
 
 #[test]
+fn body_colliders_share_the_rig_history_and_reload_the_selected_row() {
+    let (mut app, dir) = fixture();
+    let radius = AnimationNumericField::Rig(RigField::Radius);
+    click(&mut app, Colliders);
+    assert!(!Panel::open(editor(&app)).unwrap().visible(Bake));
+    assert!(!Panel::open(editor(&app)).unwrap().enabled(Add));
+    select(&mut app, 4);
+    click(&mut app, SetNode);
+    assert!(!Panel::open(editor(&app)).unwrap().enabled(SetTarget));
+    commit_numeric_value(&mut app, radius, 0.125);
+    select(&mut app, 5);
+    click(&mut app, SetTarget);
+    let capsule = BodyCollider { start: 4, end: Some(5), radius: 0.125 };
+    assert_eq!(collider(session(&app)), Some(capsule));
+    assert_eq!(session(&app).cursor, 0, "设端点和半径只改表单");
+    click(&mut app, Add);
+    assert_eq!(session(&app).document.rig().colliders, [capsule]);
+    click(&mut app, ClearEnd);
+    click(&mut app, Add);
+    let sphere = BodyCollider { end: None, ..capsule };
+    assert_eq!(session(&app).document.rig().colliders, [capsule, sphere]);
+    assert_eq!(session(&app).rig_controls.collider_index, 1);
+    click(&mut app, Previous);
+    commit_numeric_value(&mut app, radius, 0.25);
+    click(&mut app, Reset);
+    assert_eq!(collider(session(&app)), Some(capsule));
+    commit_numeric_value(&mut app, radius, 0.2);
+    click(&mut app, Apply);
+    let edited = BodyCollider { radius: 0.2, ..capsule };
+    click(&mut app, Next);
+    click(&mut app, Remove);
+    assert_eq!(session(&app).cursor, 4);
+    assert_eq!(collider(session(&app)), Some(edited));
+    queue(&mut app, PendingAction::Undo);
+    assert_eq!(session(&app).document.rig().colliders, [edited, sphere]);
+    queue(&mut app, PendingAction::Redo);
+    queue(&mut app, PendingAction::Save);
+    let saved = AnimationDocument::load(&dir.0.join(FILE)).unwrap();
+    assert_eq!(saved.rig().colliders, [edited]);
+    assert!(saved.rig().constraints.is_empty());
+}
+
+#[test]
+fn failed_body_edit_keeps_draft_and_does_not_advance_history() {
+    let (mut app, _dir) = fixture();
+    select(&mut app, 6);
+    click(&mut app, SetTarget);
+    for _ in 0..6 { click(&mut app, Kind); }
+    click(&mut app, Add);
+    assert!(matches!(current(session(&app)).kind, RigKind::Spring { .. }));
+    let prior = session(&app).document.clone();
+    click(&mut app, Colliders);
+    select(&mut app, 3);
+    click(&mut app, SetNode);
+    click(&mut app, Add); // 受控弹簧自身不能反过来充当身体锚点。
+    assert!(std::sync::Arc::ptr_eq(&prior, &session(&app).document));
+    assert_eq!(session(&app).cursor, 1);
+    assert_eq!(session(&app).rig_controls.collider_draft.unwrap().start, 3);
+    select(&mut app, 4);
+    click(&mut app, SetNode);
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    state.playing = true;
+    numeric(&mut state, RigField::Radius, 0.4);
+    assert!(!Panel::open(&state).unwrap().enabled(Add));
+    state.playing = false;
+    click(&mut app, Add);
+    assert_eq!(session(&app).document.rig().colliders, [BodyCollider { start: 4, end: None, radius: 0.1 }]);
+    click(&mut app, Colliders);
+    let panel = Panel::open(editor(&app)).unwrap();
+    assert!(panel.enabled(Bake));
+    assert!(panel.value(RigField::Radius).is_none());
+}
+
+#[test]
+fn switching_panels_keeps_unapplied_rows_until_explicit_reset() {
+    let (mut app, _dir) = fixture();
+    click(&mut app, Kind); // 新约束只有受控端，尚不能构造成 RigConstraint。
+    click(&mut app, Colliders);
+    click(&mut app, SetNode);
+    let body = collider(session(&app)).unwrap();
+    click(&mut app, Add);
+    assert_eq!(session(&app).cursor, 0);
+    assert_eq!(collider(session(&app)), Some(body));
+    click(&mut app, Colliders);
+    assert_eq!(current(session(&app)).kind, RigKind::Parent);
+    click(&mut app, Reset);
+    click(&mut app, Controller);
+    assert_eq!(session(&app).cursor, 0);
+    assert!(session(&app).document.rig().controllers.is_empty());
+    click(&mut app, Colliders);
+    assert_eq!(collider(session(&app)), Some(body));
+    click(&mut app, Add);
+    assert_eq!(session(&app).document.rig().colliders, [body]);
+    commit_numeric_value(&mut app, AnimationNumericField::Rig(RigField::Radius), 0.2);
+    click(&mut app, Colliders);
+    select(&mut app, 3);
+    click(&mut app, SetNode);
+    select(&mut app, 6);
+    click(&mut app, SetTarget);
+    click(&mut app, Add);
+    assert_eq!(session(&app).cursor, 1);
+    click(&mut app, Colliders);
+    assert_eq!(collider(session(&app)).unwrap().radius, 0.2);
+    click(&mut app, Reset);
+    assert_eq!(collider(session(&app)), Some(body));
+    click(&mut app, Colliders);
+    assert!(Panel::open(editor(&app)).unwrap().enabled(Add));
+}
+
+#[test]
 fn escape_after_bake_dispatch_cannot_publish_the_result_or_consume_undo() {
     use bevy::prelude::{ButtonInput, KeyCode};
     let (mut app, _dir) = fixture();

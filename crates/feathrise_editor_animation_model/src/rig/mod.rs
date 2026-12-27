@@ -3,9 +3,10 @@
 mod tests;
 pub mod two_bone;
 
-use crate::{data::{AnimationDocument, GlbStructure, JointLimit, Node, RigConstraint, RigKind}, types::PoseProperty};
+use crate::{data::{AnimationDocument, BodyCollider, GlbStructure, JointLimit, Node, RigConstraint, RigKind}, types::PoseProperty};
 use bevy::prelude::*;
-use feathrise_scene_content::rig::{self, Clock, Drive, History, Phase, Plan, Pose, Rule};
+pub use feathrise_scene_content::rig::Clock;
+use feathrise_scene_content::rig::{self, Drive, History, Phase, Plan, Pose, Rule};
 use std::{collections::{BTreeMap, HashSet}, sync::{Arc, Weak}};
 
 #[derive(Clone, Debug, Default)]
@@ -23,7 +24,13 @@ fn rules(rows: &[RigConstraint], live: bool) -> Result<Vec<Rule>, String> {
 }
 
 pub fn validate(nodes: &[Node], constraints: &[RigConstraint]) -> Result<(), String> {
-    rig::validate(&parents(nodes), &rules(constraints, true)?)
+    validate_with_colliders(nodes, constraints, &[])
+}
+
+pub(crate) fn validate_with_colliders(
+    nodes: &[Node], constraints: &[RigConstraint], colliders: &[BodyCollider],
+) -> Result<(), String> {
+    rig::validate_with_colliders(&parents(nodes), &rules(constraints, true)?, colliders)
 }
 
 /// 骨骼集合只保护实际写入的关节和末端。沿用 SDK 的驱动链，锁定的目标仍可供约束读取。
@@ -36,11 +43,23 @@ pub(crate) fn preserve_chains(before: &[Node], after: &[Node], constraints: &[Ri
 }
 
 pub fn dependencies(nodes: &[Node], constraints: &[RigConstraint], focus: Option<usize>) -> Result<HashSet<usize>, String> {
-    rig::dependencies(&parents(nodes), &rules(constraints, false)?, focus)
+    dependencies_with_colliders(nodes, constraints, &[], focus)
+}
+
+pub fn dependencies_with_colliders(
+    nodes: &[Node], constraints: &[RigConstraint], colliders: &[BodyCollider], focus: Option<usize>,
+) -> Result<HashSet<usize>, String> {
+    rig::dependencies_with_colliders(&parents(nodes), &rules(constraints, false)?, colliders, focus)
 }
 
 pub fn channels(nodes: &[Node], constraints: &[RigConstraint]) -> Result<Vec<(usize, PoseProperty)>, String> {
-    Ok(rig::channels(&parents(nodes), &rules(constraints, false)?)?.into_iter()
+    channels_with_colliders(nodes, constraints, &[])
+}
+
+pub fn channels_with_colliders(
+    nodes: &[Node], constraints: &[RigConstraint], colliders: &[BodyCollider],
+) -> Result<Vec<(usize, PoseProperty)>, String> {
+    Ok(rig::channels_with_colliders(&parents(nodes), &rules(constraints, false)?, colliders)?.into_iter()
         .map(|(node, slot)| (node, PoseProperty::ALL[slot])).collect())
 }
 
@@ -52,6 +71,18 @@ pub fn solve(
     dt: f32,
 ) -> Result<(), String> {
     if !dt.is_finite() || dt < 0. { return Err("骨骼约束采样间隔必须为非负有限秒数".into()); }
+    let clock = if dt == 0. { Clock::Reset } else { Clock::Advance(dt) };
+    solve_with_clock(document, constraints, local, state, clock)
+}
+
+/// 连续预览显式区分同一时刻的暂停与跳转。轨迹和烘焙仍使用首样本清速的离线接口。
+pub fn solve_with_clock(
+    document: &AnimationDocument,
+    constraints: &[RigConstraint],
+    local: &mut [Transform],
+    state: &mut RigState,
+    clock: Clock,
+) -> Result<(), String> {
     if local.len() != document.nodes.len() { return Err("骨架和姿势的节点数不一致".into()); }
     if constraints.is_empty() {
         *state = RigState::default();
@@ -68,7 +99,7 @@ pub fn solve(
     } else {
         let (skeleton, _) = crate::retarget::snapshot(document)?;
         let limits = (0..local.len()).map(|i| document.rotation_limit(i)).collect();
-        let plan = Plan::new(skeleton, rows, limits)?;
+        let plan = Plan::with_colliders(skeleton, rows, limits, document.rig().colliders.clone())?;
         plan.check_phases()?;
         // 只检查手柄可写性。骨长与父空间使用当帧采样值验证，不能拿静置长度替代。
         for row in plan.rules().iter().filter(|r| r.enabled && matches!(r.kind,
@@ -84,7 +115,6 @@ pub fn solve(
     let drives: Vec<_> = constraints.iter().copied().map(Drive::from).collect();
     let mut pose = Pose::new(Arc::clone(&plan));
     pose.local.copy_from_slice(local);
-    let clock = if dt == 0. { Clock::Reset } else { Clock::Advance(dt) };
     pose.solve(&drives, &state.history, clock, Phase::Complete)?;
     local.copy_from_slice(&pose.local);
     let mut history = History::default();

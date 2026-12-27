@@ -156,13 +156,18 @@ fn prepare_placed_pose(
         controllers: document.rig().controllers.iter().copied().collect(), ..default()
     };
     if mix.is_none() && !document.rig().constraints.is_empty() && !document.rig_is_baked(clip) {
-        let previous = previous.filter(|p| !p.rig.mix && p.clip == clip && time > p.time && p.rig.error.is_none()
+        use feathrise_editor_animation_model::rig::{Clock, solve_with_clock};
+        let previous = previous.filter(|p| !p.rig.mix && p.clip == clip && time >= p.time && p.rig.error.is_none()
             && p.draft.is_none() && draft.is_none() && std::ptr::eq(p.document.as_ptr(), Arc::as_ptr(&document)));
         if let Some(p) = previous { rig.dynamics = p.rig.dynamics.clone(); }
-        let dt = previous.map_or(0., |p| time - p.time);
+        let clock = match previous {
+            None => Clock::Reset,
+            Some(p) if time == p.time => Clock::Paused,
+            Some(p) => Clock::Advance(time - p.time),
+        };
         // 求解器失败时整组回退到原动作，骨架和蒙皮始终使用同一个局部姿态。
-        rig.error = feathrise_editor_animation_model::rig::solve(
-            &document, &document.rig().constraints, &mut local, &mut rig.dynamics, dt).err();
+        rig.error = solve_with_clock(
+            &document, &document.rig().constraints, &mut local, &mut rig.dynamics, clock).err();
     }
     // 先采用节点默认权重。切换到不含形态键轨道的动作时，两份预览容器都能恢复默认值。
     let mut morph_weights: HashMap<_, _> = (0..document.nodes.len()).filter_map(|node|
@@ -539,7 +544,8 @@ pub(super) fn drive(
             let retarget = binding.as_ref().filter(|binding| mix.is_none() && binding.ready())
                 .and_then(|binding| binding.mapping.as_ref()?.retarget.as_ref())
                 .filter(|rig| rig.supports(clip)).cloned();
-            let previous = editor.playing.then(|| runtime.published_pose.clone()).flatten();
+            // 同一播放头位置的重采样保留速度。暂停拖动到另一时刻时显式断开历史。
+            let previous = runtime.published_pose.as_ref().filter(|p| editor.playing || p.time == position).cloned();
             runtime.pending = Some(PendingPose {
                 identity: wanted.clone(),
                 revision: request.0,

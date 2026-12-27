@@ -118,9 +118,10 @@ pub(crate) fn analyze_gait<'a>(
         }
     }
     if !document.rig_is_baked(index)
-        && feathrise_editor_animation_model::rig::channels(
+        && feathrise_editor_animation_model::rig::channels_with_colliders(
             &document.nodes,
             &document.rig().constraints,
+            &document.rig().colliders,
         )?
         .iter()
         .any(|(node, _)| ancestors.contains(node))

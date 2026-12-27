@@ -17,14 +17,15 @@ impl AnimationDocument {
         if self.rig_is_baked(position) { return Err("当前片段已经烘焙，请选择原动作".into()); }
         self.check_complete_channels(clip)?;
         let constraints = &self.rig().constraints;
-        let targets = rig::channels(&self.nodes, constraints)?;
+        let colliders = &self.rig().colliders;
+        let targets = rig::channels_with_colliders(&self.nodes, constraints, colliders)?;
         if targets.is_empty() { return Err("没有已启用且权重大于零的约束".into()); }
         if targets.iter().any(|(node, _)| !self.can_animate_node(*node)) {
             return Err("受驱动的节点含只读矩阵，无法写入标准变换键".into());
         }
 
         // 额外时间点会改变弹簧积分步长。无关物体的关键帧不能影响角色运动。
-        let required = rig::dependencies(&self.nodes, constraints, None)?;
+        let required = rig::dependencies_with_colliders(&self.nodes, constraints, colliders, None)?;
         let times = clip.bake_times(0., self.clip_duration(clip), f64::from(fps), |i| required.contains(&i), cancel)?;
         let mut copy = self.copy_clip(position, "-烘焙")?;
         let dest = Arc::make_mut(&mut copy.clip);

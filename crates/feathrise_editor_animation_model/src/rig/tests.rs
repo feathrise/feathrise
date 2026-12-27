@@ -6,6 +6,9 @@ use crate::{
 };
 use serde_json::json;
 
+mod collision;
+mod secondary_scenarios;
+
 fn skeleton() -> AnimationDocument {
     test_scene(&json!({
         "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0,5,6,7]}],

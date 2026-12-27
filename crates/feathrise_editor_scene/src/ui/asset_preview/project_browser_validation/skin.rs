@@ -122,15 +122,18 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
                 let file_rest = Transform { translation: Vec3::from_array(node.translation),
                     rotation: Quat::from_array(node.rotation), scale: Vec3::from_array(node.scale) };
                 if !same_transform(rest.0, file_rest) { return Ok(None); }
-                // 独占夹具的默认形态不是零，才能区分还原默认值与错误清零。
-                let Some(&[file_morph]) = session.document.morph_weights(NODE) else {
-                    return Err("动画夹具需要一个默认形态权重".into());
-                };
-                if (file_morph - 0.5).abs() > 1e-5 { return Err("动画夹具的默认形态权重不符".into()); }
-                if model_node(world).and_then(|node| node_morph(world, node))
-                    .is_none_or(|weight| (weight - file_morph).abs() > 1e-5) { return Ok(None); }
+                // 控制器重开前已在蒙皮网格上新增一个形态键。首开和其他专项仍要求原始单项。
+                let reopen = run.rig_controls && run.character_mode.as_deref() == Some("reopen");
+                let expected = if reopen { Fixture::Skinned.weights() } else { &[0.5] };
+                if session.document.morph_weights(NODE) != Some(expected) {
+                    return Err(format!("动画夹具的默认形态权重应为 {expected:?}"));
+                }
+                let Some(weights) = model_node(world).and_then(|node| world.get::<MorphWeights>(node))
+                    else { return Ok(None); };
+                if weights.weights() != expected { return Ok(None); }
+                if reopen { run.steps.insert("reopened_skin_weights".into(), json!(weights.weights())); }
                 run.skin.rest = Some(rest);
-                run.skin.rest_morph = Some(file_morph);
+                run.skin.rest_morph = Some(weights.weights()[0]);
             }
             Stage::Clip
         }
@@ -525,6 +528,7 @@ pub(super) fn reopened_morph(world: &mut World, run: &mut Run, window: Entity) -
     capture(world, run, "standalone-glb-skin-morph-reopened.png")
 }
 
+/// 从 GLB 树选中真实源片段，再通过属性栏打开时间轴。仅翻页浏览不会获得写入资格。
 pub(super) fn select_clip(world: &mut World, run: &mut Run, window: Entity, model: &str, id: usize) -> bool {
     let path = run.assets.join(model);
     let row = visible(world, |row: &GlbTreeRow| row.path == path
