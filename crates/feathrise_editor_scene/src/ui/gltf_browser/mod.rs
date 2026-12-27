@@ -541,7 +541,7 @@ impl EditorGltfBrowserState {
     }
 
     #[cfg(test)]
-    pub(in crate::ui) fn load_test_file(&mut self, root: &std::path::Path, relative: &str, document: serde_json::Value) -> std::sync::Arc<content::Index> {
+    pub(crate) fn load_test_file(&mut self, root: &std::path::Path, relative: &str, document: serde_json::Value) -> std::sync::Arc<content::Index> {
         let asset = CachedGltfAsset::test_file(root.join(relative).to_str().unwrap(), document);
         let directory = asset.file.as_ref().unwrap().index.clone();
         self.assets.insert(relative.into(), asset);

@@ -160,6 +160,7 @@ fn resolve(
     let LookupTarget {
         identity,
         root,
+        root_revision,
         author_preview,
         scene_instance,
     } = target;
@@ -178,23 +179,21 @@ fn resolve(
     if scene_instance && instance_id.is_none_or(|id| !instance_spawner.instance_is_ready(id)) {
         state.reset_if_changed(Some(identity), PlacementMeshResolution::WaitingForWorld);
         state.root_entity = Some(root); // 未Ready不遍历未完成层级。
+        state.root_revision = Some(root_revision);
         state.instance_id = instance_id; // 票据变化立即淘汰旧缓存。
         return;
     }
+    // 同 ID 热重载会替换子节点，必须在复用命中、失败结论或 DFS 游标之前撤销上一代。
     let generation_changed = state.root_entity != Some(root)
+        || state.root_revision != Some(root_revision)
         || state.instance_id != instance_id
         || state.source_is_author_preview != author_preview;
     if generation_changed {
         state.reset_resolution(Some(identity.clone()), PlacementMeshResolution::Resolving);
         state.root_entity = Some(root);
+        state.root_revision = Some(root_revision);
         state.instance_id = instance_id;
         state.source_is_author_preview = author_preview;
-        state.lookup = Some(PlacementMeshLookup::new(
-            identity.clone(),
-            root,
-            instance_id,
-            author_preview,
-        )); // 新一代从根开始按预算构造私有完整结果。
     }
 
     if let Some(cached) = state.resolved_primitives() {
@@ -220,12 +219,6 @@ fn resolve(
         state.exact_object_node = None;
         state.frame = None;
         state.resolution = PlacementMeshResolution::Resolving;
-        state.lookup = Some(PlacementMeshLookup::new(
-            identity.clone(),
-            root,
-            instance_id,
-            author_preview,
-        ));
     }
     if matches!(
         state.resolution,
@@ -240,9 +233,10 @@ fn resolve(
         state.lookup = Some(PlacementMeshLookup::new(
             identity.clone(),
             root,
+            root_revision,
             instance_id,
             author_preview,
-        )); // 防御Commands边界或资源恢复导致的缺失游标。
+        )); // 换代和缓存失效都只从根重新开始一次。
     }
 
     let Some(mut lookup) = state.lookup.take() else {
@@ -250,6 +244,7 @@ fn resolve(
     };
     if lookup.identity != identity
         || lookup.root != root
+        || lookup.root_revision != root_revision
         || lookup.instance_id != instance_id
         || lookup.author_preview != author_preview
     {

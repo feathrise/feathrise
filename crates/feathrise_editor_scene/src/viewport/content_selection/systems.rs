@@ -4,14 +4,12 @@ use bevy::camera::primitives::Aabb; // RenderWorld-only水面通过后台完成�
 use bevy::ecs::system::SystemParam; // 多组只读层级查询收拢为一个明确系统参数。
 use bevy::prelude::*; // 输入、相机、射线、资源和层级组件。
 use bevy::time::Real; // 重复点击与双击不受F12暂停玩法虚拟时间影响。
-use feathrise_editor_animation_model::surface::SurfaceIdentity;
 use feathrise_editor_scene_queries::layer_query::{PickGround, legacy_hidden};
 use feathrise_environment::vegetation::{VegetationMeshBatchNode, VegetationMeshRenderIdentity}; // 逐株Mesh提供强层身份，批次Shader节点必须排除伪原点射线。
 use feathrise_scene_content::SceneId; // 当前草稿场景身份隔离跨场景同名运行时内容。
 use feathrise_scene::{
-    ClipmapWaterSurface, DynamicMeshProfileRequests,
-    ScenePlacementPrimitiveVisual, PaintedWaterSurface,
-}; // 摆放根、直接子资产可视标记、统一水面与Mesh层既有按需原型请求。
+    ClipmapWaterSurface, DynamicMeshProfileRequests, PaintedWaterSurface,
+}; // 统一水面与 Mesh 层既有按需原型请求。
 
 use super::helpers::{
     author_layer_anchor, choose_vegetation_candidate, vegetation_layer_candidates,
@@ -59,15 +57,10 @@ pub(crate) struct ViewportContentSelectionQueries<'w, 's> {
     courtyard: Res<'w, CourtyardUiState>, // 院落视口武装时原有 Inspect 拾取必须让出左键。
     pointer: ViewportPointer<'w, 's>,
     model_tree: ParamSet<'w, 's, (Option<DisplayedModel<'w>>, TreeInput<'w>)>,
-    identities: SurfaceIdentity<'w, 's>,
     reveal: Option<ResMut<'w, TreeReveal>>,
     cameras: Query<'w, 's, (&'static Camera, &'static Transform), With<SceneEditorCamera>>, // 相机Transform已由前序Cursor系统写入。
-    parents: Query<'w, 's, &'static ChildOf>, // 候选过滤先有界向上寻找活动摆放根。
-    named_nodes: Query<'w, 's, (&'static Name, &'static ChildOf, Option<&'static feathrise_editor_animation_model::types::EmbeddedNodeIndex>)>, // 恢复显式路径与源 GLB 节点。
     placement_roots: super::placement::PickPlacements<'w, 's>, // 只接受当前场景唯一活动批次或作者预览根。
     gltf_primitives: super::placement::ScenePrimitives<'w, 's>, // 精确作者路径优先原始GLB，不读取临时LOD子资产身份。
-    direct_placement_primitives:
-        Query<'w, 's, (), (With<ScenePlacementPrimitiveVisual>, With<Mesh3d>)>, // 直接子资产没有GltfMeshName，只接受生成侧专用可视标记。
     vegetation_meshes:
         Query<'w, 's, &'static VegetationMeshRenderIdentity, (Without<VegetationMeshBatchNode>, Without<feathrise_scene_core::residency::SceneInstanceOwner>)>, // 逐株普通Mesh可安全进行几何射线；动态批次改走R8落点。
     water_surfaces: Query<
@@ -225,7 +218,6 @@ pub(crate) fn select_editor_viewport_content(
     mouse: Res<ButtonInput<MouseButton>>, // 对象使用完整点击，专用作者工具仍在左键按下时吸取。
     keyboard: Res<ButtonInput<KeyCode>>,  // Ctrl区分吸取与绘制，Alt循环重叠植被层。
     real_time: Res<Time<Real>>,           // F12暂停时仍推进点击节奏。
-    asset_server: Res<AssetServer>,       // Scene0 Mesh句柄恢复当前glTF子资产标签。
     viewport: Option<Res<SceneEditorViewportState>>, // RTT尚未建立时安全忽略点击。
     relocation: Res<PlacementTransformInputState>, // 已武装的资产移动拥有下一次左键。
     (mut editor, cursor_hit): (ResMut<SceneEditorState>, Res<SceneCursorHit>),   // 发布选择、预览模式和可见状态文案。
@@ -290,7 +282,7 @@ pub(crate) fn select_editor_viewport_content(
     };
     let draft = session.draft.as_ref().filter(|_| host == ViewportHost::Scene);
     if source.is_none() && draft.is_none() { return; }
-    let model_hit = |entity| displayed.as_ref()?.hit_row(entity, &queries.identities);
+    let model_hit = |entity| displayed.as_ref()?.hit_row(entity, &queries.gltf_primitives.identities);
     let filter = queries.modes.selection_filter(&editor); // 只在允许选择时沿用用户的类别筛选。
     // 采样前就冻结实例集合。后排命中或空射线也可能在后台期间遇到同根重载、批次换代。
     let placement_stamp = (draft.is_some() && editor.tool == EditorTool::Inspect
@@ -314,10 +306,8 @@ pub(crate) fn select_editor_viewport_content(
                 || is_placement_mesh_candidate(
                     entity,
                     scene_id,
-                    &queries.parents,
                     &queries.placement_roots,
                     &queries.gltf_primitives,
-                    &queries.direct_placement_primitives,
                 ) // Scene0与直接primitive都只允许当前场景活动根的真实可视Mesh进入求交。
         };
         let early_exit = |_| source.is_some() || editor.tool != EditorTool::Inspect; // 场景选择收集重叠候选。
@@ -472,12 +462,10 @@ pub(crate) fn select_editor_viewport_content(
         } else if let Some(hit) = placement_hit_from_entity(
             entity,
             &scene_id,
-            &asset_server,
-            &queries.parents,
-            &queries.named_nodes,
+            &browser,
+            &draft.source_glb_edits,
             &queries.placement_roots,
             &queries.gltf_primitives,
-            &queries.direct_placement_primitives,
         ) {
             if allow_objects
                 && editor.tool != EditorTool::Inspect // 选择模式的资产统一进入候选列表。
@@ -525,12 +513,10 @@ pub(crate) fn select_editor_viewport_content(
                 let Some(hit) = placement_hit_from_entity(
                     *entity,
                     &scene_id,
-                    &asset_server,
-                    &queries.parents,
-                    &queries.named_nodes,
+                    &browser,
+                    &draft.source_glb_edits,
                     &queries.placement_roots,
                     &queries.gltf_primitives,
-                    &queries.direct_placement_primitives,
                 ) else {
                     continue; // 植被Mesh不属于单独摆放资产。
                 };

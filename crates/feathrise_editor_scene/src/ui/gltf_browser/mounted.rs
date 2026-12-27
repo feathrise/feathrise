@@ -172,6 +172,21 @@ impl super::EditorGltfBrowserState {
         Some(properties)
     }
 
+    /// 草稿换上无标签的显示网格后，只能从同一文件的完整 Scene0 节点绑定恢复编号。
+    pub(crate) fn mounted_mesh_index(&self, edits: &crate::authoring::source_glbs::SourceGlbEdits,
+        source: &str, node: usize, path: &[String], name: &str) -> Option<u32> {
+        // 场景事务已冻结实际文件目录。没有场景草稿才允许读磁盘目录，独立标签的同路径草稿不能授予编号。
+        let file = if let Some(version) = edits.version(source) {
+            &version.file
+        } else {
+            self.ready_index(source, None)?;
+            self.assets.get(source)?.file.as_ref()?
+        };
+        let current = file.node_binding(node)?;
+        (current.node_path == path && current.mesh_name == name && (current.valid || name.trim().is_empty()))
+            .then_some(current.mesh_index?)
+    }
+
     /// 无名网格只在当前实例和目录内有效。高亮、取景和编辑都核对同一对编号，不授权持久名称绑定。
     pub(crate) fn unnamed_mesh(&self, mesh: &EditorGltfMeshSelection) -> Option<(usize, u32)> {
         let address = (mesh.node_index?, mesh.mesh_index?);
@@ -179,9 +194,8 @@ impl super::EditorGltfBrowserState {
             || !mesh.mesh_name.trim().is_empty() || self.duplicate_placement_ids.contains(&mesh.placement_id)
             || self.picked_file.as_ref().is_some_and(|row| row.instance.as_ref() != Some(&mesh.placement_id) || !row.current(self))
         { return None; }
-        let current = self.mounted_file(self.placement_asset_paths.get(&mesh.placement_id)?)?.node_binding(address.0)?;
-        (current.mesh_index == mesh.mesh_index && current.mesh_name == mesh.mesh_name
-            && current.node_path == mesh.node_path).then_some(address)
+        let path = self.placement_asset_paths.get(&mesh.placement_id)?;
+        (self.mounted_mesh_index(&self.source_glb_edits, path, address.0, &mesh.node_path, &mesh.mesh_name)? == address.1).then_some(address)
     }
 
     pub(in crate::ui) fn is_current_file_item(&self, path: &Path, item: Option<feathrise_editor_animation_model::data::ContentItem>) -> bool {

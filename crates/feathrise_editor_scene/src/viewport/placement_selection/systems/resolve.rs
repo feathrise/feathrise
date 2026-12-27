@@ -102,6 +102,11 @@ pub(crate) fn resolve_selected_placement_mesh(
             return;
         }
     };
+    // 作者预览也必须已在正式索引登记，避免借用上一代 World 的扫描游标。
+    let Some(root_revision) = root_index.root_revision(root) else {
+        state.reset_if_changed(Some(info.identity), PlacementMeshResolution::WaitingForRoot);
+        return;
+    };
     // 直接网格先建根、再异步加载草稿。子图元完整发布前不能把空层级缓存成缺失。
     if pending.contains(root) {
         state.reset_if_changed(
@@ -118,9 +123,93 @@ pub(crate) fn resolve_selected_placement_mesh(
         LookupTarget {
             identity: info.identity,
             root,
+            root_revision,
             author_preview,
             scene_instance,
         },
         sources,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::placement_instances::observe_placement_world_ready;
+    use crate::viewport::placement_move::interaction_tests::{app, record, register_formal_root};
+    use bevy::{
+        asset::AssetApp,
+        ecs::system::RunSystemOnce,
+        transform::components::TransformTreeChanged,
+        world_serialization::{
+            WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceReady, WorldInstanceSpawner,
+            WorldSerializationPlugin,
+        },
+    };
+    use feathrise_editor_animation_model::surface::NodeSurfaceCandidate;
+
+    fn resolve(app: &mut App) -> &SelectedPlacementViewportState {
+        app.world_mut().run_system_once(resolve_selected_placement_mesh).unwrap();
+        app.world().resource::<SelectedPlacementViewportState>()
+    }
+
+    #[test]
+    fn same_id_reload_restarts_partial_lookup_and_retries_missing_or_failed_selection() {
+        let (mut app, root, _) = app();
+        register_formal_root(&mut app, root, &record());
+        app.add_plugins(WorldSerializationPlugin)
+            .init_asset::<Mesh>()
+            .register_type::<Mesh3d>()
+            .register_type::<Transform>()
+            .register_type::<GlobalTransform>()
+            .register_type::<TransformTreeChanged>()
+            .init_resource::<SelectedPlacementViewportState>()
+            .insert_resource(feathrise_editor_placement::LOOKUP)
+            .add_observer(observe_placement_world_ready);
+        app.world_mut().resource_mut::<SceneEditorState>().tool = EditorTool::Inspect;
+        app.finish();
+        app.cleanup();
+        let asset = app.world_mut().resource_mut::<Assets<WorldAsset>>().add(WorldAsset::new(World::new()));
+        app.world_mut().entity_mut(root).insert(WorldAssetRoot(asset.clone()));
+        for _ in 0..6 { app.update(); }
+        let id = **app.world().get::<WorldInstance>(root).unwrap();
+        assert_eq!(resolve(&mut app).resolution, PlacementMeshResolution::Missing);
+
+        // 用真实 WorldAsset 修改触发同 ID 就绪。空层级、异常父链和未扫完的前缀均不能沿用。
+        let reload = |app: &mut App, content| {
+            let before = app.world().resource::<PlacementInstanceIndex>().root_revision(root).unwrap();
+            app.world_mut().resource_mut::<Assets<WorldAsset>>().get_mut(&asset).unwrap().world = content;
+            for _ in 0..10 { app.update(); }
+            assert_eq!(**app.world().get::<WorldInstance>(root).unwrap(), id);
+            assert_ne!(app.world().resource::<PlacementInstanceIndex>().root_revision(root), Some(before));
+        };
+        let geometry = || {
+            let mut world = World::new();
+            world.spawn(Mesh3d::default());
+            world
+        };
+        reload(&mut app, geometry());
+        assert_eq!(resolve(&mut app).resolution, PlacementMeshResolution::Ready);
+        let broken = app.world_mut().spawn((NodeSurfaceCandidate { node: Entity::PLACEHOLDER }, ChildOf(root))).id();
+        reload(&mut app, World::new());
+        assert!(matches!(resolve(&mut app).resolution, PlacementMeshResolution::Failed(_)));
+        app.world_mut().despawn(broken);
+        let mut large = World::new();
+        for _ in 0..feathrise_editor_scene_model::placement::selection::LOOKUP_OPERATIONS_PER_FRAME * 2 {
+            large.spawn_empty();
+        }
+        reload(&mut app, large);
+        let prefix = |app: &mut App| resolve(app).lookup.as_ref().unwrap().frames[0].next_child;
+        let first = prefix(&mut app);
+        assert!(first > 0);
+        // 另一票据的迟到就绪不得打断当前游标。
+        let stale = WorldInstanceSpawner::default().spawn(Handle::default());
+        app.world_mut().trigger(WorldInstanceReady { entity: root, instance_id: stale });
+        assert!(prefix(&mut app) > first);
+        reload(&mut app, geometry());
+        let state = resolve(&mut app);
+        assert_eq!(state.resolution, PlacementMeshResolution::Ready);
+        assert_eq!(state.source_entities.len(), 1);
+        let mesh = state.source_entities[0];
+        assert!(app.world().get::<Mesh3d>(mesh).is_some());
+    }
 }

@@ -71,6 +71,28 @@ fn stale_or_failed_file_results_preserve_the_previous_complete_index() {
 }
 
 #[test]
+fn scene_mesh_binding_rejects_independent_drafts_and_pending_disk_reloads() {
+    use crate::authoring::source_glbs::SourceGlbEdits;
+    let path = "gltf/shared.glb";
+    let mut browser = EditorGltfBrowserState::default();
+    let mut cached = CachedGltfAsset::test_file(path, serde_json::json!({
+        "scenes":[{"nodes":[0]}], "nodes":[{"name":"树冠","mesh":1}],
+        "meshes":[{"name":"其他","primitives":[{}]}, {"name":"叶片","primitives":[{}]}]
+    }));
+    let independent = std::sync::Arc::new(feathrise_editor_animation_model::data::tests::test_document());
+    cached.draft = Some(std::sync::Arc::downgrade(&independent));
+    browser.assets.insert(path.into(), cached);
+    let read = |browser: &EditorGltfBrowserState|
+        browser.mounted_mesh_index(&SourceGlbEdits::default(), path, 0, &["树冠".into()], "叶片");
+    assert!(browser.ready_index(path, Some(&independent)).is_some());
+    assert_eq!(read(&browser), None);
+    browser.assets.get_mut(path).unwrap().draft = None;
+    assert_eq!(read(&browser), Some(1));
+    browser.pending_asset_invalidations.insert(path.into());
+    assert_eq!(read(&browser), None);
+}
+
+#[test]
 fn mounted_source_rename_undo_keeps_its_node_but_a_disk_replacement_cannot_claim_the_old_selection() {
     let path = "gltf/river.glb";
     let file = |name, x| CachedGltfAsset::test_file(path, serde_json::json!({

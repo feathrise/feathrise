@@ -46,9 +46,10 @@ impl SurfaceIdentity<'_, '_> {
         }
     }
 
-    pub fn resolve(&self, entity: Entity) -> Option<PrimitiveIdentity> {
+    /// 返回真实节点和原图元。直接摆放没有 GLB 编号，仍须核对同一对表面组的实际归属。
+    pub fn original_surface(&self, entity: Entity) -> Option<(Entity, Entity)> {
         let parent = self.parent(entity)?;
-        let (node, original) = if let Ok(candidate) = self.candidates.get(entity) {
+        if let Ok(candidate) = self.candidates.get(entity) {
             if candidate.group != parent { return None; }
             let (None, Some(group)) = self.groups.get(parent).ok()? else { return None; };
             let node = group.node;
@@ -57,15 +58,18 @@ impl SurfaceIdentity<'_, '_> {
             if original_parent != node && self.group_kind(original_parent, node) != Some(SurfaceGroupKind::Original) {
                 return None;
             }
-            (node, candidate.original)
-        } else {
-            let node = if self.node_index(parent).is_some() { parent } else {
-                let (Some(group), None) = self.groups.get(parent).ok()? else { return None; };
-                if self.group_kind(parent, group.node) != Some(SurfaceGroupKind::Original) { return None; }
-                group.node
-            };
-            (node, entity)
-        };
+            return Some((node, candidate.original));
+        }
+        match self.groups.get(parent).ok()? {
+            (None, None) => Some((parent, entity)),
+            (Some(group), None) if self.group_kind(parent, group.node) == Some(SurfaceGroupKind::Original) =>
+                Some((group.node, entity)),
+            _ => None, // 候选组内没有来源标记的实体不能冒充原图元。
+        }
+    }
+
+    pub fn resolve(&self, entity: Entity) -> Option<PrimitiveIdentity> {
+        let (node, original) = self.original_surface(entity)?;
         let primitive = self.originals.get(original).ok()?;
         Some(PrimitiveIdentity { node, node_index: self.node_index(node)?, original,
             index: primitive.index, material: primitive.material, inverted: primitive.inverted })
