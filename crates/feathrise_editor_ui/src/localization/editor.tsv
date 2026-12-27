@@ -692,6 +692,19 @@ animation.content.garment_cancelled	服装操作已取消，模型未改变	Garm
 animation.content.garment_source	已设为来源，可切到另一个图元或 GLB 传递权重	Source set. Switch to another primitive or GLB to transfer weights.
 animation.content.export	所选另存为…	Save Selection As…
 animation.deps.open	检查依赖	Check Dependencies
+animation.deps.health	资产体检	Check GLB
+animation.deps.health_running	正在检查整份 GLB…	Checking the entire GLB…
+animation.deps.health_summary	整份 GLB · 资源 {resources} · 问题 {issues}	Entire GLB · Resources {resources} · Issues {issues}
+animation.deps.no_issues	检查范围内未发现引用问题	No reference issues found in the checked content.
+animation.deps.preview_failed	模型预览加载失败，只能检查可读取的引用。	Model preview failed to load. The report only covers readable references.
+animation.deps.unavailable	GLB 加载失败，无法检查。请重新加载文件。	Cannot inspect the GLB because loading failed. Reload the file.
+animation.deps.no_row	当前目录没有可定位的行，请按报告中的编号和字段检查来源。	No matching row in this tree. Check the resource index and field in the report.
+animation.deps.failed	整份 GLB 检查未完成。{reason}	GLB check incomplete. {reason}
+animation.deps.rig	请先退出外部动作预览	Exit the external animation preview first.
+animation.deps.private_chunk	chunks[{index}] 无法检查私有数据块 {kind} 的引用	chunks[{index}] References in private chunk {kind} could not be checked.
+animation.deps.required_extension	extensionsRequired[{index}] 无法检查必需扩展 {name}	extensionsRequired[{index}] Cannot check required extension {name}.
+animation.deps.default_scene	chunks[0] /scene → scenes[{index}] 不存在	chunks[0] /scene → scenes[{index}] does not exist.
+animation.deps.root_extension	chunks[0] 无法核对 /extensions{field} 的资源引用	chunks[0] Could not verify resource references in /extensions{field}.
 animation.deps.previous_user	上一使用者	Previous User
 animation.deps.next_user	下一使用者	Next User
 animation.deps.running	正在检查所选资源…	Checking selected resources…

@@ -741,6 +741,20 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
             return Err("GLB 所选资源和依赖的实际使用者回执缺失".into());
         }
         screenshots.push(read_author_screenshot(&output.join("glb-dependencies.png"))?);
+        let located = &created["health_location"];
+        if !created["health_first"].as_str().is_some_and(|s| s.contains("materials[1]") && s.contains("VENDOR_health_first"))
+            || !created["health_second"].as_str().is_some_and(|s| s.contains("materials[2]") && s.contains("VENDOR_health_second"))
+            || located["kind"] != "materials" || located["index"] != 2 || located["name"] != "FixtureMaterial"
+            || located["highlighted"] != true || located["history"] != 0 || located["cursor"] != 0 || located["dirty"] != false {
+            return Err(format!("整份 GLB 体检未按编号定位同名未挂接材质，或改变了历史：{located}"));
+        }
+        let health = project.context.asset_roots[0].join("scene/asset-health.glb");
+        if fs::read(health).map_err(|e| e.to_string())? != fixture::asset_health_fixture()? {
+            return Err("资产体检改写了来源 GLB".into());
+        }
+        for name in ["glb-health.png", "glb-health-located.png"] {
+            screenshots.push(read_author_screenshot(&output.join(name))?);
+        }
         screenshots.push(read_author_screenshot(&output.join("glb-content-composition.png"))?);
         // 只移动本次夹具创建、字节仍与源样一致的动作文件。新进程不能沿用前一个窗口的冻结快照。
         let assets = &project.context.asset_roots[0];

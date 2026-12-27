@@ -66,7 +66,60 @@ impl GlbStructure {
     }
 
     pub fn resource_dependencies_in(&self, root: Option<&Path>, cancel: &AtomicBool) -> Result<GlbDependencies, String> {
-        self.dependencies(None, root, cancel)
+        let mut report = self.dependencies(None, root, cancel)?;
+        // 这些字段在资源表之外。读取器已验证首块是 JSON，定位到真实块号，不虚构场景或目录行。
+        if !self.chunks.is_empty() && self.json.get("scene").is_some() {
+            let issue = match index_field(&self.json, "scene") {
+                Ok(i) if report.get("scenes", i).is_none() => Some(format!("→ scenes[{i}] 不存在")),
+                Err(error) => Some(error),
+                _ => None,
+            };
+            if let Some(reason) = issue {
+                report.issues.push(GlbDependencyIssue {
+                    owner: GlbResourceId { kind: "chunks", index: 0 }, reason: format!("chunks[0] /scene {reason}"),
+                });
+            }
+        }
+        // 根扩展可能不在声明表中。与清理预览共用这次检查，不能把未知的私有引用当成无使用者。
+        if let Some(extensions) = self.json.get("extensions") {
+            let mut problem = |field: String| report.issues.push(GlbDependencyIssue {
+                owner: GlbResourceId { kind: "chunks", index: 0 },
+                reason: format!("chunks[0] 无法核对 /extensions{field} 的资源引用"),
+            });
+            if let Some(fields) = extensions.as_object() {
+                for (key, value) in fields {
+                    active(cancel)?;
+                    let Some(variants) = value["variants"].as_array().filter(|_| key == "KHR_materials_variants"
+                        && value.as_object().is_some_and(|v| v.len() == 1)) else {
+                        problem(format!("/{key}"));
+                        continue;
+                    };
+                    for (index, variant) in variants.iter().enumerate() {
+                        active(cancel)?;
+                        if !variant["name"].is_string() || variant.as_object().is_none_or(|v| v.len() != 1) {
+                            problem(format!("/{key}/variants/{index}"));
+                        }
+                    }
+                }
+            } else { problem(String::new()); }
+        }
+        for (index, name) in list(&self.json, "extensionsRequired")?.iter().enumerate() {
+            active(cancel)?;
+            if name.as_str().is_some_and(super::super::extensions::known_extension) { continue; }
+            report.issues.push(GlbDependencyIssue {
+                owner: GlbResourceId { kind: "extensionsRequired", index },
+                reason: format!("extensionsRequired[{index}] 无法检查必需扩展 {}", name.as_str().unwrap_or("（名称无效）")),
+            });
+        }
+        for (index, chunk) in self.private_chunks() {
+            active(cancel)?;
+            report.issues.push(GlbDependencyIssue {
+                owner: GlbResourceId { kind: "chunks", index },
+                reason: format!("chunks[{index}] 无法检查私有数据块 0x{:08X} 的引用", chunk.kind),
+            });
+        }
+        active(cancel)?;
+        Ok(report)
     }
 
     fn dependencies(&self, selection: Option<&Selection>, root: Option<&Path>, cancel: &AtomicBool)

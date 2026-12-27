@@ -1,7 +1,7 @@
 //! 文件自身的 GLB 目录。场景中的模型引用和独立标签都从此处取得行、资源身份和层级。
 
 use serde::Deserialize;
-use feathrise_editor_animation_model::data::{AnimationDocument, ContentItem, ContentKind};
+use feathrise_editor_animation_model::data::{AnimationDocument, ContentItem, ContentKind, GlbResourceId};
 use feathrise_editor_animation_model::request::SourceAnimationClip;
 use std::{
     collections::{BTreeSet, HashMap, HashSet},
@@ -82,6 +82,9 @@ pub struct Index {
     // 同一目录的多个主场景视图共用地址令牌；仅后台建视图时访问，不在交互帧加锁。
     node_identities: Mutex<HashMap<usize, Arc<()>>>,
     mesh_rows: HashMap<usize, usize>,
+    skin_rows: HashMap<usize, usize>,
+    // 仅显示顺序与编码顺序不同时保存映射。常规目录的动作行号就是文件序号。
+    clip_order: Vec<usize>,
     scene_zero: Range<usize>,
     default_scene: usize,
     scenes: Range<usize>,
@@ -115,6 +118,7 @@ impl Index {
         let mut parents = Vec::with_capacity(rows.len());
         let mut node_rows = Vec::new();
         let mut mesh_rows = HashMap::new();
+        let mut skin_rows = HashMap::new();
         let mut scene_zero_start = None;
         let mut scenes = None;
         let mut loose_root = None;
@@ -134,6 +138,7 @@ impl Index {
             }
             if row.kind == Kind::LooseNodes { loose_root = Some(index); }
             if matches!(row.kind, Kind::Mesh(_)) { mesh_rows.entry(row.index).or_insert(index); }
+            if matches!(row.kind, Kind::Skin(_)) { skin_rows.entry(row.index).or_insert(index); }
             if matches!(row.kind, Kind::Resources(_)) { default_folds.push(index); }
             if row.name.chars().nth(CAPTION_CHARS).is_some() {
                 // 标题只需首段，完整长名的小写搜索文本在后台建立，纯小写名称继续借用原串。
@@ -154,7 +159,13 @@ impl Index {
         let scene_zero = scene_zero_start.map_or(0..0, |raw| raw..ends[raw]);
         let scenes = scenes.map_or(0..0, |(first, last)| first..ends[last]);
         let loose_nodes = loose_root.map_or(0..0, |root| root..ends[root]);
-        Ok(Self { loose_nodes, rows, ends, parents, node_rows, node_identities: Mutex::new(HashMap::new()), mesh_rows, scene_zero, default_scene: 0, scenes, default_folds, compact_branches,
+        let clips = &rows[..rows.partition_point(|row| row.kind == Kind::Animation)];
+        let mut clip_order = Vec::new();
+        if !clips.is_sorted_by_key(|row| row.index) {
+            clip_order.extend(0..clips.len());
+            clip_order.sort_unstable_by_key(|&raw| clips[raw].index);
+        }
+        Ok(Self { loose_nodes, rows, ends, parents, node_rows, node_identities: Mutex::new(HashMap::new()), mesh_rows, skin_rows, clip_order, scene_zero, default_scene: 0, scenes, default_folds, compact_branches,
             long_names, scene_metadata_node: None, details: Default::default() })
     }
 
@@ -172,6 +183,10 @@ impl Index {
         for raw in self.scene_zero.clone() {
             let row = &self.rows[raw];
             if matches!(row.kind, Kind::Node | Kind::Joint) { self.node_rows[row.index] = raw; }
+            if matches!(row.kind, Kind::Skin(_)) && !self.skin_rows.get(&row.index)
+                .is_some_and(|current| self.scene_zero.contains(current)) {
+                self.skin_rows.insert(row.index, raw);
+            }
             if matches!(row.kind, Kind::Mesh(_)) && !self.mesh_rows.get(&row.index)
                 .is_some_and(|&current| self.scene_zero.contains(&current))
             {
@@ -250,6 +265,29 @@ impl Index {
             && self.parent(raw) == Some(owner)).then_some(raw)
     }
     pub fn mesh_row(&self, mesh: usize) -> Option<usize> { self.mesh_rows.get(&mesh).copied() }
+
+    /// 体检和依赖按原数组编号定位。资源组的子项连续排列，只查询固定的分组表，不扫描虚拟行。
+    pub fn resource_row(&self, id: GlbResourceId) -> Option<usize> {
+        let raw = match id.kind {
+            "nodes" => self.node_row(id.index)?,
+            "meshes" => self.mesh_row(id.index)?,
+            "skins" => *self.skin_rows.get(&id.index)?,
+            "animations" => {
+                let raw = self.clip_order.get(id.index).copied().unwrap_or(id.index);
+                self.source_clip(raw)?;
+                raw
+            }
+            _ => {
+                let group = self.default_folds.iter().copied().find(|&raw|
+                    matches!(self.rows[raw].kind, Kind::Resources(kind) if kind.key() == id.kind))?;
+                let raw = group.checked_add(1)?.checked_add(id.index)?;
+                let item = self.get(raw)?.content_item()?;
+                if item.kind.key() != id.kind || item.id != id.index { return None; }
+                raw
+            }
+        };
+        self.tree_depth(raw).map(|_| raw)
+    }
 
     /// 多图元网格只接受用户明确选中的图元，不能擅自把形态键加在第一个图元。
     pub fn morph_row(&self, node: usize, requested: Option<usize>) -> Option<usize> {
@@ -1091,6 +1129,35 @@ fn build_index(document: Document, draft: Option<&AnimationDocument>, cancel: &A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dependency_rows_resolve_file_indices_without_matching_display_names() {
+        let cancel = AtomicBool::new(false);
+        let index = from_json(&serde_json::json!({
+            "scenes":[{"nodes":[0]}], "nodes":[{"mesh":0,"skin":0}],
+            "meshes":[{"primitives":[{}]}], "skins":[{"joints":[0]}],
+            "materials":[{"name":"同名"},{"name":"同名"}], "textures":[{"source":0}],
+            "images":[{"uri":"missing.png"}]
+        }), None, &cancel).unwrap();
+        let row = |kind, index_in_file| index.resource_row(GlbResourceId { kind, index: index_in_file });
+        assert_eq!(row("nodes", 0), index.node_row(0));
+        assert_eq!(row("meshes", 0), index.mesh_row(0));
+        for (kind, id) in [("materials",1), ("textures",0), ("images",0), ("skins",0)] {
+            let raw = row(kind, id).unwrap();
+            assert_eq!(index.get(raw).unwrap().index, id);
+            assert_eq!(index.get(raw).unwrap().content_item().unwrap().kind.key(), kind);
+        }
+        assert!(row("materials", 2).is_none());
+        assert!(row("textures", usize::MAX).is_none());
+        assert!(row("bufferViews", 0).is_none());
+        // 作者删除过片段并重排显示后，文件序号 0 对应稳定 ID 3，行号 0 对应稳定 ID 9。
+        let clips = [9, 3].into_iter().map(|index| Row {
+            kind: Kind::Animation, index, name: "同名".into(), depth: 0,
+        }).collect();
+        let index = Index::new(clips, &cancel).unwrap();
+        assert_eq!(index.resource_row(GlbResourceId { kind: "animations", index: 0 }), Some(1));
+        assert_eq!(index.resource_row(GlbResourceId { kind: "animations", index: 1 }), Some(0));
+    }
 
     #[test]
     fn branch_edits_preserve_the_target_subtree_and_its_ancestors() {

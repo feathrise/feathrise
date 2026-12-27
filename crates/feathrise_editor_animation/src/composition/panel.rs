@@ -104,6 +104,7 @@ pub(super) struct State {
     copied_info: Option<CopyInfo>,
     inspection: Option<dependencies::Inspection>,
     dependency_busy: bool,
+    load_failed: bool,
     mapping: mapping::Editor,
     /// None 为常规目录，试播时记录当前版本以便按变化刷新同一组控件。
     motion: Option<bool>,
@@ -174,6 +175,8 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
         "root-bake" => Button::RootBake,
         "root-close" => Button::RootClose,
         "dependencies" => Button::Dependency(dependencies::Action::Open),
+        "asset-health" => Button::Dependency(dependencies::Action::Health),
+        "dependency-locate" => Button::Dependency(dependencies::Action::Locate),
         "dependency-next" => Button::Dependency(dependencies::Action::Next),
         "dependency-close" => Button::Dependency(dependencies::Action::Close),
         "export" => Button::Export,
@@ -265,6 +268,7 @@ fn queue_paste(
 }
 
 fn input(
+    mut commands: Commands,
     mut contexts: ParamSet<(AnimationContext, Option<ResMut<InputFocus>>)>,
     mut panel: ResMut<State>,
     mut state: ResMut<AnimationEditorState>,
@@ -298,7 +302,7 @@ fn input(
             if !click.is_clicked() { continue; }
             match button {
                 Button::Dependency(dependencies::Action::Close) => dependencies::close(&mut panel, retirement.as_deref_mut()),
-                Button::Dependency(dependencies::Action::Open) => panel.dependency_busy = true,
+                Button::Dependency(dependencies::Action::Open | dependencies::Action::Health) => panel.dependency_busy = true,
                 _ => continue,
             }
             state.mouse_owned = true;
@@ -398,7 +402,7 @@ fn input(
             if updated { return; }
             let context = contexts.p0();
             if let Err(error) = dependencies::input(action, &mut panel, &mut state, &selection, &context.host,
-                &preview, &media, retirement.as_deref_mut()) {
+                &preview, &media, retirement.as_deref_mut(), &mut commands) {
                 panel.show_feedback = true;
                 state.status = error;
             }

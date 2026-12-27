@@ -10,6 +10,25 @@ fn model() -> GlbStructure {
     glb
 }
 
+#[test]
+fn whole_file_reports_root_reference_required_extension_and_exact_private_chunk() {
+    let mut glb = animated_mesh();
+    glb.json["scene"] = json!(99);
+    glb.json["extensions"] = json!({"VENDOR_palette":{"material":0}});
+    glb.json["extensionsRequired"] = json!(["KHR_texture_transform", "VENDOR_unreadable"]);
+    let before = glb.encode().unwrap();
+    let private = glb.chunks.iter().position(|c| c.kind == UNKNOWN_CHUNK).unwrap();
+    let report = glb.resource_dependencies_in(None, &AtomicBool::new(false)).unwrap();
+    for (kind, index, field) in [("chunks", 0, "/scene → scenes[99]"), ("extensionsRequired", 1, "VENDOR_unreadable"),
+        ("chunks", 0, "/extensions/VENDOR_palette"),
+        ("chunks", private, "0x0AB123CD")] {
+        assert!(report.issues.iter().any(|e| e.owner.kind == kind && e.owner.index == index && e.reason.contains(field)),
+            "{:?}", report.issues);
+    }
+    assert!(!report.issues.iter().any(|e| e.owner.kind == "extensionsRequired" && e.owner.index == 0));
+    assert_eq!(before, glb.encode().unwrap());
+}
+
 fn library() -> GlbStructure {
     let mut glb = model();
     glb.json["samplers"] = json!([{"wrapS":33071}, {"wrapS":10497}]);

@@ -25,8 +25,12 @@ fn active(cancel: &AtomicBool) -> Result<(), String> {
 }
 
 impl GlbStructure {
+    fn private_chunks(&self) -> impl Iterator<Item = (usize, &Chunk)> {
+        self.chunks.iter().enumerate().filter(|(_, c)| !matches!(c.kind, JSON_CHUNK | BIN_CHUNK))
+    }
+
     fn check_transfer_chunks(&self) -> Result<(), String> {
-        if self.chunks.iter().any(|c| !matches!(c.kind, JSON_CHUNK | BIN_CHUNK)) {
+        if self.private_chunks().next().is_some() {
             return Err("该 GLB 含有未支持的私有数据块，无法安全重排所选资源".into());
         }
         Ok(())

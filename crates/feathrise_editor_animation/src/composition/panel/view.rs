@@ -58,7 +58,8 @@ pub(crate) fn scene() -> impl Scene {
                 @button(Button::Map(mapping::Action::Toggle), "骨架映射")--
                 @button(Button::Map(mapping::Action::Definition), "人形定义")--
                 @button(Button::CopyGarment, "复制为服装")-- @button(Button::Export, "所选另存为…")--
-                @button(Button::Dependency(dependencies::Action::Open), "检查依赖")]--
+                @button(Button::Dependency(dependencies::Action::Open), "检查依赖")--
+                @button(Button::Dependency(dependencies::Action::Health), "资产体检")]--
             @dependencies::scene()--
             @mapping::scene()--
             ClipboardInfo Text("") Pickable::IGNORE Node { display: Display::None, width: percent(100), min_width: px(0) }
@@ -154,6 +155,9 @@ pub(super) fn sync(
         panel.slot_drag = None;
     }
     let writable = panel.path.as_ref().is_some_and(|path| state.source_write_blocker(path).is_none());
+    let failed = state.failed == state.active && state.active.as_ref().and_then(|path| path.extension())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
+    if panel.load_failed != failed { panel.load_failed = failed; }
     // 预览的开始和取消不换文档或选区，仍须撤下或恢复原粘贴及材质按钮。
     if panel.writable != writable { panel.writable = writable; }
     let controls = state.current().filter(|_| panel.slots_open && writable).map_or((false,false,false), |s|
@@ -174,8 +178,11 @@ pub(super) fn sync(
     // 文件本身即可定义角色；只读目录长度，不为显示按钮在每帧遍历关节。
     let can_define = writable && current.is_some_and(|doc| !doc.read_only && doc.content_count(ContentKind::Skin) > 0);
     let can_export = bound && selection.has_items() && current.is_some_and(|doc| !doc.read_only);
+    // 文件根和无骨架的资源库也可体检。试播期间沿用根运动面板，结束后恢复检查结果。
+    let health = dependencies::visible(&panel, dependencies::Action::Health, &selection);
     for mut n in &mut body {
-        n.display = display(current.is_some() && (motion.is_some() || can_define || item.is_some() || panel.copied.is_some() || panel.exporting || panel.show_feedback));
+        n.display = display(failed || current.is_some() && (motion.is_some() || health || panel.inspection.is_some()
+            || can_define || item.is_some() || panel.copied.is_some() || panel.exporting || panel.show_feedback));
     }
     for mut n in &mut out {
         n.display = display(panel.export);
@@ -248,7 +255,7 @@ pub(super) fn feedback(
         }
     }
     for (mut text, mut node) in &mut lines {
-        let visible = panel.dependency_busy || panel.show_feedback && !state.status.is_empty();
+        let visible = panel.load_failed || panel.dependency_busy || panel.show_feedback && !state.status.is_empty();
         let display = if visible {
             Display::Flex
         } else {
@@ -258,7 +265,11 @@ pub(super) fn feedback(
             node.display = display;
         }
         if visible {
-            let message = locale.editor_notice(if panel.dependency_busy { "请等待当前动画任务完成" } else { &state.status });
+            let message = if panel.load_failed {
+                format!("{}\n{}", locale.text("animation.deps.unavailable"), locale.editor_notice(&state.status)).into()
+            } else {
+                locale.editor_notice(if panel.dependency_busy { "请等待当前动画任务完成" } else { &state.status })
+            };
             if text.as_str() != message.as_ref() { **text = message.into_owned(); }
         }
     }
