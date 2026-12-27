@@ -302,8 +302,8 @@ fn apply_bound_pose(
     if let Some(joints) = &pose.model_local {
         // 源模型的辅助节点及目标缺少的指骨不占写入预算，源节点索引也可超出当前预算。
         let end = end.min(joints.len());
-        for &(source, value) in joints.iter().take(end).skip(cursor) {
-            write_joint(source, value);
+        for joint in joints.iter().take(end).skip(cursor) {
+            write_joint(joint.source, joint.local);
         }
         return end;
     }
@@ -328,18 +328,20 @@ fn publish_pose(runtime: &mut PreviewRuntime, bank: usize) {
 }
 
 /// 在同一个后台姿态任务中合成目标完整层级，保留没有动画轨道的目标基准节点。
-pub(super) fn apply_retarget(pose: &mut Pose, rig: &feathrise_editor_animation_model::retarget::RigRetarget) {
-    let sampled = rig.sample(&pose.local);
-    if let Some(target) = &rig.target {
-        let mut local = target.rest.clone();
-        for &(source, transform) in &sampled {
-            if let Some(Some(index)) = target.source_to_target.get(source)
-                && let Some(node) = local.get_mut(*index) { *node = transform; }
-        }
-        // 源轨道与目标骨架各用自己的节点序号；普通父节点仍参与目标世界姿态。
-        pose.model_world = Some(world_matrices(&target.nodes, &local));
+pub(super) fn apply_retarget(
+    pose: &mut Pose,
+    rig: &feathrise_editor_animation_model::retarget::RigRetarget,
+) -> Result<(), String> {
+    let sampled = rig.mapping.sample(&pose.local)?;
+    let target = &rig.mapping.target;
+    let mut local = target.local().to_vec();
+    for joint in &sampled {
+        // 模型矩阵按目标索引，手柄和双缓冲容器按来源索引。不能假定两份 GLB 的数组顺序相同。
+        local[joint.target] = joint.local;
     }
+    pose.model_world = Some(target.world_for(&local)?);
     pose.model_local = Some(sampled);
+    Ok(())
 }
 
 /// 模型候选仍按原预算写入隐藏容器，整副姿态完成才更新公开容器索引。
@@ -464,10 +466,24 @@ pub(super) fn drive(
         && let Some(result) = runtime.pending.as_mut().and_then(|pending| check_ready(&mut pending.task))
     {
         let pending = runtime.pending.take().expect("刚完成的唯一姿态任务");
-        if let Some(mut prepared) = result {
-            if wanted == pending.identity && pending.binding_revision == binding_revision
-                && accepts((pending.revision, pending.clip, pending.time))
-            {
+        let current = wanted == pending.identity && pending.binding_revision == binding_revision
+            && accepts((pending.revision, pending.clip, pending.time));
+        let prepared = match result {
+            Ok(prepared) => prepared,
+            Err(error) => {
+                // 只让归属仍有效的任务报告失败，旧任务既不能撤下新角色，也不能覆盖新的状态提示。
+                if current && let Some(binding) = binding.as_mut() {
+                    binding.failed = true;
+                    binding.hide(&mut commands);
+                    binding.revision = binding.revision.wrapping_add(1);
+                    editor.model_status = format!("动作重定向失败：{error}");
+                    set_native_scene_hidden(&mut runtime, &preview, false, &mut commands);
+                }
+                return;
+            }
+        };
+        if let Some(mut prepared) = prepared {
+            if current {
                 if pending.view_only {
                     if runtime.complete
                         && runtime.published_pose.as_ref().is_some_and(|pose| Arc::ptr_eq(pose, &prepared.pose))
@@ -526,15 +542,19 @@ pub(super) fn drive(
                 view_only: published.is_some(),
                 task: AsyncComputeTaskPool::get().spawn(async move {
                     drop(retired);
-                    let pose = published.or_else(|| snapshot.map(|document| {
+                    let pose = if let Some(pose) = published {
+                        pose
+                    } else if let Some(document) = snapshot {
                         let mut pose = prepare_placed_pose(document, clip, position, draft, root, previous.as_deref(), mix.as_deref());
                         if let Some(rig) = retarget {
-                            apply_retarget(&mut pose, &rig);
+                            apply_retarget(&mut pose, &rig)?;
                         }
                         Arc::new(pose)
-                    }))?;
+                    } else {
+                        return Ok(None);
+                    };
                     let skeleton = view.map(|view| skeleton::build(&pose, view));
-                    Some(PreparedPose { pose, skeleton })
+                    Ok(Some(PreparedPose { pose, skeleton }))
                 }),
             });
         }

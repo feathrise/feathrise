@@ -1,9 +1,24 @@
 //! 曲线采样与关键帧结构操作；插入、删除和重排始终以完整关键帧携带三次切线。
 
 use super::types::*;
-use bevy::math::{EulerRot, Quat, Vec3};
+use bevy::math::{EulerRot, Quat, Vec3, Vec4};
+use crate::retarget::sdk::{self, Interpolation, RotationKey, RotationTrack};
 
 impl Keyframe {
+    /// glTF 三次旋转的切线是四维导数，长度有意义。放入 SDK 之前只补缺省零值。
+    fn rotation_key(&self) -> RotationKey {
+        let tangent = |values: &[f32]| match values {
+            &[x, y, z, w] => Vec4::new(x, y, z, w),
+            _ => Vec4::ZERO,
+        };
+        RotationKey {
+            time: self.time,
+            value: Quat::from_slice(&self.value),
+            incoming: tangent(&self.in_tangent),
+            outgoing: tangent(&self.out_tangent),
+        }
+    }
+
     /// glTF 使用 XYZW 每秒导数，曲线手柄使用 XYZ 欧拉角度每秒。先求局部角速度再解三个转轴的贡献。
     pub fn curve_slope(&self, axis: usize, outgoing: bool, rotation: bool) -> Option<f32> {
         let tangent = if outgoing { &self.out_tangent } else { &self.in_tangent };
@@ -20,6 +35,32 @@ impl Keyframe {
 }
 
 impl Channel {
+    /// 只在后台导入任务中转换整条轨。普通试播仅把相邻两键借给同一插值器。
+    pub fn rotation_track(&self) -> Result<RotationTrack, String> {
+        if self.path != "rotation" { return Err("需要骨骼旋转通道".into()); }
+        self.validate()?;
+        Ok(RotationTrack {
+            interpolation: Interpolation::parse(&self.interpolation)?,
+            keys: self.keys.iter().map(Keyframe::rotation_key).collect(),
+        })
+    }
+
+    pub fn from_rotation_track(track: RotationTrack) -> Self {
+        let mode = track.interpolation.as_str();
+        let tangent = |value: Vec4| {
+            if mode == "CUBICSPLINE" || value != Vec4::ZERO { value.to_array().to_vec() } else { Vec::new() }
+        };
+        let keys = track.keys.into_iter().map(|key| Keyframe {
+            time: key.time,
+            value: key.value.to_array().to_vec(),
+            in_tangent: tangent(key.incoming),
+            out_tangent: tangent(key.outgoing),
+        }).collect();
+        let mut channel = Self::transform("rotation", keys);
+        channel.interpolation = mode.into();
+        channel
+    }
+
     pub fn next_interpolation(&self) -> &'static str {
         match self.interpolation.as_str() {
             "LINEAR" => "STEP",
@@ -136,20 +177,17 @@ impl Channel {
 
     /// 精简候选和播放共用同一个插值器。候选直接借两端键，避免为每个采样点复制整条轨道。
     pub(super) fn sample_segment(&self, before: &Keyframe, after: &Keyframe, time: f32) -> Vec<f32> {
+        if self.path == "rotation" && before.value.len() == 4 && after.value.len() == 4
+            && let Ok(mode) = Interpolation::parse(&self.interpolation)
+        {
+            return sdk::sample_rotation_segment(before.rotation_key(), after.rotation_key(), mode, time)
+                .to_array().to_vec();
+        }
         if self.interpolation == "STEP" {
             return self.normalized_rotation(before.value.clone());
         }
         let duration = after.time - before.time;
         let amount = (time - before.time) / duration;
-        if self.interpolation == "LINEAR"
-            && self.path == "rotation"
-            && before.value.len() == 4
-            && after.value.len() == 4
-        {
-            let before = quat(&before.value);
-            let after = quat(&after.value);
-            return before.slerp(after, amount).normalize().to_array().to_vec();
-        }
         let values = if self.interpolation == "CUBICSPLINE" {
             hermite(before, after, amount, duration, false)
         } else {
@@ -299,23 +337,7 @@ pub(super) fn hermite(
     duration: f32,
     derivative: bool,
 ) -> Vec<f32> {
-    let t = amount as f64;
-    let duration = duration as f64;
-    let (h00, h10, h01, h11) = if derivative {
-        (
-            (6.0 * t * t - 6.0 * t) / duration,
-            3.0 * t * t - 4.0 * t + 1.0,
-            (-6.0 * t * t + 6.0 * t) / duration,
-            3.0 * t * t - 2.0 * t,
-        )
-    } else {
-        (
-            2.0 * t * t * t - 3.0 * t * t + 1.0,
-            (t * t * t - 2.0 * t * t + t) * duration,
-            -2.0 * t * t * t + 3.0 * t * t,
-            (t * t * t - t * t) * duration,
-        )
-    };
+    let [h00, h10, h01, h11] = sdk::hermite_weights(amount, duration, derivative);
     before
         .value
         .iter()

@@ -317,7 +317,8 @@ def load_reference(path):
             f"参考动作 {path.name} 触及 Blender 内置 glTF 导入器的节点递归深度限制。"
             "可在绑骨面板切换到原生方式"
         ) from error
-    rigs = [obj for obj in objects if obj.type == "ARMATURE" and PREFIX + "Hips" in obj.data.bones]
+    rigs = [obj for obj in objects if obj.type == "ARMATURE"
+            and ("Hips" in obj.data.bones or PREFIX + "Hips" in obj.data.bones)]
     if len(rigs) != 1:
         raise ValueError("请选择只包含一套 Mixamo 人形骨架的参考动作")
     rig = rigs[0]
@@ -388,7 +389,8 @@ def fit_bones(rig, markers, points, height):
         for name, marker in limb.items():
             heads[side.capitalize() + name] = markers[f"{side}_{marker}"]
     required = set(heads) | {"Spine", "Spine1", "Spine2", "LeftShoulder", "RightShoulder"}
-    missing = sorted(name for name in required if PREFIX + name not in rig.data.bones)
+    # 只对查找键去旧前缀，保留参考模型上真实的骨骼名和顶点组名。
+    missing = sorted(required.difference(bones))
     if missing:
         raise ValueError(f"参考动作骨架缺少关节 {', '.join(missing)}")
 

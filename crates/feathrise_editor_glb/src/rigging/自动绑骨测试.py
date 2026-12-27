@@ -130,6 +130,19 @@ class BlenderRiggingTests(unittest.TestCase):
                 self.worker["load_reference"](self.reference)
             self.assertIs(result.exception, other)
 
+    def test_reference_accepts_plain_and_legacy_hips_without_renaming(self):
+        document = {"animations": [{}], "skins": [{}]}
+        for name in ("Hips", "mixamorig:Hips"):
+            rig = mock.Mock(type="ARMATURE")
+            rig.data.bones = {name: object()}
+            rig.pose.bones = []
+            with self.subTest(name=name), mock.patch.dict(
+                self.worker, bpy=mock.Mock(), glb_document=mock.Mock(return_value=document),
+                import_glb=mock.Mock(return_value={rig}),
+            ):
+                self.assertIs(self.worker["load_reference"](self.reference), rig)
+                self.assertEqual(list(rig.data.bones), [name])
+
     def test_wrist_walk_follows_each_direct_child_at_any_depth(self):
         def bone(name):
             return types.SimpleNamespace(name=name, children=[])

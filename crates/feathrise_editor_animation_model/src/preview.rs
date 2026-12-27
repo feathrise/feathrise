@@ -45,8 +45,8 @@ pub struct Pose {
     pub morph_weights: std::collections::HashMap<usize, Vec<f32>>,
     /// 仅记录片段中有材质键的节点。实际图元和材质句柄由当前预览容器解析。
     pub materials: std::collections::BTreeMap<usize, SceneMotionMaterialSample>,
-    /// 只保存已匹配的目标关节变换，以源节点索引定位容器中的实体。
-    pub model_local: Option<Vec<(usize, Transform)>>,
+    /// 同一份采样同时保留来源索引和目标索引，直接供隐藏容器和目标骨架使用。
+    pub model_local: Option<Vec<crate::retarget::sdk::JointPose>>,
     pub world: Vec<Mat4>,
     /// 外部动作按目标 GLB 节点编号合成的世界矩阵；源 Pose.world 仍属于动作文件。
     pub model_world: Option<Vec<Mat4>>,
@@ -104,7 +104,7 @@ pub struct PendingPose {
     pub clip: usize,
     pub time: u32,
     pub view_only: bool,
-    pub task: Task<Option<PreparedPose>>,
+    pub task: Task<Result<Option<PreparedPose>, String>>,
 }
 
 #[derive(Clone, Copy, PartialEq)]

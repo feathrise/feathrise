@@ -1,28 +1,15 @@
 //! 角色自身定义跟随关节节点，跨文件方案按来源骨架保存。两者都进入目标 GLB 的结构草稿。
 use super::{AnimationDocument, GlbStructure, json};
-use crate::retarget::JointProfile;
-use sha2::{Digest, Sha256};
-
-const KEY: &str = "feathriseHumanoidMappings";
+use crate::retarget::{JointProfile, sdk::{self, MAPPINGS_KEY as KEY}};
 
 impl AnimationDocument {
     /// 顺序、动画和外层包装名称可以不同。静置姿势与父级关系由每次转换重新核对。
     pub fn humanoid_key(&self, candidates: &[usize]) -> String {
-        let mut names: Vec<_> = candidates.iter().map(|&i| &self.nodes[i].name).collect();
-        names.sort_unstable();
-        let mut digest = Sha256::new();
-        for name in names {
-            digest.update((name.len() as u64).to_le_bytes());
-            digest.update(name.as_bytes());
-        }
-        digest.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+        sdk::humanoid_key(candidates.iter().map(|&i| self.nodes[i].name.as_str()))
     }
 
     pub fn humanoid_profile(&self, key: &str) -> Result<Option<JointProfile>, String> {
-        self.source_structure().json()["asset"]["extras"][KEY].get(key)
-            .map(|value| serde_json::from_value(value.clone())
-                .map_err(|_| "角色文件中的人形映射方案格式不受支持".to_owned()))
-            .transpose()
+        sdk::humanoid_profile(&self.source_structure().json()["asset"]["extras"][KEY], key)
     }
 }
 

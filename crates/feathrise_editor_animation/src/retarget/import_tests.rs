@@ -3,6 +3,8 @@ use super::{*, tests::test_rig};
 use crate::{composition, data::{Clip, ContentKind, ContentSpan, Keyframe}, resources::Edit};
 use std::path::Path;
 
+mod preview_paste;
+
 fn rotate(clip: &mut Clip, doc: &AnimationDocument, i: usize, axis: Vec3) {
     let keys = [0., 1.].map(|time| Keyframe {
         time, value: Quat::from_axis_angle(axis, time).to_array().into(),
@@ -156,7 +158,7 @@ fn common_names_and_saved_manual_pair_are_shared_by_preview_and_batch_paste() {
         assert_eq!(actual.node_name, target.nodes[index].name);
         let mut local = RestFrame::new(&source.nodes).local;
         local[index].rotation = Quat::from_slice(&source.clips[clip].channels[0].sample(0.41));
-        let expected = rig.sample(&local).into_iter().find(|(i, _)| *i == index).unwrap().1;
+        let expected = rig.mapping.sample(&local).unwrap().into_iter().find(|p| p.source == index).unwrap().local;
         assert!(Quat::from_slice(&actual.sample(0.41)).abs_diff_eq(expected.rotation, 1e-5));
     }
 }
@@ -174,7 +176,7 @@ fn spine_alignment_uses_head_before_shoulders_regardless_of_node_order() {
         source.clips.push(clip);
         let rig = mapping(&source, &target).unwrap().retarget.unwrap();
         let rest = RestFrame::new(&source.nodes);
-        let (_, spine) = rig.sample(&rest.local).into_iter().find(|(i, _)| *i == 2).unwrap();
+        let spine = rig.mapping.sample(&rest.local).unwrap().into_iter().find(|p| p.source == 2).unwrap().local;
         assert!(spine.rotation.abs_diff_eq(Quat::IDENTITY, 1e-5), "{swapped}");
     }
 }
@@ -198,10 +200,14 @@ fn stale_optional_pair_rejects_the_whole_batch_until_explicitly_cleared() {
     // 目标关节改名或删除后不能借旧方案吞掉第二个片段的旋转轨。
     let stale = save("已删除的包装骨");
     assert!(composition::import(&stale, &source, &rows(0), true).is_ok());
+    let preview = mapping(&source, &stale).unwrap().retarget.unwrap();
+    assert!(preview.supports(0) && !preview.supports(1));
     let error = composition::import(&stale, &source, &rows(1), true).err().unwrap();
+    assert_eq!(preview.clips[1].as_ref().unwrap_err(), &error);
     assert!(error.contains("Wrapper"), "{error}");
     assert!(stale.clips.is_empty());
     let mut approved = save("");
+    assert!(mapping(&source, &approved).unwrap().retarget.unwrap().supports(1));
     let edit = composition::import(&approved, &source, &rows(1), true).unwrap();
     edit.apply(&mut approved, true).unwrap();
     assert_eq!(approved.clips.len(), 2);
@@ -231,10 +237,10 @@ fn retarget_folds_rotating_spine_helpers_without_changing_the_target_hierarchy()
         if stepped { source.clips[0].channels[1].interpolation = "STEP".into(); }
         let Edit::AppendClips { clips, .. } = composition::import(&target, &source, &rows(0), true).unwrap() else { panic!() };
         let channel = clips[0].channels.iter().find(|c| c.node == 3).unwrap();
-        for t in [0., 0.13, 0.45, 0.52, 0.99, 1.] {
+        for t in [0., 0.13, 0.45, 0.52, 0.99, 1.0f32.next_down(), 1.] {
             let mut local = RestFrame::new(&source.nodes).local;
             for c in &source.clips[0].channels { local[c.node].rotation = Quat::from_slice(&c.sample(t)); }
-            let expected = rig.sample(&local).into_iter().find(|(i, _)| *i == 3).unwrap().1.rotation;
+            let expected = rig.mapping.sample(&local).unwrap().into_iter().find(|p| p.source == 3).unwrap().local.rotation;
             let actual = Quat::from_slice(&channel.sample(t));
             assert!((actual - expected).length() < 0.001, "{t} {stepped}");
         }

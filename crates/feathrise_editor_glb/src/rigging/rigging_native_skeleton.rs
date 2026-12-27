@@ -10,7 +10,7 @@ use super::{
 use bevy::prelude::{Quat, Vec2, Vec3};
 use std::{
     borrow::Cow,
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -589,23 +589,22 @@ impl<'a> Reference<'a> {
             return Err("参考骨架关节数量无效".into());
         }
         let mut names = HashMap::new();
-        let mut unique = HashSet::new();
-        unique.try_reserve(joints.len()).map_err(|_| "无法分配参考骨架关节名称索引")?;
+        names.try_reserve(joints.len()).map_err(|_| "无法分配参考骨架关节名称索引")?;
         let children = joint_children(joints, cancel)?;
         let mut pending = Vec::new();
         for (i, joint) in joints.iter().enumerate() {
             active(cancel)?;
-            if joint.name.is_empty()
-                || !unique.insert(joint.name.as_str())
+            // 前缀仅影响参考查找。写回仍取 joint.name，保留旧动作、辅助骨和挂点引用。
+            let name = joint.name.strip_prefix("mixamorig:")
+                .filter(|key| MAIN_CHAINS.iter().any(|chain| chain.contains(key)))
+                .unwrap_or(&joint.name);
+            if name.is_empty()
+                || names.insert(name, i).is_some()
                 || !joint.position.is_finite()
                 || !joint.rotation.is_finite()
                 || !(1e-8..=1e8).contains(&joint.rotation.length_squared())
             {
                 return Err("参考骨架包含重名或姿态无效的关节".into());
-            }
-            if let Some(name) = joint.name.strip_prefix("mixamorig:") {
-                names.try_reserve(1).map_err(|_| "无法分配参考人体关节映射")?;
-                names.insert(name, i);
             }
             if joint.parent.is_none() {
                 push_reserved(&mut pending, i, "无法分配参考骨架根关节索引")?;
@@ -632,7 +631,7 @@ impl<'a> Reference<'a> {
         self.names
             .get(name)
             .copied()
-            .ok_or_else(|| format!("参考动作骨架缺少关节 mixamorig:{name}"))
+            .ok_or_else(|| format!("参考动作骨架缺少关节 {name}"))
     }
 
     fn validate_chains(&self, cancel: &AtomicBool) -> Result<(), String> {

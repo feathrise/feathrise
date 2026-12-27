@@ -242,8 +242,7 @@ impl TreeState {
     /// 重定向预览中场景树使用目标节点索引，动作姿态使用已发布映射中的源节点索引。
     pub fn mapped_focus_node(&self, mapping: &SkeletonMapping) -> Option<usize> {
         let row = self.result()?.as_ref().ok()?.get(self.selected_row?)?;
-        matches!(row.kind, data::Kind::Node | data::Kind::Joint)
-            .then(|| mapping.names.get(&row.name).copied()).flatten()
+        AnimationBoneRows::Mapped(Some(mapping)).node(row)
     }
 }
 
@@ -329,7 +328,8 @@ impl AnimationBoneRows<'_> {
         }
         match self {
             Self::Direct => Some(row.index),
-            Self::Mapped(mapping) => mapping.and_then(|m| m.names.get(&row.name).copied()),
+            Self::Mapped(mapping) => mapping.and_then(|m| m.retarget.as_ref())?
+                .mapping.source_for_target(row.index),
         }
     }
 }

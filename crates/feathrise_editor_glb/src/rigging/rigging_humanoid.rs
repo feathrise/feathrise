@@ -15,7 +15,8 @@ pub(super) fn reference() -> Value {
             }
             children.as_array_mut().unwrap().push(index.into());
         }
-        nodes.push(json!({"name":format!("mixamorig:{name}"), "translation":offset}));
+        // 内置骨架直接使用规范部位名。外部参考的真实节点名由原生拟合器原样带入。
+        nodes.push(json!({"name":name, "translation":offset}));
         index
     };
     let hips = add("Hips", None, [0., 0.60, 0.]);

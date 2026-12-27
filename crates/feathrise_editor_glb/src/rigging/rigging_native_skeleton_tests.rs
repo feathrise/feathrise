@@ -215,6 +215,23 @@ fn fitted_joints_keep_identity_and_align_reference_axes() {
 }
 
 #[test]
+fn reference_keeps_distinct_auxiliary_names_outside_the_fitted_chains() {
+    let cancel = AtomicBool::new(false);
+    let model = person(false);
+    let (markers, _) = estimate(&model, &cancel).unwrap();
+    let mut joints = reference(&markers);
+    // 只把拟合器要找的标准部位按新旧拼写对齐。两个原名不同的自定义辅助骨可并存。
+    for name in ["Helper", "mixamorig:Helper"] {
+        joints.push(Joint {
+            name: name.into(), parent: Some(0), position: joints[0].position + Vec3::Y * 0.01,
+            rotation: Quat::IDENTITY,
+        });
+    }
+    let fitted = fit(&model, &joints, &markers, &cancel).unwrap();
+    assert!(fitted.iter().zip(joints).all(|(f, j)| f.name == j.name && f.parent == j.parent));
+}
+
+#[test]
 fn detects_and_fits_a_human_model_with_33_mesh_parts() {
     let cancel = AtomicBool::new(false);
     let mut model = person(false);

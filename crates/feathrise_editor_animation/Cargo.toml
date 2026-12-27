@@ -19,5 +19,6 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]
+feathrise_character = { workspace = true } # 仅测试用真实 AnimationClip 对照预览与保存回读。
 image = { workspace = true }
 feathrise_editor_animation_model = { workspace = true, features = ["runtime_test_support"] }
