@@ -6,6 +6,7 @@ use super::{
     writer::{AppendBuffer, encode_chunks},
 };
 use bevy::prelude::{Mat4, Quat, Transform, Vec3};
+use feathrise_scene_content::rig::{checked_trs, decompose};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::Arc};
 
@@ -715,19 +716,6 @@ fn read_trs(node: &Value) -> Result<Transform, String> {
     })
 }
 
-fn checked_trs(mut transform: Transform) -> Result<Transform, String> {
-    let length = transform.rotation.length_squared();
-    if !transform.translation.is_finite()
-        || !transform.scale.is_finite()
-        || !length.is_finite()
-        || length < f32::MIN_POSITIVE
-    {
-        return Err("GLB 节点的局部变换无效".into());
-    }
-    transform.rotation = transform.rotation.normalize();
-    Ok(transform)
-}
-
 pub(super) fn local_matrix(node: &Value) -> Result<Mat4, String> {
     if let Some(matrix) = node.get("matrix") {
         if ["translation", "rotation", "scale"]
@@ -750,31 +738,6 @@ fn invert(matrix: Mat4) -> Result<Mat4, String> {
         return Err("目标父节点的变换不可逆".into());
     }
     Ok(matrix.inverse())
-}
-
-fn decompose(matrix: Mat4) -> Result<Transform, String> {
-    if !matrix.is_finite() {
-        return Err("节点变换超出有限浮点范围".into());
-    }
-    if matrix.determinant() == 0.0 {
-        return Err("节点含零缩放，无法重新分解局部坐标".into());
-    }
-    let (scale, rotation, translation) = matrix.to_scale_rotation_translation();
-    let transform = checked_trs(Transform {
-        scale,
-        rotation,
-        translation,
-    })?;
-    let restored = transform.to_matrix().to_cols_array();
-    if !matrix
-        .to_cols_array()
-        .into_iter()
-        .zip(restored)
-        .all(|(input, output)| (input - output).abs() <= 1.0e-5 * input.abs().max(1.0))
-    {
-        return Err("当前变换包含无法用 GLB 节点表示的剪切".into());
-    }
-    Ok(transform)
 }
 
 fn write_trs(node: &mut Value, transform: Transform) {

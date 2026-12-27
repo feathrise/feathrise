@@ -226,7 +226,7 @@ impl AnimationDocument {
             warnings.push(format!("骨骼集合只读保留：{error}"));
             Default::default()
         });
-        let rig = super::RigDefinition::read(json, &nodes).unwrap_or_else(|error| {
+        let rig = super::rigging::read(json, &nodes).unwrap_or_else(|error| {
             warnings.push(format!("骨骼约束只读保留：{error}"));
             super::RigDefinition::default()
         });
