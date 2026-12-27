@@ -321,17 +321,13 @@ pub fn onion_skin(world: &World) -> Option<[usize; 2]> {
 /// 核对原相机实际看得到的线带首尾和点数，不能用后台算好的临时点冒充显示结果。
 #[cfg(feature = "validation")]
 pub fn motion_path(world: &World, node: usize) -> Option<(Vec3, Vec3, usize)> {
-    use bevy::camera::visibility::RenderLayers;
-    let state = world.resource::<AnimationEditorState>();
-    let session = state.current()?;
-    if !session.show_motion_path || session.selected_node != Some(node) { return None; }
-    let camera = world.resource::<AssetPreviewState>().camera?;
-    let layers = world.get::<RenderLayers>(camera)?;
-    let assets = world.resource::<Assets<GizmoAsset>>();
-    world.iter_entities().find_map(|entity| {
-        if !entity.contains::<super::motion_path::MotionPath>()
-            || !layers.intersects(entity.get::<RenderLayers>()?) { return None; }
-        let lines = assets.get(&entity.get::<Gizmo>()?.handle)?.buffer().buffer();
+    let session = world.resource::<AnimationEditorState>().current()?;
+    super::skeleton::visible_lines::<super::motion_path::MotionPath>(world).find_map(|(path, asset)| {
+        // 根运动试播跟随目标根，普通轨迹仍须与原开关和选骨一致。两者均核对当前相机看见的实体。
+        if path.node != node || !path.root_motion && (!session.show_motion_path || session.selected_node != Some(node)) {
+            return None;
+        }
+        let lines = asset.buffer().buffer();
         let points = lines.strip_positions.iter().copied().filter(|point| point.is_finite());
         Some((points.clone().next()?, points.clone().next_back()?, points.count()))
     })

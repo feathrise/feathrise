@@ -278,7 +278,53 @@ pub struct FootAnchor {
     pub document: Arc<super::data::AnimationDocument>,
 }
 
-/// 分层试播先产出只读候选，确认复用原候选，不在后台重新采样另一份动作。
+/// 目标模型空间相对首帧的位移和连续偏航。时间保持原片段的秒值。
+#[derive(Clone, Copy, Debug)]
+pub struct RootMotionSample {
+    pub time: f32,
+    pub translation: Vec3,
+    /// 弧度，允许越过 ±π 和整圈边界。
+    pub yaw: f32,
+}
+
+#[derive(Clone, Debug)]
+pub struct RootMotionClips {
+    pub moving: Arc<super::data::Clip>,
+    pub in_place: Arc<super::data::Clip>,
+    pub target_node: usize,
+    /// 模型空间首帧髋位置。轨迹围绕此点转动，不能绕场景原点转动。
+    pub anchor: Vec3,
+    pub samples: Arc<[RootMotionSample]>,
+    pub baked: bool,
+}
+
+impl RootMotionClips {
+    pub fn clip(&self, moving: bool) -> &Arc<super::data::Clip> {
+        if moving { &self.moving } else { &self.in_place }
+    }
+
+    /// 在同步采样点左乘原地模型矩阵，复原带运动姿势。帧间为位移与连续偏航的插值。
+    pub fn transform_at(&self, time: f32) -> Option<Mat4> {
+        let sample = self.sample_at(time)?;
+        Some(Mat4::from_translation(self.anchor + sample.translation)
+            * Mat4::from_rotation_y(sample.yaw) * Mat4::from_translation(-self.anchor))
+    }
+
+    /// 并排预览以同一秒值调用 sampled_local。偏航已展开，帧间插值不会折回 ±π。
+    pub fn sample_at(&self, time: f32) -> Option<RootMotionSample> {
+        if !time.is_finite() { return None; }
+        let upper = self.samples.partition_point(|s| s.time <= time);
+        if upper == 0 { return self.samples.first().copied(); }
+        let a = self.samples[upper - 1];
+        let Some(b) = self.samples.get(upper) else { return Some(a); };
+        let t = (time - a.time) / (b.time - a.time);
+        Some(RootMotionSample {
+            time, translation: a.translation.lerp(b.translation, t), yaw: a.yaw + (b.yaw - a.yaw) * t,
+        })
+    }
+}
+
+/// 分层和根运动试播先产出只读候选，确认复用同一份曲线。
 pub enum BakeTarget {
     Rig,
     /// 确认试看后只修复新副本的一个异常键，源片段与已有历史保留。
@@ -289,6 +335,8 @@ pub enum BakeTarget {
     ConfirmMix(super::data::ClipSnapshot),
     /// 与烘焙共用任务身份和取消票据，结果只能作为报告发布。
     InspectQuality(Box<super::resources::QualityReport>),
+    PreviewRootMotion { source: Arc<super::data::AnimationDocument>, position: usize, moving: bool },
+    ConfirmRootMotion { clips: Arc<RootMotionClips>, moving: bool },
 }
 
 pub enum Command {

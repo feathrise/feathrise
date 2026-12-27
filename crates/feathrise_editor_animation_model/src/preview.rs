@@ -28,6 +28,8 @@ pub struct RigFrame {
     pub root: Mat4,
     /// 组合草稿与源动作共用片段编号，离开试播后不能拿上一帧组合姿态开始编辑。
     pub mix: bool,
+    /// 原地版与带运动版可共用文档、片段与播放头，仍需核对实际发布的临时曲线。
+    pub trial_clip: Weak<super::data::Clip>,
     pub dynamics: crate::rig::RigState,
     pub controllers: std::collections::HashSet<usize>,
     pub error: Option<String>,
@@ -294,7 +296,8 @@ impl PreviewRuntime {
     pub fn rig_pose_published(&self, editor: &AnimationEditorState) -> bool {
         self.in_place_hidden_scene.is_some()
             && self.published_pose.as_ref().is_some_and(|pose|
-                pose.rig.mix == editor.mix_preview().is_some()
+                editor.mix_preview().map_or(!pose.rig.mix, |preview|
+                    std::ptr::eq(pose.rig.trial_clip.as_ptr(), Arc::as_ptr(&preview.clip)))
                     && editor.current().is_some_and(|session| pose.matches_session(session)))
     }
 
@@ -316,9 +319,7 @@ impl PreviewRuntime {
             && preview.model_document_visible()
             && preview.model.as_ref().is_some_and(|model|
                 model.target == super::media::AssetPreviewModelTarget::Scene0)
-            && editor
-                .active_document()
-                .is_some_and(|document| !document.clips.is_empty())
+            && (editor.mix_preview().is_some() || editor.active_document().is_some_and(|doc| !doc.clips.is_empty()))
             && editor
                 .source()
                 .zip(preview.scene_root())

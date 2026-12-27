@@ -1,7 +1,7 @@
 //! 运动轨迹只随片段、曲线、实例和选骨变化。相机和播放头移动时复用世界坐标线带。
 
 use super::{
-    data::{AnimationDocument, Channel},
+    data::{AnimationDocument, Channel, Clip},
     preview::{PreviewRuntime, SkeletonView, sample_channel},
     resources::AnimationEditorState,
     types::PoseProperty,
@@ -22,7 +22,12 @@ use std::{
 };
 
 #[derive(Component)]
-pub(super) struct MotionPath;
+pub(super) struct MotionPath {
+    #[cfg(feature = "validation")]
+    pub(super) node: usize,
+    #[cfg(feature = "validation")]
+    pub(super) root_motion: bool,
+}
 
 #[derive(Clone, Copy, PartialEq)]
 struct Source {
@@ -33,9 +38,32 @@ struct Source {
     resolution: usize,
 }
 
-struct Job {
+/// 原片段和试播共用文档及片段编号。弱引用让换参数后的旧轨迹失效，又不会保留旧曲线。
+struct Input {
     source: Source,
     document: Weak<AnimationDocument>,
+    moving: Option<Weak<Clip>>,
+}
+
+impl Input {
+    fn matches(&self, source: Source, document: &Arc<AnimationDocument>, moving: Option<&Arc<Clip>>) -> bool {
+        self.source == source
+            && std::ptr::eq(self.document.as_ptr(), Arc::as_ptr(document))
+            && self.moving.as_ref().map(Weak::as_ptr) == moving.map(Arc::as_ptr)
+    }
+
+    fn marker(&self) -> MotionPath {
+        MotionPath {
+            #[cfg(feature = "validation")]
+            node: self.source.node,
+            #[cfg(feature = "validation")]
+            root_motion: self.moving.is_some(),
+        }
+    }
+}
+
+struct Job {
+    input: Input,
     cancel: Arc<AtomicBool>,
     task: Task<Option<GizmoAsset>>,
 }
@@ -43,7 +71,7 @@ struct Job {
 #[derive(Default)]
 pub(super) struct Display {
     job: Option<Job>,
-    shown: Option<(Source, Weak<AnimationDocument>, Entity)>,
+    shown: Option<(Input, Entity)>,
 }
 
 impl Display {
@@ -55,19 +83,29 @@ impl Display {
         runtime: &PreviewRuntime,
         view: Option<SkeletonView>,
         root: Mat4,
+        motion: Option<&crate::root_motion::PreparedMotion>,
     ) {
+        // 原地试播仍显示同一次提取的移动轨迹。模型空间已适配，场景摆放只在 build 中乘一次。
+        let moving = motion.map(|motion| &motion.moving);
         let requested = view.and_then(|view| {
             let s = state.current()?;
-            let node = view.selected?;
-            if !s.show_motion_path
-                || !s.document.bone_visible(node)
-                || !state.editable()
-                || !runtime.complete
-                || runtime.published_skeleton_view?.selected != Some(node)
-                || !runtime.published_pose.as_ref()?.matches_session(s)
-            {
+            let pose = runtime.published_pose.as_ref()?;
+            let published = runtime.published_skeleton_view?;
+            if !runtime.complete || !pose.matches_session(s) || pose.rig.mix != motion.is_some() {
                 return None;
             }
+            let node = if let Some(motion) = motion {
+                if pose.rig.root != root { return None; }
+                motion.target_node
+            } else {
+                let node = view.selected?;
+                if !s.show_motion_path || !state.editable() || published.selected != Some(node) {
+                    return None;
+                }
+                node
+            };
+            // 单显或隐藏仍约束目标髋轨迹。锁定只保护写入，不能阻止试播。
+            if !s.document.bone_visible(node) { return None; }
             // 一个画布像素一个时间样本，上限沿用骨架每批 256 个关节、每关节两圈五点的上传量。
             let resolution = (view.camera.size.x.ceil() as usize)
                 .clamp(1, super::skeleton::JOINTS_PER_BATCH * 10);
@@ -82,20 +120,18 @@ impl Display {
                 &s.document,
             ))
         });
-        let matches = |source: Source, document: &Weak<AnimationDocument>| {
-            requested.is_some_and(|(wanted, doc)| {
-                wanted == source && std::ptr::eq(document.as_ptr(), Arc::as_ptr(doc))
-            })
+        let matches = |input: &Input| {
+            requested.is_some_and(|(source, document)| input.matches(source, document, moving))
         };
-        if let Some((source, doc, entity)) = &self.shown {
-            if matches(*source, doc) && commands.get_entity(*entity).is_ok() {
+        if let Some((input, entity)) = &self.shown {
+            if matches(input) && commands.get_entity(*entity).is_ok() {
                 return;
             }
             commands.entity(*entity).try_despawn();
             self.shown = None;
         }
         if let Some(job) = &mut self.job {
-            let valid = matches(job.source, &job.document);
+            let valid = matches(&job.input);
             if !valid {
                 job.cancel.store(true, Ordering::Relaxed);
             }
@@ -107,35 +143,47 @@ impl Display {
                 // 两套骨架层轮换显示，静态轨迹随原相机一起切换，关节本身继续标记当前帧。
                 let entity = spawn_skeleton_lines(
                     commands,
-                    MotionPath,
+                    job.input.marker(),
                     assets.add(lines),
                     RenderLayers::from_layers(&SCENE_EDITOR_ANIMATION_SKELETON_LAYERS),
                     SELECTED_LINE_WIDTH,
                 );
-                self.shown = Some((job.source, job.document, entity));
+                self.shown = Some((job.input, entity));
                 return;
             }
         }
         if let Some((source, document)) = requested {
             let document = document.clone();
             let cancel = Arc::new(AtomicBool::new(false));
+            let moving = moving.cloned();
             self.job = Some(Job {
-                source,
-                document: Arc::downgrade(&document),
+                input: Input {
+                    source,
+                    document: Arc::downgrade(&document),
+                    moving: moving.as_ref().map(Arc::downgrade),
+                },
                 cancel: cancel.clone(),
                 task: AsyncComputeTaskPool::get()
-                    .spawn(async move { build(&document, source, &cancel) }),
+                    .spawn(async move { build(&document, source, moving.as_deref(), &cancel) }),
             });
         }
     }
 }
 
 /// 无约束时只采样父链。受控关节还要计入目标和极向的帧间键，其他物体的键不能影响弹簧积分。
-fn build(document: &AnimationDocument, source: Source, cancel: &AtomicBool) -> Option<GizmoAsset> {
-    let clip = document.clips.get(source.clip)?;
-    let duration = document.clip_duration(clip);
+fn build(
+    document: &AnimationDocument, source: Source, moving: Option<&Clip>, cancel: &AtomicBool,
+) -> Option<GizmoAsset> {
+    // 试播快照已经按目标骨架烘焙，含末帧键；不能按原片段编号读取时长或二次求解。
+    let (clip, duration) = if let Some(clip) = moving {
+        (clip, clip.duration())
+    } else {
+        let clip = document.clips.get(source.clip)?;
+        (clip, document.clip_duration(clip))
+    };
     let constraints = &document.rig().constraints;
-    let inputs = if !document.rig_is_baked(source.clip) && constraints.iter().any(|c| c.enabled && c.weight > 0.) {
+    let inputs = if moving.is_none() && !document.rig_is_baked(source.clip)
+        && constraints.iter().any(|c| c.enabled && c.weight > 0.) {
         Some(rig::dependencies(&document.nodes, constraints, Some(source.node)).ok()?)
     } else { None };
     let mut chain = Vec::new();
@@ -234,9 +282,10 @@ fn bone_collection_retires_hidden_motion_path_while_solo_member_keeps_it() {
         let view = SkeletonView { camera, selected: Some(node), onion: None };
         runtime.published_skeleton_view = Some(view);
         let source = Source { node, clip: 0, fps: editor.fps, root, resolution: 400 };
-        let entity = world.spawn(MotionPath).id();
-        let mut display = Display { shown: Some((source, Arc::downgrade(&doc), entity)), ..default() };
-        display.update(&mut world.commands(), &mut Assets::default(), &editor, &runtime, Some(view), root);
+        let input = Input { source, document: Arc::downgrade(&doc), moving: None };
+        let entity = world.spawn(input.marker()).id();
+        let mut display = Display { shown: Some((input, entity)), ..default() };
+        display.update(&mut world.commands(), &mut Assets::default(), &editor, &runtime, Some(view), root, None);
         world.flush();
         assert_eq!(world.get::<MotionPath>(entity).is_some(), node == 3);
         assert!(display.job.is_none());
@@ -266,7 +315,7 @@ fn constrained_path_includes_target_keys_and_matches_the_baked_pose_under_the_sa
     assert!(original.rig.error.is_none() && left.abs_diff_eq(baked.world[3], 1e-5));
     let root = Mat4::from_translation(Vec3::new(1., 4., 3.));
     let source = Source { node:3, clip:0, fps:30, root, resolution:1024 };
-    let path = build(&doc, source, &cancel).unwrap();
+    let path = build(&doc, source, None, &cancel).unwrap();
     let expected = (root * left).transform_point3(Vec3::ZERO);
     assert!(path.buffer().buffer().strip_positions.iter().any(|p| p.abs_diff_eq(expected, 1e-5)));
 }
@@ -289,7 +338,7 @@ fn motion_path_follows_ancestors_subframe_keys_instance_and_curve_changes() {
     };
     let cancel = AtomicBool::new(false);
     let points = |doc: &AnimationDocument| {
-        let asset = build(doc, source, &cancel).unwrap();
+        let asset = build(doc, source, None, &cancel).unwrap();
         let buffer = asset.buffer().buffer();
         buffer
             .strip_positions
@@ -316,5 +365,42 @@ fn motion_path_follows_ancestors_subframe_keys_instance_and_curve_changes() {
     hips.insert_key(1., vec![2., 2., 0.]).unwrap();
     assert_ne!(points(&document).last(), before.last());
     cancel.store(true, Ordering::Relaxed);
-    assert!(build(&document, source, &cancel).is_none());
+    assert!(build(&document, source, None, &cancel).is_none());
+}
+
+#[cfg(test)]
+#[test]
+fn root_preview_uses_the_moving_clip_and_rejects_stale_results() {
+    use super::{data::{RigConstraint, RigEdit, RigKind}, kinematics_tests::legs};
+    let doc = Arc::new(legs().edit_structure(|draft| draft.edit_rig(RigEdit::Add(RigConstraint {
+        node: 3, target: 6, weight: 1., enabled: true,
+        kind: RigKind::Copy { translation: true, rotation: false, scale: false },
+    })).map(drop)).unwrap());
+    let mut moving = doc.clips[0].clone();
+    moving.channels.retain(|c| c.node == 0 && c.path == "translation");
+    moving.channels[0].insert_key(1.5, vec![2., 2., 0.]).unwrap();
+    let moving = Arc::new(moving);
+    let root = Mat4::from_rotation_translation(Quat::from_rotation_y(0.7), Vec3::new(2., 0., -4.));
+    let source = Source { node: 3, clip: 0, fps: 30, root, resolution: 1024 };
+    let input = Input { source, document: Arc::downgrade(&doc), moving: Some(Arc::downgrade(&moving)) };
+    assert!(input.matches(source, &doc, Some(&moving)));
+    assert!(!input.matches(source, &doc, None));
+    assert!(!input.matches(source, &doc, Some(&Arc::new((*moving).clone()))));
+
+    // 试播用实际父链的纯平移，原片段只有一秒且带约束。若取错片段或再次求解，左脚会落在别处。
+    let cancel = AtomicBool::new(false);
+    let path = build(&doc, source, Some(&moving), &cancel).unwrap();
+    let points = path.buffer().buffer().strip_positions;
+    for time in [0., 0.37, 1.5] {
+        let local = super::preview::sampled_local(&doc.nodes, &moving.channels, time);
+        let world = super::preview::world_matrices(&doc.nodes, &local)[source.node];
+        let expected = (root * world).transform_point3(Vec3::ZERO);
+        assert!(points.iter().any(|p| p.abs_diff_eq(expected, 1e-5)));
+    }
+    let mut empty_target = (*doc).clone();
+    empty_target.clips.clear();
+    assert!(build(&empty_target, source, Some(&moving), &cancel).is_some());
+    assert!(build(&empty_target, source, None, &cancel).is_none());
+    cancel.store(true, Ordering::Relaxed);
+    assert!(build(&doc, source, Some(&moving), &cancel).is_none());
 }

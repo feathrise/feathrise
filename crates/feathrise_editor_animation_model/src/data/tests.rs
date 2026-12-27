@@ -817,14 +817,18 @@ fn external_gltf_reads_all_channels_and_explicitly_refuses_writeback() {
     std::fs::write(&path, serde_json::to_vec(&json).expect("JSON")).expect("GLTF");
     let doc = AnimationDocument::load(&path).expect("读取 GLTF");
     assert!(doc.read_only);
+    assert!(doc.disk_unchanged(&path).unwrap());
     assert_eq!(doc.clips[0].channels.len(), 2);
     assert!(
         doc.save(&path)
             .expect_err("拒绝写回外置 GLTF")
             .contains("仅可查看")
     );
-    // 来源重解析沿用同一快照，即使外部 BIN 已经变更。
-    std::fs::write(directory.0.join("animation.bin"), b"changed").unwrap();
+    // 只改等长 BIN 中没有被采样的末字节，曲线仍相同，但磁盘版本已经变化。
+    let mut changed = std::fs::read(directory.0.join("animation.bin")).unwrap();
+    *changed.last_mut().unwrap() ^= 1;
+    std::fs::write(directory.0.join("animation.bin"), changed).unwrap();
+    assert!(!doc.disk_unchanged(&path).unwrap());
     let reparsed = doc.from_frozen_bytes(doc.source.bytes.to_vec()).unwrap();
     assert!(Arc::ptr_eq(&doc.source.buffers[0], &reparsed.source.buffers[0]));
 }
@@ -1123,6 +1127,7 @@ fn missing_external_image_does_not_admit_an_unverified_edit() {
     let doc = AnimationDocument::load(&path).unwrap();
     assert!(doc.read_only);
     assert!(doc.warnings.iter().any(|warning| warning.contains("图片来源未冻结")));
+    assert!(!doc.disk_unchanged(&path).unwrap());
     assert!(doc.save(&path).is_err());
     assert!(super::GlbExternalSnapshot::capture(&path, &glb(&json, &binary)).is_err());
 }

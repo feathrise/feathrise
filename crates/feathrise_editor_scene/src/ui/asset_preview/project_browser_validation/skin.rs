@@ -135,19 +135,11 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             Stage::Clip
         }
         Stage::Clip => {
-            let path = run.assets.join(PATH);
-            let row = visible(world, |row: &GlbTreeRow| row.path == path
-                && row.item == (ContentItem { kind: ContentKind::Animation, id: 0 }));
-            if row.is_none() { collapse_skeleton(world, run, window); return Ok(None); }
-            if !click_entity(world, run, window, row) { return Ok(None); }
+            if !select_clip(world, run, window, PATH, 0) { return Ok(None); }
             Stage::OpenClip
         }
         Stage::OpenClip => {
-            let selected = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
-            if selected.path.as_deref() != Some(run.assets.join(PATH).as_path())
-                || selected.item != Some(ContentItem { kind: ContentKind::Animation, id: 0 }) { return Ok(None); }
-            let button = visible(world, |_: &OpenTreeClip| true);
-            if !click_entity(world, run, window, button) { return Ok(None); }
+            if !open_clip(world, run, window, 0) { return Ok(None); }
             Stage::Select
         }
         Stage::Select => {
@@ -533,6 +525,26 @@ pub(super) fn reopened_morph(world: &mut World, run: &mut Run, window: Entity) -
     capture(world, run, "standalone-glb-skin-morph-reopened.png")
 }
 
+pub(super) fn select_clip(world: &mut World, run: &mut Run, window: Entity, model: &str, id: usize) -> bool {
+    let path = run.assets.join(model);
+    let row = visible(world, |row: &GlbTreeRow| row.path == path
+        && row.item == (ContentItem { kind: ContentKind::Animation, id }));
+    if row.is_none() { collapse_skeleton(world, run, window); return false; }
+    click_entity(world, run, window, row)
+}
+
+pub(super) fn clip_selected(world: &World, run: &Run, model: &str, id: usize) -> bool {
+    let selected = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
+    selected.path.as_deref() == Some(run.assets.join(model).as_path())
+        && selected.item == Some(ContentItem { kind: ContentKind::Animation, id })
+}
+
+pub(super) fn open_clip(world: &mut World, run: &mut Run, window: Entity, id: usize) -> bool {
+    if !clip_selected(world, run, PATH, id) { return false; }
+    let button = visible(world, |_: &OpenTreeClip| true);
+    super::character::click_control(world, run, window, button)
+}
+
 pub(super) fn collapse_skeleton(world: &mut World, run: &mut Run, window: Entity) {
     let binding = gltf_tree::validation_node_row(world, 0)
         .and_then(|entity| world.get::<gltf_tree::Slot>(entity)?.bound)
@@ -593,7 +605,7 @@ pub(crate) fn embedded_frame<'a>(world: &'a World, assets: &std::path::Path, pat
     Some((binding, runtime.front, pose, root))
 }
 
-fn bound_surface(world: &World, run: &Run) -> Option<(f32, Quat, f32, Surface)> {
+pub(super) fn bound_surface(world: &World, run: &Run) -> Option<(f32, Quat, f32, Surface)> {
     let (binding, front, pose, _) = embedded_frame(world, &run.assets, PATH)?;
     let joint = binding.node(front, JOINT)?;
     let transform = *world.get::<Transform>(joint)?;
@@ -621,7 +633,7 @@ fn model_node(world: &World) -> Option<Entity> {
     author::fixture_model(world, Fixture::Skinned).map(|(_, node)| node)
 }
 
-struct Surface {
+pub(super) struct Surface {
     positions: Vec<[f32; 3]>,
     original_skin_hidden: bool,
     visible_unskinned: bool,

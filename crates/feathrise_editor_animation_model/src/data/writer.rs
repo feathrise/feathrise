@@ -204,13 +204,13 @@ impl AnimationDocument {
         if canonical != self.source.path {
             return Ok(false);
         }
-        // 外置 BIN 可独立于 JSON 更新；只读来源保守重读，不能仅凭 JSON 字节冒充整份来源不变。
-        if self.read_only {
+        // 只读 glTF 也会冻结外置 BIN 和图片。是否同版取决于全部输入，与能否写回无关。
+        if !self.source.external_complete {
             return Ok(false);
         }
-        let bytes =
-            std::fs::read(&canonical).map_err(|error| format!("无法校验动画文件：{error}"))?;
-        if bytes.as_slice() != self.disk_bytes().as_ref() {
+        if !super::external::file_matches_bytes(&canonical, self.disk_bytes())
+            .map_err(|error| format!("无法校验动画文件：{error}"))?
+        {
             return Ok(false);
         }
         super::external::unchanged(&self.source.path, &self.source.external)

@@ -42,6 +42,7 @@ mod quality;
 mod request;
 mod rig;
 mod retarget;
+mod root_motion;
 mod rig_controls;
 mod scene;
 mod skeleton;

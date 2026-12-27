@@ -2,6 +2,7 @@
 
 use super::super::{
     context::AnimationContext,
+    root_motion::slot as root_motion,
     request::open_clip,
     data::{AnimationDocument, ContentKind, ContentSpan},
     resources::{AnimationEditorState, PendingAction, SelectionOutput, TaskResult, Work},
@@ -53,6 +54,11 @@ enum Button {
     CopyGarment,
     Paste,
     Adapt,
+    RootFromSelection,
+    RootFromClipboard,
+    RootVersion(bool),
+    RootBake,
+    RootClose,
     Map(mapping::Action),
     Export,
     Confirm,
@@ -95,6 +101,8 @@ pub(super) struct State {
     copied: Option<Copied>,
     copied_info: Option<CopyInfo>,
     mapping: mapping::Editor,
+    /// None 为常规目录，试播时记录当前版本以便按变化刷新同一组控件。
+    motion: Option<bool>,
     drag: Option<Copied>,
     pending_drop: Option<(PathBuf, Copied)>,
     slots_open: bool,
@@ -150,6 +158,12 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
         row if row.starts_with("mapping-row-") => Button::Map(mapping::Action::Row(row.strip_prefix("mapping-row-")?.parse().ok()?)),
         "mapping-apply" => Button::Map(mapping::Action::Apply),
         "adapt" => Button::Adapt,
+        "root-selected" => Button::RootFromSelection,
+        "root-copied" => Button::RootFromClipboard,
+        "root-moving" => Button::RootVersion(true),
+        "root-fixed" => Button::RootVersion(false),
+        "root-bake" => Button::RootBake,
+        "root-close" => Button::RootClose,
         "export" => Button::Export,
         "confirm" => Button::Confirm,
         "slots" => Button::Slots,
@@ -212,6 +226,7 @@ fn queue_paste(
     source: Copied,
     adapt: bool,
 ) -> Result<(), String> {
+    if state.mix.is_some() { return Err("请先结束当前动作试播或组合".into()); }
     if state.busy() {
         return Err("请等待当前动画任务完成".into());
     }
@@ -333,6 +348,12 @@ fn input(
     let Some(action) = action else {
         return;
     };
+    // 试播时只允许切换这份候选、确认或关闭。树双击和粘贴快捷键也走同一分发。
+    if state.mix.as_ref().is_some_and(|draft| draft.motion.is_some())
+        && !matches!(action, Button::RootVersion(_) | Button::RootBake | Button::RootClose)
+    {
+        return;
+    }
     state.mouse_owned = true;
     if matches!(
         action,
@@ -340,6 +361,7 @@ fn input(
             | Button::CopyGarment
             | Button::Paste
             | Button::Adapt
+            | Button::RootFromSelection | Button::RootFromClipboard | Button::RootVersion(_) | Button::RootBake
             | Button::Export
             | Button::Confirm
             | Button::Overwrite
@@ -383,6 +405,25 @@ fn input(
             }
             None => state.status = "请先选择一个或多个动画片段".into(),
         },
+        Button::RootFromSelection | Button::RootFromClipboard | Button::RootVersion(_) | Button::RootBake => {
+            let result = match action {
+                Button::RootVersion(moving) => root_motion::select(&mut state, moving),
+                Button::RootBake => root_motion::confirm(&mut state),
+                _ if panel.mapping.open() => Err("请先应用或关闭骨架映射".into()),
+                Button::RootFromSelection => selection.single_item()
+                    .filter(|entry| tree_bound && !updated && entry.kind == ContentKind::Animation)
+                    .and_then(|entry| doc.clip_position(entry.id))
+                    .ok_or_else(|| "请在当前模型选择一个动画片段".to_owned())
+                    .and_then(|row| root_motion::preview(&mut state, &path, &doc, row, true)),
+                _ => panel.copied.as_ref()
+                    .filter(|copy| copy.root == panel.root && panel.copied_info.as_ref().is_some_and(|info| info.count == 1))
+                    .and_then(|copy| Some((copy, copy.spans.first()?.first)))
+                    .ok_or_else(|| "请先复制一个要适配根运动的片段".to_owned())
+                    .and_then(|(copy, row)| root_motion::preview(&mut state, &copy.origin, &copy.document, row, true)),
+            };
+            if let Err(error) = result { state.status = error; }
+        }
+        Button::RootClose => root_motion::dismiss(&mut state),
         Button::Map(action) => {
             panel.show_feedback = true;
             if let Err(error) = mapping::input(action, &mut panel, &mut state, &doc) {

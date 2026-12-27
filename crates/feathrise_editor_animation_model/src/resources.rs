@@ -814,7 +814,7 @@ pub struct PendingModelAction {
 
 pub enum TaskResult {
     Quality(Result<QualityReport, String>),
-    MixPreview { snapshot: ClipSnapshot, duration: f32, events: Arc<[EventSlot]> },
+    MixPreview { snapshot: ClipSnapshot, duration: f32, events: Arc<[EventSlot]>, motion: Option<Arc<RootMotionClips>> },
     ModelEdit { owner: ModelEditOwner, expected: Arc<AnimationDocument>, origin: StructureOrigin,
         pose: Option<super::preview::WeightPoseTicket>, result: Box<TaskResult> },
     /// 另存副本保留当前文档的保存游标、历史和磁盘基线。
@@ -887,16 +887,28 @@ pub struct GlbPublication {
     pub origin: super::host::GlbSaveOrigin,
 }
 pub struct RigBake {
+    /// 根运动可在尚无片段的目标上试播，发布时改查临时片段和双文件身份。
+    pub root_motion: bool,
     pub version: AnimationDocumentVersion,
     pub clip: usize,
-    /// 动作检查与修复也服务场景引用和侧栏，由可见时间轴和原会话授权，其余任务仍须独立模型标签。
+    /// 检查与修复可由场景或侧栏的时间轴授权。根运动另允许绑定同一文档的动画标签。
     pub requires_asset_tab: bool,
     pub cancel_notice: &'static str,
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
 }
 
-/// 与当前文档及动作绑定的临时组合。层参数不写回源动作，切换目标即失效。
+/// 来源与目标各有作者会话。外部动作停放期间仍须校验其原始会话和文档版本。
+pub struct RootMotionInput {
+    pub source: PathBuf,
+    pub version: AnimationDocumentVersion,
+    pub fps: u32,
+    pub generation: Option<u64>,
+    pub timeline_was_open: bool,
+}
+
+/// 临时片段共用目标文档、播放区与发布身份。只有分层组合才有可编辑的层。
 pub struct MixDraft {
+    pub motion: Option<RootMotionInput>,
     pub version: AnimationDocumentVersion,
     pub source: PathBuf,
     pub source_revision: u64,
@@ -915,6 +927,7 @@ pub struct QualityPreview {
 }
 
 pub struct MixPreview {
+    pub motion: Option<Arc<RootMotionClips>>,
     pub snapshot: ClipSnapshot,
     pub events: Arc<[EventSlot]>,
     pub duration: f32,
@@ -1461,9 +1474,7 @@ impl AnimationEditorState {
     }
     pub fn visible(&self) -> bool {
         self.visible
-            && self
-                .current()
-                .is_some_and(|session| !session.document.clips.is_empty())
+            && (self.mix_preview().is_some() || self.current().is_some_and(|session| !session.document.clips.is_empty()))
     }
     pub fn retargeting(&self) -> bool {
         self.in_place_rig_preview()
@@ -1488,6 +1499,12 @@ impl AnimationEditorState {
         let removed_session = |path: &Path| removed(path) && !self.sessions.file_source_reopened(path, generation);
         let stop_rig = self.rig_preview.as_ref().is_some_and(|request| removed_session(&request.source));
         let active = self.active.clone().filter(|path| removed_session(path));
+        let removed_motion = self.mix.as_ref().and_then(|d| d.motion.as_ref())
+            .filter(|input| removed_session(&input.source)).map(|input| input.source.clone());
+        if let Some(path) = removed_motion && let Some(session) = self.sessions.get_mut(&path) {
+            session.source_changed = true;
+            session.external_change_confirmed = false;
+        }
         if stop_rig { self.stop_rig_preview(); }
         if let Some(active) = active {
             if let Some(session) = self.sessions.get_mut(&active) {
@@ -1519,6 +1536,7 @@ impl AnimationEditorState {
             if !open && self.source() != Some(path.as_path())
                 && self.active.as_ref() != Some(path)
                 && self.directory_pick.as_ref().is_none_or(|request| request.source != *path)
+                && self.mix.as_ref().and_then(|d| d.motion.as_ref()).is_none_or(|input| input.source != *path)
             {
                 retire = true;
                 break;
@@ -1630,20 +1648,34 @@ impl AnimationEditorState {
             self.changed(); // 失效尚未发布的候选姿态，保留此刻已显示的帧。
         }
     }
-    pub fn mix_draft(&self) -> Option<&MixDraft> {
+    pub fn trial_draft(&self) -> Option<&MixDraft> {
         let draft = self.mix.as_ref()?;
         let session = self.current()?;
-        (draft.source_revision == self.source_revision && draft.clip == session.clip
-            && draft.version.matches(session) && !session.source_changed && !self.retargeting()
-            && self.editing_animation()).then_some(draft)
+        if draft.source_revision != self.source_revision || draft.clip != session.clip
+            || !draft.version.matches(session) || session.source_changed || self.retargeting()
+        {
+            return None;
+        }
+        let Some(input) = &draft.motion else { return self.editing_animation().then_some(draft); };
+        let source = self.sessions.get(&input.source)?;
+        // 试播、确认和后台回执复核同一对源与目标，允许空目标试播首个动作。
+        (session.timeline_open && self.can_create_clip() && self.fps == input.fps
+            && session.model_path.is_none() && !session.mesh_visual_needs_proof()
+            && input.generation == self.model_generation.as_ref().map(|(_, generation)| *generation)
+            && input.version.matches(source) && !source.source_changed && source.pose.is_none()
+            && self.source_write_blocker(&input.source).is_none()).then_some(draft)
+    }
+
+    pub fn mix_draft(&self) -> Option<&MixDraft> {
+        self.trial_draft().filter(|draft| draft.motion.is_none())
     }
 
     pub fn mix_preview(&self) -> Option<&ClipSnapshot> {
-        Some(&self.mix_draft()?.preview.as_ref()?.snapshot)
+        Some(&self.trial_draft()?.preview.as_ref()?.snapshot)
     }
 
     pub fn playback_duration(&self) -> f32 {
-        self.mix_draft().and_then(|draft| draft.preview.as_ref().map(|p| p.duration))
+        self.trial_draft().and_then(|draft| draft.preview.as_ref().map(|p| p.duration))
             .or_else(|| self.current().and_then(|s| s.metadata.durations.get(s.clip).copied())).unwrap_or_default()
     }
 
@@ -1991,7 +2023,7 @@ impl AnimationEditorState {
         let Some(session) = self.current() else {
             return view;
         };
-        view.visible &= !session.document.clips.is_empty() || self.editing_animation();
+        view.visible &= !session.document.clips.is_empty() || self.editing_animation() || self.mix_preview().is_some();
         view.editable = self.editable();
         if session.mesh_visual_conflict {
             view.status = "原网格已被外部修改；作者历史保留，画面等待重新核验".to_owned();
@@ -2020,13 +2052,14 @@ impl AnimationEditorState {
         view.pose_dirty = session.pose.is_some();
         view.pose_bones = session.pose.as_ref().map_or(0, PoseDraft::len);
         view.model_path = self.preview_model_path().map(str::to_owned);
-        let Some(clip) = session.document.clips.get(session.clip) else {
-            return view;
-        };
-        view.clip_name = self.mix_preview().map_or_else(|| clip.name.clone(), |p| format!("试播 · {}", p.clip.name));
-        view.clip_source_index = clip.source_index;
         view.duration = self.playback_duration();
         view.position = session.position;
+        let trial = self.mix_preview();
+        let Some(clip) = session.document.clips.get(session.clip).or_else(|| trial.map(|p| p.clip.as_ref())) else {
+            return view;
+        };
+        view.clip_name = trial.map_or_else(|| clip.name.clone(), |p| format!("试播 · {}", p.clip.name));
+        view.clip_source_index = clip.source_index;
         if let Some(channel) = session.channel.and_then(|i| clip.channels.get(i)) {
             view.interpolation = channel.interpolation.clone();
             view.key_time = session

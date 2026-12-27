@@ -1,6 +1,7 @@
 //! 工程目录真实窗口专项入口。父进程独占新工程与证据目录，子进程只在通过归属核验后安装驱动。
 
 pub(crate) mod fixture;
+mod root_motion;
 
 use crate::{build_process::{self, BuildControl}, project::Project};
 use serde_json::{Value, json};
@@ -37,7 +38,12 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
 }
 
 fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
-    let name = crate::native_validation::fixture_project_name("工程目录验收");
+    let purpose = match std::env::var(CHARACTER).as_deref() {
+        Ok("root-motion") => "跨比例根运动验收",
+        Ok("root-in-place") => "原地动作验收",
+        _ => "工程目录验收",
+    };
+    let name = crate::native_validation::fixture_project_name(purpose);
     let root = crate::project_template::create_with_control(
         &work.join("project"), &name, &crate::project_template_root(), &BuildControl::default(),
     )?;
@@ -66,9 +72,10 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         .arg("--target-dir").arg(target).env(ENV, work);
     crate::native_validation::isolate_author_command(&mut command, work)?;
     if let Ok(mode) = std::env::var(CHARACTER) {
-        if !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock" | "quality") {
+        if !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock" | "quality" | "root-motion" | "root-in-place") {
             return Err(format!("未知角色制作验收模式 {mode}"));
         }
+        if matches!(mode.as_str(), "root-motion" | "root-in-place") { proof["project_name"] = json!(name); }
         command.env(CHARACTER, &mode);
         let source = assets.join(fixture::SKIN_AUTHOR);
         let baseline = (mode == "quality").then(||
@@ -465,6 +472,10 @@ fn verify_character(
         return Err(format!("{mode} 未收到两次独立编辑的历史与保存回执"));
     }
     match mode {
+        "root-motion" | "root-in-place" => {
+            for name in ["root-moving.png", "root-fixed.png"] { verify_capture(work, proof, name)?; }
+            proof["root_motion"] = root_motion::verify(assets, mode, &original[fixture::SKIN_AUTHOR], proof)?;
+        }
         "retarget" => {
             if steps["second_clip"]["clip_index"] != 1 {
                 return Err("没有在目标蒙皮上观察到异名骨架的抬臂动作".into());
@@ -562,6 +573,9 @@ fn verify_character(
         verify_capture(&output, &proof["reopen"], "reopen.png")?;
         if mode == "humanoid" && proof["reopen"]["window"]["steps"]["humanoid_row"] != proof["window"]["steps"]["humanoid_row"] {
             return Err("重开人形定义后骨盆角色与原窗口不符".into());
+        }
+        if matches!(mode, "root-motion" | "root-in-place") {
+            root_motion::verify_reopen(proof)?;
         }
         let reopened = &proof["reopen"]["window"]["steps"];
         if mode == "quality" && (reopened["quality_report"]["issues"] != 7

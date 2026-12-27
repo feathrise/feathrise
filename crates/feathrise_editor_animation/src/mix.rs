@@ -83,6 +83,7 @@ pub(super) fn open(state: &mut AnimationEditorState) {
     let Some(clip) = s.document.clips.get(s.clip) else { return; };
     let layer = MixLayer::new(clip.source_index, s.metadata.durations[s.clip]);
     state.mix = Some(MixDraft {
+        motion: None,
         version: AnimationDocumentVersion::capture(s), clip: s.clip, source_revision: state.source_revision,
         source: state.author_path().unwrap().to_owned(), layers: Arc::new(vec![layer]), index: 0, preview: None,
     });
@@ -130,10 +131,19 @@ pub(super) fn summary(state: &AnimationEditorState, locale: EditorLocale) -> Str
     format!("{}/{}  {name} · {mask}  [{:.3} – {:.3} s]", d.index + 1, d.layers.len(), layer.start, layer.end())
 }
 
+/// 时长扫描和事件排序随后台任务完成，采用帧只交接只读候选。
+pub(super) fn candidate(snapshot: ClipSnapshot, motion: Option<Arc<crate::types::RootMotionClips>>) -> TaskResult {
+    TaskResult::MixPreview {
+        duration: snapshot.clip.duration(), events: super::resources::EventSlot::ordered(&snapshot.clip.events),
+        snapshot, motion,
+    }
+}
+
 /// 只替换公共播放头和视区。原选区、轨道、文件基线和撤销游标继续归源片段。
-pub(super) fn publish(state: &mut AnimationEditorState, snapshot: ClipSnapshot, duration: f32, events: Arc<[super::resources::EventSlot]>) {
-    if state.mix_draft().is_none() {
-        state.retired = Some(Retired::Result(TaskResult::MixPreview { snapshot, duration, events }));
+pub(super) fn publish(state: &mut AnimationEditorState, snapshot: ClipSnapshot, duration: f32,
+    events: Arc<[super::resources::EventSlot]>, motion: Option<Arc<crate::types::RootMotionClips>>) {
+    if state.trial_draft().is_none_or(|draft| draft.motion.is_some() != motion.is_some()) {
+        state.retired = Some(Retired::Result(TaskResult::MixPreview { snapshot, duration, events, motion }));
         return;
     }
     let s = state.current_mut().unwrap();
@@ -143,16 +153,19 @@ pub(super) fn publish(state: &mut AnimationEditorState, snapshot: ClipSnapshot, 
     s.window_start = 0.;
     s.window_span = duration;
     s.page = 0;
-    state.mix.as_mut().unwrap().preview = Some(MixPreview { snapshot, duration, events, previous_view });
+    state.status = if motion.is_some() {
+        format!("正在试播「{}」，确认后追加为新动作", snapshot.clip.name)
+    } else { "正在试播组合。可拖动播放头检查结果，烘焙组合后在当前 GLB 新增独立动作。".into() };
+    state.mix.as_mut().unwrap().preview = Some(MixPreview { snapshot, duration, events, previous_view, motion });
     state.playing = true;
-    state.status = "正在试播组合。可拖动播放头检查结果，烘焙组合后在当前 GLB 新增独立动作。".into();
 }
 
 fn restore_view(state: &mut AnimationEditorState, draft: &MixDraft) {
-    if let Some(preview) = &draft.preview
-        && let Some(s) = state.sessions.get_mut(&draft.source)
+    if let Some(s) = state.sessions.get_mut(&draft.source)
         && draft.version.matches(s) && s.clip == draft.clip
     {
+        if draft.motion.as_ref().is_some_and(|input| !input.timeline_was_open) { s.timeline_open = false; }
+        let Some(preview) = &draft.preview else { return; };
         (s.position, s.window_start, s.window_span, s.page) = preview.previous_view;
         s.elapsed = f64::from(s.position);
         if state.source_revision == draft.source_revision { state.playing = false; }
@@ -184,7 +197,7 @@ pub(super) fn operate(state: &mut AnimationEditorState, op: MixAction) {
             restore_view(state, &d);
             let target = if let Some(p) = d.preview.take() {
                 if op == Preview {
-                    state.retired = Some(Retired::Result(TaskResult::MixPreview { snapshot: p.snapshot, duration: p.duration, events: p.events }));
+                    state.retired = Some(Retired::Result(TaskResult::MixPreview { snapshot: p.snapshot, duration: p.duration, events: p.events, motion: p.motion }));
                     state.mix = Some(d);
                     state.status = "已返回组合设置".into();
                     state.changed();

@@ -146,13 +146,14 @@ fn prepare_placed_pose(
     draft: Option<PoseDraft>,
     root: Mat4,
     previous: Option<&Pose>,
-    mix: Option<&super::data::Clip>,
+    mix: Option<&Arc<super::data::Clip>>,
 ) -> Pose {
-    let channels = mix.or_else(|| document.clips.get(clip))
+    let channels = mix.map(Arc::as_ref).or_else(|| document.clips.get(clip))
         .map_or(&[][..], |clip| clip.channels.as_slice());
     let mut local = sampled_pose(&document.nodes, channels, time, draft.as_ref());
     let mut rig = RigFrame {
-        root, mix: mix.is_some(), controllers: document.rig().controllers.iter().copied().collect(), ..default()
+        root, mix: mix.is_some(), trial_clip: mix.map(Arc::downgrade).unwrap_or_default(),
+        controllers: document.rig().controllers.iter().copied().collect(), ..default()
     };
     if mix.is_none() && !document.rig().constraints.is_empty() && !document.rig_is_baked(clip) {
         let previous = previous.filter(|p| !p.rig.mix && p.clip == clip && time > p.time && p.rig.error.is_none()
@@ -399,7 +400,12 @@ pub(super) fn drive(
     let view = (eligible && !geometry_rest && !editor.retargeting())
         .then(|| skeleton.view(&preview, editor.current().and_then(|session| session.selected_node), onion))
         .flatten();
-    skeleton.motion_path(&mut commands, &editor, &runtime, view, root);
+    let motion = editor.trial_draft().and_then(|draft| draft.preview.as_ref()).and_then(|trial| {
+        let published = runtime.published_pose.as_ref()?;
+        if !std::ptr::eq(published.rig.trial_clip.as_ptr(), Arc::as_ptr(&trial.snapshot.clip)) { return None; }
+        trial.motion.as_deref()
+    });
+    skeleton.motion_path(&mut commands, &editor, &runtime, view, root, motion);
     if view.is_none() {
         clear_skeleton(&mut runtime, &mut skeleton, &mut commands);
     }
@@ -530,7 +536,7 @@ pub(super) fn drive(
             let draft = super::quality::repair::draft(&editor)
                 .or_else(|| editor.current()?.pose.as_ref()).cloned();
             let mix = editor.mix_preview().map(|snapshot| snapshot.clip.clone());
-            let retarget = binding.as_ref().filter(|binding| binding.ready())
+            let retarget = binding.as_ref().filter(|binding| mix.is_none() && binding.ready())
                 .and_then(|binding| binding.mapping.as_ref()?.retarget.as_ref())
                 .filter(|rig| rig.supports(clip)).cloned();
             let previous = editor.playing.then(|| runtime.published_pose.clone()).flatten();
@@ -546,7 +552,7 @@ pub(super) fn drive(
                     let pose = if let Some(pose) = published {
                         pose
                     } else if let Some(document) = snapshot {
-                        let mut pose = prepare_placed_pose(document, clip, position, draft, root, previous.as_deref(), mix.as_deref());
+                        let mut pose = prepare_placed_pose(document, clip, position, draft, root, previous.as_deref(), mix.as_ref());
                         if let Some(rig) = retarget {
                             apply_retarget(&mut pose, &rig)?;
                         }

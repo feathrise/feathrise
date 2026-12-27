@@ -449,6 +449,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         }
     }
     if state.active_document().is_none_or(|document| document.clips.is_empty())
+        && !(state.mix_preview().is_some() && matches!(action, TogglePlayback | ToggleLoop))
         && !matches!(action, CreateClip | ToggleEditing | CloseTimeline | Undo | Redo | Reload | UnbindModel)
     {
         return;

@@ -227,6 +227,6 @@ impl AnimationDocument {
             }
             clip.push_existing_channel(channel)?;
         }
-        ClipSnapshot { clip: Arc::new(clip), duration: None, retained: None, preserved_channels: 0 }.mark_baked()
+        ClipSnapshot::generated(Arc::new(clip)).mark_baked()
     }
 }

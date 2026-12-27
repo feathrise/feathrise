@@ -48,6 +48,13 @@ pub struct ClipSnapshot {
     pub(super) preserved_channels: usize,
 }
 
+impl ClipSnapshot {
+    /// 新生成的片段没有磁盘通道与原 JSON，试播只共享曲线所有权。
+    pub fn generated(clip: Arc<Clip>) -> Self {
+        Self { clip, duration: None, retained: None, preserved_channels: 0 }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct RetainedClip {
     pub(super) original: Clip,

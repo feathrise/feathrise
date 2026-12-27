@@ -40,9 +40,9 @@ pub(super) fn install(app: &mut App) {
         );
 }
 
-fn embedded_mapping(source: &AnimationDocument) -> Result<SkeletonMapping, String> {
+fn embedded_mapping(source: &AnimationDocument, trial: Option<&crate::data::Clip>) -> Result<SkeletonMapping, String> {
     let embedded_nodes: HashSet<_> = source.scene_node_indices().into_iter().collect();
-    if !source.clips.iter().flat_map(|clip| &clip.channels)
+    if !trial.into_iter().chain(&source.clips).flat_map(|clip| &clip.channels)
         .any(|channel| embedded_nodes.contains(&channel.node))
     {
         return Err("当前 Scene0 没有可由内嵌动作驱动的节点".into());
@@ -64,7 +64,7 @@ pub(super) fn embedded_candidate<'p>(
     editor: &AnimationEditorState, preview: &'p AssetPreviewState, asset_root: &Path,
 ) -> Option<(&'p str, u64)> {
     let session = editor.current()?;
-    if session.document.clips.is_empty() || editor.preview_model_path().is_some()
+    if (session.document.clips.is_empty() && editor.mix_preview().is_none()) || editor.preview_model_path().is_some()
         || !matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
     {
         return None;
@@ -364,6 +364,7 @@ fn drive(
             || !binding.retired.stacks.is_empty())
     {
         let source = load.then(|| editor.document_snapshot()).flatten();
+        let trial = editor.mix_preview().map(|preview| preview.clip.clone());
         let path = desired
             .as_ref()
             .map(|id| documents.asset_root().join(&id.model));
@@ -378,7 +379,7 @@ fn drive(
                 drop(retired);
                 if let (Some(source), Some(path)) = (source, path) {
                     let mapping = if embedded {
-                        embedded_mapping(&source)?
+                        embedded_mapping(&source, trial.as_deref())?
                     } else if let Some((root, source_path, target)) = retarget {
                         // 原动画列表来自当前工程；再次复验磁盘实际目标，拒绝替换成工程外的链接。
                         let root = root.canonicalize().map_err(|error| format!("无法打开工程资产根：{error}"))?;
@@ -630,7 +631,7 @@ mod tests {
 
         let document = std::sync::Arc::make_mut(&mut editor.sessions.get_mut(&source).unwrap().document);
         document.clips.push(document.create_clip().unwrap());
-        assert!(embedded_mapping(document).is_ok());
+        assert!(embedded_mapping(document, None).is_ok());
         let document = editor.sessions[&source].document.clone();
         preview.displayed_document = Some(DisplayedModelDocument {
             document: document.clone(), root: Entity::PLACEHOLDER, generation: 1,

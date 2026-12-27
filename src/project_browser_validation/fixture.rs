@@ -248,7 +248,7 @@ fn skeleton(node_count: usize) -> Vec<Value> {
     nodes
 }
 
-fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
+pub(super) fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
     // 两个四边形分别随躯干和手臂关节，抬臂动作能在实际截图中留下轮廓变化。
     let mut torso = [
         [-0.23_f32, 0.70, 0.0], [0.23, 0.70, 0.0], [0.23, 1.46, 0.0],
@@ -333,7 +333,11 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
             glb.document["nodes"][0]["extras"] = json!({"retain":"fixture"});
         }
         // 独占蒙皮夹具用非零默认形态，并让同一动作改变它，验收才能区分恢复默认与清零。
-        let morph = glb.floats((0..12).flat_map(|index| [if index < 3 { 0.1 } else { 0.0 }, 0.0, 0.0]), 12, "VEC3");
+        // 形态键 POSITION 的边界描述位移增量，不能沿用原网格的包围盒。
+        let shift = 0.1_f32;
+        let morph = glb.floats((0..12).flat_map(|index| [if index < 3 { shift } else { 0.0 }, 0.0, 0.0]), 12, "VEC3");
+        glb.accessors[morph]["min"] = json!([0.0, 0.0, 0.0]);
+        glb.accessors[morph]["max"] = json!([shift, 0.0, 0.0]);
         glb.document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION":morph}]);
         glb.document["meshes"][0]["weights"] = json!([0.5]);
         let mode = std::env::var(super::CHARACTER);
@@ -364,7 +368,52 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
                 "channels":[{"sampler":0,"target":{"node":6,"path":"rotation"}}]}));
         }
     }
+    if skinned && let Ok(mode @ ("root-motion" | "root-in-place")) = std::env::var(super::CHARACTER).as_deref() {
+        root_clip(&mut glb, reverse_first_triangle, mode == "root-motion");
+    }
     glb.finish()
+}
+
+/// 用原有的两份蒙皮。目标始终保留手臂及形态轨，集合锁只保护原有动作，不妨碍追加。
+fn root_clip(glb: &mut Glb, target: bool, cross: bool) {
+    if target {
+        glb.document["extras"]["feathriseBoneCollections"] = json!({"groups":[
+            {"name":"身体","color":[32,120,160],"nodes":[0,3],"visible":true,"locked":true}
+        ]});
+    }
+    if target == cross { return; }
+    let (hips, from, to) = if cross {
+        // 包装根的静置缩放只作用到骨长。平移键已经是模型空间的米，不能再乘 0.8。
+        let nodes = glb.document["nodes"].as_array_mut().unwrap();
+        // 只换来源髋的节点号，保持蒙皮槽 0 和已有逆绑定矩阵的对应。目标髋仍为节点 0。
+        let hips = nodes.len();
+        let wrapper = json!({"name":"Travel","children":[hips],"scale":[0.8,0.8,0.8],
+            "rotation":[0.0,0.70710677,0.0,0.70710677]});
+        let joint = std::mem::replace(&mut nodes[0], wrapper);
+        nodes.push(joint);
+        glb.document["skins"][0]["joints"][0] = json!(hips);
+        glb.document["skins"][0]["skeleton"] = json!(hips);
+        glb.document["animations"] = json!([{"channels":[], "samplers":[]}]);
+        (hips, [0., 0., 0.], [-0.32, 0., -0.48])
+    } else {
+        (0, BONES[0].2, [0.6, 0.72, -0.4])
+    };
+    let time = glb.floats([0., 1.], 2, "SCALAR");
+    glb.accessors[time]["min"] = json!([0.0]);
+    glb.accessors[time]["max"] = json!([1.0]);
+    let travel = glb.floats(from.into_iter().chain(to), 2, "VEC3");
+    let turn = glb.floats([0., 0., 0., 1., 0., 0.5, 0., 0.8660254], 2, "VEC4");
+    let clip = &mut glb.document["animations"][0];
+    clip["name"] = json!("冲刺转身");
+    clip["extras"]["feathriseEvents"] = json!([
+        {"name":"出剑","start":0.375,"end":0.75,"params":{"hand":"right"}}
+    ]);
+    for (output, node, path) in [(travel, 0, "translation"), (turn, hips, "rotation")] {
+        let samplers = clip["samplers"].as_array_mut().unwrap();
+        let sampler = samplers.len();
+        samplers.push(json!({"input":time,"output":output,"interpolation":"LINEAR"}));
+        clip["channels"].as_array_mut().unwrap().push(json!({"sampler":sampler, "target":{"node":node,"path":path}}));
+    }
 }
 
 fn motions(aliases: bool) -> Vec<u8> {
