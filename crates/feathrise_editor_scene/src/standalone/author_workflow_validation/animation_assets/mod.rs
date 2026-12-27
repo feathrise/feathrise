@@ -11,6 +11,10 @@ fn timeline_fixture_enabled() -> bool {
     matches!(std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref(), Ok("1" | "pose-weights"))
 }
 
+fn composition_reopen() -> bool {
+    cfg!(feature = "validation") && std::env::var("FEATHRISE_GLB_COMPOSITION_VALIDATION").as_deref() == Ok("reopen")
+}
+
 #[cfg(feature = "validation")]
 fn pose_weights_only() -> bool {
     std::env::var("FEATHRISE_TIMELINE_TREE_VALIDATION").as_deref() == Ok("pose-weights")

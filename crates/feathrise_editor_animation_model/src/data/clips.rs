@@ -14,6 +14,15 @@ pub fn new_scene_clip_id() -> String {
     format!("scene-clip-{instant:x}-{:x}", NEXT.fetch_add(1, Ordering::Relaxed))
 }
 
+/// 在同一目标内复制或跨文件追加的场景动作都需要独立身份，不能沿用源文件的自动播放权。
+pub(super) fn renew_scene_clip(animation: &mut Value) {
+    if animation["extras"]["feathrise_scene_animation"].as_bool() == Some(true) {
+        let extras = &mut animation["extras"];
+        extras["feathrise_clip_id"] = Value::String(new_scene_clip_id());
+        extras["feathrise_autoplay"] = Value::Bool(false);
+    }
+}
+
 impl AnimationDocument {
     /// 历史与磁盘都按稳定片段身份编号。调用方只调整展示顺序时，编码保留既有动画槽位。
     pub(super) fn clips_in_file_order(&self) -> Vec<&Clip> {
@@ -134,12 +143,9 @@ impl AnimationDocument {
         clip.name = self.unique_clip_name(&format!("{}{suffix}", clip.name));
         clip.source_index = self.next_clip_index();
         if let Some(retained) = &mut copy.retained
-            && retained.animation["extras"]["feathrise_scene_animation"].as_bool() == Some(true)
+            && retained.animation["extras"]["feathrise_scene_animation"] == true
         {
-            // 直接从资产打开场景 GLB 时也须保留场景身份契约，副本默认由作者手动触发。
-            let extras = &mut Arc::make_mut(retained).animation["extras"];
-            extras["feathrise_clip_id"] = Value::String(new_scene_clip_id());
-            extras["feathrise_autoplay"] = Value::Bool(false);
+            renew_scene_clip(&mut Arc::make_mut(retained).animation);
         }
         Ok(copy)
     }

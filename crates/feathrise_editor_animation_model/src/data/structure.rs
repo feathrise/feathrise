@@ -31,6 +31,10 @@ mod garment;
 pub use skeleton::{JointEdit, is_manual_joint};
 pub(super) use skeleton::joint_set;
 mod transfer;
+pub use transfer::{
+    GlbDependencies, GlbDependency, GlbDependencyIssue, GlbResourceId, GlbResourceUse, visit_material_textures,
+    visit_texture_images,
+};
 pub use mesh::{BevelCorner, ExtrusionSide, MeshGeometry, PrimitivePositionEdit, PrimitivePositionTransform, PrimitiveTopologyEdit, PrimitiveVertexSource, VertexSource};
 pub use mesh::{GlbAuthorSkinParts, GlbAuthoringNode, GlbAuthoringView, GlbSkinPart, GlbSkinPartSource, GlbSkinPartition, GlbSkinParts, GlbWideWeights};
 pub use weights::{GlbSkinRemap, GlbWeightUpdate};
@@ -309,10 +313,7 @@ impl GlbStructure {
 
     /// 动画源可以只有节点和曲线；首次创建网格才补一个 Scene0，既有多场景和默认项保持原样。
     pub fn ensure_scene_zero(&mut self) -> Result<GlbParent, String> {
-        if list(&self.json, "scenes")?.is_empty() {
-            self.json["scenes"] = json!([{ "nodes": [] }]);
-            self.json["scene"] = json!(0);
-        }
+        ensure_scene_zero(&mut self.json)?;
         Ok(GlbParent::Scene(0))
     }
 
@@ -563,6 +564,14 @@ impl GlbStructure {
     }
 }
 
+fn ensure_scene_zero(json: &mut Value) -> Result<(), String> {
+    if list(json, "scenes")?.is_empty() {
+        json["scenes"] = json!([{ "nodes": [] }]);
+        json["scene"] = json!(0);
+    }
+    Ok(())
+}
+
 struct Hierarchy {
     parents: Vec<Option<usize>>,
     roots: Vec<Vec<usize>>,
@@ -649,17 +658,15 @@ fn check_static_ancestors(
     for clip in list(json, "animations")? {
         for channel in list(clip, "channels")? {
             let target = &channel["target"];
-            if target
-                .pointer("/extensions/KHR_animation_pointer")
-                .is_some()
-                || (matches!(
-                    target["path"].as_str(),
-                    Some("translation" | "rotation" | "scale")
-                ) && index_field(target, "node")
-                    .ok()
-                    .is_some_and(|index| nodes.contains(&index)))
-            {
-                return Err("父空间变化会改变已有动画姿态，请将节点移动到相同变换空间".into());
+            let controlled = match transfer::animation_pointer(channel)? {
+                Some(id) => (id.kind == "nodes").then_some(id.index),
+                None if matches!(target["path"].as_str(), Some("translation" | "rotation" | "scale")) => {
+                    index_field(target, "node").ok()
+                }
+                None => None,
+            };
+            if let Some(id) = controlled.filter(|id| nodes.contains(id)) {
+                return Err(format!("父空间变化会改变已有动画姿态，受控节点 nodes[{id}]，请将节点移动到相同变换空间"));
             }
         }
     }
@@ -670,28 +677,20 @@ fn check_unbound(json: &Value, subtree: &HashSet<usize>) -> Result<(), String> {
     for skin in list(json, "skins")? {
         let mut nodes = indices(skin, "joints")?;
         nodes.extend(skin.get("skeleton").map(index_value).transpose()?);
-        if nodes.into_iter().any(|node| subtree.contains(&node)) {
-            return Err("该子树含蒙皮关节，不能自动更改骨架层级".into());
+        if let Some(id) = nodes.into_iter().find(|node| subtree.contains(node)) {
+            return Err(format!("该子树含蒙皮关节 nodes[{id}]，不能自动更改骨架层级"));
         }
     }
     for &index in subtree {
         if object_at(json, "nodes", index)?.get("skin").is_some() {
-            return Err("该子树含蒙皮网格，不能自动移动绑定关系".into());
+            return Err(format!("该子树含蒙皮网格 nodes[{index}]，不能自动移动绑定关系"));
         }
     }
     Ok(())
 }
 
 pub(super) fn subtree_indices(json: &Value, root: usize) -> Result<HashSet<usize>, String> {
-    let mut pending = vec![root];
-    let mut seen = HashSet::new();
-    while let Some(index) = pending.pop() {
-        if !seen.insert(index) {
-            return Err("GLB 子树包含循环或重复节点".into());
-        }
-        pending.extend(child_indices(json, GlbParent::Node(index))?);
-    }
-    Ok(seen)
+    transfer::collect_subtrees(json, &[root], &std::sync::atomic::AtomicBool::new(false))
 }
 
 fn checked_name(name: &str) -> Result<&str, String> {

@@ -735,7 +735,36 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
             }
         }
         screenshots.push(read_author_screenshot(&output.join("glb-content-picked.png"))?);
+        if !created["dependency_selection"].as_str().is_some_and(|s| s.contains("主动选择 · animations[1] FixtureMotion_2"))
+            || !created["dependency_user"].as_str().is_some_and(|s| s.contains("accessors[")
+                && s.contains("animations[1] FixtureMotion_2") && s.contains("/samplers/")) {
+            return Err("GLB 所选资源和依赖的实际使用者回执缺失".into());
+        }
+        screenshots.push(read_author_screenshot(&output.join("glb-dependencies.png"))?);
         screenshots.push(read_author_screenshot(&output.join("glb-content-composition.png"))?);
+        // 只移动本次夹具创建、字节仍与源样一致的动作文件。新进程不能沿用前一个窗口的冻结快照。
+        let assets = &project.context.asset_roots[0];
+        let source = include_bytes!("../crates/feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb");
+        let saved = fs::read(assets.join("scene/actor.glb")).map_err(|e| e.to_string())?;
+        let isolated = assets.join("independent/actor.glb");
+        if fs::read(&isolated).map_err(|e| e.to_string())? != saved { return Err("独立副本与保存回执不符".into()); }
+        for file in ["motion-a.glb", "motion-b.glb"] {
+            let path = assets.join("scene").join(file);
+            if fs::read(&path).map_err(|e| e.to_string())? != source.as_slice() { return Err(format!("动作来源已改变：{file}")); }
+            fs::rename(path, work.join(file)).map_err(|e| e.to_string())?;
+        }
+        let directory = work.join("dependencies-reopen");
+        let mut reopen = author_window_command(&root, target, &directory, true)?;
+        reopen.env("NEW_EDITOR_NATIVE_SMOKE_SAVE", "1").env("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS", "1")
+            .env(ANIMATION_EDIT_VALIDATION, "1").env("FEATHRISE_GLB_COMPOSITION_VALIDATION", "reopen");
+        let (_, observed) = run_author_window(&reopen, control, &root, &directory)?;
+        let proof = &observed["animation_edit"]["animation_assets"]["reopened"];
+        if proof["dependency_selection"] != created["dependency_selection"] || proof["dependency_user"] != created["dependency_user"]
+            || fs::read(&isolated).map_err(|e| e.to_string())? != saved {
+            return Err(format!("移开来源后新进程重开，选区或依赖使用者不符：{proof}"));
+        }
+        screenshots.push(read_author_screenshot(&directory.join("glb-dependencies.png"))?);
+        steps.push(json!({"stage":"glb_dependencies_reopened","passed":true,"proof":proof,"sha256":digest(&saved)}));
     }
     if std::env::var("FEATHRISE_MATERIAL_SLOT_VALIDATION").as_deref() == Ok("1") {
         let slots = &created["material_slots"];

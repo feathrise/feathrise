@@ -59,7 +59,17 @@ fn composition_imports_two_files_reopens_independently_and_exports_selected_depe
         kind: ContentKind::Animation,
         id: 1,
     };
-    let bytes = separate.encode_selection(&[chosen]).unwrap();
+    let mut selection = feathrise_editor_animation_model::request::GlbTreeSelection::default();
+    selection.select(path.clone(), Some(chosen), false, false, false);
+    let selected = separate.resolve_content(&selection.document_spans(&path, &separate)).unwrap();
+    assert_eq!(selected, [chosen]);
+    selection.all_of_kind(&separate, ContentKind::Animation);
+    assert_eq!(separate.resolve_content(&selection.document_spans(&path, &separate)).unwrap().len(), 2);
+    let usage = separate.selection_dependencies(&selected, &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    assert!(usage.get("animations", 1).unwrap().selected);
+    assert_eq!(usage.get("animations", 1).unwrap().name, "行走");
+    assert!(!usage.get("animations", 0).unwrap().included);
+    let bytes = separate.encode_selection(&selected).unwrap();
     let action = bevy::gltf::gltf::Gltf::from_slice(&bytes).unwrap();
     assert_eq!(action.animations().next().unwrap().name(), Some("行走"));
     assert_eq!(

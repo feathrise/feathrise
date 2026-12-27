@@ -130,6 +130,13 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                 Phase::OpenAnimation=>{
                     if !expanded_model_ready(world, ANIMATION) { return Ok(()); }
                     #[cfg(feature = "validation")]
+                    if super::composition_reopen() {
+                        state.created_clip_proof = Some(json!({}));
+                        composition::reopen(world)?;
+                        state.phase = Phase::Composition;
+                        return Ok(());
+                    }
+                    #[cfg(feature = "validation")]
                     if std::env::var("FEATHRISE_CLIP_TIMING_VALIDATION").as_deref() == Ok("reopen") {
                         state.phase = Phase::ReopenClipTiming;
                         return Ok(());
@@ -637,6 +644,13 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     return Err("GLB 内容组合需要 validation 构建".into());
                     #[cfg(feature = "validation")]
                     if composition::advance(world,&mut state,&paths)? {
+                        if super::composition_reopen() {
+                            state.report = Some(json!({"passed":true,"reopened":state.created_clip_proof}));
+                            // 宿主最后一张截图要求原工程场景恢复，与片段时间专项共用返回流程。
+                            state.pulse = Some(crate::standalone::validation_fixture::request_scene_tab(world)?);
+                            state.phase = Phase::ReturnAfterFocusedValidation;
+                            return Ok(());
+                        }
                         if material_slots::enabled() {
                             material_slots::start(world)?;
                             state.phase = Phase::MaterialSlots;

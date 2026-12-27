@@ -7,7 +7,7 @@ use crate::{
     resources::Session,
 };
 
-fn panel(item: ContentItem) -> (App, TemporaryDirectory, PathBuf) {
+pub(super) fn panel(item: ContentItem) -> (App, TemporaryDirectory, PathBuf) {
     let (mut app, directory) = fixture();
     let path = app.world().resource::<AnimationEditorState>().source().unwrap().to_owned();
     let mut selection = GlbTreeSelection::default();

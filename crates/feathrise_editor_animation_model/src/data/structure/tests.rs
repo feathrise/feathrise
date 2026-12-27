@@ -8,6 +8,8 @@ use std::path::Path;
 mod humanoid;
 #[path = "tests/materials.rs"]
 mod materials;
+#[path = "tests/dependencies.rs"]
+mod dependencies;
 
 const UNKNOWN_CHUNK: u32 = 0x0ab1_23cd;
 

@@ -27,11 +27,18 @@ enum Step {
     Redo,
     Save,
     SelectExport,
+    Inspect,
+    Selected,
+    Dependency,
+    DependencyImage,
+    CloseDependencies,
+    Closed,
     Export,
     Confirm,
     Read,
     Reopen,
     SelectPlaybackClip,
+    OpenPlaybackClip,
     StartPlayback,
     Play,
     Image,
@@ -40,6 +47,7 @@ enum Step {
 #[derive(Resource, Default)]
 struct Probe {
     step: Step,
+    fresh: bool,
     index: usize,
     read: Option<Task<Result<Value, String>>>,
     first_pose: Option<(f32, Vec3)>,
@@ -50,6 +58,11 @@ struct Probe {
 pub(super) fn start(world: &mut World) -> Result<(), String> {
     world.init_resource::<Probe>();
     reveal_asset(world, SOURCES[0])
+}
+
+pub(super) fn reopen(world: &mut World) -> Result<(), String> {
+    world.insert_resource(Probe { step: Step::Reopen, fresh: true, ..default() });
+    reveal_asset(world, REOPENED)
 }
 
 pub(super) fn advance(
@@ -81,6 +94,10 @@ fn step(
     let click = |world: &mut World, fixture: &mut Fixture, name: &str| {
         let button = bridge::composition_button(world, name);
         click_property_button(world, fixture, name, button)
+    };
+    let caption = |world: &mut World| {
+        let entity = bridge::composition_button(world, "dependency-caption")?;
+        world.get::<Text>(entity).map(|text| text.to_string())
     };
     let playback_control = |world: &mut World, fixture: &mut Fixture, action| {
         let button = bridge::original_button(world, action);
@@ -196,8 +213,40 @@ fn step(
             probe.step = Step::Read
         }
         // 先从尚未保存的草稿导出，随后验证副本没有清掉目标的脏状态，再走原保存。
-        Step::SelectExport if !busy && !clean && count == Some(2) && click_tree_item(world, fixture, ContentKind::Animation, 1)? => {
-            probe.step = Step::Export
+        Step::SelectExport if !busy && clean == probe.fresh && count == Some(2) && click_tree_item(world, fixture, ContentKind::Animation, 1)? => {
+            probe.step = Step::Inspect
+        }
+        Step::Inspect if click(world, fixture, "dependencies")? => probe.step = Step::Selected,
+        Step::Selected if !busy => {
+            let Some(text) = caption(world) else { return Ok(false); };
+            // 第二页的使用者也显示同一片段。按下翻页按钮后不能用新页覆盖第一条选区回执。
+            if text.contains("主动选择 · animations[1] FixtureMotion_2") {
+                fixture.created_clip_proof.as_mut().ok_or("缺少待检查的动画草稿")?["dependency_selection"] = json!(text);
+                if click(world, fixture, "dependency-next")? { probe.step = Step::Dependency; }
+            } else if fixture.click.is_some() && click(world, fixture, "dependency-next")? {
+                probe.step = Step::Dependency;
+            }
+        }
+        Step::Dependency => {
+            let Some(text) = caption(world) else { return Ok(false); };
+            if text.contains("accessors[") && text.contains("animations[") && text.contains("/samplers/") {
+                // 以原属性区实际可见的名称、原编号和引用字段为据，仍须保留未保存的两个片段。
+                if !(if probe.fresh { reopened } else { active }) || clean != probe.fresh || count != Some(2) {
+                    return Err("只读依赖检查改变了动画草稿".into());
+                }
+                fixture.created_clip_proof.as_mut().ok_or("缺少依赖回执")?["dependency_user"] = json!(text);
+                capture_mode(world, "glb-dependencies.png")?;
+                probe.step = Step::DependencyImage;
+            }
+        }
+        Step::DependencyImage if mode_captured(world)? => probe.step = Step::CloseDependencies,
+        Step::CloseDependencies if click(world, fixture, "dependency-close")? => {
+            probe.step = if probe.fresh { Step::Closed } else { Step::Export };
+        }
+        Step::Closed if caption(world).is_none() && !busy => {
+            let session = world.resource::<AnimationEditorState>().current().ok_or("重开后动画文档缺失")?;
+            if session.dirty() || session.cursor != 0 { return Err("新进程中的依赖检查产生了历史".into()); }
+            return Ok(true);
         }
         Step::Export if click(world, fixture, "export")? => probe.step = Step::Confirm,
         Step::Confirm if click(world, fixture, "confirm")? => probe.step = Step::Save,
@@ -217,9 +266,15 @@ fn step(
             }
         }
         Step::Reopen if expanded_model_ready(world, REOPENED) && reopened && !busy && count == Some(2) => {
-            probe.step = Step::SelectPlaybackClip;
+            if crate::standalone::validation_fixture::open_scene_tree(world)? {
+                probe.step = if probe.fresh { Step::SelectExport } else { Step::SelectPlaybackClip };
+            }
         }
-        Step::SelectPlaybackClip if playback_control(world, fixture, bridge::AnimationCommand::NextClip)? => {
+        // 新标签默认收起时间轴，先通过真实树行选中第二片段，不能等待尚未显示的切段按钮。
+        Step::SelectPlaybackClip if click_tree_item(world, fixture, ContentKind::Animation, 1)? => {
+            probe.step = Step::OpenPlaybackClip;
+        }
+        Step::OpenPlaybackClip if click(world, fixture, "open-clip")? => {
             probe.step = Step::StartPlayback;
         }
         Step::StartPlayback => {

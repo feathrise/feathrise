@@ -1,49 +1,24 @@
-//! 全文件材质清理。图元、变体和动画指针共用同一份稳定序号映射。
+//! 主动整理材质表。按与依赖检查一致的引用位置收集一次，再在独立候选中按原序重排。
 
-use super::{GlbStructure, Value, index_value, list};
+use super::{GlbStructure, Value, list, transfer::{animation_pointer, primitive_materials}};
 
-fn items<'a>(value: &'a mut Value, key: &str) -> Result<&'a mut [Value], String> {
-    let Some(items) = value.get_mut(key) else { return Ok(&mut []); };
-    items.as_array_mut().map(Vec::as_mut_slice).ok_or_else(|| format!("GLB {key} 不是数组"))
-}
-
-/// 首次只标记使用中的材质，第二次按原序重排。两遍必须覆盖完全相同的引用位置。
-fn map_slots(json: &mut Value, mut map: impl FnMut(usize) -> Result<usize, String>) -> Result<(), String> {
-    let mut slot = |value: &mut Value| -> Result<(), String> {
-        let old = index_value(value)?;
-        let new = map(old)?;
-        if old != new { *value = Value::from(new); }
-        Ok(())
-    };
-    // 即使网格未被当前场景、默认场景或任何节点引用，也保留它实际使用的材质。
-    for mesh in items(json, "meshes")? {
-        for primitive in items(mesh, "primitives")? {
-            if let Some(value) = primitive.get_mut("material") { slot(value)?; }
-            if let Some(variants) = primitive.pointer_mut("/extensions/KHR_materials_variants") {
-                if variants.get("mappings").is_none() { return Err("材质变体缺少映射".into()); }
-                for mapping in items(variants, "mappings")? {
-                    slot(mapping.get_mut("material").ok_or("材质变体缺少材质")?)?;
-                }
+/// 记录精确写入位置，避免收集和改写各自遍历图元、变体与动画指针而产生口径差异。
+fn material_slots(json: &Value) -> Result<Vec<(String, usize)>, String> {
+    let mut slots = Vec::new();
+    for (mesh, value) in list(json, "meshes")?.iter().enumerate() {
+        for (index, primitive) in list(value, "primitives")?.iter().enumerate() {
+            let prefix = format!("/meshes/{mesh}/primitives/{index}");
+            primitive_materials(primitive, &prefix, |field, old| { slots.push((field, old)); Ok(()) })?;
+        }
+    }
+    for (clip, value) in list(json, "animations")?.iter().enumerate() {
+        for (index, channel) in list(value, "channels")?.iter().enumerate() {
+            if let Some(id) = animation_pointer(channel)? && id.kind == "materials" {
+                slots.push((format!("/animations/{clip}/channels/{index}/target/extensions/KHR_animation_pointer/pointer"), id.index));
             }
         }
     }
-    // Feathrise 材质轨道绑定节点或摆放 ID，只有标准动画指针直接寻址材质表。
-    for animation in items(json, "animations")? {
-        for channel in items(animation, "channels")? {
-            let Some(target) = channel.pointer_mut("/target/extensions/KHR_animation_pointer") else { continue; };
-            let path = target["pointer"].as_str().filter(|s| s.starts_with('/') && *s != "/materials")
-                .ok_or("动画指针无效，已取消材质清理")?;
-            let Some(rest) = path.strip_prefix("/materials/") else { continue; };
-            let index = rest.split('/').next().unwrap_or_default();
-            let old = index.parse::<usize>().ok().filter(|i| i.to_string() == index)
-                .ok_or("动画指向的材质序号无效")?;
-            let new = map(old)?;
-            if old != new {
-                target["pointer"] = Value::String(format!("/materials/{new}{}", &rest[index.len()..]));
-            }
-        }
-    }
-    Ok(())
+    Ok(slots)
 }
 
 impl GlbStructure {
@@ -53,10 +28,10 @@ impl GlbStructure {
         if count == 0 { return Ok(0); }
         super::extensions::check_cleanup_extensions(&self.json)?;
         let mut remap = vec![None; count];
-        map_slots(&mut self.json, |index| {
-            *remap.get_mut(index).ok_or("GLB 引用了不存在的材质，已取消清理")? = Some(index);
-            Ok(index)
-        })?;
+        let slots = material_slots(&self.json)?;
+        for (field, index) in &slots {
+            *remap.get_mut(*index).ok_or_else(|| format!("{field} 引用了不存在的 materials[{index}]"))? = Some(*index);
+        }
         let mut kept = 0;
         for index in remap.iter_mut().flatten() {
             *index = kept;
@@ -65,7 +40,15 @@ impl GlbStructure {
         if kept == count { return Ok(0); }
 
         let mut next = self.clone();
-        map_slots(&mut next.json, |index| remap[index].ok_or_else(|| "材质映射缺失".into()))?;
+        for (field, previous) in slots {
+            let index = remap[previous].ok_or("材质映射缺失")?;
+            if index == previous { continue; }
+            let value = next.json.pointer_mut(&field).ok_or("材质引用位置已变化")?;
+            *value = if let Some(pointer) = value.as_str() {
+                let suffix = pointer.strip_prefix(&format!("/materials/{previous}")).ok_or("动画指针类型已变化")?;
+                Value::String(format!("/materials/{index}{suffix}"))
+            } else { Value::from(index) };
+        }
         let materials = next.json.as_object_mut().and_then(|root| root.remove("materials"))
             .ok_or("GLB 缺少材质表")?;
         let Value::Array(materials) = materials else { return Err("GLB 材质表无效".into()); };

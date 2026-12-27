@@ -818,7 +818,15 @@ pub struct PendingModelAction {
     pub action: ModelDocumentAction,
 }
 
+/// 资源报告在后台排好展示顺序。主帧只按页号读取当前资源及一处使用者。
+pub struct DependencyReport {
+    pub data: GlbDependencies,
+    pub rows: Vec<usize>,
+    pub selected: usize,
+}
+
 pub enum TaskResult {
+    Dependencies(Result<DependencyReport, String>),
     Quality(Result<QualityReport, String>),
     MixPreview { snapshot: ClipSnapshot, duration: f32, events: Arc<[EventSlot]>, motion: Option<Arc<RootMotionClips>> },
     ModelEdit { owner: ModelEditOwner, expected: Arc<AnimationDocument>, origin: StructureOrigin,
@@ -1244,6 +1252,8 @@ pub struct AnimationEditorState {
     pub export_overwrite: Option<(std::sync::Weak<AnimationDocument>, PathBuf, String)>,
     /// 本轮组合的唯一授权，切工程、文件或目标热更立即撤销；后台发布仅持弱引用。
     pub composition_ticket: Option<Arc<()>>,
+    /// 单槽任务完成后交给选区面板复核版本；未通过复核的回执不能显示。
+    pub ready_dependencies: Option<Result<DependencyReport, String>>,
     pub rig_bake: Option<RigBake>,
     pub mix: Option<MixDraft>,
     /// 报告与单键校正预览不属于草稿。只有明确确认的修复副本进入文档历史。
@@ -1312,6 +1322,7 @@ impl Default for AnimationEditorState {
             mesh_geometry_work: None,
             export_overwrite: None,
             composition_ticket: None,
+            ready_dependencies: None,
             rig_bake: None,
             mix: None,
             quality: None,

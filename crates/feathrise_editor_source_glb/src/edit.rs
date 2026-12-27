@@ -190,7 +190,7 @@ fn edit_frozen(
                 if !basis.is_finite() {
                     return Err("目标 GLB 的场景变换不可逆".into());
                 }
-                document.transfer_node_to_in_space(node, &mut target, parent, basis)?;
+                document.transfer_node_in_project(node, &mut target, parent, basis, Some(root))?;
                 let target_poses = before.original_poses(&destination.path);
                 store(destination.path, target, target_source, target_poses)?;
             }

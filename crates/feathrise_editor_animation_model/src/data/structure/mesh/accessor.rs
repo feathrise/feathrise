@@ -109,6 +109,12 @@ impl GlbStructure {
         self.read_accessor_into(index, false, Some(cancel), None).map(drop)
     }
 
+    /// 资源检查和复制只核对字节范围、步长和稀疏索引，沿用编辑网格的解析器，不展开整张顶点表。
+    pub(in crate::data::structure) fn validate_transfer_accessor(&self, index: usize, cancel: &AtomicBool) -> Result<(), String> {
+        let matrix = object_at(&self.json, "accessors", index)?["type"] == "MAT4";
+        self.read_accessor_into(index, matrix, Some(cancel), None).map(drop)
+    }
+
     fn read_accessor(&self, index: usize, matrix: bool, cancel: Option<&AtomicBool>) -> Result<AttributeData, String> {
         let mut bytes = Vec::new();
         let (component_type, normalized, dimensions, count) =
