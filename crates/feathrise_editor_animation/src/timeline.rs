@@ -105,7 +105,7 @@ pub(super) fn panel_action(action: AnimationAction) -> Option<Action> {
 
 /// 仅查询当前会话的能力，播放栏刷新不采样形态键数值或复制整份选区。
 pub(super) fn enabled(action: Action, state: &AnimationEditorState, session: &Session, writing: bool) -> bool {
-    if state.busy() { return false; }
+    if state.busy() || super::quality::repair::active(state) { return false; }
     let author = writing && state.editable();
     match action {
         Action::PreviousKey | Action::NextKey | Action::Copy if state.mix_preview().is_some() => false,
@@ -236,10 +236,12 @@ pub(super) fn prepare(
     panel.position = session.position;
     panel.duration = state.playback_duration();
     panel.set_playback(state.playback);
+    // 预览冻结写入，仍由当前时间轴消耗撤销等快捷键，避免同屏场景接收这次按键。
+    panel.allow_shortcuts = allowed && !context.text_input_focused();
+    let allowed = allowed && !super::quality::repair::active(&state);
     panel.editable = allowed && writing && state.editable() && !state.busy();
     panel.can_seek = allowed && session.pose.is_none() && !state.busy();
     panel.can_start = allowed && !state.busy();
-    panel.allow_shortcuts = allowed && !context.text_input_focused();
     panel.shared_document_commands = host.shared_document_commands;
     panel.animation_controls(writing, |action| enabled(action, &state, session, writing));
 }
@@ -378,7 +380,7 @@ pub(super) fn apply(
     state.wheel_owned |= panel.wheel_owned;
     state.mouse_owned |= panel.mouse_owned;
     state.timeline_held = panel.held;
-    if state.current().is_some_and(|s| binding.matches(&state, s)) {
+    if !super::quality::repair::active(&state) && state.current().is_some_and(|s| binding.matches(&state, s)) {
         if let Some(mut management) = management && events::select(&mut state, panel, &mut management) {
             return;
         }

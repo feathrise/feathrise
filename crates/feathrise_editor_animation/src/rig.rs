@@ -52,21 +52,43 @@ pub(super) fn after_structure(session: &mut Session, previous: &AnimationDocumen
 }
 
 pub(super) fn bake(state: &mut AnimationEditorState, target: BakeTarget) -> Result<(), String> {
-    let foot_lock = matches!(target, BakeTarget::AutoFootLock { .. });
-    let session = writable_clip(state, foot_lock)?;
+    let (allow_baked, notice) = match &target {
+        BakeTarget::InspectQuality(_) => (true, "正在检查全部动作，按 Esc 取消"),
+        BakeTarget::RepairScale { .. } => (true, "正在创建修复副本，按 Esc 取消"),
+        BakeTarget::AutoFootLock { .. } => (true, "正在检测双脚接地并匹配步幅，按 Esc 取消"),
+        _ => (false, "正在烘焙约束到新动作，按 Esc 取消"),
+    };
+    let session = writable_clip(state, allow_baked)?;
     let command = Command::Bake {
         target,
         expected: session.document.clone(), clip: session.clip, fps: state.fps,
         cancel: Arc::new(AtomicBool::new(false)),
     };
     state.pending = Some(PendingAction::Command(command));
-    state.status = if foot_lock { "正在检测双脚接地并匹配步幅，按 Esc 取消" }
-        else { "正在烘焙约束到新动作，按 Esc 取消" }.into();
+    state.status = notice.into();
     Ok(())
 }
 
+pub(super) fn cancel_notice(target: &BakeTarget) -> &'static str {
+    match target {
+        BakeTarget::Rig => "已取消约束烘焙",
+        BakeTarget::AutoFootLock { .. } => "已取消自动锁脚",
+        BakeTarget::PreviewMix(_) | BakeTarget::ConfirmMix(_) => "已取消动作组合",
+        BakeTarget::InspectQuality(_) => "已取消动作检查",
+        BakeTarget::RepairScale { .. } => "已取消缩放修复",
+    }
+}
+
 /// 后台工作真正退出前仍占用原单飞槽。即使完成与取消在同一帧到达，也不能采用过期片段。
-pub(super) fn poll_bake(state: &AnimationEditorState, escape: bool) {
+pub(super) fn poll_bake(state: &mut AnimationEditorState, escape: bool) {
+    // 点击检查或确认时，输入已排队但后台还没有票据。Esc 必须先于本帧启动生效。
+    if escape && let Some(PendingAction::Command(Command::Bake { target, .. })) = &state.pending
+        && matches!(target, BakeTarget::InspectQuality(_) | BakeTarget::RepairScale { .. })
+    {
+        state.status = cancel_notice(target).into();
+        state.pending = None;
+        state.changed();
+    }
     let Some(ticket) = &state.rig_bake else { return; };
     if escape || state.composition_ticket.is_none() || !state.visible || !state.editable()
         || state.current().is_none_or(|s| !ticket.version.matches(s) || ticket.clip != s.clip || s.source_changed)

@@ -22,6 +22,7 @@ pub(super) enum AnimationWriteControls {
     JointLimit,
     RigPanel,
     MixPanel,
+    QualityPanel,
     SourceTools, // 试播时仅展示组合轨道，不显示源动作的姿势和帧范围。
     ModelClipMenu,
     RigButton(RigAction),
@@ -56,6 +57,9 @@ pub enum MixAction {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MixField { Start, Duration, InPoint, OutPoint, Speed, Weight, FadeIn, FadeOut }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QualityAction { Previous, Next, Locate, Preview, Confirm, Cancel, Close }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AnimationAction {
@@ -98,6 +102,7 @@ pub enum AnimationAction {
     Library(LibraryAction),
     Rig(RigAction),
     Mix(MixAction),
+    Quality(QualityAction),
     InsertPose,
     ToggleAutoKey,
     ResetPose,
@@ -150,6 +155,7 @@ pub(super) enum AnimationLabel {
     PoseSummary,
     RigSummary,
     MixSummary,
+    QualitySummary,
     Status,
     Bone,
     Model,

@@ -190,8 +190,8 @@ pub(super) fn advance_directory_pick(
         || context.host.reserves_file(&pick.source) {
         return;
     }
-    if state.source_write_reserved(&pick.source) && !pick.action.is_preview() {
-        state.status = "此 GLB 正在 Blender 中编辑".into();
+    if !pick.action.is_preview() && let Some(reason) = state.source_write_blocker(&pick.source) {
+        state.status = reason.into();
         state.cancel_directory_pick();
         return;
     }

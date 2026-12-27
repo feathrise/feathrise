@@ -77,7 +77,7 @@ impl AnimationEditorState {
     }
 
     pub fn can_create_clip(&self) -> bool {
-        self.active.as_ref().filter(|path| !self.source_write_reserved(path))
+        self.active.as_ref().filter(|path| self.source_write_blocker(path).is_none())
             .and_then(|path| self.sessions.get(path)).is_some_and(|session|
             session.pose.is_none() && session.document.can_create_clip())
     }

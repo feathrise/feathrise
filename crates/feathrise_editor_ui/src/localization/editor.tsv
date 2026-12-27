@@ -661,6 +661,40 @@ animation.mode.create	新建动画	New Animation
 animation.mode.edit	编辑动画	Edit Animation
 animation.mode.exit	退出动画编辑	Exit Animation Editing
 animation.manage	动作管理	Manage Clips
+animation.quality.open	检查全部动作	Check All Clips
+animation.quality.previous	上一项	Previous
+animation.quality.next	下一项	Next
+animation.quality.preview	预览修复	Preview Fix
+animation.quality.confirm	确认新增副本	Create Fixed Copy
+animation.quality.close	关闭报告	Close Report
+animation.quality.summary	已查 {clips} 个动作 · 异常 {issues} 项 · 滑步检查跳过 {skipped} 个动作	Clips checked: {clips} · Issues: {issues} · Foot sliding skipped: {skipped}
+animation.quality.loop	已检查循环接缝	Loop seams checked
+animation.quality.no_loop	未检查接缝，切换到循环后可重查	Seams skipped. Switch to Loop and check again.
+animation.quality.issue	{clip} · {node} · 第 {frame} 帧（{seconds} 秒）· {kind} {value}	{clip} · {node} · Frame {frame} ({seconds} s) · {kind} {value}
+animation.quality.skip	{clip} · 已跳过滑步检查 · {reason}	{clip} · Foot sliding skipped · {reason}
+animation.quality.flip	疑似旋转翻转	Possible rotation flip
+animation.quality.scale	异常缩放	Abnormal scale
+animation.quality.slip	支撑期滑步	Foot sliding during stance
+animation.quality.loop_position	循环位置接缝	Loop translation mismatch
+animation.quality.loop_rotation	循环旋转接缝	Loop rotation mismatch
+animation.quality.loop_scale	循环缩放接缝	Loop scale mismatch
+animation.quality.checking	正在检查全部动作，按 Esc 取消	Checking all clips. Press Esc to cancel.
+animation.quality.cancelled	已取消动作检查	Clip check cancelled
+animation.quality.complete	动作检查完成	Clip check complete
+animation.quality.changed	动作已变化，请重新检查	Clips changed. Check again.
+animation.quality.blocked	请先关闭动作组合并处理临时姿势	Close the clip mixer and insert or reset the temporary pose first.
+animation.quality.previewed	已显示缩放修复，确认后新增副本	Scale fix visible. Confirm to create a copy.
+animation.quality.requirements	请定位到可修复的异常缩放键，暂停播放并结束其他编辑	Locate a repairable scale key, pause playback and finish other edits.
+animation.quality.previewing	正在准备缩放修复，请保持目标骨骼可见	Preparing the scale fix. Keep the target bone in view.
+animation.quality.wait	请等修复姿势显示后再确认	Wait for the fixed pose to appear before confirming.
+animation.quality.cancel_fix	已取消缩放修复	Scale fix cancelled
+animation.quality.finish_fix	请先确认或取消缩放修复预览	Confirm or cancel the scale fix preview first.
+animation.quality.creating	正在创建修复副本，按 Esc 取消	Creating a fixed copy. Press Esc to cancel.
+animation.quality.created	已新增缩放修复副本，原片段已保留	Created a copy with the scale fix. The original clip is unchanged.
+animation.quality.stale_key	缩放键已变化，无法创建修复副本	The scale key changed. Could not create a fixed copy.
+animation.quality.bad_contact	支撑脚的水平位移无效	The supporting foot has an invalid horizontal displacement.
+animation.quality.bad_target	动画通道的目标节点已失效	The animation track no longer has a valid target node.
+animation.quality.partial	仅检查已解析轨道，源文档有 {count} 条警告	Only parsed tracks were checked. Source warnings: {count}
 animation.mix.open	组合动作	Combine Clips
 animation.mix.previous	上一层	Prev Layer
 animation.mix.next	下一层	Next Layer

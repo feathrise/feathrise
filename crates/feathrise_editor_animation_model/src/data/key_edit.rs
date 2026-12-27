@@ -4,7 +4,7 @@ use super::Keyframe;
 use crate::types::KeySelection;
 
 mod tools;
-pub use tools::{KeyBatch, TimeRange};
+pub use tools::{KeyBatch, TimeRange, rotation_error_degrees};
 
 /// 搬运整枚键，只改时间。值、四元数符号、切线与场景投影由各自的载体保留。
 pub trait TimedKey: Clone {

@@ -5,6 +5,7 @@ use feathrise_editor_animation_model::{preview::PreviewRuntime, resources::Sessi
 use feathrise_editor_weights_model::{WeightEditor, components::Action as Weight};
 use workflow_validation as bridge;
 pub(super) mod equipment;
+mod quality;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
@@ -13,6 +14,7 @@ pub(super) enum Step {
     Mix, AddLayer, Preview, MixImage, Bake, Baked,
     OpenClothing(bool), SelectClothing, Copy, OpenWeights, EditWeights, Bind, Bound,
     Equipment(equipment::Step),
+    Quality(quality::Phase),
     OpenDefinition, MissingHip, PickTarget, PickHip, MappedHip, ApplyDefinition,
     FootPrepare, FootBefore, FootApply, FootAfter,
     Save, Saved, Reopen,
@@ -38,6 +40,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
     let waiting = "character-waiting.png";
     if run.stage_started.elapsed() > Duration::from_secs(4) && !run.screenshots.contains_key(waiting)
         && !matches!(step, RotationImage | EventImage | MixImage | Bound | MissingHip | MappedHip | Reopen | FootBefore | FootAfter
+            | Quality(_)
             | Equipment(equipment::Step::Marked | equipment::Step::Moved | equipment::Step::Create))
         && !capture(world, run, waiting)? {
         return Ok(None);
@@ -51,6 +54,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         Some("garment") => "garment",
         Some("socket") => "socket",
         Some("footlock") => "footlock",
+        Some("quality") => "quality",
         _ => "event",
     };
     let has_hip = |s: &Session| s.document.source_structure().json()["nodes"][0]["extras"]["feathriseJoint"] == "Hips";
@@ -59,6 +63,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         "garment" => equipment::marked(s),
         "socket" => equipment::socket_at(s, 0.125),
         "footlock" => s.cursor == 1,
+        "quality" => s.document.clips.len() == 3,
         _ => s.document.clips[0].events.len() == 1,
     };
     let click_mix = |world: &mut World, run: &mut Run, action| {
@@ -144,11 +149,14 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             Equipment(equipment::Step::Surface)
         }
         Equipment(step) => return equipment::advance(world, run, window, step),
+        Quality(phase) => return quality::advance(world, run, window, phase),
         Edit => {
             if !state.visible() || state.busy() || state.source() != Some(&source) { return Ok(None); }
+            let checking = history == "quality" || current.is_some_and(quality::is_fixture);
             if !state.editable() && !click_animation(world, run, window, AnimationCommand::ToggleEditing) {
                 return Ok(None);
             }
+            if checking { return Ok(Some(Stage::Character(Quality(quality::Phase::Manage)))); }
             if history == "footlock" || run.character_mode.as_deref() == Some("reopen") { FootPrepare } else { Channel }
         }
         FootPrepare => {
@@ -223,6 +231,13 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 let Some(s) = current.filter(|s| !state.busy() && s.dirty() && edited(s))
                     else { return Ok(None); };
                 run.steps.insert(format!("{history}_redo"), json!(s.cursor));
+                if history == "quality" {
+                    if quality::probe(s)? != run.steps["quality_after"] {
+                        return Err("重做未恢复修复副本".into());
+                    }
+                    if !skin::source_unchanged(run, "保存前动作检查改写了源文件")? { return Ok(None); }
+                    run.steps.insert("quality_source_unchanged".into(), json!(true));
+                }
                 if history == "footlock" && bridge::foot_lock_probe(&s.document)? != run.steps["footlock_after"] {
                     return Err("重做未恢复锁脚后的支撑姿势".into());
                 }
@@ -243,8 +258,10 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             Undo
         }
         Undo => {
-            let Some(cursor) = current.filter(|s| !state.busy() && s.dirty() && edited(s)).map(|s| s.cursor)
+            let Some(s) = current.filter(|s| !state.busy() && s.dirty() && edited(s))
                 else { return Ok(None); };
+            let cursor = s.cursor;
+            if history == "quality" { run.steps.insert("quality_after".into(), quality::probe(s)?); }
             if !action(world, run, EditorAction::Undo) { return Ok(None); }
             run.steps.insert(format!("{history}_edit"), json!(cursor));
             Redo
@@ -257,6 +274,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 "socket" => s.dirty() && equipment::socket_at(s, 0.),
                 _ => !s.dirty() && !edited(s),
             }) else { return Ok(None); };
+            if history == "quality" && quality::probe(s)? != run.steps["quality_before"] {
+                return Err("撤销未删除修复副本或改变了源动作".into());
+            }
             if history == "footlock" && bridge::foot_lock_probe(&s.document)? != run.steps["footlock_before"] {
                 return Err("撤销未恢复原始行走姿势".into());
             }
@@ -326,7 +346,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 return Ok(Some(Stage::Character(Equipment(equipment::Step::SelectSocket))));
             }
             let doc = &s.document;
-            if matches!(doc.clips.as_slice(), [walk] if walk.name == "Walk") {
+            if quality::is_fixture(s) || matches!(doc.clips.as_slice(), [walk] if walk.name == "Walk") {
                 return Ok(Some(Stage::SkinAuthor(skin::Stage::Clip)));
             }
             let ok = match doc.clips.as_slice() {

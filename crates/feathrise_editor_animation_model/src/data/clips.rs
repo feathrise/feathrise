@@ -68,7 +68,7 @@ impl AnimationDocument {
     }
 
     /// 整段变换和跨文件动作导入都必须覆盖全部原通道，包括解析器跳过的只读轨道。
-    pub(super) fn check_complete_channels(&self, clip: &Clip) -> Result<(), String> {
+    pub fn check_complete_channels(&self, clip: &Clip) -> Result<(), String> {
         self.check_event_track(clip)?;
         let count = self.preserved_channel_counts.get(clip.source_index).copied().unwrap_or(0);
         if clip.channels.is_empty() || clip.channels.len() < count

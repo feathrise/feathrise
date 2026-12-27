@@ -85,22 +85,81 @@ pub(super) fn prepare_skin_author(assets: &Path) -> Result<String, String> {
     let bytes = model(true, true);
     let path = assets.join(SKIN_AUTHOR);
     write_new(&path, &bytes)?;
-    if std::env::var(super::CHARACTER).as_deref() == Ok("footlock") {
+    let mode = std::env::var(super::CHARACTER);
+    if matches!(mode.as_deref(), Ok("footlock" | "quality")) {
         use feathrise_editor_animation_model::{data::AnimationDocument, motion::{MotionKind, MotionRequest}};
-        // 夹具只生成标准 Walk 并加入已知的骨盆侧滑。接地分析和锁定必须在真实窗口触发。
+        // 两项验收共用正式生成的 Walk。接地分析、检查和修复必须在真实窗口触发。
         let mut document = AnimationDocument::load(&path)?;
         let mut request = MotionRequest { only: Some(MotionKind::Walk), ..Default::default() };
         request.settings.walk.step = 0.5;
         feathrise_editor_animation::generate_humanoid_motions(&document, request)?.apply(&mut document, true)?;
-        let hips = document.clips[0].channels.iter_mut().find(|c| c.node == 0 && c.path == "translation")
-            .ok_or("行走动作缺少骨盆位移")?;
-        for key in &mut hips.keys {
-            key.value[0] += 0.008 * (std::f32::consts::TAU * key.time).sin().powi(2);
+        if mode.as_deref() == Ok("quality") {
+            prepare_quality(&mut document)?;
+        } else {
+            let hips = document.clips[0].channels.iter_mut().find(|c| c.node == 0 && c.path == "translation")
+                .ok_or("行走动作缺少骨盆位移")?;
+            for key in &mut hips.keys {
+                key.value[0] += 0.008 * (std::f32::consts::TAU * key.time).sin().powi(2);
+            }
         }
         document.save(&path)?;
         return fs::read(&path).map(|bytes|sha256(&bytes)).map_err(|e|e.to_string());
     }
     Ok(sha256(&bytes))
+}
+
+/// 正常 Walk 的右手含 q/-q 和一整圈同向转动。仅在异常副本制造四种定位明确的信号。
+fn prepare_quality(doc: &mut feathrise_editor_animation_model::data::AnimationDocument) -> Result<(), String> {
+    use feathrise_editor_animation_model::{data::{AnimationEventMarker, Keyframe}, resources::Edit};
+    let key = |time, value| Keyframe { time, value, in_tangent: vec![], out_tangent: vec![] };
+    let rotate = |time, degrees: f32| {
+        let (s, c) = (0.5 * degrees.to_radians()).sin_cos();
+        key(time, vec![0., s, 0., c])
+    };
+    doc.clips[0].push_transform_channel(8, &doc.nodes[8].name, "rotation", vec![
+        rotate(0., 0.), key(0.125, vec![0., 0., 0., -1.]), rotate(0.25, 90.),
+        rotate(0.5, 180.), rotate(0.75, 270.), rotate(1., 360.),
+    ])?;
+    let snapshot = doc.duplicate_clip(0)?;
+    Edit::ClipSlot { position: 1, snapshot, insert_forward: true }.apply(doc, true)?;
+    let bad = &mut doc.clips[1];
+    bad.name = "异常步态".into();
+    bad.events = vec![AnimationEventMarker {
+        name: "握拳".into(), start: 0.25, end: None, params: json!({"side":"left"}),
+    }].into();
+    bad.push_transform_channel(5, &doc.nodes[5].name, "rotation", vec![
+        rotate(0., 0.), rotate(0.48, 0.), rotate(0.5, 170.), rotate(0.52, 0.), rotate(1., 0.),
+    ])?;
+    bad.push_transform_channel(2, &doc.nodes[2].name, "translation", vec![
+        key(0., vec![0., 0.48, 0.]), key(1., vec![0.08, 0.48, 0.]),
+    ])?;
+    // 30 FPS 的第 7.5 帧。只允许修复 X，正常的 Y 拉伸与同时发生的事件必须保留。
+    bad.push_transform_channel(3, &doc.nodes[3].name, "scale", vec![
+        key(0., vec![1.; 3]), key(0.25, vec![0.03125, 1.25, 1.]), key(1., vec![1.; 3]),
+    ])?;
+    let hips = bad.channels.iter_mut().find(|t| t.node == 0 && t.path == "translation")
+        .ok_or("行走动作缺少骨盆位移")?;
+    let mut shift = hips.sample(0.25);
+    shift[0] += 0.08;
+    hips.insert_key(0.25, shift)?;
+    Ok(())
+}
+
+/// 宿主复读落盘 GLB，逐键核对两条源动作及新增副本的其余轴、通道和事件。
+pub(super) fn verify_quality(path: &Path, before: &feathrise_editor_animation_model::data::AnimationDocument) -> Result<(), String> {
+    let saved = feathrise_editor_animation_model::data::AnimationDocument::load(path)?;
+    if saved.bone_collections() != before.bone_collections() || saved.bone_solo() != before.bone_solo() {
+        return Err("动作修复改变了骨骼集合或单显状态".into());
+    }
+    if saved.clips.len() != 3 || saved.clips[..2] != before.clips {
+        return Err("保存后两条源动作发生变化或副本数量错误".into());
+    }
+    let mut expected = before.duplicate_clip(1)?.clip;
+    let scale = std::sync::Arc::make_mut(&mut expected).channels.iter_mut()
+        .find(|t| t.node == 3 && t.path == "scale").ok_or("缺少对照缩放轨")?;
+    scale.keys[1].value[0] = 1.;
+    if saved.clips[2] != *expected { return Err("修复未仅改变副本异常轴".into()); }
+    Ok(())
 }
 
 /// 人形定义与空挂点均为节点元数据编辑，不能重编码原动画、蒙皮或网格缓冲。
@@ -277,8 +336,16 @@ fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
         let morph = glb.floats((0..12).flat_map(|index| [if index < 3 { 0.1 } else { 0.0 }, 0.0, 0.0]), 12, "VEC3");
         glb.document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION":morph}]);
         glb.document["meshes"][0]["weights"] = json!([0.5]);
-        if std::env::var(super::CHARACTER).as_deref() == Ok("footlock") {
-            return glb.finish(); // 保留原蒙皮与形态，在正式动作生成器中创建唯一的 Walk。
+        let mode = std::env::var(super::CHARACTER);
+        if mode.as_deref() == Ok("quality") {
+            // 单显左臂时手掌仍受第二组保护。头和脚不显示，仍应检查其接缝与滑步。
+            glb.document["extras"]["feathriseBoneCollections"] = json!({"solo":0, "groups":[
+                {"name":"左臂","nodes":[3,4,5],"color":[32,120,160],"visible":true,"locked":false},
+                {"name":"手掌","nodes":[5],"color":[220,90,40],"visible":false,"locked":true}
+            ]});
+        }
+        if matches!(mode.as_deref(), Ok("footlock" | "quality")) {
+            return glb.finish(); // 保留原蒙皮和形态，由正式动作生成器创建 Walk。
         }
         let time = glb.floats([0.0, 1.0], 2, "SCALAR");
         glb.accessors[time]["min"] = json!([0.0]);

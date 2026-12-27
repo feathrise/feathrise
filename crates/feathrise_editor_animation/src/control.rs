@@ -99,7 +99,7 @@ pub(super) fn input(
             });
             continue;
         }
-        if !available || state.busy() || field.binding != state.revision { continue; }
+        if !available || state.busy() || field.binding != state.revision || super::quality::repair::active(&state) { continue; }
         if let AnimationNumericField::Range(range) = field.field {
             let Some(session) = state.current().filter(|s| s.pose.is_none()) else { continue; };
             let Some(clip) = session.document.clips.get(session.clip) else { continue; };
@@ -222,7 +222,11 @@ pub(super) fn input(
                 // 后台采样可能落后于播放头。留在当前标签编辑用户实际看到的帧。
                 state.seek(time);
             }
-            if button.action == AnimationAction::Rig(RigAction::Controller) {
+            if let AnimationAction::Quality(op) = button.action {
+                super::quality::ui::operate(&mut state, op, selection.as_deref_mut());
+            } else if super::quality::repair::active(&state) {
+                continue;
+            } else if button.action == AnimationAction::Rig(RigAction::Controller) {
                 let Some((_, name)) = names.iter().find(|(kind, _)| **kind == super::clip_management::Field::ControllerName)
                     .filter(|(_, name)| !name.is_composing()) else { continue; };
                 if let Err(error) = super::rig_controls::operate(&mut state, RigAction::Controller, &name.value().to_string(), runtime.as_deref()) {
@@ -450,7 +454,7 @@ pub(super) fn action(state: &mut AnimationEditorState, action: AnimationAction) 
         return;
     }
     match action {
-        CreateMorphTrack => {} // 需要被冻结的场景树选区，由 input 核对后提交。
+        CreateMorphTrack | Quality(_) => {} // 需核对或同步场景树选区，由 input 处理。
         Mix(operation) => super::mix::operate(state, operation),
         PreviousMorphTarget | NextMorphTarget => {
             if let Some(morph) = morph_selection(state) {

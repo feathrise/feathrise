@@ -53,7 +53,10 @@ pub(super) fn action(
             }
         }
         Button::Undo | Button::Redo | Button::Save => {
-            if panel.path.as_ref().is_some_and(|path| state.source_write_reserved(path)) { return; }
+            if let Some(reason) = panel.path.as_deref().and_then(|path| state.source_write_blocker(path)) {
+                state.status = reason.into();
+                return;
+            }
             let op = match action {
                 Button::Undo => PendingAction::Undo,
                 Button::Redo => PendingAction::Redo,
@@ -90,7 +93,7 @@ pub(super) fn drop_material(
         return;
     };
     if state.author_path() != panel.path.as_deref()
-        || panel.path.as_ref().is_some_and(|path| state.source_write_reserved(path))
+        || panel.path.as_ref().is_some_and(|path| state.source_write_blocker(path).is_some())
         || !state
             .current()
             .is_some_and(|s| Arc::ptr_eq(doc, &s.document))

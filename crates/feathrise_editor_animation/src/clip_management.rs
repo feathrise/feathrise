@@ -7,15 +7,22 @@ use feathrise_editor_core::{EditorTextInput, FONT_PATH, SceneEditorPresetWorkspa
 use feathrise_editor_ui::{animation_timeline::icons::{Icon, icon}, colors, localization::label_scene, metrics, EditorButtonClick, InteractionButton};
 
 mod events;
+#[cfg(test)]
+pub(crate) mod quality_tests;
 #[cfg(feature = "validation")]
 pub use events::{event_buttons, event_fields};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Action { Toggle, Open(FormKind), Duplicate, Delete, Confirm, Cancel, Mix, StepEvent(bool), RemoveEvent }
+enum Action { Toggle, Open(FormKind), Duplicate, Delete, Confirm, Cancel, Mix, Quality, StepEvent(bool), RemoveEvent }
 
 #[cfg(feature = "validation")]
 pub fn mix_menu_button(world: &mut World) -> Option<Entity> {
     find_button(world, Action::Mix)
+}
+
+#[cfg(feature = "validation")]
+pub fn quality_menu_button(world: &mut World) -> Option<Entity> {
+    find_button(world, Action::Quality)
 }
 
 #[derive(Component, Clone, Copy, Default)]
@@ -175,6 +182,7 @@ pub(super) fn scene() -> impl Scene {
                 @button(Action::Open(FormKind::Trim), "裁剪动画")--
                 @button(Action::Open(FormKind::Scale), "缩放时长")--
                 ~{AnimationWriteControls::ModelClipMenu} @button(Action::Mix, "组合动作")--
+                ~{AnimationWriteControls::ModelClipMenu} @button(Action::Quality, "检查全部动作")--
                 super::components::AnimationDirectSourceControls @super::scene::button("重载动作", AnimationAction::Reload)--
                 Node { height: px(1), margin: UiRect::vertical(px(2)) } BackgroundColor(colors::COPPER_BORDER_WEAK)--
                 @button(Action::Delete, "删除动画")
@@ -352,7 +360,13 @@ pub(super) fn input(
             super::mix::open(&mut state);
             None
         }
-        Action::Mix | Action::Open(FormKind::Event) => return,
+        Action::Quality if model.is_some() && scene.is_none() && !state.retargeting() => {
+            management.menu = None;
+            state.mouse_owned = true;
+            super::quality::start(&mut state);
+            return;
+        }
+        Action::Mix | Action::Quality | Action::Open(FormKind::Event) => return,
         Action::Open(kind) => {
             let Ok(menu) = parents.get(controls) else { return; };
             let Some((row, _, _)) = rows.iter().find(|(_, mode, parent)| **mode == kind && parent.parent() == menu.parent()) else { return; };

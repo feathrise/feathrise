@@ -153,7 +153,8 @@ pub(super) fn drive(
     // 形态工具暂时接管输入，保留原动作绑定，退回时沿用已加载的双容器。
     state.visible = state.source().is_some() && context.view_available(&preview, &media);
     if state.composition_ticket.is_some() && (!host.open || host.closing || host.switching_scene
-        || host.weights_own_viewport || !media.active(host.tab)
+        || host.weights_own_viewport
+        || !media.active(host.tab) && state.rig_bake.as_ref().is_none_or(|b| b.requires_asset_tab)
         || state.composition_output.is_none() && state.rig_bake.is_none()
             && keyboard.as_deref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape))) {
         state.composition_ticket = None;
@@ -164,7 +165,8 @@ pub(super) fn drive(
         state.timeline_held = false;
     }
 
-    super::rig::poll_bake(&state, keyboard.as_deref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape)));
+    let escape = keyboard.as_deref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape));
+    super::rig::poll_bake(&mut state, escape);
     // 不丢弃旧任务句柄：即使切换文件，旧工作真正结束前仍占唯一并发槽。
     let completed = state
         .work
@@ -289,6 +291,7 @@ pub(super) fn drive(
         if let Some(completed) = completed {
             match completed {
                 TaskResult::ModelEdit { .. } => unreachable!("模型任务已经拆开并验证画布身份"),
+                TaskResult::Quality(result) => super::quality::publish(&mut state, result),
                 TaskResult::MixPreview { snapshot, duration, events } => super::mix::publish(&mut state, snapshot, duration, events),
                 TaskResult::Exported(result) => {
                     if is_current {
@@ -680,6 +683,8 @@ pub(super) fn drive(
             state.changed();
         }
     }
+    // 先采用本帧的集合与历史，再核对报告和临时姿势，过期结果沿用释放槽。
+    super::quality::poll(&mut state, escape);
     if state.mix.is_some() && state.mix_draft().is_none() && !state.busy() {
         super::mix::dismiss(&mut state);
     }
@@ -838,10 +843,10 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
     // 任务采用前再核对当前权限。活动 GLB 退出编辑后，顶栏仍能保存已提交的草稿。
     let source = model.as_ref().map(|(path, _)| path.as_path()).or_else(|| state.author_path());
     let Some(path) = source.map(std::path::Path::to_path_buf) else { return; };
-    if state.source_write_reserved(&path) && !matches!(&action,
-        PendingAction::Reload | PendingAction::Command(super::editing::Command::Copy { .. }))
+    if !matches!(&action, PendingAction::Reload | PendingAction::Command(super::editing::Command::Copy { .. }))
+        && let Some(reason) = state.source_write_blocker(&path)
     {
-        state.status = "此 GLB 正在 Blender 中编辑".into();
+        state.status = reason.into();
         return;
     }
     let Some(session) = state.sessions.get(&path) else { return; };
@@ -880,17 +885,20 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
         use super::types::{BakeTarget, Command};
         let preview_mix = matches!(&command, Command::Bake { target: BakeTarget::PreviewMix(_), .. });
         if let Command::Bake { expected, clip, cancel, target, .. } = &command {
+            if let BakeTarget::InspectQuality(report) = target
+                && (!report.matches(state) || state.mix.is_some() || state.retargeting())
+            {
+                state.status = "动作已变化，请重新检查".into();
+                return;
+            }
             if !Arc::ptr_eq(expected, &snapshot) || *clip != session.clip || session.pose.is_some() {
                 state.status = "动作已变化，请重新烘焙".into();
                 return;
             }
             state.rig_bake = Some(RigBake {
                 version: AnimationDocumentVersion::capture(session), clip: *clip, cancel: cancel.clone(),
-                cancel_notice: match target {
-                    BakeTarget::Rig => "已取消约束烘焙",
-                    BakeTarget::AutoFootLock { .. } => "已取消自动锁脚",
-                    BakeTarget::PreviewMix(_) | BakeTarget::ConfirmMix(_) => "已取消动作组合",
-                },
+                requires_asset_tab: !matches!(target, BakeTarget::InspectQuality(_) | BakeTarget::RepairScale { .. }),
+                cancel_notice: super::rig::cancel_notice(target),
             });
             state.composition_ticket = Some(Arc::new(()));
         } else if matches!(command, super::editing::Command::GenerateMotions { .. }) {
@@ -900,6 +908,10 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
             path,
             generation,
             task: AsyncComputeTaskPool::get().spawn(async move {
+                // 检查借用共享文档，只产出定位数据。不可落入下方克隆文档、应用历史的写入分支。
+                if let Command::Bake { target: BakeTarget::InspectQuality(report), cancel, .. } = command {
+                    return super::quality::inspect(&snapshot, report, &cancel);
+                }
                 if let super::editing::Command::Copy {
                     clip,
                     selection,
@@ -1080,7 +1092,7 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
 /// 顶栏文档命令与工程保存共用同一个源 GLB 保存入口。
 pub(super) fn launch_save(state: &mut AnimationEditorState, path: &std::path::Path,
     project: Option<&feathrise_editor_animation_model::host::AnimationProjectIdentity>) -> Result<(), String> {
-    if state.source_write_reserved(path) { return Err("此 GLB 正在 Blender 中编辑".into()); }
+    if let Some(reason) = state.source_write_blocker(path) { return Err(reason.into()); }
     if state.busy() { return Err("动画任务尚未完成，请等待后再保存".into()); }
     let session = state.sessions.get(path).ok_or("动画源会话已变化")?;
     if session.pose.is_some() { return Err("请先插入或重置未提交姿态，再保存动画".into()); }
