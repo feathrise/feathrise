@@ -1923,6 +1923,15 @@ pub(super) fn click_window_entity(
     window: Entity,
     entity: Option<Entity>,
 ) -> bool {
+    // 保存回读可能在悬停和按下之间重建属性行。旧控件消失后收齐按键事件，
+    // 下一帧由调用方按原始资源身份重新找控件，绝不把旧点击算给新按钮。
+    if let Some((target, pressed)) = *click && !world.entities().contains(target) {
+        if pressed {
+            window_event(world, MouseButtonInput { window, button: MouseButton::Left, state: ButtonState::Released });
+        }
+        *click = None;
+        return false;
+    }
     let Some(entity) = entity else { return false };
     let Some(transform) = world.get::<UiGlobalTransform>(entity) else {
         return false;
@@ -1964,6 +1973,25 @@ pub(super) fn click_window_entity(
         _ => {}
     }
     false
+}
+
+#[test]
+fn rebuilt_inspector_cancels_only_the_retired_pointer_target() {
+    let mut world = World::new();
+    world.init_resource::<Messages<WindowEvent>>();
+    world.init_resource::<Messages<MouseButtonInput>>();
+    let window = world.spawn_empty().id();
+    for pressed in [false, true] {
+        let old = world.spawn_empty().id();
+        let mut click = Some((old, pressed));
+        world.despawn(old);
+        let replacement = world.spawn_empty().id();
+        assert!(!click_window_entity(&mut world, &mut click, window, Some(replacement)));
+        assert_eq!(click, None);
+        let events: Vec<_> = world.resource_mut::<Messages<MouseButtonInput>>().drain().collect();
+        assert_eq!(events.len(), usize::from(pressed));
+        if pressed { assert_eq!(events[0].state, ButtonState::Released); }
+    }
 }
 
 /// 同帧窗口事件按起点、按下、终点、释放的顺序到达，供两个时间轴宿主共用验收。

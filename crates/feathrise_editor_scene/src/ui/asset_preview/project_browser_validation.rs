@@ -310,9 +310,14 @@ fn drive(world: &mut World) {
             "status":preview.status,
         }));
         let title = world.query_filtered::<&Window, With<PrimaryWindow>>().single(world).ok().map(|w| w.title.clone());
+        let tree = world.get_resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
         let report = json!({
             "window_title":title,
             "passed":error.is_none(),"error":error,"stage":format!("{:?}",run.stage),
+            "tree_selection":tree.map(|t| json!({"item":format!("{:?}",t.item),"revision":t.revision,"path":t.path})),
+            "pending_click":run.click.map(|(e,pressed)|json!({"entity":format!("{e:?}"),"pressed":pressed,
+                "interaction":format!("{:?}",world.get::<UiInteraction>(e)),
+                "open_clip_revision":world.get::<feathrise_editor_animation_model::request::OpenTreeClip>(e).map(|b|b.0)})),
             "pid":std::process::id(),"elapsed_seconds":run.started.elapsed().as_secs_f32(),
             "source":"真实 Feathrise 编辑器 + Bevy WindowEvent",
             "os_input_verified":false,

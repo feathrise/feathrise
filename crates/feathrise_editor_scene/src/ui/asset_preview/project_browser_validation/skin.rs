@@ -545,7 +545,8 @@ pub(super) fn clip_selected(world: &World, run: &Run, model: &str, id: usize) ->
 
 pub(super) fn open_clip(world: &mut World, run: &mut Run, window: Entity, id: usize) -> bool {
     if !clip_selected(world, run, PATH, id) { return false; }
-    let button = visible(world, |_: &OpenTreeClip| true);
+    let revision = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>().revision;
+    let button = visible(world, |bound: &OpenTreeClip| bound.0 == revision);
     super::character::click_control(world, run, window, button)
 }
 
