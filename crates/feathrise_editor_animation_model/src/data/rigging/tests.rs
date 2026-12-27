@@ -257,6 +257,121 @@ fn tree_moves_preserve_chains_and_cannot_detach_rig_nodes_from_the_source() {
 }
 
 #[test]
+fn body_colliders_round_trip_with_legacy_rig_and_baked_subframes() {
+    use crate::types::PoseProperty;
+    let spring = constraint(RigKind::Spring { stiffness: 100., damping: 16. });
+    let old = edit(&rig_source(), RigEdit::Add(spring));
+    let original = &old.source.json["extras"][RIG];
+    assert!(original.get("colliders").is_none());
+    assert!(old.rig().colliders.is_empty());
+
+    let sphere = BodyCollider { start: 4, end: None, radius: 0.12 };
+    let capsule = BodyCollider { start: 0, end: Some(1), radius: 0.18 };
+    let first = edit(&old, RigEdit::AddCollider(sphere));
+    let mut doc = edit(&first, RigEdit::AddCollider(capsule));
+    assert!(doc.source.json["extras"][RIG]["colliders"][0].get("end").is_none());
+    motion(&mut doc);
+    // 节点 4 不在受控链或目标的祖先中，只有碰撞依赖会把这枚帧间键带入烘焙。
+    let mut body = doc.create_pose_tracks(&doc.clips[0], &[(4, PoseProperty::Translation)]).unwrap().remove(0);
+    body.insert_key(0.28, vec![1., 2., 3.]).unwrap();
+    doc.clips[0].channels.push(body.clone());
+    let snapshot = doc.bake_rig(0, 20., &AtomicBool::new(false)).unwrap();
+    assert!(snapshot.clip.channels.iter().any(|c| c.node == 2 && c.path == "translation"
+        && c.keys.iter().any(|k| k.time == 0.28)));
+    assert!(snapshot.clip.channels.contains(&body));
+    doc.insert_clip(1, &snapshot.clip, Some(&snapshot)).unwrap();
+    let bytes = doc.encode().unwrap();
+    bevy::gltf::gltf::Gltf::from_slice(&bytes).unwrap();
+    let disk = AnimationDocument::from_glb_bytes(std::path::Path::new("身体碰撞.glb"), bytes).unwrap();
+    assert_eq!(disk.rig().colliders, [sphere, capsule]);
+    assert_eq!(disk.rig().constraints, [spring]);
+    assert!(!disk.rig_is_baked(0) && disk.rig_is_baked(1));
+    assert!(disk.bake_rig(1, 20., &AtomicBool::new(false)).is_err());
+    let back = edit(&edit(&disk, RigEdit::RemoveCollider { index: 0 }), RigEdit::RemoveCollider { index: 0 });
+    assert_eq!(&back.source.json["extras"][RIG], original);
+    assert_eq!(back.source.json["extras"]["unknown"]["preserve"], 12);
+}
+
+#[test]
+fn standalone_colliders_validate_before_the_first_spring_and_clear_cleanly() {
+    let source = test_scene(&json!({
+        "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+        "nodes":[{"name":"Chest","extras":{"feathrise_joint":true}}]
+    }));
+    let sphere = BodyCollider { start: 0, end: None, radius: 0.2 };
+    let mut draft = source.source_structure().clone();
+    let before = draft.encode().unwrap();
+    for bad in [
+        BodyCollider { start: 1, ..sphere }, BodyCollider { end: Some(1), ..sphere },
+        BodyCollider { radius: 0., ..sphere }, BodyCollider { radius: -0.1, ..sphere },
+        BodyCollider { radius: f32::NAN, ..sphere }, BodyCollider { radius: f32::INFINITY, ..sphere },
+    ] {
+        assert!(draft.edit_rig(RigEdit::AddCollider(bad)).is_err());
+        assert_eq!(draft.encode().unwrap(), before);
+    }
+    let first = edit(&source, RigEdit::AddCollider(sphere));
+    let revised = BodyCollider { radius: 0.3, ..sphere };
+    let next = edit(&first, RigEdit::ReplaceCollider { index: 0, collider: revised });
+    assert_eq!(next.rig().colliders, [revised]);
+    let mut draft = next.source_structure().clone();
+    let before = draft.encode().unwrap();
+    for invalid in [
+        RigEdit::RemoveCollider { index: 1 }, RigEdit::ReplaceCollider { index: 1, collider: sphere },
+        RigEdit::ReplaceCollider { index: 0, collider: revised },
+        RigEdit::ReplaceCollider { index: 0, collider: BodyCollider { start: 1, ..sphere } },
+    ] {
+        assert!(draft.edit_rig(invalid).is_err());
+        assert_eq!(draft.encode().unwrap(), before);
+    }
+    let cleared = edit(&next, RigEdit::RemoveCollider { index: 0 });
+    assert!(cleared.source.json["extras"].get(RIG).is_none());
+}
+
+#[test]
+fn both_collider_endpoints_protect_structure_and_follow_node_identity() {
+    use GlbParent::{Node, Scene};
+    let mut source = rig_source().source_structure().clone();
+    let mut other = source.clone();
+    let start = source.create_folder(Scene(0), "Chest").unwrap();
+    let end = source.create_folder(Scene(0), "Neck").unwrap();
+    let shape = BodyCollider { start, end: Some(end), radius: 0.2 };
+    source.edit_rig(RigEdit::AddCollider(shape)).unwrap();
+    source.edit_rig(RigEdit::Add(constraint(RigKind::Spring { stiffness: 90., damping: 9. }))).unwrap();
+    source.rename_node(start, "Torso").unwrap();
+    source.move_node(end, Node(1)).unwrap();
+    assert_eq!(RigDefinition::decode(&source.json).unwrap().colliders, [shape]);
+    let before = source.encode().unwrap();
+    let destination = other.encode().unwrap();
+    for endpoint in [start, end] {
+        assert!(source.remove_empty_folder(endpoint).is_err());
+        assert!(source.transfer_node_to(endpoint, &mut other, Scene(0)).is_err());
+        // 受控节点 2 依赖碰撞端点，端点换到 2 下会产生跨分支反馈。
+        assert!(source.move_node(endpoint, Node(2)).is_err());
+        assert_eq!(source.encode().unwrap(), before);
+        assert_eq!(other.encode().unwrap(), destination);
+    }
+    source.edit_rig(RigEdit::RemoveCollider { index: 0 }).unwrap();
+    source.remove_empty_folder(start).unwrap();
+    source.transfer_node_to(end, &mut other, Scene(0)).unwrap();
+}
+
+#[test]
+fn collider_edits_read_locked_bodies_but_respect_locked_spring_outputs() {
+    use crate::data::{BONE_LOCKED, BoneCollectionEdit::SetLocked, tests::with_bone_group};
+    let source = edit(&rig_source(), RigEdit::Add(constraint(RigKind::Spring { stiffness: 60., damping: 8. })));
+    let shape = BodyCollider { start: 0, end: Some(4), radius: 0.18 };
+    let lock = |node| with_bone_group(&source, &[node], SetLocked { index: 0, locked: true });
+    let mut body_locked = edit(&lock(4), RigEdit::AddCollider(shape)).source_structure().clone();
+    assert!(body_locked.edit_joint(JointEdit::Delete { node: 4 }).is_err());
+    let mut free = edit(&source, RigEdit::AddCollider(shape)).source_structure().clone();
+    assert!(free.edit_joint(JointEdit::Delete { node: 4 }).is_err());
+    free.edit_rig(RigEdit::RemoveCollider { index: 0 }).unwrap();
+    free.edit_joint(JointEdit::Delete { node: 4 }).unwrap();
+    let mut output_locked = lock(2).source_structure().clone();
+    assert_eq!(output_locked.edit_rig(RigEdit::AddCollider(shape)), Err(BONE_LOCKED.into()));
+}
+
+#[test]
 fn spring_bake_preserves_target_subframes_and_ignores_unrelated_keys() {
     use crate::types::PoseProperty;
     let mut doc = edit(&rig_source(), RigEdit::Add(constraint(RigKind::Spring {stiffness:100., damping:16.})));

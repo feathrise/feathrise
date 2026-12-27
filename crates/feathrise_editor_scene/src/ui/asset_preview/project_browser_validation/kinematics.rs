@@ -87,7 +87,8 @@ fn joint(world: &World, node: usize) -> Option<Vec3> {
 pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: Step) -> Result<Option<Step>, String> {
     // 发生等待时留下原控件与视口截图，便于区分布局、输入和后台发布阻塞。
     let waiting = "standalone-glb-pose-waiting.png";
-    if !matches!(step, Step::Capture | Step::Inspect | Step::Rig(controls::Stage::Image)) && run.stage_started.elapsed().as_secs() >= 4
+    if !matches!(step, Step::Capture | Step::Inspect | Step::Rig(controls::Stage::Image
+        | controls::Stage::ColliderImage | controls::Stage::Contact)) && run.stage_started.elapsed().as_secs() >= 4
         && !run.screenshots.contains_key(waiting) && !capture(world, run, waiting)? {
         return Ok(None);
     }
@@ -95,17 +96,21 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
     let state = world.resource::<AnimationEditorState>();
     let Some(session) = state.sessions.get(&source) else { return Ok(None); };
     let cursor = session.cursor;
+    // 烘焙后的二次保存和独立重开都回到控制器所在的原片段，不能误开第一个片段或烘焙副本。
+    let reopen = run.character_mode.as_deref() == Some("reopen");
+    let after_bake = run.steps.contains_key("standalone_glb_rig_controls");
+    let clip = usize::from(reopen || after_bake);
     let next = match step {
         // 重开保留作者历史时原时间轴可能仍然可见，此时属性栏不再提供「打开动作」按钮。
-        Step::Clip | Step::Open if state.source() == Some(&source) && session.clip == 0
+        Step::Clip | Step::Open if state.source() == Some(&source) && session.clip == clip
             && state.timeline_shown() && state.visible() => Step::Edit,
         Step::Clip | Step::Open => {
-            let phase = if step == Step::Clip { skin::Stage::Clip } else { skin::Stage::OpenClip };
-            if skin::advance(world, run, window, phase)?.is_none() { return Ok(None); }
+            let id = session.document.clips.get(clip).ok_or("缺少待验证的原片段")?.source_index;
+            if !skin::click_clip(world, run, window, id, step == Step::Open) { return Ok(None); }
             if step == Step::Clip { Step::Open } else { Step::Edit }
         }
         Step::Edit => {
-            if !state.visible() || state.source() != Some(&source) || session.clip != 0 { return Ok(None); }
+            if !state.visible() || state.source() != Some(&source) || session.clip != clip { return Ok(None); }
             if !state.editable() && !click_animation(world, run, window, Action::ToggleEditing) { return Ok(None); }
             Step::Prepare
         }
@@ -116,6 +121,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 else if session.position != 0. { Some(Action::FirstFrame) }
                 else if !state.auto_key { Some(Action::ToggleAutoKey) } else { None };
             if let Some(action) = action { click_animation(world, run, window, action); return Ok(None); }
+            // 新进程从文件树打开原动作，等待同一套已发布姿势与绑定模型，不重跑制作步骤。
+            if reopen { return Ok(Some(Step::Rig(controls::Stage::Reopen))); }
+            if after_bake { return Ok(Some(Step::Rig(controls::Stage::ReturnToClip))); }
             let Some(start) = joint(world, HAND) else { return Ok(None); };
             run.kinematics.start = start;
             run.kinematics.cursor = cursor;
@@ -480,9 +488,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             run.steps.insert("standalone_glb_joint_limit".into(), json!({"disk":disk?,"save_receipt":receipt,
                 "history_commands":cursor-run.kinematics.cursor,"onion_hidden":true,"inspector_x":run.kinematics.inspector_x}));
             run.kinematics.readback = None;
-            if std::env::var("FEATHRISE_RIG_CONTROLS_VALIDATION").as_deref() == Ok("1") {
-                Step::Rig(controls::Stage::Open)
-            } else { Step::Complete }
+            if run.rig_controls { Step::Rig(controls::Stage::Open) } else { Step::Complete }
         }
         Step::Rig(stage) => return controls::advance(world, run, window, stage),
         Step::Complete => return Ok(None),

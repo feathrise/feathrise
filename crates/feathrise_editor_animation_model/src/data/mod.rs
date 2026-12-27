@@ -18,7 +18,7 @@ mod joint_limit;
 pub use joint_limit::JointLimit;
 pub use joint_pose::{normalized_rotation, sample_channel, sampled_local, world_matrices_under};
 mod rigging;
-pub use rigging::{MixLayer, RigConstraint, RigDefinition, RigEdit, RigKind, check_bake_cancel};
+pub use rigging::{BodyCollider, MixLayer, RigConstraint, RigDefinition, RigEdit, RigKind, check_bake_cancel};
 mod material_slots;
 mod material_animation;
 mod morph;

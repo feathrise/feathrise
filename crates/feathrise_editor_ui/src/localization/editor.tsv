@@ -2600,8 +2600,26 @@ animation.pose.confirm_delete	确认删除	Confirm Delete
 animation.rig.tools	控制与约束	Rig & Constraints
 animation.rig.name	控制器名	Control Name
 animation.rig.controller	创建控制器	Create Control
-animation.rig.previous	上条约束	Previous Constraint
-animation.rig.next	下条约束	Next Constraint
+animation.rig.colliders	身体碰撞	Body Collisions
+animation.rig.back	返回约束	Back to Constraints
+animation.rig.center	设为球心或起点	Set Center or Start
+animation.rig.end	设为胶囊终点	Set Capsule End
+animation.rig.sphere_only	改为球体	Make Sphere
+animation.rig.radius	碰撞半径	Radius
+animation.rig.add_collider	添加碰撞体	Add Collider
+animation.rig.remove_collider	删除碰撞体	Delete Collider
+animation.rig.new_collider	新碰撞体	New Collider
+animation.rig.sphere	球体	Sphere
+animation.rig.capsule	胶囊	Capsule
+animation.rig.collider_hint	所有弹簧共用身体碰撞体。选骨设为球心，再设终点可改为胶囊。半径使用模型单位	All springs share the body colliders. Select a bone for the center and add an end bone to make a capsule. Radius uses model units.
+animation.rig.collider_node	身体碰撞体的端点已失效	A body collider references a missing node.
+animation.rig.collider_radius	身体碰撞体半径必须为正有限数	The body collider radius must be finite and positive.
+animation.rig.collider_same	身体碰撞体设置没有变化	The body collider settings are unchanged.
+animation.rig.collider_stale	身体碰撞体已改变，请重新选择	The body collider changed. Select it again.
+animation.rig.collider_cycle	身体碰撞节点不能依赖受其约束的弹簧	A body collider cannot depend on a spring that it constrains.
+animation.rig.collider_sample	第 {index} 条约束：身体碰撞端点或速度超出浮点范围	Constraint {index}. A body collider endpoint or velocity exceeds the numeric range.
+animation.rig.collider_projection	第 {index} 条约束：身体碰撞修正超出浮点范围	Constraint {index}. Body collision correction exceeds the numeric range.
+animation.rig.other_draft	另一栏有未应用的设置，请切回后先添加、应用或还原	The other panel has pending changes. Switch back and add, apply or revert them first.
 animation.rig.node	设为受控骨	Set Driven Bone
 animation.rig.target	设为目标	Set Target
 animation.rig.pole	设为极向	Set Pole
@@ -2644,7 +2662,7 @@ animation.rig.preview_error	约束求解失败，显示原动作：{error}	Showi
 animation.rig.duplicate_name	骨骼名称重复，无法创建 {name}	A bone named {name} already exists. Choose a different name.
 animation.rig.unchanged	约束设置没有变化	Constraint settings are unchanged.
 animation.rig.selection_changed	约束已改变，请重新选择	The constraint changed. Select it again.
-animation.rig.used_joint	关节仍被骨骼约束引用，请先移除关联约束	Remove the constraints that reference this joint first.
+animation.rig.used_joint	节点仍被骨骼约束或身体碰撞体引用，请先移除关联项	Remove the constraints or body colliders that reference this node first.
 animation.rig.invalid_control	控制骨骼已失效或被重复登记	A control bone is missing or listed twice.
 animation.rig.invalid_record	控制骨骼或约束记录无法解析：{error}	Could not read control bones or constraints. {error}
 animation.rig.readonly_record	骨骼约束只读保留：{error}	Bone constraints were preserved as read-only. {error}

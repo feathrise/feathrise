@@ -175,6 +175,7 @@ struct Run {
     skin: skin::Witness,
     kinematics: kinematics::Witness,
     character_mode: Option<String>,
+    rig_controls: bool,
     field_step: u8,
     replacement_size: u64,
     stage: Stage,
@@ -239,6 +240,7 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
         work, assets, original_motion, author, skin, replacement_size, stage: Stage::OpenDirectory, started: now, stage_started: now,
         kinematics: Default::default(),
         character_mode: std::env::var("FEATHRISE_CHARACTER_AUTHOR_VALIDATION").ok(),
+        rig_controls: std::env::var("FEATHRISE_RIG_CONTROLS_VALIDATION").as_deref() == Ok("1"),
         field_step: 0,
         click: None, first_directory_click: false, initial_tools: None,
         splitter_x: None, tab: None, inspector_view: None, picker: None, playback: None,
@@ -253,9 +255,12 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
 
 fn drive(world: &mut World) {
     world.resource_scope(|world, mut run: Mut<Run>| {
-        let result = if run.started.elapsed() > Duration::from_secs(110)
-            || run.stage_started.elapsed() > Duration::from_secs(23)
-        {
+        let stage_limit = Duration::from_secs(23);
+        let mut total_limit = Duration::from_secs(110);
+        // 原流程在关节限制落盘处结束，实测已用约 94 至 109 秒。只有该回执通过后，
+        // 追加的控制器、烘焙和二次保存才共用一个额外阶段的预算，单步仍按原时限。
+        if run.steps.contains_key("standalone_glb_joint_limit") { total_limit += stage_limit; }
+        let result = if run.started.elapsed() > total_limit || run.stage_started.elapsed() > stage_limit {
             Err(format!("等待 {:?} 超时", run.stage))
         } else {
             advance(world, &mut run)
@@ -1146,6 +1151,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             let Some(next) = skin::advance(world, run, window, stage)? else { return Ok(None); };
             if next == skin::Stage::Clip {
                 match run.character_mode.as_deref() {
+                    Some("reopen") if run.rig_controls =>
+                        return Ok(Some(Stage::Kinematics(kinematics::Step::Clip))),
                     Some("reopen") => return Ok(Some(Stage::Character(character::Step::Reopen))),
                     Some("humanoid") => return Ok(Some(Stage::Character(character::Step::OpenDefinition))),
                     Some("garment") => return Ok(Some(Stage::Character(character::Step::OpenWeights))),

@@ -31,6 +31,22 @@ pub(super) const PATH: &str = "roles/nested/z-skin.glb";
 pub(super) const NODE: usize = 49;
 const JOINT: usize = 3;
 
+/// 从 GLB 树选择真实源片段，再通过属性栏打开时间轴。仅翻页浏览不会获得写入资格。
+pub(super) fn click_clip(world: &mut World, run: &mut Run, window: Entity, id: usize, open: bool) -> bool {
+    let path = run.assets.join(PATH);
+    let item = ContentItem { kind: ContentKind::Animation, id };
+    let button = if open {
+        let selected = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
+        if selected.path.as_ref() != Some(&path) || selected.item != Some(item) { return false; }
+        visible(world, |_: &OpenTreeClip| true)
+    } else {
+        let row = visible(world, |row: &GlbTreeRow| row.path == path && row.item == item);
+        if row.is_none() { collapse_skeleton(world, run, window); return false; }
+        row
+    };
+    click_entity(world, run, window, button)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Stage {
     Assets, Open(bool), Ready, Clip, OpenClip, Select, StartPlay, Enter, Base, FindPoint, PickPoint, Selected, Move, Preview, Restore,
@@ -122,33 +138,24 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
                 let file_rest = Transform { translation: Vec3::from_array(node.translation),
                     rotation: Quat::from_array(node.rotation), scale: Vec3::from_array(node.scale) };
                 if !same_transform(rest.0, file_rest) { return Ok(None); }
-                // 独占夹具的默认形态不是零，才能区分还原默认值与错误清零。
-                let Some(&[file_morph]) = session.document.morph_weights(NODE) else {
-                    return Err("动画夹具需要一个默认形态权重".into());
-                };
-                if (file_morph - 0.5).abs() > 1e-5 { return Err("动画夹具的默认形态权重不符".into()); }
-                if model_node(world).and_then(|node| node_morph(world, node))
-                    .is_none_or(|weight| (weight - file_morph).abs() > 1e-5) { return Ok(None); }
+                // 控制器重开前已在蒙皮网格上新增一个形态键。首开和其他专项仍要求原始单项。
+                let reopen = run.rig_controls && run.character_mode.as_deref() == Some("reopen");
+                let expected = if reopen { Fixture::Skinned.weights() } else { &[0.5] };
+                if session.document.morph_weights(NODE) != Some(expected) {
+                    return Err(format!("动画夹具的默认形态权重应为 {expected:?}"));
+                }
+                let Some(weights) = model_node(world).and_then(|node| world.get::<MorphWeights>(node))
+                    else { return Ok(None); };
+                if weights.weights() != expected { return Ok(None); }
+                if reopen { run.steps.insert("reopened_skin_weights".into(), json!(weights.weights())); }
                 run.skin.rest = Some(rest);
-                run.skin.rest_morph = Some(file_morph);
+                run.skin.rest_morph = Some(weights.weights()[0]);
             }
             Stage::Clip
         }
-        Stage::Clip => {
-            let path = run.assets.join(PATH);
-            let row = visible(world, |row: &GlbTreeRow| row.path == path
-                && row.item == (ContentItem { kind: ContentKind::Animation, id: 0 }));
-            if row.is_none() { collapse_skeleton(world, run, window); return Ok(None); }
-            if !click_entity(world, run, window, row) { return Ok(None); }
-            Stage::OpenClip
-        }
-        Stage::OpenClip => {
-            let selected = world.resource::<feathrise_editor_animation_model::request::GlbTreeSelection>();
-            if selected.path.as_deref() != Some(run.assets.join(PATH).as_path())
-                || selected.item != Some(ContentItem { kind: ContentKind::Animation, id: 0 }) { return Ok(None); }
-            let button = visible(world, |_: &OpenTreeClip| true);
-            if !click_entity(world, run, window, button) { return Ok(None); }
-            Stage::Select
+        Stage::Clip | Stage::OpenClip => {
+            if !click_clip(world, run, window, 0, stage == Stage::OpenClip) { return Ok(None); }
+            if stage == Stage::Clip { Stage::OpenClip } else { Stage::Select }
         }
         Stage::Select => {
             if let Some(row) = gltf_tree::validation_node_row(world, NODE) {

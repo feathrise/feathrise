@@ -234,13 +234,17 @@ fn rig_tools() -> impl Scene {
     bsn! {
         ~{AnimationWriteControls::RigPanel} @wrap_row() Node { display: Display::None, width: percent(100), flex_shrink: 0.0 }
         Children [
+            @rig_button(RigAction::Colliders)--
+            ~{AnimationWriteControls::RigButton(RigAction::Controller)}
             @super::clip_management::field(super::clip_management::Field::ControllerName)--
             @rig_button(RigAction::Controller)--
-            @step_button(AnimationAction::Rig(RigAction::Previous), Icon::Up, "上条约束")--
+            @step_button(AnimationAction::Rig(RigAction::Previous), Icon::Up, "上一个")--
             @label("", AnimationLabel::RigSummary) Node { flex_grow: 1.0, flex_basis: px(205), overflow: Overflow::clip() }--
-            @step_button(AnimationAction::Rig(RigAction::Next), Icon::Down, "下条约束")--
+            @step_button(AnimationAction::Rig(RigAction::Next), Icon::Down, "下一个")--
             @rig_button(RigAction::SetNode)--
             @rig_button(RigAction::SetTarget)--
+            @rig_button(RigAction::ClearEnd)--
+            @rig_value(RigField::Radius)--
             @rig_button(RigAction::SetPole)--
             @rig_button(RigAction::ClearPole)--
             @rig_button(RigAction::Kind)--

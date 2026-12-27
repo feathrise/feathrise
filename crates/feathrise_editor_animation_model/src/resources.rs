@@ -399,6 +399,12 @@ pub struct RigControls {
     pub open: bool,
     pub index: usize,
     pub draft: Option<RigDraft>,
+    /// 新约束可能只填写了一端，尚不能构造成 RigConstraint，也要在切页后保留。
+    pub new_constraint_edited: bool,
+    /// 身体碰撞体由本模型全部弹簧共用。只保留当前行草稿，选骨时不复制整份配方。
+    pub editing_colliders: bool,
+    pub collider_index: usize,
+    pub collider_draft: Option<BodyCollider>,
 }
 
 /// 两端可分别从视口和时间轴选取。只有填妥后才组成文档中的 RigConstraint。

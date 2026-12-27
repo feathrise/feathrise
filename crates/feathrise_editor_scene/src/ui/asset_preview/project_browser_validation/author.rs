@@ -56,7 +56,7 @@ impl Fixture {
         match self { Self::Static => 0, Self::Skinned => super::skin::NODE }
     }
 
-    fn weights(self) -> &'static [f32] {
+    pub(super) fn weights(self) -> &'static [f32] {
         match self { Self::Static => &[0.0], Self::Skinned => &[0.5, 0.0] }
     }
 

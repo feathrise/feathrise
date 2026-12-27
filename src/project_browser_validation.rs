@@ -78,7 +78,34 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         return verify_character(&mode, command, work, &assets, original, proof);
     }
     run_window(&command, work, proof)?;
-    verify_browser(work, &root, original, rig_controls, proof)
+    verify_browser(work, &root, original, rig_controls, proof)?;
+    if rig_controls {
+        reopen_window(command, work, proof)?;
+        let saved = &proof["window"]["steps"]["secondary_saved"];
+        let reopened = &proof["reopen"]["window"]["steps"]["secondary_reopened"];
+        let bytes = fs::read(assets.join(fixture::SKIN_AUTHOR)).map_err(|e| e.to_string())?;
+        if saved["sha256"] != reopened["sha256"] || saved["sha256"] != sha256(&bytes)
+            || saved["clip"] != 1 || saved["clip"] != reopened["clip"]
+            || saved["pid"] == reopened["pid"]
+            || proof["reopen"]["window"]["steps"]["reopened_skin_weights"]
+                != proof["window"]["steps"]["standalone_glb_skin_face_morph_saved"]["reloaded_weights"]
+            || reopened["controller"] != proof["window"]["steps"]["standalone_glb_rig_controls"]["controller"]
+            || reopened["contact_radius"].as_f64().is_none_or(|r| (r - 0.125).abs() > 1e-4) {
+            return Err("独立重开的进程、形态权重、弹簧来源、控制器或碰撞距离不符".into());
+        }
+    }
+    Ok(())
+}
+
+/// 复用同一自建工程和归属检查，但新进程拥有独立偏好、全局插件目录和截图回执。
+fn reopen_window(mut command: Command, work: &Path, proof: &mut Value) -> Result<(), String> {
+    let output = work.join("reopen");
+    fs::create_dir(&output).map_err(|e| e.to_string())?;
+    command.env(CHARACTER, "reopen");
+    crate::native_validation::isolate_author_command(&mut command, &output)?;
+    proof["reopen"] = json!({});
+    run_window(&command, &output, &mut proof["reopen"])?;
+    verify_capture(&output, &proof["reopen"], "reopen.png")
 }
 
 fn run_window(command: &Command, work: &Path, proof: &mut Value) -> Result<(), String> {
@@ -371,7 +398,8 @@ fn verify_browser(
     let skin_hash = if rig_controls {
         let rig = &steps["standalone_glb_rig_controls"];
         if rig["path"] != fixture::SKIN_AUTHOR || rig["source_before_sha256"] != skin_hash
-            || rig["history_commands"] != 4 || rig["save_receipt"] != json!({"Ok":null})
+            || rig["history_commands"] != 5 || rig["save_receipt"] != json!({"Ok":null})
+            || rig["contact_radius"].as_f64().is_none_or(|r| (r - 0.125).abs() > 1e-4)
             || rig["disk"]["clips"] != 3 || rig["disk"]["keys"].as_u64().is_none_or(|n| n < 3)
             || rig["disk"]["source_hand"] == rig["disk"]["baked_hand"] {
             return Err("控制器创建、移动、添加约束、烘焙和保存证据不完整".into());
@@ -379,12 +407,21 @@ fn verify_browser(
         let doc = feathrise_editor_animation_model::data::AnimationDocument::load(&assets.join(fixture::SKIN_AUTHOR))?;
         if doc.clips.len() != 3 || doc.rig().constraints.len() != 1 || doc.rig().controllers.len() != 1
             || doc.rig().controllers[0] != doc.rig().constraints[0].target
+            || doc.rig().colliders != [feathrise_editor_animation_model::data::BodyCollider {
+                start: doc.rig().controllers[0], end: None, radius: 0.125,
+            }] || rig["disk"]["colliders"] != json!(doc.rig().colliders)
             || rig["controller"] != doc.rig().controllers[0] || rig["driven"] != doc.rig().constraints[0].node
             || doc.rig_is_baked(1) || !doc.rig_is_baked(2) || rig["disk"]["name"] != doc.clips[2].name {
             return Err("磁盘上的控制器、约束目标或烘焙动作与原窗口回执不一致".into());
         }
-        rig["disk"]["source_after_sha256"].as_str().filter(|hash| *hash != skin_hash)
-            .ok_or("烘焙后缺少新的蒙皮模型摘要")?
+        let baked_hash = rig["disk"]["source_after_sha256"].as_str().filter(|hash| *hash != skin_hash)
+            .ok_or("烘焙后缺少新的蒙皮模型摘要")?;
+        let saved = &steps["secondary_saved"];
+        if saved["save_receipt"] != json!({"Ok":null})
+            || !matches!(doc.rig().constraints[0].kind, feathrise_editor_animation_model::data::RigKind::Spring { .. }) {
+            return Err("磁盘缺少弹簧约束或未收到保存回执".into());
+        }
+        saved["sha256"].as_str().filter(|hash| *hash != baked_hash).ok_or("未保存新的弹簧配方")?
     } else { skin_hash };
     let mut final_assets = fixture::fingerprints(&assets)?;
     let authored_bytes = fs::read(assets.join(fixture::AUTHOR)).map_err(|error| error.to_string())?;
@@ -429,7 +466,9 @@ fn verify_browser(
         "standalone-glb-onion.png", "standalone-glb-joint-limit.png",
         #[cfg(windows)]
         "title-fps.png",
-    ].into_iter().chain(rig_controls.then_some("standalone-glb-rig-controls.png")) {
+    ].into_iter().chain(rig_controls.then_some([
+        "standalone-glb-rig-controls.png", "standalone-glb-rig-collider.png", "standalone-glb-rig-contact.png",
+    ]).into_iter().flatten()) {
         verify_capture(work, proof, name)?;
     }
     Ok(())
@@ -451,7 +490,7 @@ fn verify_capture(work: &Path, proof: &Value, name: &str) -> Result<(), String> 
 
 /// 只允许修改自建的蒙皮副本。父进程复读实际文件，再用独立偏好启动第二个编辑器。
 fn verify_character(
-    mode: &str, mut command: Command, work: &Path, assets: &Path,
+    mode: &str, command: Command, work: &Path, assets: &Path,
     original: std::collections::BTreeMap<String, String>, proof: &mut Value,
 ) -> Result<(), String> {
     let source = assets.join(fixture::SKIN_AUTHOR);
@@ -553,13 +592,7 @@ fn verify_character(
     }
     if mode != "retarget" {
         if original[fixture::SKIN_AUTHOR] == saved { return Err("保存后模型没有变化".into()); }
-        let output = work.join("reopen");
-        fs::create_dir(&output).map_err(|e| e.to_string())?;
-        command.env(CHARACTER, "reopen");
-        crate::native_validation::isolate_author_command(&mut command, &output)?;
-        proof["reopen"] = json!({});
-        run_window(&command, &output, &mut proof["reopen"])?;
-        verify_capture(&output, &proof["reopen"], "reopen.png")?;
+        reopen_window(command, work, proof)?;
         if mode == "humanoid" && proof["reopen"]["window"]["steps"]["humanoid_row"] != proof["window"]["steps"]["humanoid_row"] {
             return Err("重开人形定义后骨盆角色与原窗口不符".into());
         }

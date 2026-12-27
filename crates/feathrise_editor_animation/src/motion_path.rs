@@ -136,7 +136,9 @@ fn build(document: &AnimationDocument, source: Source, cancel: &AtomicBool) -> O
     let duration = document.clip_duration(clip);
     let constraints = &document.rig().constraints;
     let inputs = if !document.rig_is_baked(source.clip) && constraints.iter().any(|c| c.enabled && c.weight > 0.) {
-        Some(rig::dependencies(&document.nodes, constraints, Some(source.node)).ok()?)
+        Some(rig::dependencies_with_colliders(
+            &document.nodes, constraints, &document.rig().colliders, Some(source.node),
+        ).ok()?)
     } else { None };
     let mut chain = Vec::new();
     let mut slots = HashMap::new();
