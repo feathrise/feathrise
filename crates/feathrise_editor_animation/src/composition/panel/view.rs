@@ -147,7 +147,9 @@ pub(super) fn sync(
         panel.slots_open = false;
         panel.slot_drag = None;
     }
-    let writable = panel.path.as_ref().is_some_and(|path| !state.source_write_reserved(path));
+    let writable = panel.path.as_ref().is_some_and(|path| state.source_write_blocker(path).is_none());
+    // 预览的开始和取消不换文档或选区，仍须撤下或恢复原粘贴及材质按钮。
+    if panel.writable != writable { panel.writable = writable; }
     let controls = state.current().filter(|_| panel.slots_open && writable).map_or((false,false,false), |s|
         (s.material_action(&PendingAction::Undo),s.material_action(&PendingAction::Redo),s.dirty()));
     if panel.slot_controls != controls { panel.slot_controls = controls; }
@@ -159,7 +161,7 @@ pub(super) fn sync(
     let item = selection.item.filter(|_| bound);
     let can_paste = clip_context(&selection, panel.path.as_deref()) && panel.copied.is_some() && state.can_create_clip();
     // 文件本身即可定义角色；只读目录长度，不为显示按钮在每帧遍历关节。
-    let can_define = current.is_some_and(|doc| !doc.read_only && doc.content_count(ContentKind::Skin) > 0);
+    let can_define = writable && current.is_some_and(|doc| !doc.read_only && doc.content_count(ContentKind::Skin) > 0);
     let can_export = bound && selection.has_items() && current.is_some_and(|doc| !doc.read_only);
     for mut n in &mut body {
         n.display = display(current.is_some() && (can_define || item.is_some() || panel.copied.is_some() || panel.exporting || panel.show_feedback));

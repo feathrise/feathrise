@@ -2,7 +2,7 @@
 use super::{FootGoal, frame, lock_frame};
 use crate::{
     data::{
-        AnimationDocument, check_bake_cancel,
+        AnimationDocument, Clip, check_bake_cancel,
         stride::{self, Contact},
     },
     retarget::{Plan, RestFrame},
@@ -75,15 +75,27 @@ fn foot_target(plants: &[Plant], phase: f32, travel: Vec3, original: Transform) 
     })
 }
 
-pub(crate) fn auto_lock(
-    document: &AnimationDocument,
+/// 原地动作的同一份支撑判定供自动锁脚和只读质量检查使用。接缝处保持展开的相位。
+pub(crate) struct GaitAnalysis<'a> {
+    pub(crate) clip: &'a Clip,
+    pub(crate) duration: f32,
+    pub(crate) legs: [[usize; 3]; 2],
+    pub(crate) times: Vec<f32>,
+    pub(crate) contacts: [Vec<Contact>; 2],
+    pub(crate) travel: Vec3,
+    measured: f32,
+    target: f32,
+}
+
+pub(crate) fn analyze_gait<'a>(
+    document: &'a AnimationDocument,
     index: usize,
     fps: u32,
     stride: Option<f32>,
     cancel: &AtomicBool,
-) -> Result<(Vec<(f32, PoseDraft)>, String), String> {
+) -> Result<GaitAnalysis<'a>, String> {
     check_bake_cancel(cancel)?;
-    let clip = document.clips.get(index).ok_or("锁脚动作已改变")?;
+    let clip = document.clips.get(index).ok_or("动画片段已改变")?;
     let duration = document.clip_duration(clip);
     if !duration.is_finite() || duration <= 0. {
         return Err("请选择有时长的动画片段".into());
@@ -124,7 +136,7 @@ pub(crate) fn auto_lock(
         *sample = legs.map(|leg| pose.position(leg[2]));
     }
     let unreliable = "未测得可靠的双脚步幅，请选择首尾连续的原地行走或奔跑动作";
-    let gait = stride::measure(&samples, positions).ok_or(unreliable)?;
+    let mut gait = stride::measure(&samples, positions).ok_or(unreliable)?;
     // 导入的片段可包含多轮步态。步幅按相邻异侧脚落地的距离计，SDK 测得的是整段移动距离。
     let measured = gait.step_distance().ok_or(unreliable)?;
     let target = stride.unwrap_or(measured);
@@ -139,10 +151,6 @@ pub(crate) fn auto_lock(
         |node| ancestors.contains(&node),
         cancel,
     )?;
-    let mut plants = [Vec::new(), Vec::new()];
-    let mut ranges = Vec::new();
-    // 与工具行采用相同精度，省去无意义的尾零，左右脚标识紧跟对应区间。
-    let compact = |n| feathrise_editor_ui::round_to_decimals(n, 3);
     for (side, leg) in legs.iter().enumerate() {
         // 测量格的脚高容差可能包含刚腾空的脚。在边界这一格内回看原键及烘焙帧，
         // 只收紧单调抬升或落下的边缘，不延长接地，也不根据 IK 能否够到来缩短支撑。
@@ -169,12 +177,41 @@ pub(crate) fn auto_lock(
             }
             Ok(result)
         };
-        for span in &gait.contacts[side] {
+        for span in &mut gait.contacts[side] {
             check_bake_cancel(cancel)?;
             let interval = Contact { start: edge(span.start, true)?, end: edge(span.end, false)? };
             if interval.start >= interval.end {
                 return Err(unreliable.into());
             }
+            *span = interval;
+        }
+    }
+    for span in gait.contacts.iter().flatten() {
+        times.extend([span.start * duration, span.end.fract() * duration]);
+    }
+    times.sort_unstable_by(f32::total_cmp);
+    times.dedup();
+    Ok(GaitAnalysis {
+        clip, duration, legs, times, contacts: gait.contacts, travel, measured, target,
+    })
+}
+
+pub(crate) fn auto_lock(
+    document: &AnimationDocument,
+    index: usize,
+    fps: u32,
+    stride: Option<f32>,
+    cancel: &AtomicBool,
+) -> Result<(Vec<(f32, PoseDraft)>, String), String> {
+    let GaitAnalysis { clip, duration, legs, times, contacts, travel, measured, target } =
+        analyze_gait(document, index, fps, stride, cancel)?;
+    let mut plants = [Vec::new(), Vec::new()];
+    let mut ranges = Vec::new();
+    // 与工具行采用相同精度，省去无意义的尾零，左右脚标识紧跟对应区间。
+    let compact = |n| feathrise_editor_ui::round_to_decimals(n, 3);
+    for (side, leg) in legs.iter().enumerate() {
+        for &interval in &contacts[side] {
+            check_bake_cancel(cancel)?;
             let start = interval.start * duration;
             let end = interval.end * duration;
             ranges.push(format!("{}{}–{}s", ["L", "R"][side], compact(start), compact(end)));
@@ -184,11 +221,6 @@ pub(crate) fn auto_lock(
             }));
         }
     }
-    for plant in plants.iter().flatten() {
-        times.extend([plant.interval.start * duration, plant.interval.end.fract() * duration]);
-    }
-    times.sort_unstable_by(f32::total_cmp);
-    times.dedup();
     let mut keys = Vec::new();
     keys.try_reserve_exact(times.len())
         .map_err(|_| "可用内存不足，无法准备烘焙关键帧")?;

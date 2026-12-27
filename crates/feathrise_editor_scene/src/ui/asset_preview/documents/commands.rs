@@ -202,7 +202,9 @@ fn glb_status<'a>(
                         && host.selected_asset.as_deref() == Some(path)))))
     };
     let pose = session.pose.is_some();
-    let author = author_source && animation.editable();
+    // 查看修复时仍由当前 GLB 接收命令。不能因动画暂不可写，改去撤销上次集合或材质编辑。
+    let previewing_fix = author_source && animation.previewing_quality(source);
+    let author = author_source && (animation.editable() || previewing_fix);
     let pending_save = author_source && !session.document.read_only && session.saved_cursor != Some(session.cursor);
     let (dirty, undo, redo) = if author {
         (session.dirty() && !pose, session.cursor > 0 || pose, session.cursor < session.history.len() && !pose)
@@ -228,7 +230,7 @@ fn glb_status<'a>(
     let redo = redo && (!source_changed || session.conflicted_mesh_history(&PendingAction::Redo));
     let blocked = if let Some(reason) = file_blocker { Some(reason) }
         else if busy { Some("GLB 文件操作尚未完成") }
-        else if animation.owns_mouse() { Some("请先结束当前动画操作") }
+        else if previewing_fix || animation.owns_mouse() { Some("请先结束当前动画操作") }
         else if !author && pose { Some("请先插入或还原当前临时姿势") }
         else { None };
     Some(GlbCommand { tab: animation_target.map(|(id, _)| id), session, mesh_owned: editing.is_some(),
@@ -564,8 +566,27 @@ mod tests {
                 let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
                 assert!(matches!(animation.pending.take(), Some(PendingAction::Redo)));
                 animation.current_mut().unwrap().cursor = 1;
-                animation.exit_animation_edit();
             }
+            if !rigged {
+                use feathrise_editor_animation_model::resources::QualityPreview;
+                let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+                let before = animation.document_snapshot().unwrap();
+                animation.quality = feathrise_editor_animation_model::resources::QualityReport::new(&animation);
+                animation.quality_preview = Some(QualityPreview {
+                    index: 0, binding: 0, draft: default(), published: true,
+                });
+                drop(animation);
+                for key in [KeyCode::KeyZ, KeyCode::KeyY, KeyCode::KeyS] {
+                    press(&mut app, key);
+                    let state = app.world().resource::<AnimationEditorState>();
+                    assert!(state.pending.is_none() && state.current().unwrap().cursor == 1);
+                    assert!(std::sync::Arc::ptr_eq(&before, &state.document_snapshot().unwrap()));
+                    let editor = app.world().resource::<SceneEditorState>();
+                    assert!(!editor.undo_requested && !editor.redo_requested && !editor.save_requested);
+                }
+                app.world_mut().resource_mut::<AnimationEditorState>().quality_preview = None;
+            }
+            app.world_mut().resource_mut::<AnimationEditorState>().exit_animation_edit();
             press(&mut app, KeyCode::KeyS);
             assert!(matches!(app.world_mut().resource_mut::<AnimationEditorState>().pending.take(), Some(PendingAction::Save)));
 

@@ -83,6 +83,7 @@ impl Pose {
     }
 
     pub fn can_start_edit(&self, editor: &AnimationEditorState) -> bool {
+        if editor.quality_preview.is_some() { return false; }
         !self.rig.mix && editor.mix_preview().is_none() && editor.current().is_some_and(|session| {
             self.matches_session(session)
                 && self.draft == session.pose
@@ -128,6 +129,8 @@ impl SkeletonView {
 }
 
 pub struct SkeletonFrame {
+    /// 仅当本帧选中骨确实投影出高亮线时才记录，其他骨骼不能代替目标作预览回执。
+    pub highlighted: Option<usize>,
     pub view: SkeletonView,
     /// 按关节预算分批登记，每批包含普通与高亮两组线带。
     pub batches: std::collections::VecDeque<[GizmoAsset; 2]>,
@@ -210,7 +213,9 @@ impl PreviewRuntime {
         path: &str,
     ) -> Option<(WeightFrame, Entity)> {
         let time = self.published_weight_time(editor)?;
-        if self.published_pose.as_ref()?.rig.mix || editor.mix_preview().is_some() { return None; }
+        if self.published_pose.as_ref()?.rig.mix || editor.mix_preview().is_some() || editor.quality_preview.is_some() {
+            return None;
+        }
         let identity = binding.identity.as_ref()?;
         if editor.source() != Some(identity.source.as_path())
             || identity.revision != editor.source_revision() || identity.request != editor.model_binding_revision

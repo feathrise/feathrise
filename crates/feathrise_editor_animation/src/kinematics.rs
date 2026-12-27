@@ -7,9 +7,9 @@ use std::{collections::HashSet, sync::atomic::AtomicBool};
 
 pub(super) use feathrise_editor_animation_model::rig::two_bone::{align, chain, solve, solve_with_pole};
 mod gait;
-pub(super) use gait::auto_lock;
+pub(super) use gait::{analyze_gait, auto_lock};
 
-fn frame(document: &AnimationDocument, clip: &Clip, time: f32) -> RestFrame {
+pub(super) fn frame(document: &AnimationDocument, clip: &Clip, time: f32) -> RestFrame {
     let local = sampled_local(&document.nodes, &clip.channels, time);
     let world = world_matrices(&document.nodes, &local);
     RestFrame { local, world }

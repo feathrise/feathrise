@@ -38,6 +38,7 @@ mod pose_library;
 mod motion_path;
 mod presentation;
 mod preview;
+mod quality;
 mod request;
 mod rig;
 mod retarget;
@@ -55,7 +56,7 @@ pub mod workflow_validation;
 #[cfg(feature = "validation")]
 pub use components::{AnimationButton, AnimationAction, AnimationNumericInput, AnimationNumericField, RigAction, RigField};
 #[cfg(feature = "validation")]
-pub use {clip_management::mix_menu_button, components::{MixAction, MixField}};
+pub use {clip_management::{mix_menu_button, quality_menu_button}, components::{MixAction, MixField, QualityAction}};
 #[cfg(feature = "validation")]
 pub use docking::{ProjectClipProperties, project_clip_properties, properties_panel_visible};
 #[cfg(feature = "validation")]

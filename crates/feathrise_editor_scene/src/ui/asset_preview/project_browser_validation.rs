@@ -412,7 +412,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             }
             run.steps.insert("skeleton_nested".into(), json!(paths));
             match run.character_mode.as_deref() {
-                Some("actions" | "humanoid" | "socket" | "footlock" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
+                Some("actions" | "humanoid" | "socket" | "footlock" | "quality" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
                 Some("garment") => Stage::FilterAll,
                 _ => Stage::SelectHero,
             }
@@ -1153,7 +1153,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                     _ => {}
                 }
             }
-            if next == skin::Stage::Select && matches!(run.character_mode.as_deref(), Some("actions" | "footlock" | "reopen")) {
+            if next == skin::Stage::Select && matches!(run.character_mode.as_deref(), Some("actions" | "footlock" | "quality" | "reopen")) {
                 return Ok(Some(Stage::Character(character::Step::Edit)));
             }
             // 重开的蒙皮模型已包含作者编辑和带动画的默认形态，复用上一轮的实际形态键操作。

@@ -511,7 +511,8 @@ pub(super) fn drive(
             let retired = std::mem::take(&mut runtime.retired);
             let clip = editor.active_clip();
             let position = editor.position();
-            let draft = editor.current().and_then(|s| s.pose.clone());
+            let draft = super::quality::repair::draft(&editor)
+                .or_else(|| editor.current()?.pose.as_ref()).cloned();
             let mix = editor.mix_preview().map(|snapshot| snapshot.clip.clone());
             let retarget = binding.as_ref().filter(|binding| binding.ready())
                 .and_then(|binding| binding.mapping.as_ref()?.retarget.as_ref())
@@ -604,11 +605,22 @@ pub(super) fn drive(
     } else if !skeleton_ready {
         return;
     }
+    let highlighted = runtime.candidate_skeleton.as_ref().and_then(|frame| frame.highlighted);
     if let Some(frame) = runtime.candidate_skeleton.take() {
         skeleton.publish(&mut commands, frame.view);
         runtime.published_skeleton_view = Some(frame.view);
     } else if publishes_pose {
         clear_skeleton(&mut runtime, &mut skeleton, &mut commands);
+    }
+    // 只认本次选中骨的真实高亮或已映射的模型节点，后台姿势就绪本身不能开启确认。
+    if editor.quality_preview.as_ref().is_some_and(|p| !p.published)
+        && preview.model_document_visible() && runtime.complete && runtime.applied == Some(request)
+        && let Some(pose) = runtime.published_pose.as_deref()
+        && let Some(node) = editor.current().and_then(|s| s.selected_node)
+        && (highlighted == Some(node) || binding.as_deref().is_some_and(|b|
+            b.ready() && b.active && b.node(runtime.front, node).is_some_and(|e| transforms.contains(e))))
+    {
+        super::quality::repair::published(&mut editor, pose);
     }
     if in_place || !runtime.complete {
         return;

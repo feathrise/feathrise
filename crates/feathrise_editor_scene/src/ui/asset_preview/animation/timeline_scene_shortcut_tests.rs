@@ -125,6 +125,23 @@ fn timeline_undo_consumes_the_edge_before_scene_dispatch_and_releases_on_leave()
 }
 
 #[test]
+fn quality_preview_consumes_undo_and_redo_without_reaching_scene_or_clip_history() {
+    use feathrise_editor_animation_model::resources::QualityPreview;
+    let (mut app, _) = fixture(false, true);
+    app.world_mut().resource_mut::<AnimationEditorState>().quality_preview = Some(QualityPreview {
+        index: 0, binding: 0, draft: default(), published: false,
+    });
+    for key in [KeyCode::KeyZ, KeyCode::KeyY] {
+        press(&mut app, &[KeyCode::ControlLeft, key]);
+        let state = app.world().resource::<AnimationEditorState>();
+        let scene = app.world().resource::<SceneEditorState>();
+        assert!(state.pending.is_none() && state.timeline_document_command.is_none());
+        assert!(!scene.undo_requested && !scene.redo_requested);
+        assert!(!app.world().resource::<ButtonInput<KeyCode>>().just_pressed(key));
+    }
+}
+
+#[test]
 fn timeline_history_follows_configured_shortcuts_and_keeps_legacy_redo() {
     let (mut app, _) = fixture(false, true);
     app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap().cursor = 0;

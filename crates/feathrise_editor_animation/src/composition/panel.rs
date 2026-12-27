@@ -32,6 +32,8 @@ mod mapping;
 mod material;
 mod material_preview;
 mod output;
+#[cfg(test)]
+mod quality_tests;
 mod view;
 use output::export;
 pub(crate) use view::{material_slots, scene};
@@ -99,6 +101,7 @@ pub(super) struct State {
     slot_node: Option<usize>,
     active_slot: Option<usize>,
     slot_controls: (bool, bool, bool),
+    writable: bool,
     slot_page: usize,
     slot_drag: Option<(std::sync::Weak<AnimationDocument>, usize)>,
     slot_hover: Option<usize>,
@@ -211,6 +214,10 @@ fn queue_paste(
 ) -> Result<(), String> {
     if state.busy() {
         return Err("请等待当前动画任务完成".into());
+    }
+    // 左树快捷键、粘贴按钮和跨标签拖放都写活动模型。在结束预览或占用任务槽前核对目标。
+    if let Some(reason) = state.active.as_deref().and_then(|target| state.source_write_blocker(target)) {
+        return Err(reason.into());
     }
     if state.current().is_some_and(|s| s.pose.is_some()) {
         return Err("请先插入或还原当前临时姿势".into());
@@ -440,8 +447,8 @@ fn input(
                 .map(|(_, path, baseline)| (path, baseline));
             // 已确认覆盖时，上一笔后台回执还提供了实际磁盘路径，目录别名也不能绕过租约。
             let target = overwrite.as_ref().map_or(&destination, |(confirmed, _)| confirmed);
-            if state.source_write_reserved(&destination) || state.source_write_reserved(target) {
-                state.status = "目标 GLB 正在 Blender 中编辑".into();
+            if let Some(reason) = state.source_write_blocker(&destination).or_else(|| state.source_write_blocker(target)) {
+                state.status = reason.into();
                 state.changed();
                 return;
             }

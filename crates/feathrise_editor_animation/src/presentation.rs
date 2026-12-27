@@ -40,6 +40,11 @@ fn button_label(
         AnimationAction::SelectPose => "选择".into(),
         AnimationAction::ScalePose => "缩放 S".into(),
         AnimationAction::TransformPose => "变换".into(),
+        AnimationAction::Quality(op) => locale.editor_label(match op {
+            QualityAction::Previous => "上一项", QualityAction::Next => "下一项", QualityAction::Locate => "定位",
+            QualityAction::Preview => "预览修复", QualityAction::Confirm => "确认新增副本",
+            QualityAction::Cancel => "取消预览", QualityAction::Close => "关闭报告",
+        }).into(),
         AnimationAction::ToggleIk => locale.editor_label("末端 IK").into(),
         AnimationAction::LockFoot => locale.editor_label("锁脚起点").into(),
         AnimationAction::AutoFootLock => locale.editor_label("自动锁脚").into(),
@@ -90,7 +95,10 @@ fn enabled(
     view: &AnimationView,
     writing_ui: bool,
 ) -> bool {
-    if view.busy {
+    if let AnimationAction::Quality(op) = action {
+        return writing_ui && super::quality::ui::enabled(state, op);
+    }
+    if view.busy || super::quality::repair::active(state) {
         return false;
     }
     if let Some(common) = super::timeline::panel_action(action) {
@@ -209,7 +217,8 @@ pub(super) fn sync(
     let writing_ui = editing && (scene.is_some() || !dock.weights_own_viewport());
     let geometry_owns_viewport = model.is_some() && dock.geometry_owns_viewport();
     let clip_ui = view.visible && view.clip_count > 0;
-    let ready = clip_ui && !geometry_owns_viewport && !view.busy && scene.is_none_or(|s| s.editable);
+    let ready = clip_ui && !geometry_owns_viewport && !view.busy && scene.is_none_or(|s| s.editable)
+        && (scene.is_some() || !super::quality::repair::active(&state));
     let morph = model.as_ref().and_then(|_| morph_selection(&state));
     let path = if let Some(scene) = scene { scene.path } else {
         state.current().and_then(|s| Some(s.document.clips.get(s.clip)?.channels.get(s.channel?)?.path.as_str()))
@@ -218,7 +227,8 @@ pub(super) fn sync(
     let binding_candidate = expanded_glb && dock.binding_candidate(&state);
     // 复用对象模式的同一组按钮。离开姿势时撤销旧文档的写权限和点击绑定。
     let previewing_mix = model.is_some() && state.mix_preview().is_some();
-    let pose = model.is_some() && writing_ui && clip_ui && !geometry_owns_viewport && !previewing_mix;
+    let pose = model.is_some() && writing_ui && clip_ui && !geometry_owns_viewport
+        && !previewing_mix && !super::quality::repair::active(&state);
     let ik = pose && state.current().is_some_and(|s| s.ik_enabled);
     let locking = pose && state.current().is_some_and(|s| s.foot_start.is_some());
     let skeleton = state.current().filter(|s| pose && !state.retargeting() && s.show_skeleton_tools);
@@ -276,6 +286,7 @@ pub(super) fn sync(
                     AnimationWriteControls::JointLimit => limits.is_some(),
                     AnimationWriteControls::RigPanel => rig.is_some(),
                     AnimationWriteControls::MixPanel => mix.is_some(),
+                    AnimationWriteControls::QualityPanel => model.is_some() && clip_ui && super::quality::current(&state).is_some(),
                     AnimationWriteControls::ModelClipMenu => model.is_some() && clip_ui && !state.retargeting(),
                     AnimationWriteControls::RigButton(RigAction::Toggle) => rig_source,
                     AnimationWriteControls::RigButton(op) => rig.is_some_and(|panel| panel.visible(*op)),
@@ -397,6 +408,7 @@ pub(super) fn sync(
             AnimationLabel::PoseSummary => String::new(),
             AnimationLabel::RigSummary => rig.map(|panel| panel.summary(locale)).unwrap_or_default(),
             AnimationLabel::MixSummary => super::mix::summary(&state, locale),
+            AnimationLabel::QualitySummary => super::quality::ui::summary(&state, locale),
             AnimationLabel::Button(AnimationAction::Mix(op)) =>
                 locale.editor_label(super::mix::label(op, mix.is_some_and(|d| d.preview.is_some()))).into(),
             AnimationLabel::Button(AnimationAction::Rig(op)) if op != RigAction::Toggle =>

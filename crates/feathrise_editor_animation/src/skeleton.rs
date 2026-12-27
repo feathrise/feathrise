@@ -230,8 +230,14 @@ pub(super) fn build(pose: &Pose, view: SkeletonView) -> SkeletonFrame {
         }
     }
     append_layer(&mut batches, pose, &pose.world, view, batch_size, document.as_deref(), None);
-    batches.retain(|lines| lines.iter().any(has_lines));
-    SkeletonFrame { view, batches }
+    // 借现有后台空批过滤记录当前骨骼的投影，主线程只看本次发布的回执。
+    let mut highlighted = None;
+    batches.retain(|lines| {
+        if !has_lines(&lines[1]) { return has_lines(&lines[0]); }
+        highlighted = view.selected;
+        true
+    });
+    SkeletonFrame { view, batches, highlighted }
 }
 
 pub(super) fn pick(pose: &Pose, view: SkeletonView, at: Vec2) -> Option<usize> {
@@ -417,6 +423,9 @@ mod tests {
             view.selected = Some(1 - visible);
             let frame = build(&pose, view);
             assert_eq!(pose.skeleton.len(), 2);
+            // 隐藏目标不能借可见邻骨或重影取得修复回执。锁定但可见的成员仍有选中高亮。
+            assert_eq!(frame.highlighted, None);
+            assert_eq!(build(&pose, SkeletonView { selected: Some(visible), ..view }).highlighted, Some(visible));
             assert_eq!(frame.batches.len(), 1);
             assert!(!has_lines(&frame.batches[0][1]));
             let data = frame.batches[0][0].buffer().buffer();
@@ -444,6 +453,9 @@ mod tests {
         view.selected = Some(0);
         view.onion = Some(OnionSkin { seconds: 0.25, root: Mat4::IDENTITY });
         let frame = build(&pose, view);
+        assert_eq!(frame.highlighted, Some(0));
+        let absent = build(&pose, SkeletonView { selected: Some(1), ..view });
+        assert!(!absent.batches.is_empty() && absent.highlighted.is_none());
         let data = frame.batches[0][0].buffer().buffer();
         for (color, x) in ONION_COLORS.into_iter().zip([-0.5, 0.5]) {
             let color = LinearRgba::from(color);
@@ -522,6 +534,7 @@ mod tests {
 
         let [candidate_layer, previous_layer] = SCENE_EDITOR_ANIMATION_SKELETON_LAYERS;
         let mut previous = SkeletonFrame {
+            highlighted: None,
             view,
             batches: [batch()].into(),
         };
@@ -530,6 +543,7 @@ mod tests {
 
         // 完整的旧骨架仍可见，刚登记的一批只进入另一层。
         let mut frame = SkeletonFrame {
+            highlighted: None,
             view,
             batches: [batch(), batch()].into(),
         };

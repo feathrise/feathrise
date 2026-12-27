@@ -45,6 +45,11 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
             use super::types::BakeTarget;
             if !std::ptr::eq(expected.as_ref(), document) { return Err("骨架文档已变化，请重新烘焙".into()); }
             let snapshot = match target {
+                BakeTarget::RepairScale { channel, key } => {
+                    let copy = super::quality::repair::repaired_copy(document, *clip, *channel, *key, cancel)?;
+                    *feedback = Some("已新增缩放修复副本，原片段已保留".into());
+                    copy
+                }
                 BakeTarget::AutoFootLock { stride } => {
                     let (samples, message) = super::kinematics::auto_lock(document, *clip, *fps, *stride, cancel)?;
                     // 只替换当前动作的六条腿部旋转曲线。后台合并完成前不发布任何一只脚。
@@ -55,6 +60,7 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
                 BakeTarget::Rig => document.bake_rig(*clip, *fps as f32, cancel)?,
                 BakeTarget::PreviewMix(layers) => document.bake_mix(layers, *fps as f32, cancel)?,
                 BakeTarget::ConfirmMix(snapshot) => snapshot.clone(),
+                BakeTarget::InspectQuality(_) => return Err("动作检查不能生成编辑记录".into()),
             };
             return Ok(Edit::ClipSlot { position: document.clips.len(), snapshot, insert_forward: true });
         }

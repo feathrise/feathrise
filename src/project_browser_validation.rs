@@ -66,11 +66,15 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         .arg("--target-dir").arg(target).env(ENV, work);
     crate::native_validation::isolate_author_command(&mut command, work)?;
     if let Ok(mode) = std::env::var(CHARACTER) {
-        if !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock") {
+        if !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock" | "quality") {
             return Err(format!("未知角色制作验收模式 {mode}"));
         }
         command.env(CHARACTER, &mode);
+        let source = assets.join(fixture::SKIN_AUTHOR);
+        let baseline = (mode == "quality").then(||
+            feathrise_editor_animation_model::data::AnimationDocument::load(&source)).transpose()?;
         run_window(&command, work, proof)?;
+        if let Some(before) = baseline { fixture::verify_quality(&source, &before)?; }
         return verify_character(&mode, command, work, &assets, original, proof);
     }
     run_window(&command, work, proof)?;
@@ -507,6 +511,25 @@ fn verify_character(
             }
             proof["humanoid"] = fixture::verify_humanoid(&source)?;
         }
+        "quality" => {
+            for name in ["quality-report.png", "quality-preview.png", "quality-cancel.png"] {
+                verify_capture(work, proof, name)?;
+            }
+            for (node, time) in [(5, 0.5), (2, 1.), (11, 0.25)] {
+                let observed = &steps[format!("quality_located_{node}")];
+                if observed["node"] != node || observed["clip"] != 1 || observed["seconds"] != time
+                    || observed["visible"] != (node == 5) || observed["locked"] != (node == 5)
+                    || observed["cursor"] != 0 {
+                    return Err(format!("未在保留集合与历史时定位受保护关节 {node}"));
+                }
+            }
+            if steps["quality"]["save"] != json!({"Ok":null}) || steps["quality_edit"] != 1
+                || steps["quality_undo"] != 0 || steps["quality_redo"] != 1
+                || steps["quality_report"]["issues"] != 4 || steps["quality_source_unchanged"] != true
+                || steps["quality_after"][1]["scale"] != json!([1., 1.25, 1.]) {
+                return Err("缺少动作检查、单次修复、撤销重做或保存回执".into());
+            }
+        }
         "footlock" => {
             for name in ["footlock-before.png", "footlock-after.png"] { verify_capture(work, proof, name)?; }
             if steps["footlock"]["save"] != json!({"Ok":null}) || steps["footlock_edit"] != 1
@@ -541,6 +564,10 @@ fn verify_character(
             return Err("重开人形定义后骨盆角色与原窗口不符".into());
         }
         let reopened = &proof["reopen"]["window"]["steps"];
+        if mode == "quality" && (reopened["quality_report"]["issues"] != 7
+            || reopened["quality_reopened"] != proof["window"]["steps"]["quality_after"]) {
+            return Err("新进程中的动作报告或修复副本与保存前不符".into());
+        }
         if mode == "footlock" && reopened["footlock_reopened"] != proof["footlock"] {
             return Err("新进程中的支撑脚姿势与实际落盘采样不符".into());
         }

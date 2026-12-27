@@ -19,7 +19,7 @@ use feathrise_editor_ui::{
 
 fn label(text: &str, kind: AnimationLabel) -> impl Scene {
     let clip_summary = matches!(kind, AnimationLabel::Clip | AnimationLabel::ClipParameters);
-    let wraps = clip_summary || matches!(kind, AnimationLabel::MorphTarget);
+    let wraps = clip_summary || matches!(kind, AnimationLabel::MorphTarget | AnimationLabel::QualitySummary);
     let layout = if wraps {
         TextLayout::linebreak(bevy::text::LineBreak::WordOrCharacter)
     } else {
@@ -304,10 +304,26 @@ fn mix_panel() -> impl Scene {
     }
 }
 
+/// 复用固定的底栏控件。只读出当前一项，大报告不按骨骼或关键帧生成 UI 实体。
+fn quality_panel() -> impl Scene {
+    use QualityAction::*;
+    let action = |op| button("", AnimationAction::Quality(op));
+    bsn! {
+        ~{AnimationWriteControls::QualityPanel} @wrap_row()
+        Node { display: Display::None, width: percent(100), flex_shrink: 0. }
+        Children [
+            @action(Previous)-- @action(Next)--
+            @label("", AnimationLabel::QualitySummary) Node { flex_basis: px(280), flex_grow: 1. }--
+            @action(Locate)-- @action(Preview)-- @action(Confirm)-- @action(Cancel)-- @action(Close)
+        ]
+    }
+}
+
 fn curve_footer() -> impl Scene {
     bsn! {
         @controls_scroll()
         Children [
+            @quality_panel()--
             @mix_panel()--
             @timeline::panel::operations(key_fields())--
             AnimationWriteControls @wrap_row() Node { width: percent(100), flex_shrink: 0.0 }

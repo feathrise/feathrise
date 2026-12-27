@@ -14,6 +14,9 @@ use std::{
 pub use feathrise_editor_core::animation_timeline::{ChannelTree, ChannelTreeRow};
 use feathrise_editor_core::animation_timeline::{KeyingTracks, PlaybackMode, TreeState};
 
+mod quality;
+pub use quality::{QualityFinding, QualityKind, QualityReport};
+
 #[derive(Resource, Default)]
 pub struct PoseInputState {
     pub gesture: Option<PoseGesture>,
@@ -810,6 +813,7 @@ pub struct PendingModelAction {
 }
 
 pub enum TaskResult {
+    Quality(Result<QualityReport, String>),
     MixPreview { snapshot: ClipSnapshot, duration: f32, events: Arc<[EventSlot]> },
     ModelEdit { owner: ModelEditOwner, expected: Arc<AnimationDocument>, origin: StructureOrigin,
         pose: Option<super::preview::WeightPoseTicket>, result: Box<TaskResult> },
@@ -885,6 +889,8 @@ pub struct GlbPublication {
 pub struct RigBake {
     pub version: AnimationDocumentVersion,
     pub clip: usize,
+    /// 动作检查与修复也服务场景引用和侧栏，由可见时间轴和原会话授权，其余任务仍须独立模型标签。
+    pub requires_asset_tab: bool,
     pub cancel_notice: &'static str,
     pub cancel: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -898,6 +904,14 @@ pub struct MixDraft {
     pub layers: Arc<Vec<MixLayer>>,
     pub index: usize,
     pub preview: Option<MixPreview>,
+}
+
+pub struct QualityPreview {
+    pub index: usize,
+    pub binding: u64,
+    /// 仅供当前修复姿势试看。不能写入 Session.pose 或制造未保存标记。
+    pub draft: PoseDraft,
+    pub published: bool,
 }
 
 pub struct MixPreview {
@@ -1213,6 +1227,9 @@ pub struct AnimationEditorState {
     pub composition_ticket: Option<Arc<()>>,
     pub rig_bake: Option<RigBake>,
     pub mix: Option<MixDraft>,
+    /// 报告与单键校正预览不属于草稿。只有明确确认的修复副本进入文档历史。
+    pub quality: Option<QualityReport>,
+    pub quality_preview: Option<QualityPreview>,
     /// 所选另存的写入目标可以与其作者源不同，两个入口都核对真正的目标。
     pub composition_output: Option<PathBuf>,
     pub selection_written: bool,
@@ -1278,6 +1295,8 @@ impl Default for AnimationEditorState {
             composition_ticket: None,
             rig_bake: None,
             mix: None,
+            quality: None,
+            quality_preview: None,
             composition_output: None,
             selection_written: false,
             active: None,
@@ -1331,6 +1350,19 @@ impl AnimationEditorState {
 
     pub fn source_write_reserved(&self, path: &Path) -> bool {
         !self.write_reserved_sources.is_empty() && self.write_reserved_sources.contains(&(self.write_source_key)(path))
+    }
+
+    /// 切换标签和关闭旧预览可能同帧发生。只保护发起修复的文件会话，不能借当前标签推断归属。
+    pub fn previewing_quality(&self, source: &Path) -> bool {
+        self.quality_preview.is_some() && self.quality.as_ref().is_some_and(|report|
+            self.sessions.get(source).is_some_and(|s| report.version.same_session(s)))
+    }
+
+    /// 预览仍需动画编辑权限才能显示和取消。写入、历史与保存另在接单和启动时共用此检查。
+    pub fn source_write_blocker(&self, source: &Path) -> Option<&'static str> {
+        if self.source_write_reserved(source) { Some("此 GLB 正在 Blender 中编辑") }
+        else if self.previewing_quality(source) { Some("请先确认或取消缩放修复预览") }
+        else { None }
     }
 
     /// 编辑交接和工程文件服务沿用同一在途盘点，其他源不受当前文件影响。
@@ -1616,7 +1648,7 @@ impl AnimationEditorState {
     }
 
     pub fn editable(&self) -> bool {
-        self.editing_animation() && self.mix_preview().is_none()
+        self.editing_animation() && self.mix_preview().is_none() && self.quality_preview.is_none()
     }
     pub fn owns_mouse(&self) -> bool {
         self.mouse_owned || self.drag.is_some() || self.timeline_held || self.pose_mouse_owned
@@ -1738,7 +1770,7 @@ impl AnimationEditorState {
         &mut self, source: &Path, expected: &Arc<AnimationDocument>, owner: ModelEditOwner,
         action: ModelDocumentAction,
     ) -> Result<(), String> {
-        if self.source_write_reserved(source) { return Err("此 GLB 正在 Blender 中编辑".into()); }
+        if let Some(reason) = self.source_write_blocker(source) { return Err(reason.into()); }
         if self.busy() || self.active.as_deref() != Some(source)
             || self.model_generation.as_ref().is_none_or(|(path, generation)| path != source || *generation != owner.generation)
         { return Err("模型文档尚未就绪，请等待当前操作完成".into()); }
@@ -1782,7 +1814,7 @@ impl AnimationEditorState {
         pose: Option<super::preview::WeightPoseTicket>,
         edit: impl FnOnce(&AnimationDocument) -> Result<Option<Arc<AnimationDocument>>, String> + Send + 'static,
     ) -> Result<(), String> {
-        if self.source_write_reserved(source) { return Err("此 GLB 正在 Blender 中编辑".into()); }
+        if let Some(reason) = self.source_write_blocker(source) { return Err(reason.into()); }
         let current_source = if let Some(owner) = owner {
             self.active.as_deref() == Some(source)
                 && self.model_generation.as_ref().is_some_and(|(path, generation)| path == source && *generation == owner.generation)

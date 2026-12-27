@@ -67,6 +67,22 @@ impl Witness {
     }
 }
 
+/// 复用同一个后台读盘槽，检查蒙皮编辑和动作检查在显式保存前没有写入源文件。
+pub(super) fn source_unchanged(run: &mut Run, message: &'static str) -> Result<bool, String> {
+    if run.skin.readback.is_none() {
+        let path = run.assets.join(PATH);
+        let baseline = sha256(&run.skin.original);
+        run.skin.readback = Some(IoTaskPool::get().spawn(async move {
+            let bytes = fs::read(path).map_err(|error| error.to_string())?;
+            if sha256(&bytes) != baseline { return Err(message.into()); }
+            Ok(Value::Null)
+        }));
+    }
+    let Some(result) = run.skin.readback.as_mut().and_then(check_ready) else { return Ok(false); };
+    run.skin.readback = None;
+    result.map(|_| true)
+}
+
 fn cursor_ready(world: &mut World, window: Entity, cursor: DVec2) -> bool {
     if canvas_sampled_cursor::<AssetPreviewCanvas>(world, window, cursor) { return true; }
     move_cursor(world, window, cursor.round());
@@ -339,18 +355,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             Stage::CheckDisk
         }
         Stage::CheckDisk => {
-            if run.skin.readback.is_none() {
-                let path = run.assets.join(PATH);
-                let baseline = sha256(&run.skin.original);
-                run.skin.readback = Some(IoTaskPool::get().spawn(async move {
-                    let bytes = fs::read(path).map_err(|error| error.to_string())?;
-                    if sha256(&bytes) != baseline { return Err("蒙皮建模草稿提前改写了源文件".into()); }
-                    Ok(Value::Null)
-                }));
-            }
-            let Some(result) = run.skin.readback.as_mut().and_then(check_ready) else { return Ok(None); };
-            result?;
-            run.skin.readback = None;
+            if !source_unchanged(run, "蒙皮建模草稿提前改写了源文件")? { return Ok(None); }
             key(world, window, KeyCode::Tab, Key::Tab, None);
             Stage::DraftExit
         }
@@ -425,18 +430,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             Stage::DraftDisk
         }
         Stage::DraftDisk => {
-            if run.skin.readback.is_none() {
-                let path = run.assets.join(PATH);
-                let baseline = sha256(&run.skin.original);
-                run.skin.readback = Some(IoTaskPool::get().spawn(async move {
-                    let bytes = fs::read(path).map_err(|error| error.to_string())?;
-                    if sha256(&bytes) != baseline { return Err("未保存草稿播放期间源文件被改写".into()); }
-                    Ok(Value::Null)
-                }));
-            }
-            let Some(result) = run.skin.readback.as_mut().and_then(check_ready) else { return Ok(None); };
-            result?;
-            run.skin.readback = None;
+            if !source_unchanged(run, "未保存草稿播放期间源文件被改写")? { return Ok(None); }
             run.steps.get_mut("standalone_glb_unsaved_draft_playback").ok_or("缺少未保存草稿播放回执")?["source_unchanged"] = json!(true);
             key_state(world, window, KeyCode::ControlLeft, Key::Control, ButtonState::Pressed);
             key_state(world, window, KeyCode::KeyS, Key::Character("s".into()), ButtonState::Pressed);

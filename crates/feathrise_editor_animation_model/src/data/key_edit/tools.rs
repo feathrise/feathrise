@@ -137,10 +137,7 @@ impl Channel {
         let mut pending = vec![(start, end)];
         let error = |a: &[f32], b: &[f32]| {
             if self.path == "rotation" {
-                let (a, b) = (Quat::from_slice(a).normalize(), Quat::from_slice(b).normalize());
-                // 以最短角距（度）计量。用弦长避免小角度点积舍入为 1。
-                let chord = if a.dot(b) < 0. { a + b } else { a - b };
-                4. * (0.5 * chord.length()).min(1.).asin().to_degrees()
+                rotation_error_degrees(Quat::from_slice(a), Quat::from_slice(b))
             } else { a.iter().zip(b).map(|(a,b)| (a-b).abs()).fold(0., f32::max) }
         };
         while let Some((lo, hi)) = pending.pop() {
@@ -188,16 +185,45 @@ fn cubic_exceeds(a: &Keyframe, b: &Keyframe, p: &Keyframe, q: &Keyframe, toleran
         if start.abs().max(end.abs()) > limit { return true; }
         let d0 = dt * (f64::from(p.out_tangent[i]) - f64::from(outgoing[i]));
         let d1 = dt * (f64::from(q.in_tangent[i]) - f64::from(incoming[i]));
-        let cubic = d0 + d1 - 2. * (end - start);
-        let square = end - start - d0 - cubic;
-        if !cubic.is_finite() || !square.is_finite() { return true; }
-        let exceeds = |u: f64| u > 0. && u < 1. && (((cubic * u + square) * u + d0) * u + start).abs() > limit;
-        if cubic == 0. { return square != 0. && exceeds(-d0 / (2. * square)); }
-        let discriminant = square * square - 3. * cubic * d0;
-        if discriminant < 0. { return false; }
-        let root = -square - discriminant.sqrt().copysign(square);
-        exceeds(root / (3. * cubic)) || root != 0. && exceeds(d0 / root)
+        ![start, end, d0, d1].into_iter().all(f64::is_finite)
+            || cubic_extrema(start, end, d0, d1).any(|(_, value)| value.abs() > limit)
     })
+}
+
+/// 精简和动作检查按相同最短角距计量。用弦长避免小角度点积舍入为 1。
+pub fn rotation_error_degrees(a: Quat, b: Quat) -> f32 {
+    let (a, b) = (a.normalize(), b.normalize());
+    let chord = if a.dot(b) < 0. { a + b } else { a - b };
+    4. * (0.5 * chord.length()).min(1.).asin().to_degrees()
+}
+
+impl Keyframe {
+    /// 三次缩放的异常可只出现在两键之间。返回真实秒值与对应分量，沿用精简的导数零点。
+    pub fn cubic_extrema(&self, next: &Self, axis: usize) -> impl Iterator<Item = (f32, f32)> {
+        let dt = f64::from(next.time - self.time);
+        let t0 = f64::from(self.time);
+        cubic_extrema(
+            f64::from(self.value[axis]), f64::from(next.value[axis]),
+            dt * f64::from(self.out_tangent[axis]), dt * f64::from(next.in_tangent[axis]),
+        ).map(move |(u, value)| ((t0 + u * dt) as f32, value as f32))
+    }
+}
+
+fn cubic_extrema(start: f64, end: f64, d0: f64, d1: f64) -> impl Iterator<Item = (f64, f64)> {
+    let cubic = d0 + d1 - 2. * (end - start);
+    let square = end - start - d0 - cubic;
+    // 选取不发生相消的根，另一根用根的乘积恢复。0 是开区间外的占位值。
+    let discriminant = square * square - 3. * cubic * d0;
+    let roots = if cubic == 0. {
+        [if square == 0. { 0. } else { -d0 / (2. * square) }, 0.]
+    } else if discriminant < 0. {
+        [0., 0.]
+    } else {
+        let root = -square - discriminant.sqrt().copysign(square);
+        [root / (3. * cubic), if root == 0. || discriminant == 0. { 0. } else { d0 / root }]
+    };
+    roots.into_iter().filter(|&u| u > 0. && u < 1.)
+        .map(move |u| (u, ((cubic * u + square) * u + d0) * u + start))
 }
 
 fn hemisphere(path: &str, a: &Keyframe, b: &Keyframe) -> f32 {
