@@ -19,7 +19,7 @@ use std::{
 pub(super) type CaptureTask = Mutex<mpsc::Receiver<Result<Option<Value>, String>>>;
 
 #[derive(Clone, Copy)]
-pub(super) enum Region { Help(URect), Uv(URect), NodePreview(URect) }
+pub(super) enum Region { Help(URect), Statistics(URect), Uv(URect), NodePreview(URect) }
 
 pub(super) fn capture(
     world: &mut World,
@@ -53,6 +53,7 @@ pub(super) fn capture(
                 let measured = if let Some(check) = check {
                     let (region, key, background) = match check {
                         Region::Help(rect) => (rect, "help_text_pixels", 70),
+                        Region::Statistics(rect) => (rect, "statistics_text_pixels", 70),
                         Region::Uv(rect) => (rect, "uv_selected_pixels", 100),
                         Region::NodePreview(rect) => (rect, "node_gold_pixels", 100),
                     };
@@ -67,7 +68,7 @@ pub(super) fn capture(
                             let brightest = r.max(g).max(b);
                             let dimmest = r.min(g).min(b);
                             light += u32::from(match check {
-                                Region::Help(_) => dimmest > 100 && brightest - dimmest < 32,
+                                Region::Help(_) | Region::Statistics(_) => dimmest > 100 && brightest - dimmest < 32,
                                 Region::Uv(_) => r > 160 && g > 100 && r.saturating_sub(g) > 20 && g.saturating_sub(b) > 20,
                                 Region::NodePreview(_) => r > 160 && r > g && g > b && b > 35,
                             });
@@ -90,6 +91,10 @@ pub(super) fn capture(
                 });
                 if let Some((key, pixels)) = measured {
                     proof[key] = json!(pixels);
+                }
+                if let Some(Region::Statistics(rect)) = check {
+                    // GPU 回执可能晚到几帧。记录送入像素核对的原矩形，供父进程对照当前排版。
+                    proof["last_line_px"] = json!([rect.min.to_array(), rect.max.to_array()]);
                 }
                 Ok(Some(proof))
             })();

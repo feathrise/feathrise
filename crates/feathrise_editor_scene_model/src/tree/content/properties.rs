@@ -28,8 +28,8 @@ pub struct NodeInfo {
 #[derive(Deserialize, Default)]
 #[serde(default)]
 pub(super) struct Primitive {
-    material: Option<usize>,
-    mode: Option<u32>,
+    pub(super) material: Option<usize>,
+    pub(super) mode: Option<u32>,
     // 目录仅记录是否有形态目标；位移数据由源文档读取。
     targets: Option<serde::de::IgnoredAny>,
 }

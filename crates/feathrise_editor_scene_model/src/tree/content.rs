@@ -14,6 +14,8 @@ use std::{
 
 pub mod presentation;
 mod properties;
+mod statistics;
+pub use statistics::{DiskSummary, ModelStatistics, model_statistics};
 pub use presentation::localized;
 pub use properties::NodeInfo;
 
@@ -91,6 +93,8 @@ pub struct Index {
     long_names: HashMap<usize, Option<String>>,
     scene_metadata_node: Option<usize>,
     details: properties::Details,
+    // 原始 JSON 建树时缓存草稿叠加前的摘要。属性任务仍须校验所选磁盘版本的内容指纹。
+    pub disk_summary: Option<Arc<DiskSummary>>,
 }
 
 impl Index {
@@ -101,9 +105,9 @@ impl Index {
         Build::push(&mut rows, Kind::Node, 0, "", 0);
         let mut primitives = Vec::new();
         if has_mesh {
-            let mesh = Mesh { name: String::new(), primitives: vec![properties::Primitive::default()] };
+            let mesh = Mesh { name: String::new(), primitives: vec![Default::default()] };
             Build::mesh(&mut rows, 0, &mesh, 1, &cancel).expect("固定的内置网格目录有效");
-            primitives.push(mesh.primitives);
+            primitives.push(mesh.into_details());
         }
         let mut index = Self::new(rows, &cancel).expect("固定的内置节点目录有效");
         index.details.primitives = primitives;
@@ -155,7 +159,7 @@ impl Index {
         let scenes = scenes.map_or(0..0, |(first, last)| first..ends[last]);
         let loose_nodes = loose_root.map_or(0..0, |root| root..ends[root]);
         Ok(Self { loose_nodes, rows, ends, parents, node_rows, node_identities: Mutex::new(HashMap::new()), mesh_rows, scene_zero, default_scene: 0, scenes, default_folds, compact_branches,
-            long_names, scene_metadata_node: None, details: Default::default() })
+            long_names, scene_metadata_node: None, details: Default::default(), disk_summary: None })
     }
 
     pub fn scene_zero(&self) -> Range<usize> { self.scene_zero.clone() }
@@ -652,8 +656,10 @@ struct Document {
     nodes: Vec<Node>,
     meshes: Vec<Mesh>,
     skins: Vec<Skin>,
-    materials: Vec<Resource>,
-    textures: Vec<Resource>,
+    // 公共依赖枚举需要原条目的扩展和槽名。只留到后台摘要和目录属性提取完成。
+    materials: Vec<serde_json::Value>,
+    textures: Vec<serde_json::Value>,
+    samplers: Vec<serde::de::IgnoredAny>,
     images: Vec<Resource>,
     cameras: Vec<Resource>,
 }
@@ -675,11 +681,11 @@ struct Animation {
 }
 
 #[derive(Deserialize)]
-struct Sampler { input: usize }
+struct Sampler { input: usize, output: Option<usize> }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct Channel { target: ChannelTarget }
+struct Channel { target: ChannelTarget, sampler: Option<usize> }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -687,7 +693,14 @@ struct ChannelTarget { node: Option<usize> }
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct Accessor { max: Vec<f32> }
+struct Accessor {
+    max: Vec<f32>,
+    count: Option<u64>,
+    #[serde(rename = "type")]
+    shape: String,
+    #[serde(rename = "componentType")]
+    component: Option<u32>,
+}
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -735,7 +748,13 @@ impl Node {
 #[serde(default)]
 struct Mesh {
     name: String,
-    primitives: Vec<properties::Primitive>,
+    primitives: Vec<statistics::Primitive>,
+}
+
+impl Mesh {
+    fn into_details(self) -> Vec<properties::Primitive> {
+        self.primitives.into_iter().map(|item| item.detail).collect()
+    }
 }
 
 #[derive(Deserialize, Default)]
@@ -743,6 +762,9 @@ struct Mesh {
 struct Skin {
     name: String,
     joints: Vec<usize>,
+    skeleton: Option<usize>,
+    #[serde(rename = "inverseBindMatrices")]
+    inverse_bind: Option<usize>,
 }
 
 fn active(cancel: &AtomicBool) -> Result<(), String> {
@@ -790,27 +812,45 @@ pub fn open_asset(root: &Path, relative: &str) -> Result<File, String> {
     File::open(path).map_err(|error| error.to_string())
 }
 
-pub fn read_json_file(file: &mut File, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
-    active(cancel)?;
-    let before = file.metadata().map_err(|error| error.to_string())?;
+/// 初读与复核使用同一容器解析。返回时句柄位于 JSON 首字节，后续不能把 BIN 算入目录。
+fn json_length(file: &mut File, size: u64) -> Result<u64, String> {
     let mut header = [0; 20];
-    let length = if before.len() >= 4 {
+    let length = if size >= 4 {
         file.read_exact(&mut header[..4]).map_err(|error| error.to_string())?;
         if &header[..4] == b"glTF" {
             file.read_exact(&mut header[4..]).map_err(|error| error.to_string())?;
             let word = |at| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
             let length = u64::from(word(12));
-            if word(4) != 2 || u64::from(word(8)) != before.len() || &header[16..] != b"JSON"
-                || length == 0 || 20 + length > before.len() {
+            if word(4) != 2 || u64::from(word(8)) != size || &header[16..] != b"JSON"
+                || length == 0 || 20 + length > size {
                 return Err("GLB 2.0 文件头或 JSON 块长度无效".into());
             }
             length
         } else {
             // 文本 glTF 的整个文件就是目录。两种容器共用解析、取消和文件版本校验。
             file.rewind().map_err(|error| error.to_string())?;
-            before.len()
+            size
         }
-    } else { before.len() };
+    } else { size };
+    Ok(length)
+}
+
+pub fn verify_json_file(file: &mut File, expected: &[u8], cancel: &AtomicBool) -> Result<(), String> {
+    use feathrise_editor_assets::files::{CancelRead, reader_matches_bytes};
+    active(cancel)?;
+    let size = file.metadata().map_err(|e| e.to_string())?.len();
+    let length = json_length(file, size)?;
+    let reader = CancelRead { inner: file.take(length), cancelled: Some(cancel) };
+    if length != expected.len() as u64 || !reader_matches_bytes(reader, expected).map_err(|e| e.to_string())? {
+        return Err("模型目录在统计期间发生变化，请刷新目录".into());
+    }
+    Ok(())
+}
+
+pub fn read_json_file(file: &mut File, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
+    active(cancel)?;
+    let before = file.metadata().map_err(|error| error.to_string())?;
+    let length = json_length(file, before.len())?;
     let length = usize::try_from(length).map_err(|_| "glTF 目录超过当前平台可寻址范围")?;
     // GLB 只读取 JSON，独立网格、贴图和动画二进制仍由原资源加载器持有。
     let mut bytes = Vec::new();
@@ -1019,9 +1059,17 @@ impl Build<'_> {
                 }
             }
         }
+        let resources = |entries: Vec<serde_json::Value>| -> Result<Vec<Resource>, String> {
+            entries.into_iter().map(|item| {
+                active(self.cancel)?;
+                Resource::deserialize(item).map_err(|error| format!("GLB 资源属性无效：{error}"))
+            }).collect()
+        };
+        let materials = resources(self.document.materials)?;
+        let textures = resources(self.document.textures)?;
         for (kind, item_kind, items) in [
-            (ContentKind::Material, Kind::Material, &self.document.materials),
-            (ContentKind::Texture, Kind::Texture, &self.document.textures),
+            (ContentKind::Material, Kind::Material, &materials),
+            (ContentKind::Texture, Kind::Texture, &textures),
             (ContentKind::Image, Kind::Image, &self.document.images),
             (ContentKind::Camera, Kind::Camera, &self.document.cameras),
         ] {
@@ -1043,9 +1091,9 @@ impl Build<'_> {
                 placement_id: node.extras.get("feathrise_id").and_then(serde_json::Value::as_str).map(str::to_owned),
                 folder: node.extras.get("feathrise_folder").and_then(serde_json::Value::as_bool) == Some(true),
             }).collect(),
-            primitives: self.document.meshes.into_iter().map(|mesh| mesh.primitives).collect(),
-            materials: self.document.materials.into_iter().map(|resource| resource.detail).collect(),
-            textures: self.document.textures.into_iter().map(|resource| resource.detail).collect(),
+            primitives: self.document.meshes.into_iter().map(Mesh::into_details).collect(),
+            materials: materials.into_iter().map(|resource| resource.detail).collect(),
+            textures: textures.into_iter().map(|resource| resource.detail).collect(),
             images: self.document.images.into_iter().map(|resource| resource.detail).collect(),
             cameras: self.document.cameras.into_iter().map(|resource| resource.detail).collect(),
         };
@@ -1059,10 +1107,12 @@ pub fn decode(bytes: &[u8], cancel: &AtomicBool) -> Result<Index, String> {
 
 /// 显式编辑会话的未保存片段使用稳定 source_index，文件中的几何和其余内容仍按 glTF 原下标。
 pub fn decode_with_draft(bytes: &[u8], draft: Option<&AnimationDocument>, cancel: &AtomicBool) -> Result<Index, String> {
-    active(cancel)?;
-    let document: Document =
-        serde_json::from_slice(bytes).map_err(|error| format!("GLB 结构解析失败：{error}"))?;
-    build_index(document, draft, cancel)
+    let document = statistics::parse_directory(bytes, cancel)?;
+    // 动作草稿会改变行数。先对原文件计数，再叠加工作台行。异常统计不能阻止浏览可用的树。
+    let summary = DiskSummary::new(bytes, &document, cancel)?;
+    let mut index = build_index(document, draft, cancel)?;
+    index.disk_summary = Some(Arc::new(summary));
+    Ok(index)
 }
 
 /// 网格草稿已经解析了 JSON。借用当前结构反序列化目录，沿用与磁盘相同的索引构建器。

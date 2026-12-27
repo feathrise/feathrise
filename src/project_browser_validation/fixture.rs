@@ -16,12 +16,49 @@ const MODEL_JOINTS: usize = 49;
 const MOTION_NODES: usize = 66;
 
 pub(crate) fn prepare(assets: &Path) -> Result<BTreeMap<String, String>, String> {
+    prepare_files(assets, model(false, false))
+}
+
+/// 目录专项把同路径动作替换为共享模型，验证新统计与实际缩略图一起换代。其他专项保留原静态模型。
+pub(super) fn prepare_browser(assets: &Path) -> Result<BTreeMap<String, String>, String> {
+    let mut glb = Glb::default();
+    let quad = glb.floats([-1., 0., 0., 0., 0., 0., -1., 1., 0., 0., 1., 0.], 4, "VEC3");
+    glb.accessors[quad]["min"] = json!([-1, 0, 0]);
+    glb.accessors[quad]["max"] = json!([0, 1, 0]);
+    let indices = glb.accessor([0_u16, 1, 2, 2, 1, 3].into_iter().flat_map(u16::to_le_bytes), 5123, 6, "SCALAR");
+    let triangle = glb.floats([0., 0., 0., 1., 0., 0., 0., 1., 0.], 3, "VEC3");
+    glb.accessors[triangle]["min"] = json!([0, 0, 0]);
+    glb.accessors[triangle]["max"] = json!([1, 1, 0]);
+    let uv = glb.floats([0., 0., 1., 0., 0., 1., 1., 1.], 4, "VEC2");
+    let uv_triangle = glb.floats([0., 0., 1., 0., 0., 1.], 3, "VEC2");
+    let image = include_bytes!("../../tests/fixtures/scene/albedo.png");
+    let view = glb.views.len();
+    glb.views.push(json!({"buffer":0,"byteOffset":glb.binary.len(),"byteLength":image.len()}));
+    glb.binary.extend_from_slice(image);
+    glb.binary.resize(glb.binary.len().next_multiple_of(4), 0);
+    glb.document = json!({
+        "scene":0,"scenes":[{"nodes":[0,1]},{"nodes":[0]}],
+        "nodes":[{"name":"共享","mesh":0},{"name":"共享","mesh":0,"translation":[0,1.5,0]}],
+        "meshes":[{"primitives":[
+            {"attributes":{"POSITION":quad,"TEXCOORD_0":uv},"indices":indices,"material":0},
+            {"attributes":{"POSITION":triangle,"TEXCOORD_0":uv_triangle},"material":0}
+        ]}],
+        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}},
+            "occlusionTexture":{"index":0},"emissiveTexture":{"index":1}}],
+        "samplers":[{"magFilter":9728},{"magFilter":9729}],
+        "textures":[{"source":0,"sampler":0},{"source":0,"sampler":1}],
+        "images":[{"mimeType":"image/png","bufferView":view}]
+    });
+    prepare_files(assets, glb.finish())
+}
+
+fn prepare_files(assets: &Path, static_model: Vec<u8>) -> Result<BTreeMap<String, String>, String> {
     for folder in ["roles/nested", "roles/empty", "empty/deeper"] {
         fs::create_dir_all(assets.join(folder)).map_err(|error| error.to_string())?;
     }
     for (path, bytes) in [
         (HERO, model(true, false)),
-        (STATIC, model(false, false)),
+        (STATIC, static_model),
         (MOTIONS, motions(std::env::var(super::CHARACTER).as_deref() == Ok("retarget"))),
         ("swatch.png", include_bytes!("../../tests/fixtures/scene/albedo.png").to_vec()),
         ("beep.wav", wave()),

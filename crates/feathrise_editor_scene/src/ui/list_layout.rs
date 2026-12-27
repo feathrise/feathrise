@@ -14,6 +14,23 @@ pub(crate) fn physical_rect(node: &ComputedNode, transform: &UiGlobalTransform) 
     Rect::from_center_size(transform.translation, node.size())
 }
 
+/// 工程规则与文件统计截图共用字形的物理像素边界，按实际排版行选取，缩放时两角同时变换。
+#[cfg(feature = "validation")]
+pub(crate) fn glyph_bounds_from(world: &World, entity: Entity, first_line: u32) -> Option<Rect> {
+    let node = world.get::<ComputedNode>(entity)?;
+    let transform = world.get::<UiGlobalTransform>(entity)?.affine();
+    world.get::<bevy::text::TextLayoutInfo>(entity)?.glyphs.iter()
+        .filter(|g| g.line_index >= first_line && g.atlas_info.rect.size().min_element() > 0.)
+        .map(|g| {
+            let origin = node.content_box().min + g.position;
+            let half_size = g.atlas_info.rect.size() * 0.5;
+            Rect::from_corners(
+                transform.transform_point2(origin - half_size),
+                transform.transform_point2(origin + half_size),
+            )
+        }).reduce(|a, b| a.union(b))
+}
+
 /// 露出完整目标所需的最小纵向位移，超高行优先露出顶部。
 pub(crate) fn visible_delta(viewport: Rect, item: Rect) -> f32 {
     if item.min.y < viewport.min.y || item.height() > viewport.height() {
