@@ -3,7 +3,7 @@ mod cursor;
 mod grid;
 #[cfg(test)]
 mod tests;
-use feathrise_editor_scene_model::selection::snapping::SnapOperations;
+use feathrise_editor_scene_queries::snapping::SnapOperations;
 
 pub const OPERATIONS: SnapOperations = SnapOperations {
     advance: cursor::advance,

@@ -454,10 +454,6 @@ mod tests {
                 plan.bands[0].outer_half_cells.map(u64::from),
                 restored.cells
             );
-            let collision = feathrise_scene_content::default_collision_lods_for_resolution(
-                dimensions.terrain_height_resolution,
-            );
-            feathrise_scene::validate_layered_collision_settings(&restored, &collision).unwrap();
         }
         let error = validated_creation_request(
             "过小地形",

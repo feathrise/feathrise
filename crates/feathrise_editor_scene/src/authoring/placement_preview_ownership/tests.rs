@@ -9,7 +9,7 @@ use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord, S
 use crate::authoring::resources::PlacementPreviewHandoffSnapshot;
 use crate::authoring::water_handoff::schedule_placement_preview_cleanup;
 use crate::authoring::{WaterFileHandoff, cleanup_placement_handoff_previews, spawn_placement_preview};
-use crate::ui::placement_instances::{register_placement_instance_root, unregister_placement_instance_root};
+use crate::ui::placement_instances::{PlacementRoots, register_placement_instance_root, unregister_placement_instance_root};
 
 fn record() -> ScenePlacementRecord {
     ScenePlacementRecord {
@@ -355,7 +355,7 @@ fn sync_records(app: &mut App, records: &[ScenePlacementRecord]) -> Entity {
     let records = records.to_vec();
     app.world_mut().run_system_once(move |mut commands: Commands, assets: Res<AssetServer>,
         mut session: ResMut<EditorAuthoringSession>, index: Res<PlacementInstanceIndex>,
-        roots: Query<(Entity, &ScenePlacementInstance)>| {
+        roots: PlacementRoots| {
         let bounds = session.draft.as_ref().unwrap().manifest.world_bounds().unwrap();
         for record in &records {
             session.draft.as_mut().unwrap().placements.placements[0] = record.clone();

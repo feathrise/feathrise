@@ -63,7 +63,7 @@ impl PresetChangeWork {
         session: &EditorAuthoringSession,
         registry: Option<&VegetationPresetRegistry>,
         compiler: Option<VegetationCompiler>,
-        terrain_tools: feathrise_editor_scene_model::terrain::TerrainTools,
+        terrain_tools: feathrise_editor_scene_queries::terrain::TerrainTools,
         writes: VegetationLayerWrites,
     ) -> Result<(), String> {
         if self.0.is_some() {

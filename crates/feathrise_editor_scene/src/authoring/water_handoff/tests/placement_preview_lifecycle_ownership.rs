@@ -6,7 +6,7 @@ use bevy::ecs::system::RunSystemOnce;
 use feathrise_editor_ui::{NumericInputCommitOutcome, NumericInputCommitSource, NumericInputCommitted, NumericValue};
 
 use crate::ui::placement_transform::handle_placement_transform_numeric_input;
-use crate::ui::placement_instances::PlacementInstanceIndex;
+use crate::ui::placement_instances::{PlacementInstanceIndex, PlacementRoots, for_each_active_root};
 
 fn take_saved_batch(app: &mut App) -> (SceneId, Vec<PlacementPreviewHandoffSnapshot>) {
     let map = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
@@ -36,9 +36,9 @@ fn active_index_roots(app: &mut App, map: &SceneId, id: &str) -> Vec<Entity> {
     let map = map.clone();
     let id = id.to_owned();
     app.world_mut().run_system_once(move |index: Res<PlacementInstanceIndex>,
-        roots: Query<(Entity, &ScenePlacementInstance)>| {
+        roots: PlacementRoots| {
         let mut found = Vec::new();
-        index.for_each_active_root(&map, &id, &roots, |entity| found.push(entity));
+        for_each_active_root(&index, &map, &id, &roots, |entity| found.push(entity));
         found
     }).unwrap() // 通过普通作者写入共用的索引接口观察资格，不能只检查私有清理游标。
 }

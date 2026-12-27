@@ -1,7 +1,7 @@
 //! 场景侧只保留按压状态及已提交的历史，后台笔划和像素所有权由植被协议约定。
 use super::super::terrain_ground::CursorIdentity;
-pub(super) use feathrise_editor_scene_model::vegetation::scope::{Batch, CrossBrush, Dab, PreparedCanvas, Target, Transaction};
-pub(crate) use feathrise_editor_scene_model::vegetation::scope::VegetationValues;
+pub(super) use feathrise_editor_scene_queries::scope::{Batch, CrossBrush, Dab, PreparedCanvas, Target, Transaction};
+pub(crate) use feathrise_editor_scene_queries::scope::VegetationValues;
 use feathrise_scene_content::{SceneVegetationPaintGroup, TerrainId};
 use std::{collections::{BTreeMap, BTreeSet}, sync::Arc};
 

@@ -203,7 +203,7 @@ pub(super) fn reconcile(
             let mut records = capture.records;
             follow_portals(&task_ground, &mut records)?;
             let domain = capture.domain.map(|mut domain| {
-                domain.value = (domain.ops.follow_terrain)(&*domain.value, &task_ground)?;
+                domain.value = (domain.ops.follow_terrain)(&*domain.value, &task_ground.bindings, task_ground.revision)?;
                 Ok::<_, String>(domain)
             }).transpose()?;
             Ok((records, domain))

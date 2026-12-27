@@ -7,9 +7,9 @@ license = "MIT OR Apache-2.0"
 
 [features]
 # 有限验收工作流不进入普通发行构建；真实作者校验仍属于常规功能。
-validation = ["dep:feathrise_editor_environment", "feathrise_editor_environment/validation", "feathrise_editor_blender/validation", "feathrise_editor_mesh_session/validation", "feathrise_editor_file_access/validation", "dep:feathrise_editor_rigging", "feathrise_editor_rigging/validation", "dep:feathrise_editor_weights", "feathrise_editor_weights/validation", "dep:feathrise_editor_animation_controller", "feathrise_editor_animation_controller/validation", "feathrise_editor_file_manager_model/validation", "feathrise_editor_documents_model/validation", "feathrise_editor_thumbnails_model/validation", "feathrise_editor_scene_model/validation", "feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_scene_core/validation"]
+validation = ["dep:feathrise_editor_environment", "feathrise_editor_environment/validation", "feathrise_editor_blender/validation", "feathrise_editor_mesh_session/validation", "feathrise_editor_file_access/validation", "dep:feathrise_editor_rigging", "feathrise_editor_rigging/validation", "dep:feathrise_editor_weights", "feathrise_editor_weights/validation", "dep:feathrise_editor_animation_controller", "feathrise_editor_animation_controller/validation", "feathrise_editor_file_manager_model/validation", "feathrise_editor_documents_model/validation", "feathrise_editor_thumbnails_model/validation", "feathrise_editor_scene_model/validation", "feathrise_editor_scene_queries/validation", "feathrise_editor_mesh_model/validation", "feathrise_editor_animation_model/validation", "dep:feathrise_editor_animation", "feathrise_editor_animation/validation", "feathrise_editor_surface/validation", "feathrise_editor_viewport/validation", "feathrise_scene_core/validation"]
 # 作者工具测试使用中性场景夹具。
-runtime_test_support = ["feathrise_editor_scene_model/runtime_test_support"]
+runtime_test_support = ["feathrise_editor_scene_model/runtime_test_support", "feathrise_editor_scene_queries/runtime_test_support"]
 
 [dependencies]
 feathrise_editor_environment = { workspace = true, optional = true }
@@ -22,6 +22,7 @@ feathrise_editor_preset_workspace = { workspace = true }
 feathrise_editor_workbench = { workspace = true }
 feathrise_editor_input = { workspace = true }
 feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_scene_queries = { workspace = true }
 feathrise_editor_domain_api = { workspace = true }
 feathrise_editor_file_access = { workspace = true }
 feathrise_editor_mesh_projection_model = { workspace = true }
@@ -102,6 +103,7 @@ feathrise_editor_thumbnails = { workspace = true, features = ["test-support"] }
 feathrise_editor_monitor = { workspace = true, features = ["test-support"] }
 feathrise_editor_audio = { workspace = true, features = ["test-support"] }
 feathrise_editor_scene_model = { workspace = true, features = ["runtime_test_support", "test-support"] }
+feathrise_editor_scene_queries = { workspace = true, features = ["runtime_test_support", "test-support"] }
 feathrise_editor_mesh_model = { workspace = true, features = ["test-support"] }
 feathrise_editor_mesh = { workspace = true, features = ["test-support"] }
 feathrise_editor_viewport = { workspace = true }

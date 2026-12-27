@@ -5,7 +5,7 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, Task, futures::check_ready},
 };
 use feathrise_scene_content::{SceneBoundaryCapture, SceneId};
-use feathrise_editor_scene_model::boundary::{BoundaryCheck, BoundaryValidation};
+use feathrise_editor_scene_queries::boundary::{BoundaryCheck, BoundaryValidation};
 use std::{sync::Arc, task::Poll};
 
 #[derive(Clone, Debug, PartialEq)]

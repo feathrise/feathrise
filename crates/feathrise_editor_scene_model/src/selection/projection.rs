@@ -2,7 +2,8 @@
 use super::candidates;
 use bevy::{prelude::*, ecs::system::SystemParam, gltf::GltfMeshName, camera::primitives::Aabb};
 use feathrise_editor_core::{EditorSelectionColor,EditorSettings};
-use feathrise_scene::author_view::{SelectionOutline,supports_selection_outline};
+use feathrise_scene_content::supports_selection_outline;
+use feathrise_scene_core::author_view::SelectionOutline;
 
 /// 一组局部Aabb经过完整GlobalTransform后的世界轴对齐范围。
 #[derive(Clone, Copy, Debug, PartialEq)]

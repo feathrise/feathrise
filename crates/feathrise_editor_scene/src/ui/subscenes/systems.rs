@@ -100,7 +100,11 @@ pub(super) fn input(mut editor: ResMut<SceneEditorState>, mut session: ResMut<Ed
             Action::OpenSource => {
                 let Some(index) = index else { continue; };
                 let reference = &draft.manifest.subscenes[index];
-                let frame = match (operations.freeze)(&coordinates, &draft.scene_id, reference, &instances, &active_batches) {
+                let frame = match (operations.freeze)(&coordinates, &draft.scene_id, reference, &|entity| {
+                    let (instance, pose) = instances.get(entity).ok()?;
+                    // 只读取该实体所属的已发布批次，候选根和退役根不能提供进入源场景的姿态。
+                    active_batches.contains(instance.batch).then_some((&instance.path, &instance.source_scene_id, pose))
+                }) {
                     Ok(frame) => frame,
                     Err(error) => { editor.status = error; continue; }
                 };

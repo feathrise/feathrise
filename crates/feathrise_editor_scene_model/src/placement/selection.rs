@@ -91,6 +91,7 @@ pub struct PendingPlacementCandidatePath {
 pub struct PlacementMeshLookup {
     pub identity: SelectedPlacementMeshIdentity, // 完成时必须仍等于公开选择。
     pub root: Entity,                            // 当前活动placement根。
+    pub root_revision: u64,                      // 同一实例 ID 再次就绪也会替换整棵层级。
     pub instance_id: Option<InstanceId>,         // 热重载换票立即拒收旧游标。
     pub author_preview: bool,                    // 徽标区分未保存精确预览和正式实例。
     pub frames: Vec<PlacementHierarchyFrame>,    // 保留尚未遍历完成的父链。
@@ -106,13 +107,15 @@ impl PlacementMeshLookup {
     pub fn new(
         identity: SelectedPlacementMeshIdentity,
         root: Entity,
+        root_revision: u64,
         instance_id: Option<InstanceId>,
         author_preview: bool,
     ) -> Self {
         Self {
             identity,       // 冻结本次完整稳定选择。
             root,           // DFS从实际WorldAssetRoot开始。
-            instance_id,    // 根原地热更也会创建新票据。
+            root_revision,
+            instance_id,
             author_preview, // 最终Ready缓存继承该来源语义。
             frames: vec![PlacementHierarchyFrame {
                 parent: root,  // 第一预算操作读取World根直接子节点。
@@ -134,6 +137,7 @@ pub struct SelectedPlacementViewportState {
     pub focus_request: Option<SelectedPlacementMeshIdentity>, // 显式定位等待完整世界范围。
     pub resolved_identity: Option<SelectedPlacementMeshIdentity>, // 当前缓存对应的稳定选择。
     pub root_entity: Option<Entity>, // 稳定帧O(1)复核当前活动摆放根。
+    pub root_revision: Option<u64>, // 游标、终局和已发布图元都只属于同一次根修订。
     pub instance_id: Option<InstanceId>, // World换票立即失效primitive缓存。
     pub source_is_author_preview: bool, // 文案明确区分未保存实例。
     pub lookup: Option<PlacementMeshLookup>, // 每帧只推进固定层级操作数。
@@ -285,6 +289,7 @@ impl SelectedPlacementViewportState {
         }
         self.resolved_identity = identity; // 下一次解析只接受当前稳定目标。
         self.root_entity = None; // 旧活动根不再提供空间信用。
+        self.root_revision = None;
         self.instance_id = None; // 旧World票据完整失效。
         self.source_is_author_preview = false; // 新根采用前不冒充作者预览。
         self.lookup = None; // 丢弃轻量跨帧游标，不发布其中半成品。
@@ -345,6 +350,7 @@ pub struct LookupSources<'w, 's> {
 pub struct LookupTarget {
     pub identity: SelectedPlacementMeshIdentity,
     pub root: Entity,
+    pub root_revision: u64,
     pub author_preview: bool,
     pub scene_instance: bool,
 }

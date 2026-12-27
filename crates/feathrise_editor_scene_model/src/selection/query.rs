@@ -1,5 +1,4 @@
 //! 跨图层点选冻结世界射线、来源和身份。命中、候选面板、场景树共用原子结果。
-use super::{gameplay, subscenes};
 use crate::tree::{EditorGltfMeshSelection,WaterAuthoringFeatureKind};
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, TerrainId, SceneSurfaceAsset, SceneVegetationAsset, ScenePlacementAssetTarget};
@@ -70,32 +69,6 @@ pub struct Identity {
     pub generation: u64,         // 同图重进隔离。
     pub ticket: u64,             // 后来的点击淘汰旧结果。
     pub filter: SelectionFilter, // 切筛选不采用旧类型列表。
-}
-
-#[derive(Clone)] // 至多合并一项最新点击，无任务队列增长。
-pub struct Request {
-    pub canvas_terrain: Option<feathrise_scene_content::TerrainId>, // 本次作者快照所属画布，不能借用另一网格同名层。
-    pub canvas_definition: Option<std::sync::Arc<feathrise_scene_content::SceneTerrainObject>>, // 与候选同批冻结完整来源，换槽后不得借同ID的新定义续接。
-    pub water_canvas_definition: Option<std::sync::Arc<feathrise_scene_content::SceneTerrainObject>>, // 水在输入时采集，可能早于所点地表画布恢复，来源不得随后台重采样改派。
-    pub hit_terrain: Option<(feathrise_scene_content::TerrainId, usize)>, // 后台真实最近网格，驱动同次点击载入作者画布。
-    pub terrain_ground: Option<std::sync::Arc<crate::terrain_ground::TerrainGroundSnapshot>>,
-    pub terrain_objects: std::sync::Arc<[feathrise_scene_content::SceneTerrainObject]>,
-    pub hidden_terrains: std::sync::Arc<std::collections::BTreeSet<feathrise_scene_content::TerrainId>>,
-    pub subscenes: subscenes::Capture,
-    pub additive: bool, // Shift在按下时冻结；异步结果不能读取松手后的修饰键。
-    pub gameplay: gameplay::Snapshot, // 有界分帧冻结后交付同一个查询worker。
-    pub identity: Identity,                  // 点击当帧冻结场景和代次，排队不能迁移到新图。
-    pub ray: Ray3d,                          // 点击相机姿态已经冻结。
-    pub world: Option<Vec3>,                 // 地形实际三角形命中。
-    pub pixel: Vec2,                         // 同位置轮选使用RTT像素。
-    pub radius: f32,                         // 角色标记的屏幕点击容差换算世界值。
-    pub preferred: Option<u64>,              // 逐株Mesh射线强命中。
-    pub vegetation_world: Option<Vec2>,      // 冠层命中以实际Mesh的XZ采样，避免斜视落到树后。
-    pub preferred_distance: Option<f32>,     // 真实Mesh射线距离，与角色近远一致比较。
-    pub water_candidates: Vec<LayerCandidate>, // 本次点击的全部可见水体，异步合并而不抢占其他图层。
-    pub placement_candidates: Vec<LayerCandidate>, // 同一射线全部真实命中的独立资产。
-    pub placement_hits: std::collections::HashMap<String, PlacementViewportHit>, // 保留每实例最近网格供场景树同步。
-    pub ticket: u64, // 请求替换淘汰旧任务。
 }
 
 /// 一份参与和显隐输入同时服务着色候选与后台点选。眼睛按会话共享，作者图不进入此快照。

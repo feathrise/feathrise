@@ -2,7 +2,7 @@
 
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneBoundaryCapture, SceneId};
-use feathrise_editor_scene_model::boundary::BoundaryOverride;
+use feathrise_editor_scene_queries::boundary::BoundaryOverride;
 
 pub(super) fn publisher() -> BoundaryOverride {
     let mut identity: Option<(SceneId, u64)> = None;

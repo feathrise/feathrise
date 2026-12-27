@@ -237,7 +237,7 @@ static OPS: SceneDomainDocumentOps = SceneDomainDocumentOps {
         value.descriptor.registration_required = false;
         Arc::new(value)
     },
-    follow_terrain: |value, ground| {
+    follow_terrain: |value, bindings, terrain_revision| {
         let value = typed(value);
         let patches: Result<Vec<_>, String> = value
             .scene
@@ -248,7 +248,7 @@ static OPS: SceneDomainDocumentOps = SceneDomainDocumentOps {
             .map(|(row, binding)| {
                 let binding: SceneTerrainBinding =
                     serde_json::from_value(binding.clone()).map_err(|e| e.to_string())?;
-                let pose = ground.bindings.resolve(&binding)?;
+                let pose = bindings.resolve(&binding)?;
                 Ok(DomainGroundPatch {
                     id: row.id.clone(),
                     position: pose.translation,
@@ -267,7 +267,7 @@ static OPS: SceneDomainDocumentOps = SceneDomainDocumentOps {
             &serde_json::to_vec(&patches).map_err(|e| e.to_string())?,
         )?;
         let mut identity = value.identity.clone();
-        identity.terrain_revision = ground.revision;
+        identity.terrain_revision = terrain_revision;
         let response = (value.port.call)(SceneDomainRequest {
             identity,
             // 后台跟随可能晚于新作者修订完成；只能准备文件，不能把DLL活动身份或正文退回旧版本。

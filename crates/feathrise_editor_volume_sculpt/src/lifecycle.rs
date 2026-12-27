@@ -4,7 +4,7 @@ use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, futures::check_ready},
 };
-use feathrise_editor_scene_model::volume_sculpt::*;
+use feathrise_editor_scene_queries::volume_sculpt::*;
 use std::sync::Arc;
 
 pub(super) fn poll(

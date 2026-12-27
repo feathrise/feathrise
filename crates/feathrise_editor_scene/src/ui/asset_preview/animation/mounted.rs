@@ -6,13 +6,14 @@ use crate::{
     authoring::EditorAuthoringSession,
     resources::SceneEditorState,
     ui::{
-        placement_instances::PlacementInstanceIndex,
+        placement_instances::{PlacementInstanceIndex, PlacementRoots},
         sidebars::{EditorRightSidebarTab, SceneEditorSidebarState},
         scene_context_menu::{SceneObjectKey, SceneObjectTarget},
     },
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_editor_animation_model::{media::SceneAnimationTarget, assembly::AnimationOperations};
+#[cfg(test)]
 use feathrise_scene::ScenePlacementInstance;
 use feathrise_scene_content::SceneId;
 
@@ -20,7 +21,7 @@ use feathrise_scene_content::SceneId;
 pub(super) struct Roots<'w, 's> {
     browser: Option<Res<'w, crate::ui::gltf_browser::EditorGltfBrowserState>>,
     index: Option<Res<'w, PlacementInstanceIndex>>,
-    instances: Query<'w, 's, (Entity, &'static ScenePlacementInstance)>,
+    instances: PlacementRoots<'w, 's>,
     poses: Query<'w, 's, (&'static GlobalTransform, Option<&'static Visibility>)>,
 }
 

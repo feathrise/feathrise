@@ -28,7 +28,7 @@ pub(super) enum Action {
     Clear,
 }
 
-pub(crate) use feathrise_editor_scene_model::volume_sculpt::{
+pub(crate) use feathrise_editor_scene_queries::volume_sculpt::{
     SpatialBrushIdentity as Identity, SpatialBrushRequest,
 };
 

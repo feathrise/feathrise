@@ -11,14 +11,15 @@ use feathrise_scene_content::{
     SceneId, ScenePlacementHeightMode, ScenePlacementRecord, SceneTerrainKind,
 }; // 作者与运行时共享高度模式、记录格式和正式三角形采样。
 use feathrise_scene::{
-    ClipmapGroundHit, ClipmapGroundSnapshot, DynamicClipmapGroundSurface, ScenePlacementInstance,
+    ClipmapGroundHit, ClipmapGroundSnapshot, DynamicClipmapGroundSurface,
 }; // Clipmap普通摆放与植被、水域读取同一已采用三角面快照；分帧更新只定向当前活动或作者预览根。
 
 use super::{EditorAuthoringSession, EditorSceneDraft, TerrainBrushStroke, WaterBrushStroke}; // 当前草稿、修订和两类可能改写地形高度的活动笔划。
-use feathrise_editor_scene_model::placement::grounding::{Grounding, GroundingFrame, GroundingWork, binding_pose, bind_pose};
+use feathrise_editor_scene_model::placement::grounding::{GroundingWork, binding_pose};
+use feathrise_editor_scene_queries::grounding::{Grounding, GroundingFrame, bind_pose};
 use crate::resources::SceneEditorState; // F12生命周期决定是否继续作者重贴地。
 use crate::ui::placement_transform::sync_placement_record_world; // 已解析记录复用单根预览同步链路。
-use crate::ui::placement_instances::PlacementInstanceIndex; // 稳定ID避免扫描完整世界实体集合。
+use crate::ui::placement_instances::{PlacementInstanceIndex, PlacementRoots}; // 稳定ID避免扫描完整世界实体集合。
 #[cfg(test)]
 mod object_follow;
 
@@ -496,7 +497,7 @@ pub(crate) fn reconcile_following_placements(
     clipmap: Option<Res<DynamicClipmapGroundSurface>>, // Clipmap只共享当前正式CPU页和环带快照。
     asset_server: Res<AssetServer>,          // 正式根缺失时分帧补Scene0作者预览。
     root_index: Res<PlacementInstanceIndex>, // 按稳定ID定向少量并存根。
-    roots: Query<(Entity, &ScenePlacementInstance)>, // 根索引结果仍复核活动身份。
+    roots: PlacementRoots, // 根索引结果仍复核活动身份。
     mut session: ResMut<EditorAuthoringSession>, // 当前草稿与两项专用修订。
     mut state: ResMut<PlacementTerrainFollowState>, // 唯一固定预算前向游标。
 ) {

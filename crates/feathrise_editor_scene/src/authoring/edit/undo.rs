@@ -4,6 +4,7 @@ use std::sync::Arc; // R8与GLB地形作者源撤销时按需取得唯一可变�
 use crate::ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations};
 
 use bevy::prelude::*; // ECS资源、资产句柄与预览实体命令。
+#[cfg(test)]
 use feathrise_scene::ScenePlacementInstance;
 
 use super::{attach_patch_preview, patch_preview_parent, placement_record_bounds,
@@ -30,7 +31,7 @@ use crate::authoring::{
     placement_structure_differs, }; // 摆放结构使用独立修订；大水域命令重做回undo时仍服从同一内存硬门。
 use crate::resources::SceneEditorState; // 撤销请求、选择钳制与用户可见状态。
 use crate::ui::placement_transform::sync_placement_record_world_impl; // 历史恢复与普通编辑共用地形父归属的预检和采用。
-use crate::ui::placement_instances::PlacementInstanceIndex;
+use crate::ui::placement_instances::{PlacementInstanceIndex, PlacementRoots};
 
 mod courtyard; // 院落整批命令在修改任何成员前完成共同身份与容量预检。
 mod deletion_preparation; // 整组增删ID按固定预算捕获，完整删除表由唯一后台槽准备。
@@ -109,7 +110,7 @@ pub(crate) fn apply_undo_redo(
     surface_stroke: Res<SurfaceBrushStroke>,        // 地表待补样本完成后才能消费最新一条命令。
     stroke: Res<WaterBrushStroke>,
     root_index: Res<PlacementInstanceIndex>, // 撤销/重做不能扫描最多8192个placement根。
-    placement_roots: Query<(Entity, &ScenePlacementInstance)>, // 共享活动门决定唯一可写正式批次，不能依赖分帧清理标记。
+    placement_roots: PlacementRoots, // 共享活动门决定唯一可写正式批次，不能依赖分帧清理标记。
 ) {
     let (external_authoring, domain_adapter, vegetation_layers, mut scene_objects, mut browser, scene_motion, mesh_edit, files) = domain_state;
     // 拖键松手后的异步事务先入历史，紧跟的撤销才能正确作用在本次手势。

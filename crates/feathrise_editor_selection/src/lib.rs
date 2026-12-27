@@ -14,7 +14,7 @@ impl Plugin for SelectionPlugin {
         candidates::install(app);
         multi::install(app);
         app.insert_resource(snapping::OPERATIONS);
-        app.insert_resource(feathrise_editor_domain_api::layer_query::LayerQuery(layer_query::schedule));
+        app.insert_resource(feathrise_editor_scene_queries::layer_query::LayerQuery(layer_query::schedule));
         app.insert_resource(SparseBounds(sparse::bounds));
     }
 }

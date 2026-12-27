@@ -3,9 +3,8 @@ use super::{resources::EditorAuthoringSession, vegetation_compile};
 use crate::{resources::SceneEditorState, types::EditorTool};
 use bevy::prelude::*;
 pub(crate) use feathrise_editor_scene_model::vegetation::preview::LiveBladeDensityState;
-use feathrise_editor_scene_model::vegetation::preview::{
-    DensityView, PreviewFrame, VegetationPublisher,
-};
+use feathrise_editor_scene_model::vegetation::preview::{DensityView, PreviewFrame};
+use feathrise_editor_scene_queries::vegetation::VegetationPublisher;
 use feathrise_scene_content::SceneId;
 
 pub(crate) fn sync_live_blade_density(

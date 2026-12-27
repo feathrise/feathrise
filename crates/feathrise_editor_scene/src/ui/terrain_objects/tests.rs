@@ -97,7 +97,7 @@ fn scene_context_menu_terrain_uses_original_name_delete_and_session_protection_p
     }
 }
 fn begin(app: &mut App, mutation: Mutation) {
-    let tools = app.world().get_resource::<feathrise_editor_scene_model::terrain::TerrainTools>().copied();
+    let tools = app.world().get_resource::<feathrise_editor_scene_queries::terrain::TerrainTools>().copied();
     app.world_mut()
         .resource_scope(|world, mut session: Mut<EditorAuthoringSession>| {
             world.resource_scope(|world, mut state: Mut<TerrainObjectsEditorState>| {
@@ -123,7 +123,7 @@ fn complete(app: &mut App) {
 fn missing_terrain_tools_keeps_the_original_collection_and_task_slot_free() {
     let mut app = app();
     select_first(&mut app);
-    app.world_mut().remove_resource::<feathrise_editor_scene_model::terrain::TerrainTools>();
+    app.world_mut().remove_resource::<feathrise_editor_scene_queries::terrain::TerrainTools>();
     let before = app.world().resource::<EditorAuthoringSession>().next_serial;
     let id = app.world().resource::<TerrainObjectsEditorState>().selected.clone().unwrap();
     begin(&mut app, Mutation::Remove(id.clone()));

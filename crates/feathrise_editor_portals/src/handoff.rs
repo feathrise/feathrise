@@ -1,7 +1,14 @@
 //! 正式传送图采用新修订后回收预览实体。
 use bevy::prelude::*;
 use feathrise_editor_scene_model::portals::PortalPreviewHandoff;
-use feathrise_scene::ScenePortalRuntimeStatus;
+use feathrise_scene::{ScenePortalRuntimePhase, ScenePortalRuntimeStatus};
+use feathrise_scene_content::SceneId;
+
+/// 等待和失败时状态里仍可能留有上次成功修订，只有正式采用且场景明确才能交接。
+fn ready_graph(status: &ScenePortalRuntimeStatus) -> Option<(&SceneId, u64, usize)> {
+    if status.phase != ScenePortalRuntimePhase::Ready { return None; }
+    Some((status.scene_id.as_ref()?, status.revision, status.portal_count))
+}
 
 /// 正式传送图严格采用保存后的新修订后，才回收刚保存的作者预览。
 pub(crate) fn cleanup_saved_portal_previews(
@@ -9,7 +16,7 @@ pub(crate) fn cleanup_saved_portal_previews(
     mut handoff: ResMut<PortalPreviewHandoff>, // 单批状态成功后一次性清空。
     status: Res<ScenePortalRuntimeStatus>,       // 只读正式运行时原子采用证据。
 ) {
-    let Some((scene_id, entities, adopted)) = handoff.take_cleanup_entities(&status) else {
+    let Some((scene_id, entities, adopted)) = handoff.take_cleanup_entities(ready_graph(&status)) else {
         return; // 正式图仍Waiting或Failed时继续显示作者预览，避免保存后消失。
     };
     let entity_count = entities.len(); // 日志只记录固定批次长度，不查询World。
@@ -24,8 +31,6 @@ pub(crate) fn cleanup_saved_portal_previews(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use feathrise_scene::ScenePortalRuntimePhase;
-    use feathrise_scene_content::SceneId;
     use std::collections::BTreeMap;
 
     #[test]
@@ -45,15 +50,39 @@ mod tests {
             portal_count: 3,                     // 即使点数相同也不能冒充新采用。
             detail: String::new(),               // 测试不依赖诊断文本。
         };
-        assert!(handoff.take_cleanup_entities(&status).is_none()); // 旧Ready必须继续保留预览。
+        assert!(handoff.take_cleanup_entities(ready_graph(&status)).is_none()); // 旧Ready必须继续保留预览。
         status.revision = 8; // 模拟正式运行时消费保存后的Modified事件。
         status.portal_count = 2; // 不完整点数不能回收作者可见兜底。
-        assert!(handoff.take_cleanup_entities(&status).is_none()); // 半套正式图不得制造消失窗口。
+        assert!(handoff.take_cleanup_entities(ready_graph(&status)).is_none()); // 半套正式图不得制造消失窗口。
         status.portal_count = 3; // 同图、严格新修订且完整点数现在全部满足。
+        for phase in [ScenePortalRuntimePhase::Waiting, ScenePortalRuntimePhase::Failed] {
+            status.phase = phase;
+            assert!(handoff.take_cleanup_entities(ready_graph(&status)).is_none());
+        }
+        status.phase = ScenePortalRuntimePhase::Ready;
+        status.scene_id = None;
+        assert!(handoff.take_cleanup_entities(ready_graph(&status)).is_none());
+        status.scene_id = Some(scene_id);
         let (_, entities, adopted) = handoff
-            .take_cleanup_entities(&status)
+            .take_cleanup_entities(ready_graph(&status))
             .expect("完整新正式图应接替作者预览");
         assert!(adopted); // 本次清理来自正式采用而不是切换场景兜底。
         assert_eq!(entities, vec![Entity::from_bits(1)]); // 只回收冻结的精确预览实体。
+        assert!(handoff.take_cleanup_entities(ready_graph(&status)).is_none());
+    }
+
+    #[test]
+    fn ready_scene_switch_releases_the_previous_batch_without_adopting_it() {
+        let previous = SceneId::parse("MAP-portal-previous").unwrap();
+        let mut handoff = PortalPreviewHandoff::default();
+        let preview = Entity::from_bits(2);
+        handoff.begin(previous.clone(), 7, 3, BTreeMap::from([("p".into(), preview)]));
+        let mut status = ScenePortalRuntimeStatus {
+            scene_id: Some(SceneId::parse("MAP-portal-next").unwrap()),
+            ..default()
+        };
+        assert!(handoff.take_cleanup_entities(ready_graph(&status)).is_none());
+        status.phase = ScenePortalRuntimePhase::Ready;
+        assert_eq!(handoff.take_cleanup_entities(ready_graph(&status)), Some((previous, vec![preview], false)));
     }
 }

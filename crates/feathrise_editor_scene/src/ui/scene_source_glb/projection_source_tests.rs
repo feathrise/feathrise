@@ -248,6 +248,15 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
         bevy::tasks::block_on(scene.commit_document(&root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after
     };
     let draft = prepare();
+    // 两个方块最初共享网格，真实几何事务已为目标写时复制。保留另一个目录的原始绑定，
+    // 同路径、同名、同节点也必须从场景当前草稿读取本次复制后的编号。
+    let binding = draft.version(&relative).unwrap().file.node_binding(2).unwrap();
+    let mut browser = crate::ui::gltf_browser::EditorGltfBrowserState::default();
+    browser.load_test_file(&root, &relative, document.json().clone());
+    let selected = |edits| browser.mounted_mesh_index(edits, &relative, 2, &binding.node_path, &binding.mesh_name);
+    assert_eq!(selected(&before), Some(mesh_index as u32));
+    assert_ne!(selected(&before), binding.mesh_index);
+    assert_eq!(selected(&draft), binding.mesh_index);
     // 确认后画面先到而输入仍是旧版，应等待当前作者版本，而不是撤销已确认画面。
     assert!(!presented_history_rebuild(Some(&draft), &before, &draft));
     assert!(!presented_history_rebuild(Some(&draft), &draft, &draft));

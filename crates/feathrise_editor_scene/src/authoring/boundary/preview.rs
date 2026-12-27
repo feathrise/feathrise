@@ -1,6 +1,7 @@
 //! F12区域边界可视线、控制点、状态文本与未保存运行时覆盖同步。
 
-use feathrise_editor_scene_model::boundary::{BoundaryDraw, BoundaryFrame, BoundaryOverride, BoundaryPreview};
+use feathrise_editor_scene_model::boundary::{BoundaryDraw, BoundaryFrame, BoundaryPreview};
+use feathrise_editor_scene_queries::boundary::BoundaryOverride;
 use crate::viewport::placement_move::PlacementMoveState;
 use bevy::prelude::*; // Gizmos、Text、颜色与ECS资源。
 use feathrise_scene::DynamicSceneBoundaryOverride; // 未保存碰撞与基础作者高度的独立正式来源。

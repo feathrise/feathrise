@@ -42,7 +42,7 @@ pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     sparse_terrain: Option<Res<'w, crate::authoring::SparseTerrainAuthoringState>>,
     scene_objects: Option<Res<'w, crate::ui::scene_objects::SceneObjectState>>,
     terrain_content: Option<Res<'w, crate::authoring::content_bindings::ContentTerrainFollowState>>,
-    volume_tools: Option<Res<'w, feathrise_editor_scene_model::volume_sculpt::VolumeSculptTools>>,
+    volume_tools: Option<Res<'w, feathrise_editor_scene_queries::volume_sculpt::VolumeSculptTools>>,
     volume: Option<Res<'w, crate::authoring::volume_sculpt::VolumeAuthoringState>>, // 尚未dirty的冻结点击和联合碰撞也必须先收口。
     folder_persistence: Option<Res<'w, crate::resources::SceneFolderPersistence>>, // 名称事务不能与旧清单保存并发。
     boundary_capture: Local<'s, boundary_snapshot::BoundarySaveCapture>, // 复用系统参数组，不突破系统参数数量。

@@ -54,7 +54,7 @@ fn terrain_patch_preview_recovers_retired_address_without_overwriting_another_ow
         let id = candidate.id.clone();
         assert_eq!(app.world_mut().run_system_once(move |mut commands: Commands, assets: Res<AssetServer>,
             mut session: ResMut<EditorAuthoringSession>, index: Res<PlacementInstanceIndex>,
-            roots: Query<(Entity, &ScenePlacementInstance)>, terrain: feathrise_scene::TerrainObjectQueries| {
+            roots: PlacementRoots, terrain: feathrise_scene::TerrainObjectQueries| {
             let bounds = crate::authoring::placement_record_bounds(session.draft.as_ref().unwrap(), &candidate)?;
             sync_placement_record_world_with_terrain(&mut commands, &assets, &mut session, &index,
                 &roots, &candidate, bounds, true, true, &terrain)
@@ -147,7 +147,7 @@ fn author_preview_replaces_visual_source_and_keeps_formal_suppression() {
         }
         assert_eq!(app.world_mut().run_system_once(move |mut commands: Commands, assets: Res<AssetServer>,
             mut session: ResMut<EditorAuthoringSession>, index: Res<PlacementInstanceIndex>,
-            roots: Query<(Entity, &ScenePlacementInstance)>| {
+            roots: PlacementRoots| {
             let bounds = session.draft.as_ref().unwrap().manifest.world_bounds().unwrap();
             sync_placement_record_world(&mut commands, &assets, &mut session, &index, &roots, &record, bounds, true, true)
         }).unwrap().unwrap(), 1);

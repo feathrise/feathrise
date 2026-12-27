@@ -3,7 +3,6 @@ use super::{SourceGlbEdits, SourceGlbGeometryProjection, SourceNodeAddress};
 use crate::tree::main_file::{MainFile, MainSceneNode};
 use std::{collections::LinkedList, sync::Arc};
 use bevy::{asset::AssetId, prelude::*, world_serialization::{InstanceId, WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceSpawner}};
-use feathrise_scene::{AuthoringVersion, ScenePlacementInstance};
 use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget};
 use feathrise_editor_mesh_projection_model::instance_scan::{CapturedNode, InstanceNodeScan, SceneWatch};
 
@@ -21,7 +20,8 @@ pub struct RootIdentity {
     pub entity: Entity,
     pub scene: SceneId,
     pub placement: String,
-    pub author: AuthoringVersion,
+    /// 捕获端持有原作者票据。仅当当前根、路径和活动状态仍匹配时才返回真实摆放目标。
+    pub current_target: Box<dyn Fn(&World, &RootIdentity, &str) -> Option<ScenePlacementAssetTarget> + Send + Sync>,
     pub kind: RootKind,
     pub active: bool,
     pub pending: bool,
@@ -62,20 +62,16 @@ pub struct CapturedInstance {
 
 impl RootIdentity {
     pub fn matches(&self, world: &World, path: &str) -> bool {
-        let Some(placement) = world.get::<ScenePlacementInstance>(self.entity) else { return false; };
-        let same = placement.scene_id() == &self.scene && placement.id() == self.placement
-            && placement.asset_path() == path && placement.authoring_version() == self.author
-            && placement.is_active() == self.active && placement.is_pending() == self.pending;
-        if !same { return false; }
+        let Some(current) = (self.current_target)(world, self, path) else { return false; };
         match &self.kind {
             RootKind::World { asset, instance } =>
-                matches!(placement.asset_target(), ScenePlacementAssetTarget::Scene { .. })
+                matches!(current, ScenePlacementAssetTarget::Scene { .. })
                     && world.get::<WorldAssetRoot>(self.entity).is_some_and(|value| value.0.id() == *asset)
                     && world.get::<WorldInstance>(self.entity).is_some_and(|value| **value == *instance)
                     && world.get_resource::<WorldInstanceSpawner>()
                         .is_some_and(|spawner| spawner.instance_is_ready(*instance)),
             RootKind::Direct { target, node, context } => {
-                placement.asset_target() == *target && (context.current)(world, path, placement.id(), node, context)
+                current == *target && (context.current)(world, path, &self.placement, node, context)
             }
         }
     }

@@ -103,7 +103,7 @@ fn lookup_matches_complete_object_path_and_all_target_primitives() {
         whole_instance: false, // 原精确路径回归。
         unnamed_mesh: None,
     };
-    let mut lookup = PlacementMeshLookup::new(identity, root, Some(instance_id), false);
+    let mut lookup = PlacementMeshLookup::new(identity, root, 1, Some(instance_id), false);
     let mut query_state: SystemState<(
         Query<&Children>,
         Query<(), With<WorldAssetRoot>>,
@@ -138,7 +138,7 @@ fn lookup_matches_complete_object_path_and_all_target_primitives() {
     identity.unnamed_mesh = Some((5, 0));
     identity.mesh_name.clear();
     identity.node_path = vec!["FixtureSurface".into()];
-    let mut lookup = PlacementMeshLookup::new(identity, root, Some(instance_id), false);
+    let mut lookup = PlacementMeshLookup::new(identity, root, 1, Some(instance_id), false);
     assert!((0..4).any(|_| advance(&mut lookup)));
     assert_eq!(lookup.matches, [anonymous[0]]); // 同路径同空名，只高亮当前节点下的真实原图元。
     let scene = lookup.identity.scene_id.clone();
@@ -197,7 +197,7 @@ fn whole_instance_lookup_collects_all_meshes_with_bounded_resume() {
         whole_instance: true,                                     // 整实例语义。
         unnamed_mesh: None,
     };
-    let mut lookup = PlacementMeshLookup::new(identity, root, None, false); // 无World票据也能有界解析。
+    let mut lookup = PlacementMeshLookup::new(identity, root, 1, None, false); // 无World票据也能有界解析。
     let mut query_state: SystemState<(
         Query<&Children>,
         Query<(), With<WorldAssetRoot>>,
@@ -269,7 +269,7 @@ fn precise_node_lookup_accepts_more_than_sixty_four_primitives() {
         whole_instance: false,
         unnamed_mesh: None,
     };
-    let mut lookup = PlacementMeshLookup::new(identity.clone(), root, None, false);
+    let mut lookup = PlacementMeshLookup::new(identity.clone(), root, 1, None, false);
     let selection = EditorGltfMeshSelection {
         placement_id: identity.placement_id.clone(),
         node_path: identity.node_path.clone(),
@@ -362,7 +362,7 @@ fn direct_mesh_entry_keeps_a_witness_after_the_highlight_budget_is_exhausted() {
         whole_instance: true,
         unnamed_mesh: None,
     };
-    let mut lookup = PlacementMeshLookup::new(identity.clone(), root, None, false);
+    let mut lookup = PlacementMeshLookup::new(identity.clone(), root, 1, None, false);
     let mut queries: SystemState<(
         Query<&Children>,
         Query<(), With<WorldAssetRoot>>,
@@ -451,7 +451,7 @@ fn excessive_primitives_still_scan_for_ambiguous_node_paths() {
         whole_instance: false,
         unnamed_mesh: None,
     };
-    let mut lookup = PlacementMeshLookup::new(identity, root, None, false);
+    let mut lookup = PlacementMeshLookup::new(identity, root, 1, None, false);
     let mut queries: SystemState<(
         Query<&Children>,
         Query<(), With<WorldAssetRoot>>,

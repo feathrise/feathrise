@@ -1,6 +1,6 @@
 //! 活动作者域只保留一个后台任务、一个空间批次和一份待联合采用的候选。
 use super::types::*;
-use crate::terrain::ObjectBrushInput;
+use feathrise_editor_scene_model::terrain::ObjectBrushInput;
 use bevy::{prelude::*, tasks::Task};
 use feathrise_scene_content::SceneId;
 use feathrise_scene_content::{
@@ -76,7 +76,7 @@ impl VolumeAuthoringState {
     pub fn flatten_height(&self) -> Option<f32> {
         self.stroke
             .as_ref()
-            .filter(|s| s.tool == crate::EditorTool::VolumeFlatten)
+            .filter(|s| s.tool == feathrise_editor_scene_model::EditorTool::VolumeFlatten)
             .and_then(|s| s.flatten_height)
     }
 
@@ -103,7 +103,7 @@ impl VolumeAuthoringState {
     pub fn surface_paint_busy(&self) -> bool {
         self.stroke
             .as_ref()
-            .is_some_and(|stroke| stroke.tool == crate::EditorTool::Surface)
+            .is_some_and(|stroke| stroke.tool == feathrise_editor_scene_model::EditorTool::Surface)
     }
     pub fn save_files(&self) -> Vec<VolumeSaveFile> {
         self.files.clone()

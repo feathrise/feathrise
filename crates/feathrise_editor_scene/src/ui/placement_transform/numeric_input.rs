@@ -21,10 +21,8 @@ use crate::authoring::{
 }; // 完整记录变化进入统一历史，并共享跟随型资产的内存高度语义。
 use crate::resources::SceneEditorState; // F12生命周期、dirty和用户可见状态。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 当前完整实例选择与结构索引。
-use crate::ui::placement_instances::PlacementInstanceIndex; // 连续拖动不扫描最多8192个根。
+use crate::ui::placement_instances::{PlacementInstanceIndex, PlacementRoots}; // 连续拖动不扫描最多8192个根。
 use crate::ui::scene_motion::{SceneAnimationFramePose, Workbench};
-
-type PlacementRoots<'w, 's> = Query<'w, 's, (Entity, &'static ScenePlacementInstance)>; // 根索引只返回每ID少量代次。
 
 /// 数值变换共同使用的只读运行时资源；分组只为保持系统参数数量有界。
 #[derive(SystemParam)]

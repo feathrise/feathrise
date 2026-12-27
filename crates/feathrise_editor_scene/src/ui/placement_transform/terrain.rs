@@ -6,7 +6,7 @@ use super::{
 use crate::{
     authoring::{EditorAuthoringSession, EditorCommand},
     resources::SceneEditorState,
-    ui::placement_instances::PlacementInstanceIndex,
+    ui::placement_instances::{PlacementInstanceIndex, PlacementRoots},
 };
 use bevy::prelude::*;
 use feathrise_scene_content::{
@@ -175,7 +175,7 @@ pub(super) fn apply(
     server: &AssetServer,
     session: &mut EditorAuthoringSession,
     index: &PlacementInstanceIndex,
-    roots: &Query<(Entity, &feathrise_scene::ScenePlacementInstance)>,
+    roots: &PlacementRoots,
     editor: &mut SceneEditorState,
     terrain_queries: &feathrise_scene::TerrainObjectQueries,
     selected: Option<&feathrise_scene_content::TerrainId>,

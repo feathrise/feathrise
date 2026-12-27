@@ -2,41 +2,152 @@
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, futures::check_ready}};
 use feathrise_scene::TerrainObjectQueries;
 use std::sync::Arc;
-use super::resources::*;
+use super::{resources::*, TerrainGroundSnapshot};
 use super::super::terrain_documents::TerrainBackend;
 use feathrise_editor_scene_model::terrain::GroundRay;
-use crate::{authoring::EditorAuthoringSession, resources::{SceneCursorHit, SceneEditorState}};
+use crate::{authoring::{AuthoringRetirement, EditorAuthoringSession}, resources::{SceneCursorHit, SceneEditorState}};
 
-pub(crate) fn capture(editor: Res<SceneEditorState>, mut session: ResMut<EditorAuthoringSession>,
-    mut state: ResMut<TerrainGroundCapture>, queries: TerrainObjectQueries, backend: TerrainBackend,
-    transform: Res<crate::ui::terrain_objects::TerrainObjectsEditorState>) {
-    if let Some(result) = state.work.as_mut().and_then(|work| check_ready(&mut work.task)) {
-        let work = state.work.take().unwrap();
-        if editor.open && session.terrain_revision == work.revision && !transform.preparing() && !transform.transforming
-            && let Some(draft) = session.draft.as_mut().filter(|draft| draft.scene_id == work.scene_id
-                && draft.manifest.terrains.as_ref().is_some_and(|objects| Arc::ptr_eq(objects, &work.objects)))
-            && let Ok(snapshot) = result { draft.terrain_ground = Some(snapshot); }
+const SURFACES_PER_FRAME: usize = 16;
+type Retirement<'w> = Option<ResMut<'w, AuthoringRetirement>>;
+
+/// 索引与光标共享快照，只把最后一份大对象交给作者后台析构队列。
+fn release(retire: &mut Retirement, ground: Arc<TerrainGroundSnapshot>) {
+    if Arc::strong_count(&ground) == 1 && let Some(retire) = retire {
+        retire.push(ground);
     }
-    let Some(draft) = session.draft.as_ref().filter(|_| editor.open && !transform.preparing() && !transform.transforming) else { state.capture = None; return; };
-    let Some(objects) = &draft.manifest.terrains else { state.capture = None; return; };
-    if state.work.is_some() { return; }
-    let valid = state.capture.as_ref().is_some_and(|c| c.scene_id == draft.scene_id && c.revision == session.terrain_revision && Arc::ptr_eq(&c.objects, objects));
-    if !valid { state.capture = Some(Capture { scene_id: draft.scene_id.clone(), revision: session.terrain_revision,
-        objects: objects.clone(), cursor: None, inputs: Vec::new() }); }
-    for _ in 0..16 {
-        let capture = state.capture.as_mut().unwrap();
-        if let Some(entity) = queries.next_instance(capture.cursor) {
-            capture.cursor = Some(entity);
-            if let Some(input) = queries.snapshot_versioned(entity, &capture.scene_id) { capture.inputs.push(input); }
-        } else {
-            let capture = state.capture.take().unwrap();
+}
+
+fn revoke(state: &mut TerrainGroundCapture, retire: &mut Retirement) {
+    if let Some(capture) = state.capture.take() {
+        if let Some((ground, _)) = capture.review { release(retire, ground); }
+        if !capture.inputs.is_empty() && let Some(retire) = retire { retire.push(capture.inputs); }
+    }
+}
+
+/// 撤下的地面只留下递增代次，避免切换后恢复同一批次时旧内容票据重获权限。
+fn withdraw(state: &mut TerrainGroundCapture, session: &mut ResMut<EditorAuthoringSession>, retire: &mut Retirement) {
+    if let Some(old) = session.draft.as_ref().and_then(|draft| draft.terrain_ground.as_ref()) {
+        state.retired = Some((old.scene_id.clone(), old.generation));
+        release(retire, session.draft.as_mut().unwrap().terrain_ground.take().unwrap());
+    }
+}
+
+/// 驻留切换会跳过整个 Tasks 组和光标系统，必须在组外收回所有排队和在途操作的采用权。
+pub(crate) fn suspend(
+    mut session: ResMut<EditorAuthoringSession>, state: Option<ResMut<TerrainGroundCapture>>,
+    cursor: Option<ResMut<TerrainGroundCursor>>, candidates: Option<ResMut<crate::viewport::LayerCandidateState>>,
+    mut retire: Retirement,
+) {
+    if let Some(mut state) = state {
+        revoke(&mut state, &mut retire);
+        withdraw(&mut state, &mut session, &mut retire);
+        if let Some(result) = state.work.as_mut().and_then(|task| check_ready(task)) {
+            state.work = None;
+            if let Ok(ground) = result { release(&mut retire, ground); }
+        }
+    }
+    if let Some(mut cursor) = cursor {
+        cursor.cancel_click();
+        if let Some((ground, ..)) = cursor.accepted.take() { release(&mut retire, ground); }
+        if cursor.work.as_ref().is_some_and(|work| work.task.is_finished()) {
+            release(&mut retire, cursor.work.take().unwrap().snapshot);
+        }
+        *cursor = TerrainGroundCursor {
+            click_ticket: cursor.click_ticket,
+            work: cursor.work.take(),
+            ..default()
+        };
+    }
+    if let Some(mut candidates) = candidates { candidates.suspend_pending(); }
+}
+
+pub(crate) fn capture(
+    editor: Res<SceneEditorState>, mut session: ResMut<EditorAuthoringSession>,
+    mut state: ResMut<TerrainGroundCapture>, queries: TerrainObjectQueries,
+    transform: Res<crate::ui::terrain_objects::TerrainObjectsEditorState>, mut retire: Retirement,
+) {
+    let revision = session.terrain_revision;
+    let draft = session.draft.as_ref().filter(|_| editor.open);
+    let epoch = draft.filter(|draft| draft.manifest.terrains.is_some())
+        .and_then(|draft| queries.ground_epoch(&draft.scene_id));
+    if state.retired.as_ref().is_some_and(|(map, _)| draft.is_none_or(|draft| map != &draft.scene_id)) {
+        state.retired = None;
+    }
+    if let Some(draft) = draft
+        && let Some(old) = draft.terrain_ground.as_ref()
+        && (old.scene_id != draft.scene_id || Some(old.epoch) != epoch
+            || draft.manifest.terrains.as_ref().is_none_or(|objects| !old.uses_manifest(objects)))
+    {
+        withdraw(&mut state, &mut session, &mut retire);
+    }
+
+    let source = session.draft.as_ref().filter(|_| !transform.preparing() && !transform.transforming
+        && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none())
+        .and_then(|draft| Some((draft, draft.manifest.terrains.as_ref()?, epoch?)));
+    // 采集、等待、分帧复核共用首次冻结的身份。切换过一帧也永久撤销本次采用权。
+    if state.capture.as_ref().is_some_and(|capture| source.is_none_or(|(draft, objects, epoch)|
+        capture.scene_id != draft.scene_id || capture.revision != revision || capture.epoch != epoch
+            || !Arc::ptr_eq(&capture.objects, objects))) {
+        revoke(&mut state, &mut retire);
+    }
+    if let Some(task) = state.work.as_mut() {
+        let Some(result) = check_ready(task) else { return; };
+        state.work = None;
+        let Ok(snapshot) = result else { state.capture = None; return; };
+        let Some(capture) = state.capture.as_mut() else {
+            release(&mut retire, snapshot);
+            return;
+        };
+        // 后台比对后返回原索引，未发生发布，无需再分帧复核或排队回收。
+        if source.is_some_and(|(draft, ..)| draft.terrain_ground.as_ref().is_some_and(|old| Arc::ptr_eq(old, &snapshot))) {
+            state.capture = None;
+            return;
+        }
+        capture.review = Some((snapshot, 0));
+    }
+    let Some((draft, objects, epoch)) = source else { return; };
+    let capture = state.capture.get_or_insert_with(|| Capture {
+        scene_id: draft.scene_id.clone(), revision, objects: objects.clone(), epoch,
+        cursor: None, inputs: Vec::new(), review: None,
+    });
+    if let Some((snapshot, checked)) = &mut capture.review {
+        // 只复核实际地表内容和姿态。相机翻页与同源冷页补齐不撤销整张索引。
+        let end = (*checked + SURFACES_PER_FRAME).min(snapshot.versions.len());
+        if snapshot.epoch != epoch || snapshot.versions[*checked..end].iter()
+            .any(|version| !queries.is_surface_current(&draft.scene_id, version)) {
+            revoke(&mut state, &mut retire);
+            return;
+        }
+        *checked = end;
+        if end == snapshot.versions.len() {
+            if let Some(old) = session.draft.as_mut().unwrap().terrain_ground.replace(snapshot.clone()) {
+                release(&mut retire, old);
+            }
+            state.capture = None;
+            state.retired = None;
+        }
+        return;
+    }
+    for _ in 0..SURFACES_PER_FRAME {
+        let Some(entity) = queries.next_instance(capture.cursor) else {
+            let inputs = std::mem::take(&mut capture.inputs);
+            let map = draft.scene_id.clone();
+            let objects = objects.clone();
             let current = draft.terrain_ground.clone();
-            let map = capture.scene_id.clone(); let revision = capture.revision; let objects = capture.objects.clone();
-            let refresh = backend.tools().refresh_ground;
-            state.work = Some(Work { scene_id: map, revision, objects, task: AsyncComputeTaskPool::get().spawn(async move {
-                refresh(current, capture.scene_id, capture.revision, capture.objects, capture.inputs)
-            }) });
-            break;
+            let retired = state.retired.as_ref().filter(|(owner, _)| current.is_none() && owner == &map)
+                .map(|(_, generation)| *generation);
+            state.work = Some(AsyncComputeTaskPool::get().spawn(async move {
+                let mut ground = TerrainGroundSnapshot::refresh(current, map, revision, objects, inputs, epoch)?;
+                if let Some(previous) = retired {
+                    Arc::get_mut(&mut ground).expect("无旧快照时仅后台持有新索引").generation = previous.wrapping_add(1);
+                }
+                Ok(ground)
+            }));
+            return;
+        };
+        capture.cursor = Some(entity);
+        if let Some(input) = queries.snapshot_versioned(entity, &draft.scene_id) {
+            capture.inputs.push(input);
         }
     }
 }
@@ -54,10 +165,14 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>,
     ),
     keys: Option<Res<ButtonInput<KeyCode>>>, mouse: Option<Res<ButtonInput<MouseButton>>>,
     lod: crate::authoring::mesh_lod::MeshLodInputGate,
-    backend: TerrainBackend,
+    backend: TerrainBackend, queries: TerrainObjectQueries, mut retire: Retirement,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>) {
     let current = session.draft.as_ref().and_then(|draft| draft.terrain_ground.clone()
-        .filter(|ground| ground.scene_id == draft.scene_id && ground.revision == session.terrain_revision));
+        .filter(|ground| ground.scene_id == draft.scene_id && ground.revision == session.terrain_revision
+            && queries.ground_epoch(&draft.scene_id) == Some(ground.epoch)));
+    if cursor.accepted.as_ref().is_some_and(|(old, ..)| current.as_ref().is_none_or(|ground| !Arc::ptr_eq(old, ground))) {
+        release(&mut retire, cursor.accepted.take().unwrap().0);
+    }
     let owns_cursor = session.draft.as_ref().is_some_and(|draft| draft.manifest.terrains.is_some());
     let usable = owns_cursor && editor.open && lod.ready() && !editor.close_requested && !editor.save_requested
         && session.draft.as_ref().is_some_and(|draft|
@@ -94,7 +209,7 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>,
     let running_changed = cursor.work.as_ref().is_some_and(|work| work.click && work.click_ticket == cursor.click_ticket
         && (cursor.identity.as_ref() != Some(&work.identity) || work.identity.revision != session.revision
             || !work.identity.matches_ground(session.terrain_revision, current.as_ref()) || !Arc::ptr_eq(&editor.terrain_hidden, &work.hidden)
-            || current.as_ref().is_none_or(|ground| !Arc::ptr_eq(ground, &work.snapshot))));
+            || current.as_ref().is_none_or(|ground| !ground.same_ground(&work.snapshot))));
     if !input_available || pending_changed || running_changed {
         cursor.cancel_click(); // 阻塞帧立即换票；解锁、相机或偏好恢复后，旧原始射线也不能重新获得点击权限。
         cursor_hit.ground_click_world = None;
@@ -116,10 +231,10 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>,
             super::paint_cursor::same_context(&work.identity, identity));
         if usable && (strict_context || continuous_context)
             && Arc::ptr_eq(&editor.terrain_hidden, &work.hidden)
-            && current.as_ref().is_some_and(|ground| Arc::ptr_eq(ground, &work.snapshot)) {
+            && current.as_ref().is_some_and(|ground| ground.same_ground(&work.snapshot)) {
             if input_available && work.click_ticket == cursor.click_ticket
                 && cursor.ray.is_some_and(|ray| ray.epoch == work.ray.epoch) {
-                cursor.display = result.as_ref().map(|hit| CursorDisplaySample {
+                cursor.display = result.visible.as_ref().map(|hit| CursorDisplaySample {
                     identity: work.identity.clone(), ray: work.ray, authority: cursor.click_ticket,
                     hit: CursorDisplayHit { terrain: hit.terrain.clone(), point: hit.point, volume_surface: hit.volume_surface },
                     definition: work.snapshot.object_definition(&hit.terrain).cloned(),
@@ -128,7 +243,7 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>,
             if paint_available && work.click_ticket == cursor.click_ticket
                 && cursor.ray.is_some_and(|ray| ray.epoch == work.ray.epoch) {
                 paint_completed = true;
-                cursor.paint_hit = result.as_ref().and_then(|hit| hit.paint_point.map(|point|
+                cursor.paint_hit = result.visible.as_ref().and_then(|hit| hit.paint_point.map(|point|
                     CursorPaintHit { terrain: hit.terrain.clone(), point, from: hit.paint_from }));
                 cursor.paint_anchor = cursor.paint_hit.clone().map(|hit| CursorPaintAnchor {
                     identity: work.identity.clone(), ray: work.ray, authority: cursor.click_ticket, hit,
@@ -136,11 +251,25 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>,
                 // 连续鼠标移动只改变射线位置，不能把真实后台完成点当成悬停过期而永久饿死。
             }
             if strict_context && work.click && input_available && work.click_ticket == cursor.click_ticket {
-                if let Some(hit) = &result { cursor_hit.ground_click_world = Some(hit.point); cursor_hit.ground_click_is_lower_layer=hit.lower_layer; cursor.click_terrain = Some(hit.terrain.clone()); cursor.click_snap = work.click_snap; }
-                else { editor.status = "本次单击没有命中真实地形表面".into(); }
+                // 点击必须完整判定上层遮挡。保留悬停点，也不能把它当成本次点击的落点。
+                match (&result.complete, &result.visible) {
+                    (Ok(()), Some(hit)) => {
+                        cursor_hit.ground_click_world = Some(hit.point);
+                        cursor_hit.ground_click_is_lower_layer = hit.lower_layer;
+                        cursor.click_terrain = Some(hit.terrain.clone());
+                        cursor.click_snap = work.click_snap;
+                    }
+                    (Ok(()), None) => editor.status = "本次单击没有命中真实地形表面".into(),
+                    (Err(feathrise_scene::ClipmapGroundHit::WaitingForHeight), _) =>
+                        editor.status = "地形高度页尚未就绪，请稍后重新单击".into(),
+                    (Err(_), _) => editor.status = "地形查询失败，本次单击未生效".into(),
+                }
             }
-            if strict_context && cursor.ray == Some(work.ray) { cursor.accepted = Some((work.snapshot, work.ray, work.hidden, result)); }
+            if strict_context && cursor.ray == Some(work.ray) && current.as_ref().is_some_and(|ground| Arc::ptr_eq(ground, &work.snapshot)) {
+                cursor.accepted = Some((work.snapshot.clone(), work.ray, work.hidden, result));
+            }
         }
+        if current.as_ref().is_none_or(|ground| !Arc::ptr_eq(ground, &work.snapshot)) { release(&mut retire, work.snapshot); }
     }
     if !input_available {
         cursor.accepted = None; cursor.terrain = None; cursor.volume_ray = None;
@@ -152,11 +281,15 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>,
         }
         return; // 阻塞只轮询既有任务；解锁后可恢复悬停，但必须有新按下才重新获得点击权限。
     }
-    let hit = cursor.accepted.as_ref().filter(|(snapshot, ray, hidden, _)| cursor.ray == Some(*ray)
+    // 持续悬停缓存仍按实际页快照重查，不能让旧缺页结果挡住新到的作者页。
+    let accepted = cursor.accepted.as_ref().filter(|(snapshot, ray, hidden, _)| cursor.ray == Some(*ray)
         && Arc::ptr_eq(hidden, &editor.terrain_hidden)
-        && current.as_ref().is_some_and(|ground| Arc::ptr_eq(ground, snapshot))).and_then(|(_, _, _, hit)| hit.as_ref());
-    let terrain = hit.map(|hit|hit.terrain.clone()); let point=hit.map(|hit|hit.point);
-    let volume_ray=hit.filter(|hit|hit.volume_surface).and(cursor.ray).map(|ray|(ray.origin,ray.direction));
+        && current.as_ref().is_some_and(|ground| Arc::ptr_eq(ground, snapshot))).map(|(_, _, _, trace)| trace);
+    // 悬停由 display 单独保留。雕刻、积水等工具直接读取世界落点，遮挡未判明时不能发布后层坐标。
+    let hit = accepted.filter(|trace| trace.complete.is_ok()).and_then(|trace| trace.visible.as_ref());
+    let terrain = hit.map(|hit| hit.terrain.clone());
+    let point = hit.map(|hit| hit.point);
+    let volume_ray = hit.filter(|hit| hit.volume_surface).and(cursor.ray).map(|ray| (ray.origin, ray.direction));
     let stationary_paint = hit.and_then(|hit| hit.paint_point.map(|point|
         CursorPaintHit { terrain: hit.terrain.clone(), point, from: Some(point) }));
     if paint_available && cursor.paint_hit.is_none() && !paint_completed {

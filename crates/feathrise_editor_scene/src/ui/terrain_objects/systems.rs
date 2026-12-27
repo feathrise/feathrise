@@ -73,7 +73,7 @@ pub(crate) fn start(
     editor: &mut SceneEditorState,
     state: &mut TerrainObjectsEditorState,
     request: impl Into<TerrainRequest>,
-    tools: Option<&feathrise_editor_scene_model::terrain::TerrainTools>,
+    tools: Option<&feathrise_editor_scene_queries::terrain::TerrainTools>,
 ) {
     if !enabled(editor, session, state) {
         return;
@@ -164,7 +164,7 @@ pub(crate) fn start(
 }
 
 pub(super) fn input(
-    tools: Option<Res<feathrise_editor_scene_model::terrain::TerrainTools>>,
+    tools: Option<Res<feathrise_editor_scene_queries::terrain::TerrainTools>>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,
     mut state: ResMut<TerrainObjectsEditorState>,

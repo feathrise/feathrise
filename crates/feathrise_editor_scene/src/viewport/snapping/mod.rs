@@ -3,14 +3,14 @@ mod components;
 mod cursor;
 mod grid;
 pub(crate) mod grid_render;
-pub(crate) use feathrise_editor_scene_model::selection::snapping::surface;
+pub(crate) use feathrise_editor_scene_queries::snapping::{MeshSnapCursor, surface};
 #[cfg(test)]
 use feathrise_editor_scene_model::selection::snapping::types;
 mod ui;
 
 pub(crate) use cursor::update_mesh_cursor;
 pub use feathrise_editor_scene_model::selection::snapping::{EditorGridGizmos, EditorGridOutlineGizmos};
-pub(crate) use feathrise_editor_scene_model::selection::snapping::{configure_grid, MeshSnapCursor};
+pub(crate) use feathrise_editor_scene_model::selection::snapping::configure_grid;
 pub(crate) use grid::{draw_grid, sync_reference_grid};
 pub(crate) use ui::{handle_buttons, sync_buttons, toolbar};
 

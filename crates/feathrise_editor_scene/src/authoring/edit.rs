@@ -1079,6 +1079,7 @@ mod tests {
         use crate::viewport::{SelectedPlacementViewportState, resolve_selected_placement_mesh};
         let (mut app, root, _) = crate::viewport::placement_move::interaction_tests::app();
         app.init_resource::<bevy::world_serialization::WorldInstanceSpawner>()
+            .add_observer(crate::ui::placement_instances::observe_placement_asset_inserted)
             .init_resource::<SelectedPlacementViewportState>();
         app.world_mut().resource_mut::<SceneEditorState>().tool = EditorTool::Inspect;
         let (scene, record) = {

@@ -6,7 +6,7 @@
 use bevy::prelude::*; // Commands、鼠标输入、Query与作者资源系统参数。
 use bevy::ui::RelativeCursorPosition; // 落点只接受中央编辑视口内的左键。
 use feathrise_scene_content::ScenePlacementRecord; // 纯帮助函数只修改完整摆放记录的落点字段，并区分Clipmap查询路线。
-use feathrise_scene::{ClipmapGroundHit, DynamicClipmapGroundSurface, ScenePlacementInstance}; // Clipmap普通摆放消费一次正式三角点击；活动正式根与作者预览共享稳定身份。
+use feathrise_scene::{ClipmapGroundHit, DynamicClipmapGroundSurface}; // Clipmap普通摆放消费一次正式三角点击；活动正式根与作者预览共享稳定身份。
 
 use super::{PlacementTransformInputState, actions::sync_placement_record_world_with_terrain};
 use crate::authoring::buildings::{BuildingEditRequest, BuildingTerrainHit}; // 建筑移动提交后台受检候选。
@@ -16,7 +16,7 @@ use crate::components::SceneEditorViewport; // 中央视口稳定命中marker。
 use crate::resources::{SceneCursorHit, SceneEditorState}; // 当前真实地形光标、dirty和状态栏。
 use crate::ui::building_presets::BuildingPlacementControls; // 建筑已有实例继续使用当前世界网格吸附。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 当前完整实例选择。
-use crate::ui::placement_instances::PlacementInstanceIndex; // 稳定ID只命中少量活动、候选和预览根。
+use crate::ui::placement_instances::{PlacementInstanceIndex, PlacementRoots}; // 稳定ID只命中少量活动、候选和预览根。
 use crate::viewport::VegetationGroundCursor; // 历史类型名保留，当前资源承载全部Clipmap作者地表点击。
 
 /// 把与首次摆放完全相同的真实地形命中写入现有摆放记录。
@@ -97,7 +97,7 @@ pub(crate) fn apply_selected_placement_relocation(
     viewport: Query<&RelativeCursorPosition, With<SceneEditorViewport>>, // 点击必须位于中央编辑视口。
     asset_server: Res<AssetServer>, // 根尚未生成时补作者Scene0预览。
     root_index: Res<PlacementInstanceIndex>, // 稳定ID定向当前活动根。
-    roots: Query<(Entity, &ScenePlacementInstance)>, // 复核正式活动门或作者预览身份。
+    roots: PlacementRoots, // 复核正式活动门或作者预览身份。
     browser: Res<EditorGltfBrowserState>, // 当前完整实例选择。
     building_controls: Res<BuildingPlacementControls>, // 建筑移动与复制共享左栏网格。
     mut transform_state: ResMut<PlacementTransformInputState>, // 成功、失败或失效后收口吸附模式。

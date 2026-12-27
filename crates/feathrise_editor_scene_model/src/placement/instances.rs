@@ -3,9 +3,7 @@
 use std::collections::HashMap; // 稳定placement ID直接命中同时存在的活动、候选与退役小集合。
 
 use bevy::prelude::*;
-use feathrise_scene::{ScenePlacementInstance, SubsceneActive, SubsceneInstance}; // 外层活动批次和实例身份与根共同决定可编辑性。
 use feathrise_scene_content::SceneId; // 同名placement不能跨场景提供作者写入目标。
-use feathrise_scene_core::residency::SceneInstanceOwner; // placement根的来源域变化只撤销所属来源。
 
 #[derive(Debug)]
 struct RootIdentity {
@@ -20,7 +18,7 @@ struct RootIdentity {
 ///
 /// 【功能设计】正式场景可有8192条placement，数值左拖每一档都必须O(1)定位目标。
 /// 根的Add/Remove生命周期只更新一个HashMap槽，候选与退役根仍留在同ID小数组中，
-/// 最终通过`scene_id + is_active + id`三重条件失败关闭。
+/// 读端同时复核场景、稳定 ID、内层活动门与所属外层批次。
 #[derive(Resource, Debug, Default)]
 pub struct PlacementInstanceIndex {
     roots_by_scene: HashMap<SceneId, HashMap<String, Vec<Entity>>>, // 同图同ID通常不超过活动、候选和少量退役根；跨场景身份独立回收。
@@ -39,20 +37,9 @@ impl PlacementInstanceIndex {
         self.root_revisions.get(&root).copied()
     }
 
-    /// 每次网格投影只认领一个根。无关子场景的装卸不能中断它正在显示的拖动。
-    /// 实例与活动批次共用单调序号，任一方更换都会改变较新的序号，缺失即撤销资格。
-    pub fn outer_activity_revision(&self, world: &World, root: Entity) -> Option<u64> {
-        let Some(owner) = world.get::<SceneInstanceOwner>(root) else {
-            return Some(0);
-        };
-        let instance = world.get::<SubsceneInstance>(owner.0)?;
-        world.get::<SubsceneActive>(instance.batch)?;
-        Some(
-            *self
-                .outer_revisions
-                .get(&owner.0)?
-                .max(self.outer_revisions.get(&instance.batch)?),
-        )
+    /// 只记录生命周期修订。归属、实例代次和批次由调用端在实际组件上读取，避免缓存原位变更前的值。
+    pub fn outer_activity_revision(&self, owner: Entity, batch: Entity) -> Option<u64> {
+        Some(*self.outer_revisions.get(&owner)?.max(self.outer_revisions.get(&batch)?))
     }
 
     fn next_revision(&mut self) -> u64 {
@@ -206,43 +193,14 @@ impl PlacementInstanceIndex {
         }
     }
 
-    /// 对当前场景和稳定ID的全部活动根执行小集合回调，不枚举其他placement。
-    pub fn for_each_active_root(
-        &self,
-        scene_id: &SceneId,
-        placement_id: &str,
-        roots: &Query<(Entity, &ScenePlacementInstance)>,
-        mut visit: impl FnMut(Entity),
-    ) {
-        let Some(candidates) = self
-            .roots_by_scene
-            .get(scene_id)
-            .and_then(|placements| placements.get(placement_id))
-        else {
-            return; // 当前场景实例尚未生成。
-        };
-        for &entity in candidates {
-            if roots.get(entity).is_ok_and(|(_, instance)| {
-                instance.scene_id() == scene_id
-                    && instance.id() == placement_id
-                    && instance.is_active()
-            }) {
-                visit(entity); // 正常路径唯一命中；异常重复活动根沿用旧逻辑全部重施。
-            }
-        }
-    }
-
     /// 场景的 Add 观察器只在首次登记时同步现有作者预览的遮蔽。
-    pub fn add_root(&mut self, root: Entity, instance: &ScenePlacementInstance) -> bool {
+    pub fn add_root(
+        &mut self, root: Entity, scene: &SceneId, placement: &str, source: &str,
+    ) -> bool {
         if self.identity_by_root.contains_key(&root) {
             return false;
         }
-        self.register_identity_root(
-            root,
-            instance.scene_id(),
-            instance.id(),
-            instance.asset_path(),
-        );
+        self.register_identity_root(root, scene, placement, source);
         self.invalidate_root(root);
         true
     }
@@ -256,9 +214,9 @@ impl PlacementInstanceIndex {
     }
 
     /// 同一路径也可能替换了作者快照。原位换源须撤销旧身份并重新归档。
-    pub fn replace_root(&mut self, root: Entity, instance: &ScenePlacementInstance) {
-        let scene_id = instance.scene_id();
-        let placement_id = instance.id();
+    pub fn replace_root(
+        &mut self, root: Entity, scene_id: &SceneId, placement_id: &str, source: &str,
+    ) {
         if !self
             .identity_by_root
             .get(&root)
@@ -267,9 +225,9 @@ impl PlacementInstanceIndex {
             if let Some(old) = self.identity_by_root.remove(&root) {
                 self.remove_identity_root(root, old);
             }
-            self.register_identity_root(root, scene_id, placement_id, instance.asset_path());
+            self.register_identity_root(root, scene_id, placement_id, source);
         } else {
-            self.change_root_source(root, instance.asset_path());
+            self.change_root_source(root, source);
         }
         self.invalidate_root(root);
     }

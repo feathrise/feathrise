@@ -134,7 +134,7 @@ fn source_switch_keeps_the_actual_inflight_slot_and_rejects_its_late_empty_resul
         let mut state = app.world_mut().resource_mut::<LayerCandidateState>();
         let key = state.identity.clone().unwrap();
         state.request(key, Ray3d::new(Vec3::Y * 20.0, Dir3::NEG_Y), None,
-            Vec2::splat(64.0), Vec2::splat(128.0), 1.0, None);
+            Vec2::splat(64.0), default(), 1.0, None);
         let request = state.request.take().unwrap();
         state.task_identity = Some(request.identity.clone());
         let work = slot.clone();

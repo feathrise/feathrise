@@ -2,10 +2,8 @@
 use super::gameplay::GameplayHits;
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, Task}};
 use feathrise_editor_scene_model::selection::query::*;
-use feathrise_editor_domain_api::{scene_interaction::SceneInteractionSnapshot,layer_query::{PickBatch, PickResult}};
-use feathrise_editor_surface_model::vegetation::VegetationCompiler;
-use feathrise_scene_content::SceneVegetationAsset;
-use std::{collections::BTreeMap,sync::Arc};
+use feathrise_editor_scene_queries::layer_query::{PickBatch, PickResult, Request};
+use feathrise_scene::ClipmapGroundHit;
 
 fn surface_hits(canvas: &Canvas, world: Option<Vec3>, distance: f32) -> Vec<LayerCandidate> {
     // 单像素固定四槽，无整图扫描。
@@ -77,58 +75,72 @@ fn surface_hits(canvas: &Canvas, world: Option<Vec3>, distance: f32) -> Vec<Laye
     candidates // 排序对外只比较真实射线深度，不把纹素权重当成空间米数。
 }
 
-pub(super) fn schedule(batch: PickBatch) -> Task<PickResult> {
-    let PickBatch { key, request, canvas, hidden_vegetation, asset, compiler } = batch;
-    let filter = key.filter;
+pub(super) fn schedule(mut batch: PickBatch) -> Task<PickResult> {
     AsyncComputeTaskPool::get().spawn(async move {
-        let mut request = request;
-        let mut canvas = canvas;
-        if let Some((definition, hidden)) = canvas.vegetation.as_mut().zip(hidden_vegetation.as_deref()) {
-            hide_layers_in_preview(definition, hidden);
-        } // 重用组解析，隐藏竞争的上层后允许拾取新露出的下层。
-        if let Some(ground) = &request.terrain_ground && let Some((id, point)) = ground.ray_visible(request.ray.origin, *request.ray.direction, &request.hidden_terrains) {
-            request.world = Some(point);
-            request.hit_terrain = request.terrain_objects.iter().position(|object| object.id == id).map(|index| (id, index));
-            if request.preferred.is_none() { request.vegetation_world = Some(Vec2::new(point.x, point.z)); }
-            let depth = request.ray.origin.distance(point) + 0.02;
-            request.placement_candidates.retain(|candidate| candidate.distance <= depth);
-            request.water_candidates.retain(|candidate| candidate.distance <= depth);
-        }
-        let local = request.world.map(|point| canvas.inverse.transform_point3(point));
-        let distance = request.world.map_or(f32::MAX, |point| request.ray.origin.distance(point));
-        let vegetation_world = request.vegetation_world.map(|point| {
-            let local = canvas.inverse.transform_point3(Vec3::new(point.x, 0.0, point.y)); Vec2::new(local.x, local.z)
-        });
-        let author_matches = request.terrain_objects.is_empty()
-            || request.hit_terrain.as_ref().is_some_and(|(id, _)| canvas.terrain.as_ref() == Some(id));
-        let surfaces = if author_matches && matches!(filter, SelectionFilter::All | SelectionFilter::Surface) {
-            surface_hits(&canvas, local, distance)
-        } else { Vec::new() };
-        // 一个worker负责该点击完整候选。
-        let candidates = collect_candidates(
-            &key, &request, surfaces, author_matches.then_some(canvas.vegetation).flatten().zip(compiler), canvas.densities,
-            asset, canvas.min, canvas.max, vegetation_world,
-        ); // 跨规模迭代只在后台。
-        (key, request, candidates) // 不借用Commands/Assets/World。
+        let result = collect_candidates(&mut batch);
+        // 回执沿用原点击身份。缺页和失败没有可发布的候选，主线程也不能据此清空正式选择。
+        batch.request.incomplete = result.as_ref().err().copied();
+        (batch.key, batch.request, result.unwrap_or_default())
     })
 }
 
-fn collect_candidates(
-    key: &Identity,
-    request: &Request,
-    mut candidates: Vec<LayerCandidate>,
-    vegetation: Option<(SceneVegetationAsset, VegetationCompiler)>,
-    densities: BTreeMap<String, Arc<Vec<u8>>>,
-    domain: Option<Arc<SceneInteractionSnapshot>>,
-    min: [f32; 2],
-    max: [f32; 2],
-    vegetation_world: Option<Vec2>,
-) -> Vec<LayerCandidate> {
-    if key.filter == SelectionFilter::All && let Some(ground) = &request.terrain_ground
-        && let Some((id, point)) = ground.ray_visible(request.ray.origin, *request.ray.direction, &request.hidden_terrains)
-        && let Some((index, object)) = request.terrain_objects.iter().enumerate().find(|(_, object)| object.id == id) {
-        candidates.push(LayerCandidate { author_index: Some(index), target: LayerTarget::TerrainObject(id.as_str().to_owned()),
-            label: format!("网格 · {}", object.display_name), rank: 3, distance: request.ray.origin.distance(point) });
+/// 实际落点、遮挡、画布和地形候选共用一次严格求交，不能将悬停的部分命中直接提交。
+fn resolve_ground(request: &mut Request) -> Result<(), ClipmapGroundHit> {
+    let ray = request.ray;
+    request.hit_terrain = None;
+    request.world = if let Some(ground) = &request.terrain_ground {
+        ground.ray_visible_checked(ray.origin, *ray.direction, &request.hidden_terrains)?.map(|(id, point)| {
+            request.hit_terrain = request.terrain_objects.iter().position(|object| object.id == id).map(|index| (id, index));
+            point
+        })
+    } else if !request.terrain_objects.is_empty() {
+        if request.terrain_objects.iter().any(|object| object.enabled && !request.hidden_terrains.contains(&object.id)) {
+            return Err(ClipmapGroundHit::WaitingForHeight);
+        }
+        None // 全部隐藏时不借用根地面。
+    } else if let Some(ground) = request.ground_stamp.clipmap() {
+        match ground.ray_intersection(ray.origin, *ray.direction) {
+            ClipmapGroundHit::Hit(point) => Some(point),
+            ClipmapGroundHit::Miss => None,
+            status => return Err(status),
+        }
+    } else {
+        return Ok(()); // 纯 GLB 场景允许没有地形，原有网格命中仍然有效。
+    };
+    if let Some(point) = request.world {
+        let depth = ray.origin.distance(point) + 0.02;
+        request.placement_candidates.retain(|candidate| candidate.distance <= depth);
+        request.water_candidates.retain(|candidate| candidate.distance <= depth);
+        if request.preferred_distance.is_some_and(|distance| distance > depth) {
+            // 逐株冠层也不能穿过前景地形。清除强命中后按本次地面落点采样作者层。
+            request.preferred = None;
+            request.preferred_distance = None;
+        }
+    }
+    if request.preferred.is_none() { request.vegetation_world = request.world.map(|point| point.xz()); }
+    Ok(())
+}
+
+fn collect_candidates(batch: &mut PickBatch) -> Result<Vec<LayerCandidate>, ClipmapGroundHit> {
+    let PickBatch { key, request, canvas, hidden_vegetation, asset: domain, compiler } = batch;
+    resolve_ground(request)?;
+    let subscenes = if matches!(key.filter, SelectionFilter::All | SelectionFilter::Placements) {
+        request.subscenes.candidates(request.ray, request.world)?
+    } else { Vec::new() };
+    if let Some((definition, hidden)) = canvas.vegetation.as_mut().zip(hidden_vegetation.as_deref()) {
+        hide_layers_in_preview(definition, hidden);
+    }
+    let local = request.world.map(|point| canvas.inverse.transform_point3(point));
+    let distance = request.world.map_or(f32::MAX, |point| request.ray.origin.distance(point));
+    let author_matches = request.terrain_objects.is_empty()
+        || request.hit_terrain.as_ref().is_some_and(|(id, _)| canvas.terrain.as_ref() == Some(id));
+    let mut candidates = if author_matches && matches!(key.filter, SelectionFilter::All | SelectionFilter::Surface) {
+        surface_hits(canvas, local, distance)
+    } else { Vec::new() };
+    if key.filter == SelectionFilter::All && let Some((id, index)) = &request.hit_terrain
+        && let Some(object) = request.terrain_objects.get(*index) {
+        candidates.push(LayerCandidate { author_index: Some(*index), target: LayerTarget::TerrainObject(id.as_str().to_owned()),
+            label: format!("网格 · {}", object.display_name), rank: 3, distance });
     }
     // 纯数据计算。
     if matches!(key.filter, SelectionFilter::All | SelectionFilter::Gameplay) {
@@ -169,12 +181,14 @@ fn collect_candidates(
         SelectionFilter::All | SelectionFilter::Vegetation
     ) {
         // 实际贡献的草地是同深度地表的覆盖层；没有贡献、隐藏或被竞争淘汰的作者层不列出。
-        if let Some(((vegetation, compiler), world)) = vegetation.as_ref().zip(vegetation_world) {
+        if author_matches && let (Some(vegetation), Some(compiler), Some(point)) =
+            (canvas.vegetation.as_ref(), compiler.as_ref(), request.vegetation_world) {
+            let world = canvas.inverse.transform_point3(Vec3::new(point.x, 0.0, point.y)).xz();
             // 植被作者画布只接受真实地面落点。
             if let Some(authoring) = vegetation.authoring.as_ref() {
                 // 原正式层不伪装唯一作者来源。
                 let contributors: std::collections::HashSet<_> =
-                    (compiler.contributors)(vegetation, &densities, min, max, world)
+                    (compiler.contributors)(vegetation, &canvas.densities, canvas.min, canvas.max, world)
                         .into_iter()
                         .collect(); // 后台解析真实贡献后常数查询。
                 for (index, layer) in authoring.layers.iter().enumerate() {
@@ -216,12 +230,50 @@ fn collect_candidates(
             }
         }
     }
-    if matches!(key.filter, SelectionFilter::All | SelectionFilter::Placements) { candidates.extend(request.subscenes.candidates(request.ray, request.world)); }
+    candidates.extend(subscenes);
     candidates.sort_by(|a, b| {
         a.distance.total_cmp(&b.distance)
             .then_with(|| a.rank.cmp(&b.rank))
     }); // 稳定排序保留同距离作者定义顺序。
     let mut seen = std::collections::BTreeSet::new();
     candidates.retain(|candidate| match &candidate.target { LayerTarget::Subscene(id) => seen.insert(id.clone()), _ => true });
-    candidates // 无人为候选数量截断。
+    Ok(candidates) // 无人为候选数量截断。
+}
+
+#[test]
+fn mesh_only_click_needs_no_ground_but_a_visible_terrain_requires_one() {
+    use feathrise_scene_content::{SceneId, SceneTerrainDescriptor, SceneTerrainKind, SceneTerrainObject, TerrainId};
+
+    let key = Identity { scene_id: SceneId::parse("MAP-glb").unwrap(), revision: 1,
+        placement_derived_pose_revision: 0, domain_hash: String::new(), generation: 1,
+        ticket: 1, filter: SelectionFilter::Placements };
+    let mesh = LayerTarget::Placement("mesh".into());
+    let request = Request {
+        identity: key.clone(), ticket: key.ticket, additive: false, ray: Ray3d::new(Vec3::Y, Dir3::NEG_Y),
+        pixel: Vec2::ZERO, world: None, radius: 1., preferred: None, preferred_distance: None,
+        vegetation_world: None, gameplay: default(), subscenes: default(), ground_stamp: default(), placement_stamp: None,
+        canvas_terrain: None, canvas_definition: None, water_canvas_definition: None, hit_terrain: None,
+        terrain_ground: None, incomplete: None, terrain_objects: default(), hidden_terrains: default(),
+        placement_candidates: vec![LayerCandidate { target: mesh.clone(), author_index: None,
+            label: "网格".into(), distance: 2., rank: 0 }],
+        placement_hits: default(), water_candidates: default(),
+    };
+    let canvas = Canvas { terrain: None, inverse: Mat4::IDENTITY, min: [0.; 2], max: [1.; 2],
+        surface: None, surface_visibility: default(), indices: None, weights: None,
+        vegetation: None, densities: default() };
+    let mut batch = PickBatch { key, request, canvas, hidden_vegetation: None, asset: None, compiler: None };
+    assert_eq!(collect_candidates(&mut batch).unwrap()[0].target, mesh);
+
+    let id = TerrainId::parse("hill").unwrap();
+    batch.request.terrain_objects = [SceneTerrainObject {
+        id: id.clone(), enabled: true, display_name: "山坡".into(), transform: default(),
+        terrain: SceneTerrainDescriptor { kind: SceneTerrainKind::SparseClipmap, ..SceneTerrainDescriptor::empty() },
+        world_min: [-1.; 2], world_max: [1.; 2], clipmap_stitches: default(), mesh_lod: None,
+        voxel: None, surface_path: None, vegetation_path: None, water_path: None, puddles: None,
+    }].into();
+    assert!(matches!(collect_candidates(&mut batch), Err(ClipmapGroundHit::WaitingForHeight)));
+    batch.request.placement_candidates.clear(); // 没有后层命中时也不能将这次点击提交为空白。
+    assert!(matches!(collect_candidates(&mut batch), Err(ClipmapGroundHit::WaitingForHeight)));
+    batch.request.hidden_terrains = std::sync::Arc::new([id].into());
+    assert!(collect_candidates(&mut batch).unwrap().is_empty());
 }

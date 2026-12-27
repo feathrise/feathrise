@@ -1,6 +1,5 @@
 //! 一个在途CPU槽和一个合并请求；取消不丢句柄，完成值不携带整图副本。
-use super::types::MeshSnapKey;
-use super::GroundCursorTarget;
+use feathrise_editor_scene_model::selection::snapping::{GroundCursorTarget, MeshSnapKey};
 use bevy::{prelude::*, tasks::Task};
 use feathrise_scene::ClipmapGroundHit;
 

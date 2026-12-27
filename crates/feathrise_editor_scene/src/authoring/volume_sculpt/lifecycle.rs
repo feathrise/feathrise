@@ -5,11 +5,11 @@ use crate::{
     components::EditorPlacedAsset,
     resources::SceneEditorState,
     ui::file_manager::{BLENDER_FILE_BLOCKER, FileWriteReservations},
-    ui::placement_instances::PlacementInstanceIndex,
+    ui::placement_instances::{PlacementInstanceIndex, PlacementRoots, for_each_active_root},
 };
 use bevy::prelude::*;
 use feathrise_scene::{
-    ScenePlacementInstance, TerrainVolumePreviewRequest, TerrainVolumePreviewTarget,
+    TerrainVolumePreviewRequest, TerrainVolumePreviewTarget,
 };
 
 pub(super) fn poll(
@@ -79,7 +79,7 @@ pub(super) fn history(
     session: Res<EditorAuthoringSession>,
     mut request: ResMut<TerrainVolumePreviewRequest>,
     index: Res<PlacementInstanceIndex>,
-    roots: Query<(Entity, &ScenePlacementInstance)>,
+    roots: PlacementRoots,
     time: Res<Time<Real>>,
     handoff: Res<WaterFileHandoff>,
     stream: Res<feathrise_scene::TerrainVolumeStreamControl>,
@@ -192,7 +192,7 @@ pub(super) fn history(
         });
     } else {
         let mut candidates = Vec::new();
-        index.for_each_active_root(&draft.scene_id, &change.after.record.id, &roots, |root| {
+        for_each_active_root(&index, &draft.scene_id, &change.after.record.id, &roots, |root| {
             if roots
                 .get(root)
                 .is_ok_and(|(_, r)| r.matches_record(&draft.scene_id, &change.after.record))

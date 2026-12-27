@@ -4,7 +4,9 @@ use std::{collections::{BTreeMap, LinkedList}, sync::Arc};
 use bevy::{camera::primitives::Aabb, ecs::change_detection::{DetectChanges, Tick},
     mesh::{morph::MorphWeights, skinning::SkinnedMesh}, prelude::*};
 use feathrise_editor_animation_model::{surface::SurfaceChange, types::EmbeddedPrimitive};
-use super::{BUDGET, NodeSurfaceCandidate, NodeSurfaceGroup, PrimitiveCopy,
+use feathrise_scene_content::ScenePlacementAssetTarget;
+use feathrise_scene_core::placement::ScenePlacementPrimitiveVisual;
+use super::{BUDGET, BuiltinProjection, NodeSurfaceCandidate, NodeSurfaceGroup, PrimitiveCopy,
     builtin_source, candidate_lifecycle::SurfaceProof, group_watch, mesh_asset_versions};
 
 /// 原图元以恒等父节点分组，仍保留原材质、蒙皮引用和所有实体身份。
@@ -302,15 +304,17 @@ impl NodeSurfaces {
             if world.get::<ChildOf>(child).map(ChildOf::parent) != Some(parent) {
                 return Err("原节点子实体已被其他操作接管".into());
             }
-            // 内置模型的图元还持有碰撞。直接把原实体认领为单图元表面组，不移动层级或复制碰撞。
-            if self.direct.is_none() && world.get::<feathrise_scene::ScenePlacementPrimitiveVisual>(child).is_some()
-                && world.get::<feathrise_scene::ScenePlacementInstance>(self.node).is_some_and(|p| p.asset_target().is_builtin_mesh()) {
+            // 内置图元还持有碰撞。以根配方为准，即使被误挂 GLB 标记也不能移动原层级。
+            let placement = self.direct.is_none() && world.get::<ScenePlacementPrimitiveVisual>(child).is_some();
+            if placement && let Some(target) = world.get_resource::<BuiltinProjection>()
+                .and_then(|projection| (projection.asset_target)(world, self.node))
+                .filter(ScenePlacementAssetTarget::is_builtin_mesh) {
                 if !self.originals.is_empty() || world.get::<Mesh3d>(child).is_none()
                     || world.get::<Visibility>(child) != Some(&Visibility::Inherited)
                     || world.get::<Transform>(child) != Some(&Transform::IDENTITY) || world.get::<NodeSurfaceGroup>(child).is_some() {
                     return Err("内置网格的原始表面已变化".into());
                 }
-                self.builtin = Some(builtin_source::BuiltinSource::claim(world, self.node, child)?);
+                self.builtin = Some(builtin_source::BuiltinSource::claim(world, target, child)?);
                 world.despawn(self.group);
                 self.group = child;
                 world.entity_mut(child).insert(NodeSurfaceGroup { node: self.node });
@@ -322,10 +326,12 @@ impl NodeSurfaces {
             let index = if let Some((direct, index)) = self.direct {
                 if child != direct { continue; }
                 index
-            } else {
-                let Some(primitive) = world.get::<EmbeddedPrimitive>(child) else { continue; };
+            } else if let Some(primitive) = world.get::<EmbeddedPrimitive>(child) {
                 primitive.index
-            };
+            } else if placement {
+                // 只有明确的 GLB 图元允许脱离摆放插件工作，不能把失效的内置原件跳过。
+                return Err("内置网格实例或投影接口不可用".into());
+            } else { continue; };
             if world.get::<Mesh3d>(child).is_none() || self.originals.contains_key(&index) {
                 return Err("原节点图元身份不完整或重复".into());
             }

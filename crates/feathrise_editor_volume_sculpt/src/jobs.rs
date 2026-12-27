@@ -5,7 +5,7 @@ use bevy::{
     prelude::*,
     tasks::AsyncComputeTaskPool,
 };
-use feathrise_editor_scene_model::volume_sculpt::*;
+use feathrise_editor_scene_queries::volume_sculpt::*;
 use feathrise_scene::ClipmapGroundSnapshot;
 use feathrise_scene_content::authoring_io::bytes_hash;
 use feathrise_scene_content::{ScenePlacementRecord, SceneTerrainCutout};

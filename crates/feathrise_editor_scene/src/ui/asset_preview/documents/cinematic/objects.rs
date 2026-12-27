@@ -148,8 +148,8 @@ impl ObjectPreview {
                 .is_none_or(|instance| instance == id.as_str())
             {
                 for &entity in scene.index.roots_for(id, &o.target) {
-                    if let Ok((owner, transform, parent, _)) = roots.get_mut(entity)
-                        && owner.is_active()
+                    if roots.placements.is_active(entity, id, &o.target)
+                        && let Ok((transform, parent, _)) = roots.poses.get_mut(entity)
                     {
                         self.applied.push(PreviewPose::absolute(entity, transform, parent, o.transform));
                     }

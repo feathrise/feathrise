@@ -351,7 +351,7 @@ fn selection_lock_discards_real_worker_results_even_after_returning_to_select() 
             Ray3d::new(Vec3::Y, Dir3::NEG_Y),
             Some(Vec3::ZERO),
             Vec2::ONE,
-            Vec2::splat(100.0),
+            default(),
             1.0,
             None,
         );

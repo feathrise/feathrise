@@ -1,7 +1,7 @@
-//! 静态地形对象BVH只过滤空间候选，最终命中始终来自实际GLB/Clipmap/体素三角面。
+//! 地面查询只借用 SDK 正式发布的同代快照。静态地形对象 BVH 只过滤空间候选，最终命中始终来自实际GLB/Clipmap/体素三角面。
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, SceneTerrainObject, TerrainId};
-use feathrise_scene::{TerrainObjectRaySnapshot, TerrainSurfaceVersion};
+use feathrise_scene::{ClipmapGroundHit, TerrainGroundEpoch, TerrainObjectRaySnapshot, TerrainSurfaceVersion};
 use std::sync::Arc;
 
 pub type SurfaceInput = (Arc<SceneTerrainObject>, TerrainObjectRaySnapshot, TerrainSurfaceVersion);
@@ -12,6 +12,9 @@ pub struct TerrainGroundSnapshot {
     pub scene_id: SceneId,
     pub revision: u64,
     pub generation: u64,
+    pub epoch: TerrainGroundEpoch,
+    content: Arc<()>,
+    objects: Arc<[SceneTerrainObject]>,
     pub versions: Vec<TerrainSurfaceVersion>,
     surfaces: Vec<Surface>,
     nodes: Vec<Node>,
@@ -19,6 +22,24 @@ pub struct TerrainGroundSnapshot {
     by_id: std::collections::BTreeMap<TerrainId, usize>,
 }
 impl TerrainGroundSnapshot {
+    /// 只持有内容凭据，不固定整张旧索引。相机翻页后允许排队的点击在新页面上重试。
+    pub fn content_ticket(&self) -> Arc<()> { self.content.clone() }
+
+    /// 作者清单换代在主线程只核对来源。相机换页会替换查询快照，但不会替换作者清单。
+    pub fn uses_manifest(&self, objects: &Arc<[SceneTerrainObject]>) -> bool {
+        Arc::ptr_eq(&self.objects, objects)
+    }
+
+    /// 视口候选卡可以跨帧停留，只保留点击时的活动代次和轻量内容凭据。
+    pub fn matches_ticket(&self, epoch: TerrainGroundEpoch, content: &Arc<()>) -> bool {
+        self.epoch == epoch && Arc::ptr_eq(&self.content, content)
+    }
+
+    pub fn same_ground(&self, other: &Self) -> bool {
+        self.scene_id == other.scene_id && self.revision == other.revision
+            && self.matches_ticket(other.epoch, &other.content)
+    }
+
     /// 输入回归接入真实查询快照与独立场景代次，不伪造命中或作者页完成状态。
     #[cfg(any(test, feature = "runtime_test_support"))]
     pub fn test_queries(
@@ -26,7 +47,7 @@ impl TerrainGroundSnapshot {
         generation: u64,
         sources: impl IntoIterator<Item = (TerrainId, feathrise_scene_content::TerrainObjectTransform, TerrainObjectRaySnapshot, [u8; 32])>,
     ) -> Arc<Self> {
-        let mut result = Self { scene_id: map, revision: 0, generation, versions: Vec::new(),
+        let mut result = Self { scene_id: map, revision: 0, generation, epoch: Default::default(), content: Arc::new(()), objects: Default::default(), versions: Vec::new(),
             surfaces: Vec::new(), nodes: Vec::new(), bindings: Default::default(), by_id: Default::default() };
         for (id, pose, query, geometry_revision) in sources {
             let (min, max) = query.mesh_bounds().expect("自有查询夹具必须具有完整几何范围");
@@ -40,7 +61,7 @@ impl TerrainGroundSnapshot {
     }
     #[cfg(any(test, feature = "runtime_test_support"))]
     pub fn test_meshes(map:SceneId, objects:&[SceneTerrainObject], collider:avian3d::prelude::Collider)->Arc<Self> {
-        let mut result=Self {scene_id: map,revision:0,generation:0,versions:Vec::new(),surfaces:Vec::new(),nodes:Vec::new(),bindings:Default::default(),by_id:Default::default()};
+        let mut result=Self {scene_id: map,revision:0,generation:0,epoch: Default::default(), content: Arc::new(()), objects: Default::default(), versions:Vec::new(),surfaces:Vec::new(),nodes:Vec::new(),bindings:Default::default(),by_id:Default::default()};
         for object in objects {
             let query=TerrainObjectRaySnapshot::Mesh(collider.clone(),feathrise_scene_core::residency::SceneSourceFrame::from_transform(object.transform.as_transform()));
             let (min,max)=query.mesh_bounds().unwrap();
@@ -51,23 +72,46 @@ impl TerrainGroundSnapshot {
         result.by_id=result.surfaces.iter().enumerate().map(|(i,s)|(s.id.clone(),i)).collect();Arc::new(result)
     }
     #[cfg(any(test, feature = "runtime_test_support"))]
-    pub fn empty(map:SceneId,revision:u64)->Arc<Self> {Self::build(map,revision,Default::default(),Vec::new()).unwrap()}
+    pub fn empty(map:SceneId,revision:u64)->Arc<Self> {Self::refresh(None,map,revision,Default::default(),Vec::new(),Default::default()).unwrap()}
     /// 回归测试同样使用真实Collider查询，避免用假高度返回值掩盖跨层错误。
     #[cfg(any(test, feature = "runtime_test_support"))]
     pub fn test_mesh(map: SceneId, id: TerrainId, pose: feathrise_scene_content::TerrainObjectTransform,
         collider: avian3d::prelude::Collider) -> Arc<Self> {
         let query = TerrainObjectRaySnapshot::Mesh(collider, feathrise_scene_core::residency::SceneSourceFrame::from_transform(pose.as_transform()));
         let (min, max) = query.mesh_bounds().unwrap();
-        let mut result = Self {scene_id: map, revision:0, generation:0, versions:Vec::new(),
+        let mut result = Self {scene_id: map, revision:0, generation:0, epoch: Default::default(), content: Arc::new(()), objects: Default::default(), versions:Vec::new(),
             surfaces:vec![Surface{id:id.clone(),definition:None,query,geometry_revision:[0;32],min:min-Vec3::splat(0.01),max:max+Vec3::splat(0.01)}],
             nodes:Vec::new(),bindings:Default::default(),by_id:std::collections::BTreeMap::from([(id.clone(),0)])};
         result.bindings.insert(id,pose);result.branch(0..1);Arc::new(result)
     }
-    pub fn build(map: SceneId, revision: u64, objects: Arc<[SceneTerrainObject]>, inputs: Vec<SurfaceInput>) -> Result<Arc<Self>, String> {
+    /// 只在原有后台任务中逐项比较。换页更新查询窗口，换批、碰撞换代和姿态变化都撤销内容凭据。
+    pub fn refresh(
+        current: Option<Arc<Self>>, map: SceneId, revision: u64,
+        objects: Arc<[SceneTerrainObject]>, inputs: Vec<SurfaceInput>, epoch: TerrainGroundEpoch,
+    ) -> Result<Arc<Self>, String> {
+        let previous = current.filter(|old| old.scene_id == map);
+        let mut generation = previous.as_ref().map_or(1, |old| old.generation.wrapping_add(1));
+        let mut content = None;
+        if let Some(old) = previous
+            && old.epoch == epoch && old.versions.len() == inputs.len()
+            && old.uses_manifest(&objects)
+            && old.versions.iter().zip(&inputs).all(|(v, (_, _, next))| v.same_content(next))
+        {
+            generation = old.generation;
+            if old.revision == revision {
+                if old.versions.iter().zip(&inputs).all(|(v, (_, _, next))| v == next) {
+                    return Ok(old);
+                }
+                content = Some(old.content_ticket());
+            }
+        }
+        if inputs.len() != objects.iter().filter(|object| object.enabled).count() {
+            return Err("活动地形集合尚未与作者清单一致".into());
+        }
         let versions = inputs.iter().map(|(_, _, version)| version.clone()).collect();
         let mut indexed = std::collections::BTreeMap::new();
         for (definition, query, version) in inputs { indexed.insert(definition.id.clone(), (definition, query, version)); }
-        let mut result = Self { scene_id: map, revision, generation: 0, versions, surfaces: Vec::new(), nodes: Vec::new(), bindings: Default::default(), by_id: Default::default() };
+        let mut result = Self { scene_id: map, revision, generation, epoch, content: content.unwrap_or_default(), objects: objects.clone(), versions, surfaces: Vec::new(), nodes: Vec::new(), bindings: Default::default(), by_id: Default::default() };
         for object in objects.iter().filter(|object| object.enabled) {
             let (definition, query, version) = indexed.remove(&object.id).ok_or("地形对象尚未完整就绪")?;
             if *definition != *object { return Err("地形对象仍在采用上一作者版本".into()); }
@@ -111,40 +155,45 @@ impl TerrainGroundSnapshot {
     pub fn ray(&self, origin: Vec3, direction: Vec3) -> Option<(TerrainId, Vec3)> {
         self.ray_visible(origin,direction,&Default::default())
     }
-    /// 编辑器隐藏只裁剪拾取候选；玩法承托查询继续使用完整真实地形集合。
-    pub fn ray_visible(&self, origin: Vec3, direction: Vec3, hidden: &std::collections::BTreeSet<TerrainId>) -> Option<(TerrainId, Vec3)> {
-        let mut closest = f32::INFINITY; let mut result = None;
+    /// 悬停与落笔共用同一次 BVH 遍历。即使上层缺页，也能保留已命中的悬停反馈。
+    pub fn ray_visibility(&self, origin: Vec3, direction: Vec3, hidden: &std::collections::BTreeSet<TerrainId>)
+        -> (Option<(TerrainId, Vec3)>, Result<(), ClipmapGroundHit>) {
+        if !origin.is_finite() || direction.try_normalize().is_none() {
+            return (None, Err(ClipmapGroundHit::Failed));
+        }
+        let mut nearest = None;
+        let mut closest = f32::INFINITY;
+        let mut complete = Ok(());
         self.visit(origin, direction, |surface| {
-            if hidden.contains(&surface.id) {return;}
-            if let Some(point) = surface.query.ray(origin, direction) {
-                let distance = origin.distance_squared(point);
-                if distance < closest { closest = distance; result = Some((surface.id.clone(), point)); }
-            }
-        });
-        result
-    }
-    /// 批量刷草遇到遮挡候选缺页也必须等待，不能把“尚未读到上层”当作下层可见。
-    pub fn ray_visible_checked(&self, origin:Vec3, direction:Vec3, hidden:&std::collections::BTreeSet<TerrainId>)
-        -> Result<Option<(TerrainId,Vec3)>,feathrise_scene::ClipmapGroundHit> {
-        use feathrise_scene::ClipmapGroundHit;
-        let mut closest=f32::INFINITY;let mut result=None;let mut waiting=false;let mut failed=false;
-        self.visit(origin,direction,|surface| {
-            if hidden.contains(&surface.id) {return;}
-            let hit=match &surface.query {
-                TerrainObjectRaySnapshot::Mesh(..)=>surface.query.ray(origin,direction).map_or(ClipmapGroundHit::Miss,ClipmapGroundHit::Hit),
-                TerrainObjectRaySnapshot::Clipmap(snapshot,frame)=>{
-                    let Some(local_direction)=frame.world_to_source.transform_vector3(direction).try_normalize() else {failed=true;return;};
-                    match snapshot.ray_intersection(frame.to_local(origin),local_direction) {
-                        ClipmapGroundHit::Hit(point)=>ClipmapGroundHit::Hit(frame.to_world(point)),other=>other,
+            if hidden.contains(&surface.id) { return; }
+            match surface.query.ray_status(origin, direction) {
+                ClipmapGroundHit::Hit(point) => {
+                    let distance = origin.distance_squared(point);
+                    if distance < closest {
+                        closest = distance;
+                        nearest = Some((&surface.id, point));
                     }
                 }
-            };
-            match hit {
-                ClipmapGroundHit::Hit(point)=>{let distance=origin.distance_squared(point);if distance<closest {closest=distance;result=Some((surface.id.clone(),point));}},
-                ClipmapGroundHit::WaitingForHeight=>waiting=true,ClipmapGroundHit::Failed=>failed=true,_=>{},
+                ClipmapGroundHit::Failed => complete = Err(ClipmapGroundHit::Failed),
+                ClipmapGroundHit::WaitingForHeight if complete.is_ok() => {
+                    complete = Err(ClipmapGroundHit::WaitingForHeight);
+                }
+                _ => {}
             }
         });
-        if failed {Err(ClipmapGroundHit::Failed)} else if waiting {Err(ClipmapGroundHit::WaitingForHeight)} else {Ok(result)}
+        (nearest.map(|(id, point)| (id.clone(), point)), complete)
+    }
+
+    /// 编辑器隐藏只裁剪拾取候选；玩法承托查询继续使用完整真实地形集合。
+    pub fn ray_visible(&self, origin: Vec3, direction: Vec3, hidden: &std::collections::BTreeSet<TerrainId>) -> Option<(TerrainId, Vec3)> {
+        self.ray_visibility(origin, direction, hidden).0
+    }
+
+    /// 批量刷草遇到遮挡候选缺页也必须等待，不能把“尚未读到上层”当作下层可见。
+    pub fn ray_visible_checked(&self, origin: Vec3, direction: Vec3, hidden: &std::collections::BTreeSet<TerrainId>)
+        -> Result<Option<(TerrainId, Vec3)>, ClipmapGroundHit> {
+        let (visible, complete) = self.ray_visibility(origin, direction, hidden);
+        complete.map(|()| visible)
     }
     /// 所选落点冻结承托层参考高度；洞底和下层地形不会再次跳到上方地形。
     pub fn support(&self, x: f32, z: f32, reference: Option<f32>) -> Option<f32> {
@@ -152,20 +201,18 @@ impl TerrainGroundSnapshot {
     }
     /// 关联记录只允许原承托对象提供地面；叠层移动、删岛不会重新绑定到同XZ的另一层。
     pub fn support_on(&self, id: &TerrainId, x: f32, z: f32, reference: f32) -> feathrise_scene::ClipmapGroundHit {
-        let Some(surface)=self.by_id.get(id).map(|index|&self.surfaces[*index]) else {return feathrise_scene::ClipmapGroundHit::Miss;};
-        surface.query.support_below_status(Vec3::new(x,reference,z),(reference-surface.min.y+1.0).max(0.0))
+        let origin = Vec3::new(x, reference, z);
+        if !origin.is_finite() { return ClipmapGroundHit::Failed; }
+        let Some(surface) = self.by_id.get(id).map(|index| &self.surfaces[*index]) else { return ClipmapGroundHit::Miss; };
+        surface.query.support_below_status(origin, (reference - surface.min.y + 1.0).max(0.0))
     }
     /// 后台散布与五点地基记录实际命中的稳定对象身份，不根据初始场景范围猜承托物。
     pub fn support_identity(&self, x:f32,z:f32,reference:Option<f32>) -> Result<Option<(TerrainId,f32)>,String> {
-        let Some(root)=self.nodes.first() else {return Ok(None);};
-        let top=reference.unwrap_or(root.max.y+1.0); let origin=Vec3::new(x,top,z);
-        let mut highest:Option<(TerrainId,f32)>=None;let mut waiting=false;
-        self.visit(origin,Vec3::NEG_Y,|surface|match surface.query.support_below_status(origin,(top-root.min.y+1.0).max(0.0)) {
-            feathrise_scene::ClipmapGroundHit::Hit(point) if highest.as_ref().is_none_or(|(_,y)|point.y>*y)=>highest=Some((surface.id.clone(),point.y)),
-            feathrise_scene::ClipmapGroundHit::WaitingForHeight=>waiting=true,
-            _=>{},
-        });
-        if waiting {Err("承托高度页尚未完整就绪".into())} else {Ok(highest)}
+        match self.support_hit(x, z, reference) {
+            Ok(hit) => Ok(hit.map(|(id, point)| (id.clone(), point.y))),
+            Err(ClipmapGroundHit::WaitingForHeight) => Err("承托高度页尚未完整就绪".into()),
+            Err(_) => Err("承托地形查询失败".into()),
+        }
     }
     pub fn bind(&self,id:&TerrainId,pose:feathrise_scene_content::TerrainObjectTransform)->Result<feathrise_scene_content::SceneTerrainBinding,String> {
         feathrise_scene_content::SceneTerrainBinding::capture(id.clone(),self.bindings.pose(id).ok_or("所选承托地形已不存在")?,pose)
@@ -266,24 +313,41 @@ impl TerrainGroundSnapshot {
     pub fn object_definition(&self,id:&TerrainId)->Option<&Arc<SceneTerrainObject>> {
         self.surfaces.get(*self.by_id.get(id)?)?.definition.as_ref()
     }
-    pub fn support_status(&self, x: f32, z: f32, reference: Option<f32>) -> feathrise_scene::ClipmapGroundHit {
-        use feathrise_scene::ClipmapGroundHit;
-        let Some(root) = self.nodes.first() else { return ClipmapGroundHit::Miss; };
-        let top = reference.unwrap_or(root.max.y + 1.0);
-        let origin = Vec3::new(x, top, z);
-        let depth = (top - root.min.y + 1.0).max(0.0);
-        let mut highest: Option<f32> = None;
-        let mut waiting=false;
+    pub fn support_status(&self, x: f32, z: f32, reference: Option<f32>) -> ClipmapGroundHit {
+        match self.support_hit(x, z, reference) {
+            Ok(Some((_, point))) => ClipmapGroundHit::Hit(point),
+            Ok(None) => ClipmapGroundHit::Miss,
+            Err(status) => status,
+        }
+    }
+
+    /// 高度与绑定身份取自同一次求交。上层查询未完成或失败时，不能让下层的有效命中冒领承托。
+    fn support_hit(&self, x: f32, z: f32, reference: Option<f32>)
+        -> Result<Option<(&TerrainId, Vec3)>, ClipmapGroundHit> {
+        if !x.is_finite() || !z.is_finite() || reference.is_some_and(|height| !height.is_finite()) {
+            return Err(ClipmapGroundHit::Failed);
+        }
+        let Some(root) = self.nodes.first() else { return Ok(None); };
+        let origin = Vec3::new(x, reference.unwrap_or(root.max.y + 1.0), z);
+        let depth = (origin.y - root.min.y + 1.0).max(0.0);
+        let mut highest: Option<(&TerrainId, Vec3)> = None;
+        let mut incomplete = None;
         self.visit(origin, Vec3::NEG_Y, |surface| {
-            match surface.query.support_below_status(origin,depth) {
-                ClipmapGroundHit::Hit(point) if highest.is_none_or(|height|point.y>height)=>highest=Some(point.y),
-                ClipmapGroundHit::WaitingForHeight=>waiting=true,
-                _=>{},
+            match surface.query.support_below_status(origin, depth) {
+                ClipmapGroundHit::Hit(point) if highest.is_none_or(|(_, old)| point.y > old.y) => {
+                    highest = Some((&surface.id, point));
+                }
+                ClipmapGroundHit::Failed => incomplete = Some(ClipmapGroundHit::Failed),
+                ClipmapGroundHit::WaitingForHeight if incomplete.is_none() => {
+                    incomplete = Some(ClipmapGroundHit::WaitingForHeight);
+                }
+                _ => {}
             }
         });
-        if waiting { ClipmapGroundHit::WaitingForHeight } else { highest.map_or(ClipmapGroundHit::Miss,|y|ClipmapGroundHit::Hit(Vec3::new(x,y,z))) }
+        incomplete.map_or(Ok(highest), Err)
     }
-    fn visit(&self, origin: Vec3, direction: Vec3, mut use_surface: impl FnMut(&Surface)) {
+
+    fn visit<'a>(&'a self, origin: Vec3, direction: Vec3, mut use_surface: impl FnMut(&'a Surface)) {
         if self.nodes.is_empty() || !origin.is_finite() || !direction.is_finite() { return; }
         let mut stack = vec![0];
         while let Some(index) = stack.pop() {
@@ -296,7 +360,7 @@ impl TerrainGroundSnapshot {
         }
     }
 }
-fn ray_bounds(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> bool {
+pub(crate) fn ray_bounds(origin: Vec3, direction: Vec3, min: Vec3, max: Vec3) -> bool {
     let mut near: f32 = 0.0; let mut far = f32::INFINITY;
     for axis in 0..3 {
         if direction[axis].abs() < 1e-8 { if origin[axis] < min[axis] || origin[axis] > max[axis] { return false; } }
@@ -352,10 +416,17 @@ fn triangle_intersects_bounds(
     }
     #[test]
     fn actual_islands_leave_empty_gaps_and_selected_lower_layers_keep_their_floor() {
-        let mut ground=TerrainGroundSnapshot{scene_id:SceneId::parse("MAP-ground").unwrap(),revision:1,generation:1,versions:Vec::new(),
+        let mut ground=TerrainGroundSnapshot{scene_id:SceneId::parse("MAP-ground").unwrap(),revision:1,generation:1,epoch: Default::default(), content: Arc::new(()), objects: Default::default(), versions:Vec::new(),
             surfaces:vec![plane("lower",0.,4.),plane("upper",0.,10.),plane("island",8.,2.)],nodes:Vec::new(),bindings:Default::default(),by_id:Default::default()};
         ground.branch(0..3);
         ground.by_id=ground.surfaces.iter().enumerate().map(|(index,surface)|(surface.id.clone(),index)).collect();
+        let lower = TerrainId::parse("lower").unwrap();
+        assert_eq!(ground.support_identity(0., 0., Some(4.5)).unwrap(), Some((lower.clone(), 4.)));
+        assert!(matches!(ground.support_status(4., 0., None), ClipmapGroundHit::Miss));
+        assert_eq!(ground.support_status(f32::NAN, 0., None), ClipmapGroundHit::Failed);
+        assert!(ground.support_identity(0., 0., Some(f32::INFINITY)).is_err());
+        assert_eq!(ground.support_on(&lower, 0., 0., f32::NAN), ClipmapGroundHit::Failed);
+        assert_eq!(ground.ray_visible_checked(Vec3::ZERO, Vec3::ZERO, &Default::default()), Err(ClipmapGroundHit::Failed));
         assert_eq!(ground.support(0.,0.,None),Some(10.));
         assert_eq!(ground.support(0.,0.,Some(4.5)),Some(4.));
         assert_eq!(ground.support(4.,0.,None),None);

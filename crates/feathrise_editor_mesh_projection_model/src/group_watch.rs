@@ -9,7 +9,7 @@ use bevy::{
     mesh::{morph::MeshMorphWeights, skinning::SkinnedMesh}, prelude::*,
 };
 use feathrise_editor_animation_model::types::EmbeddedPrimitive;
-use feathrise_scene::ScenePlacementPrimitiveVisual;
+use feathrise_scene_core::placement::ScenePlacementPrimitiveVisual;
 use std::{collections::{BTreeMap, LinkedList}, sync::atomic::{AtomicBool, AtomicU64, Ordering}};
 
 #[derive(Component)]

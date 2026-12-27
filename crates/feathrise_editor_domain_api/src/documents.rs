@@ -35,8 +35,9 @@ pub struct SceneDomainDocumentOps {
         for<'a> fn(&Path, &'a dyn Any) -> Result<Option<(PreparedWrite<'a>, String)>, String>,
     pub register: fn(&dyn Any, &mut SceneCatalogEntry) -> Result<(), String>,
     pub saved: fn(&dyn Any, &str) -> DomainValue,
+    /// 同一次地面快照的绑定与修订成对传递，原生领域用修订核对后台补丁归属。
     pub follow_terrain:
-        fn(&dyn Any, &feathrise_editor_scene_model::terrain_ground::TerrainGroundSnapshot) -> Result<DomainValue, String>,
+        fn(&dyn Any, &feathrise_scene_content::TerrainBindingIndex, u64) -> Result<DomainValue, String>,
 }
 
 #[derive(Default)]

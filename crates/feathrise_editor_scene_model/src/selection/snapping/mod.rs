@@ -1,16 +1,11 @@
 //! 光标冻结真实地形、作者修订与偏好。网格绘制和吸附算法由选择插件安装。
-mod resources;
 mod target;
-pub mod surface;
 pub mod types;
-pub use resources::MeshSnapCursor;
 pub use target::{DomainGroundTarget, GroundCursorTarget};
 pub use types::{MeshSnapKey, ObjectSnapIdentity};
 
 use bevy::{camera::visibility::RenderLayers, gizmos::config::GizmoConfigStore, prelude::*};
-use feathrise_editor_core::{EditorSnapSettings, EditorTranslationSnap, viewport::ViewportView};
-use feathrise_scene::{ClipmapGroundHit, author_view::GridView};
-use std::sync::Arc;
+use feathrise_editor_core::{EditorSnapSettings, EditorTranslationSnap};
 
 #[derive(Default, Reflect, GizmoConfigGroup)]
 pub struct EditorGridGizmos;
@@ -31,30 +26,6 @@ pub fn configure_grid(mut store: ResMut<GizmoConfigStore>) {
     outline.render_layers = RenderLayers::layer(crate::viewport::SCENE_EDITOR_BRUSH_RENDER_LAYER);
 }
 
-/// 旧图保留作者网格路线；独立对象冻结同一份实际采用的查询，不借用当前画布网格。
-pub enum SnapSurface {
-    Legacy {
-        mesh: Arc<feathrise_terrain::TerrainMeshInput>,
-        index: Arc<feathrise_terrain::TerrainEditingIndex>,
-    },
-    Object(feathrise_scene::TerrainObjectRaySnapshot),
-}
-
-/// 当前作者地形采样器仅在启动真实高度场补查时冻结。无目标时不复制草稿或分配回调。
-pub trait TerrainHeight: Send + Sync {
-    fn sample(&self, world_x: f32, world_z: f32) -> Result<f32, String>;
-}
-
-pub struct CursorFrame {
-    pub current: MeshSnapKey,
-    pub source: SnapSurface,
-    pub completion: Option<(MeshSnapKey, ClipmapGroundHit)>,
-    pub raw_object_snap: Option<EditorTranslationSnap>,
-    pub ground_clicked: bool,
-    pub pressed: bool,
-    pub hovered: bool,
-}
-
 pub struct GridMarker {
     pub snap: EditorSnapSettings,
     pub frozen: Option<EditorTranslationSnap>,
@@ -63,11 +34,4 @@ pub struct GridMarker {
     pub building: bool,
     pub building_step: f32,
     pub point: Vec3,
-}
-
-#[derive(Resource, Clone, Copy)]
-pub struct SnapOperations {
-    pub advance: fn(&mut MeshSnapCursor, CursorFrame, &dyn Fn() -> Option<Box<dyn TerrainHeight>>),
-    pub reference: fn(ViewportView, f32) -> Option<GridView>,
-    pub marker: fn(GridMarker, &mut Gizmos<EditorGridGizmos>, &mut Gizmos<EditorGridOutlineGizmos>),
 }

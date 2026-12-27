@@ -1,7 +1,7 @@
 //! 仅普通地形和独立对象需要一次后台补查。冻结原始点击，合并后续悬停，只有同代命中可采用。
 use bevy::{prelude::*, tasks::AsyncComputeTaskPool};
 use feathrise_editor_core::EditorTranslationSnap;
-use feathrise_editor_scene_model::selection::snapping::{CursorFrame, MeshSnapCursor, SnapSurface, TerrainHeight, surface};
+use feathrise_editor_scene_queries::snapping::{CursorFrame, MeshSnapCursor, SnapSurface, TerrainHeight, surface};
 use feathrise_scene::ClipmapGroundHit;
 
 pub(super) fn advance(state: &mut MeshSnapCursor, frame: CursorFrame, height: &dyn Fn() -> Option<Box<dyn TerrainHeight>>) {

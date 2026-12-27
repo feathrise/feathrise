@@ -7,11 +7,11 @@ use crate::authoring::{
 use crate::authoring::{placement_record_bounds, placement_pose::{placement_rotation, world_to_source}};
 use crate::resources::SceneEditorState;
 use crate::ui::{
-    placement_transform::sync_placement_record_world_with_terrain, placement_instances::PlacementInstanceIndex,
+    placement_transform::sync_placement_record_world_with_terrain, placement_instances::{PlacementInstanceIndex, PlacementRoots},
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_scene_content::ScenePlacementRecord;
-use feathrise_scene::{ScenePlacementInstance, ScenePlacementRuntimeStatus};
+use feathrise_scene::ScenePlacementRuntimeStatus;
 
 #[derive(SystemParam)]
 pub(crate) struct MoveWorld<'w, 's> {
@@ -21,7 +21,7 @@ pub(crate) struct MoveWorld<'w, 's> {
     assets: Res<'w, AssetServer>,
     pub(super) index: Res<'w, PlacementInstanceIndex>,
     pub(super) runtime_status: Option<Res<'w, ScenePlacementRuntimeStatus>>,
-    pub(super) roots: Query<'w, 's, (Entity, &'static ScenePlacementInstance)>,
+    pub(super) roots: PlacementRoots<'w, 's>,
     pub(super) group_roots: Query<'w, 's, (&'static Transform, Option<&'static ChildOf>)>,
     pub(super) paste_groups: Query<'w, 's, (), With<crate::authoring::placement_batch::PastePreviewGroup>>,
     pub(super) terrain_queries: feathrise_scene::TerrainObjectQueries<'w, 's>,

@@ -46,7 +46,7 @@ pub(super) fn bind_rows(
 }
 
 pub(super) fn input(
-    tools: Option<Res<feathrise_editor_scene_model::terrain::TerrainTools>>,
+    tools: Option<Res<feathrise_editor_scene_queries::terrain::TerrainTools>>,
     menu: Option<Res<SceneContextMenuState>>,
     mut editor: ResMut<SceneEditorState>,
     mut session: ResMut<EditorAuthoringSession>,

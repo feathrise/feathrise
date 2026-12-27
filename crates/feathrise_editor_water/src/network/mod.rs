@@ -3,7 +3,7 @@ mod connections;
 mod preview;
 mod validation;
 
-use feathrise_editor_scene_model::water::WaterNetwork;
+use feathrise_editor_scene_queries::water::WaterNetwork;
 
 pub const NETWORK: WaterNetwork = WaterNetwork {
     sync: connections::sync_water_network_connections,

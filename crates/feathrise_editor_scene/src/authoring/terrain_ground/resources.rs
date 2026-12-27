@@ -1,40 +1,44 @@
 //! 地面索引与光标各只有一个在途任务；取消后仍轮询至结束，再释放计算槽。
 use bevy::{prelude::*, tasks::Task};
+use feathrise_scene::TerrainGroundEpoch;
 use feathrise_scene_content::{SceneId, SceneTerrainObject};
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use super::index::{SurfaceInput, TerrainGroundSnapshot};
-use feathrise_editor_scene_model::terrain::GroundHit;
+use feathrise_editor_scene_queries::terrain::GroundTrace;
 pub(super) struct Capture {
     pub scene_id: SceneId, pub revision: u64, pub objects: Arc<[SceneTerrainObject]>,
+    pub epoch: TerrainGroundEpoch,
     pub cursor: Option<Entity>, pub inputs: Vec<SurfaceInput>,
-}
-pub(super) struct Work {
-    pub scene_id: SceneId, pub revision: u64, pub objects: Arc<[SceneTerrainObject]>,
-    pub task: Task<Result<Arc<TerrainGroundSnapshot>, String>>,
+    pub review: Option<(Arc<TerrainGroundSnapshot>, usize)>,
 }
 #[derive(Resource, Default)]
-pub(crate) struct TerrainGroundCapture { pub(super) capture: Option<Capture>, pub(super) work: Option<Work> }
+pub(crate) struct TerrainGroundCapture {
+    // 失效只撤销本次采用权，后台任务仍须收尾，不能在恢复原驻留后重新挂回旧结果。
+    pub(super) capture: Option<Capture>,
+    pub(super) work: Option<Task<Result<Arc<TerrainGroundSnapshot>, String>>>,
+    pub(super) retired: Option<(SceneId, u64)>,
+}
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct CursorRay { pub origin: Vec3, pub direction: Vec3, pub epoch: u64 }
-/// 排队点击也冻结快照分配与内容代次；Weak防止地址复用，不额外延长大查询数据寿命。
+/// 排队点击只持有轻量内容票据，翻页可换快照，释放旧碰撞体和高度页后仍能核验身份。
 #[derive(Clone)]
-pub(crate) struct CursorGroundSnapshot { snapshot: Weak<TerrainGroundSnapshot>, generation: u64 }
+pub(crate) struct CursorGroundSnapshot { ticket: Arc<()>, generation: u64 }
 impl CursorGroundSnapshot {
     pub(crate) fn capture(snapshot: &Arc<TerrainGroundSnapshot>) -> Self {
-        Self { snapshot: Arc::downgrade(snapshot), generation: snapshot.generation }
+        Self { ticket: snapshot.content_ticket(), generation: snapshot.generation }
     }
-    /// 显式验收只读分配与内容代次，弱票据不能因为诊断延长查询数据寿命。
+    /// 显式验收与光标用同一内容身份，单独重建的同代地面不能借用旧点击。
     #[cfg(feature = "validation")]
     pub(crate) fn validation_identity(&self) -> (usize, u64) {
-        (self.snapshot.as_ptr() as usize, self.generation)
+        (Arc::as_ptr(&self.ticket) as usize, self.generation)
     }
     fn matches(&self, snapshot: &Arc<TerrainGroundSnapshot>) -> bool {
-        self.generation == snapshot.generation && self.snapshot.as_ptr() == Arc::as_ptr(snapshot)
+        self == &Self::capture(snapshot)
     }
 }
 impl PartialEq for CursorGroundSnapshot {
     fn eq(&self, other: &Self) -> bool {
-        self.generation == other.generation && self.snapshot.ptr_eq(&other.snapshot)
+        self.generation == other.generation && Arc::ptr_eq(&self.ticket, &other.ticket)
     }
 }
 #[derive(Clone, PartialEq)]
@@ -88,7 +92,7 @@ pub(super) struct CursorWork {
     pub snapshot: Arc<TerrainGroundSnapshot>, pub ray: CursorRay, pub identity: CursorIdentity, pub click: bool,
     pub click_ticket: u64, pub click_snap: Option<feathrise_editor_core::EditorTranslationSnap>,
     pub hidden: Arc<std::collections::BTreeSet<feathrise_scene_content::TerrainId>>,
-    pub task: Task<Option<GroundHit>>,
+    pub task: Task<GroundTrace>,
 }
 #[derive(Resource, Default)]
 pub(crate) struct TerrainGroundCursor {
@@ -107,7 +111,7 @@ pub(crate) struct TerrainGroundCursor {
     pub(super) pending_click_snap: Option<feathrise_editor_core::EditorTranslationSnap>,
     pub(super) work: Option<CursorWork>,
     pub(super) accepted: Option<(Arc<TerrainGroundSnapshot>, CursorRay,
-        Arc<std::collections::BTreeSet<feathrise_scene_content::TerrainId>>, Option<GroundHit>)>,
+        Arc<std::collections::BTreeSet<feathrise_scene_content::TerrainId>>, GroundTrace)>,
     pub(super) paint_hit: Option<CursorPaintHit>,
     pub(super) paint_anchor: Option<CursorPaintAnchor>,
     pub(super) paint_pending: bool,

@@ -1,6 +1,7 @@
 //! 普通GLB/高度场吸附的有界后台补查；原主光标不变，只有点放和重定位消费结果。
-use feathrise_editor_scene_model::selection::snapping::{
-    CursorFrame, MeshSnapCursor, MeshSnapKey, ObjectSnapIdentity, SnapOperations, SnapSurface, TerrainHeight,
+use feathrise_editor_scene_model::selection::snapping::{MeshSnapKey, ObjectSnapIdentity};
+use feathrise_editor_scene_queries::snapping::{
+    CursorFrame, MeshSnapCursor, SnapOperations, SnapSurface, TerrainHeight,
 };
 use crate::{
     authoring::{EditorAuthoringSession, PlacementTerrainSampler},

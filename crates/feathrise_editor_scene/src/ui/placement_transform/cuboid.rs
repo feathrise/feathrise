@@ -12,7 +12,7 @@ use crate::{
         mesh_collision_enabled,
     },
     resources::SceneEditorState,
-    ui::placement_instances::PlacementInstanceIndex,
+    ui::placement_instances::{PlacementInstanceIndex, PlacementRoots},
 };
 
 pub(super) fn field_value(
@@ -109,7 +109,7 @@ pub(super) fn edit_collision(
     server: &AssetServer,
     session: &mut EditorAuthoringSession,
     index: &PlacementInstanceIndex,
-    roots: &Query<(Entity, &feathrise_scene::ScenePlacementInstance)>,
+    roots: &PlacementRoots,
     editor: &mut SceneEditorState,
 ) -> Result<(), String> {
     let enabled = collision_state(&before).ok_or("当前对象不支持碰撞设置")?;

@@ -1,6 +1,8 @@
 //! 新根首次登记时由场景核对作者预览。换源和退役由摆放插件独立维护。
-use bevy::prelude::*;
-use feathrise_scene::ScenePlacementInstance;
+use bevy::{ecs::{query::QueryEntityError, system::SystemParam}, prelude::*};
+use feathrise_scene::{ScenePlacementInstance, SubsceneActive, SubsceneInstance};
+use feathrise_scene_content::SceneId;
+use feathrise_scene_core::residency::SceneInstanceOwner;
 pub(crate) use feathrise_editor_scene_model::placement::instances::PlacementInstanceIndex;
 #[cfg(test)]
 pub(crate) use feathrise_editor_placement::test_support::{
@@ -19,18 +21,82 @@ pub(crate) fn register_placement_instance_root(
     let Ok(instance) = roots.get(add.entity) else {
         return; // 防御同帧异常移除；没有完整组件就不建立无身份索引。
     };
-    if index.add_root(add.entity, instance) {
+    if index.add_root(add.entity, instance.scene_id(), instance.id(), instance.asset_path()) {
         crate::authoring::placement_preview_ownership::reconcile_added_root(&mut commands, add.entity);
     }
+}
+
+/// 同一批次的不同归属可能共享最新修订，单看修订号无法撤销原位换归属或换代前的投影。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OuterActivity {
+    Main,
+    Subscene { owner: Entity, batch: Entity, generation: u64, revision: u64 },
+}
+
+fn active_subscene(
+    instance: Option<&SubsceneInstance>,
+    active: impl FnOnce(Entity) -> bool,
+) -> Option<&SubsceneInstance> {
+    instance.filter(|instance| active(instance.batch))
+}
+
+/// 只按地址查 ECS。原位修改不会触发插入观察器，写入时必须读取当前归属与活动门。
+#[derive(SystemParam)]
+pub(crate) struct PlacementRoots<'w, 's> {
+    roots: Query<'w, 's, (&'static ScenePlacementInstance, Option<&'static SceneInstanceOwner>)>,
+    instances: Query<'w, 's, &'static SubsceneInstance>,
+    active: Query<'w, 's, (), With<SubsceneActive>>,
+}
+
+impl PlacementRoots<'_, '_> {
+    pub(crate) fn get(&self, root: Entity) -> Result<(Entity, &ScenePlacementInstance), QueryEntityError> {
+        self.roots.get(root).map(|(instance, _)| (root, instance))
+    }
+
+    pub(crate) fn is_active(&self, root: Entity, scene: &SceneId, id: &str) -> bool {
+        self.active_instance(root, scene, id).is_some()
+    }
+
+    pub(crate) fn active_instance(&self, root: Entity, scene: &SceneId, id: &str) -> Option<&ScenePlacementInstance> {
+        let (instance, owner) = self.roots.get(root).ok()?;
+        if instance.scene_id() != scene || instance.id() != id || !instance.is_active() { return None; }
+        if let Some(owner) = owner {
+            active_subscene(self.instances.get(owner.0).ok(), |batch| self.active.contains(batch))?;
+        }
+        Some(instance)
+    }
+}
+
+/// 只检查当前场景同一稳定 ID 的小集合。外层撤回后，仍在队列中等待回收的摆放不能接受写入。
+pub(crate) fn for_each_active_root(
+    index: &PlacementInstanceIndex,
+    scene_id: &SceneId,
+    placement_id: &str,
+    roots: &PlacementRoots,
+    mut visit: impl FnMut(Entity),
+) {
+    for &entity in index.roots_for(scene_id, placement_id) {
+        if roots.is_active(entity, scene_id, placement_id) {
+            visit(entity);
+        }
+    }
+}
+
+/// 投影跨帧持有实例，除观察器记录的修订外还要复核同一实体原位更新的真实代次与批次。
+pub(crate) fn outer_activity_revision(index: &PlacementInstanceIndex, world: &World, root: Entity) -> Option<OuterActivity> {
+    let entity = world.get_entity(root).ok()?;
+    let Some(&SceneInstanceOwner(owner)) = entity.get::<SceneInstanceOwner>() else { return Some(OuterActivity::Main); };
+    let instance = active_subscene(world.get::<SubsceneInstance>(owner), |batch| world.get::<SubsceneActive>(batch).is_some())?;
+    Some(OuterActivity::Subscene {
+        owner, batch: instance.batch, generation: instance.generation,
+        revision: index.outer_activity_revision(owner, instance.batch)?,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use bevy::world_serialization::{WorldAssetRoot, WorldInstanceReady};
-    use feathrise_scene::{SubsceneActive, SubsceneInstance};
-    use feathrise_scene_content::SceneId;
-    use feathrise_scene_core::residency::SceneInstanceOwner;
     use bevy::world_serialization::{WorldAsset, WorldInstanceSpawner};
     use feathrise_scene_content::ScenePlacementRecord;
 
@@ -62,11 +128,11 @@ mod tests {
     fn collect_active_roots(
         index: Res<PlacementInstanceIndex>,
         target: Res<TestTarget>,
-        roots: Query<(Entity, &ScenePlacementInstance)>,
+        roots: PlacementRoots,
         mut matches: ResMut<TestMatches>,
     ) {
         matches.0.clear();
-        index.for_each_active_root(&target.0, "model", &roots, |entity| matches.0.push(entity));
+        for_each_active_root(&index, &target.0, "model", &roots, |entity| matches.0.push(entity));
     }
 
     #[test]
@@ -84,23 +150,38 @@ mod tests {
         };
         let owner = world.spawn(instance.clone()).id();
         let root = world.spawn(SceneInstanceOwner(owner)).id();
-        let revision = |world: &World, root| world.resource::<PlacementInstanceIndex>().outer_activity_revision(world, root);
+        let revision = |world: &World, root| outer_activity_revision(world.resource(), world, root);
         let before = revision(world, root).unwrap();
         let other = world.spawn(SubsceneActive).id();
         let other_owner = world.spawn(SubsceneInstance { batch: other, ..instance.clone() }).id();
         world.despawn(other);
         world.despawn(other_owner);
         assert_eq!(revision(world, root), Some(before));
-        assert_eq!(revision(world, main), Some(0));
+        assert_eq!(revision(world, main), Some(OuterActivity::Main));
 
+        // 同一批次激活前登记的两个实例共享批次修订。直接换归属也必须撤销之前的投影。
+        let sibling = world.spawn(instance.clone()).id();
         world.entity_mut(batch).insert(SubsceneActive);
         let replaced = revision(world, root).unwrap();
         assert_ne!(replaced, before);
+        world.get_mut::<SceneInstanceOwner>(root).unwrap().0 = sibling;
+        assert_ne!(revision(world, root).unwrap(), replaced);
+        world.get_mut::<SceneInstanceOwner>(root).unwrap().0 = owner;
+        assert_eq!(revision(world, root), Some(replaced));
+        world.despawn(sibling);
         world.entity_mut(batch).remove::<SubsceneActive>();
         assert_eq!(revision(world, root), None);
         world.entity_mut(batch).insert(SubsceneActive);
         let rebuilt = revision(world, root).unwrap();
         assert_ne!(rebuilt, replaced);
+        // 原位写入不会触发 Insert。即便另一个批次也活动，旧票据不能借它继续投影。
+        let another = world.spawn(SubsceneActive).id();
+        world.get_mut::<SubsceneInstance>(owner).unwrap().batch = another;
+        assert_ne!(revision(world, root), Some(rebuilt));
+        world.get_mut::<SubsceneInstance>(owner).unwrap().batch = batch;
+        world.despawn(another);
+        world.get_mut::<SubsceneInstance>(owner).unwrap().generation = 2;
+        assert_ne!(revision(world, root), Some(rebuilt));
         world.entity_mut(owner).insert(SubsceneInstance { generation: 2, ..instance.clone() });
         let changed = revision(world, root).unwrap();
         assert_ne!(changed, rebuilt);
@@ -112,6 +193,58 @@ mod tests {
         assert_eq!(revision(world, root), None);
         world.despawn(batch);
         assert!(world.resource::<PlacementInstanceIndex>().outer_count() == 0);
+    }
+
+    #[test]
+    fn outer_retirement_revokes_writes_before_inner_placement_cleanup() {
+        let scene = SceneId::parse("MAP-outer-retirement").unwrap();
+        let mut app = App::new();
+        app.init_resource::<PlacementInstanceIndex>()
+            .insert_resource(TestTarget(scene.clone()))
+            .init_resource::<TestMatches>()
+            .add_observer(register_placement_instance_root)
+            .add_observer(observe_placement_asset_inserted)
+            .add_observer(unregister_placement_instance_root)
+            .add_systems(Update, collect_active_roots);
+        install_placement_instance_lifecycle(&mut app);
+        let batch = app.world_mut().spawn_empty().id();
+        let owner = app.world_mut().spawn(SubsceneInstance {
+            path: feathrise_scene_content::SceneInstancePath::root(scene.clone()),
+            source_scene_id: scene.clone(), generation: 1, batch,
+        }).id();
+        let root = app.world_mut().spawn((
+            ScenePlacementInstance::new(&scene, &record("model")), SceneInstanceOwner(owner),
+        )).id();
+        let check = |app: &mut App, expected: &[Entity]| {
+            app.update();
+            assert_eq!(app.world().resource::<TestMatches>().0.as_slice(), expected);
+            assert!(app.world().get::<ScenePlacementInstance>(root).unwrap().is_active());
+        };
+        check(&mut app, &[]); // 内层已经可用，外层候选尚未采用。
+        app.world_mut().entity_mut(batch).insert(SubsceneActive);
+        check(&mut app, &[root]);
+        // 原批次仍活动，但当前实例已原位换到未采用的批次。即时写入与跨帧投影须一起拒绝。
+        let pending = app.world_mut().spawn_empty().id();
+        app.world_mut().get_mut::<SubsceneInstance>(owner).unwrap().batch = pending;
+        check(&mut app, &[]);
+        assert_eq!(outer_activity_revision(app.world().resource(), app.world(), root), None);
+        app.world_mut().get_mut::<SubsceneInstance>(owner).unwrap().batch = batch;
+        app.world_mut().despawn(pending);
+        check(&mut app, &[root]);
+        app.world_mut().entity_mut(batch).remove::<SubsceneActive>();
+        check(&mut app, &[]);
+        // 旧实体原位换作者版本，也不能绕过已撤回的外层门。
+        app.world_mut().entity_mut(root).insert(ScenePlacementInstance::new(&scene, &record("model")));
+        check(&mut app, &[]);
+        app.world_mut().entity_mut(batch).insert(SubsceneActive);
+        check(&mut app, &[root]);
+        app.world_mut().despawn(owner);
+        check(&mut app, &[]);
+        app.world_mut().despawn(batch);
+        app.world_mut().despawn(root);
+        let index = app.world().resource::<PlacementInstanceIndex>();
+        assert_eq!(index.outer_count(), 0);
+        assert!(index.roots_for(&scene, "model").is_empty());
     }
 
     #[test]
@@ -309,6 +442,34 @@ mod tests {
         assert_eq!(index.roots_for(&other_scene, "remote"), &[remote]);
         assert!(index.roots_for(&scene, "model").is_empty());
         assert_eq!(index.roots_for(&other_scene, "replacement"), &[b]);
+    }
+
+    #[test]
+    fn late_world_ready_does_not_revoke_the_replacement_instance() {
+        use bevy::world_serialization::{WorldInstance, world_instance_spawner};
+        let mut app = App::new();
+        app.init_resource::<PlacementInstanceIndex>()
+            .init_resource::<WorldInstanceSpawner>()
+            .add_observer(register_placement_instance_root)
+            .add_observer(observe_placement_world_ready)
+            .add_systems(Update, world_instance_spawner);
+        let scene = SceneId::parse("MAP-late-world").unwrap();
+        let root = app.world_mut().spawn((
+            ScenePlacementInstance::new(&scene, &record("model")), WorldAssetRoot(Handle::default()),
+        )).id();
+        // 让 Bevy 真正分配并替换 WorldInstance，旧实例的迟到完成不能撤销当前作业。
+        app.update();
+        let old = **app.world().get::<WorldInstance>(root).unwrap();
+        app.world_mut().entity_mut(root).insert(WorldAssetRoot(Handle::default()));
+        app.update();
+        let current = **app.world().get::<WorldInstance>(root).unwrap();
+        assert_ne!(old, current);
+        let revision = |app: &App| app.world().resource::<PlacementInstanceIndex>().root_revision(root).unwrap();
+        let before = revision(&app);
+        app.world_mut().trigger(WorldInstanceReady { entity: root, instance_id: old });
+        assert_eq!(revision(&app), before);
+        app.world_mut().trigger(WorldInstanceReady { entity: root, instance_id: current });
+        assert_ne!(revision(&app), before);
     }
 
     #[test]

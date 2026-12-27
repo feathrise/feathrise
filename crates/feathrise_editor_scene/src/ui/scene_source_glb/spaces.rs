@@ -2,12 +2,12 @@
 
 use super::pose::Control;
 use crate::{authoring::EditorAuthoringSession, ui::{
-    placement_instances::PlacementInstanceIndex, scene_context_menu::{SceneObjectKey, SceneObjectTarget},
+    placement_instances::{PlacementInstanceIndex, PlacementRoots}, scene_context_menu::{SceneObjectKey, SceneObjectTarget},
     subscenes::SceneReferenceCoordinates,
 }, viewport::resolve_active_root};
 use bevy::{ecs::system::SystemParam, prelude::*, world_serialization::{InstanceId, WorldAssetRoot, WorldInstance}};
 use feathrise_editor_animation_model::data::GlbStructure;
-use feathrise_scene::{ScenePlacementInstance, SubsceneActive, SubsceneInstance};
+use feathrise_scene::{SubsceneActive, SubsceneInstance};
 use feathrise_scene_core::residency::{SceneInstanceOwner, SceneTerrainOwner};
 
 #[derive(Component, Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -107,7 +107,7 @@ fn map_pose(basis: Mat4, pose: Transform) -> Result<Transform, String> {
 pub(super) struct Frames<'w, 's> {
     session: Res<'w, EditorAuthoringSession>,
     index: Option<Res<'w, PlacementInstanceIndex>>,
-    placements: Query<'w, 's, (Entity, &'static ScenePlacementInstance)>,
+    placements: PlacementRoots<'w, 's>,
     reference: Option<Res<'w, SceneReferenceCoordinates>>,
     glbs: Query<'w, 's, (&'static GlobalTransform, Option<&'static WorldInstance>, Option<&'static SceneInstanceOwner>), With<WorldAssetRoot>>,
     scene_roots: Query<'w, 's, (&'static GlobalTransform, &'static SubsceneInstance, Option<&'static SceneTerrainOwner>)>,

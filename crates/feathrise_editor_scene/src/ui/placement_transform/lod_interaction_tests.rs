@@ -13,6 +13,32 @@ fn click(app: &mut App, action: Action) {
 fn policy(app: &App) -> MeshLodPolicy { record(app).mesh_lod.unwrap_or_default() }
 
 #[test]
+fn lod_preview_stops_when_the_owning_batch_retires() {
+    use crate::viewport::modes::{ViewportMode, ViewportModeState};
+    use feathrise_scene::{MeshLodInspection, SubsceneActive, SubsceneInstance};
+    use feathrise_scene_core::residency::SceneInstanceOwner;
+    let (mut app, _, root) = app(PlacementTransformField::LodScreenError);
+    app.init_resource::<MeshLodInspection>();
+    app.world_mut().resource_mut::<SceneEditorState>().tool = crate::types::EditorTool::Inspect;
+    app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Select;
+    let scene = app.world().get::<ScenePlacementInstance>(root).unwrap().scene_id().clone();
+    let batch = app.world_mut().spawn(SubsceneActive).id();
+    let owner = app.world_mut().spawn(SubsceneInstance {
+        path: feathrise_scene_content::SceneInstancePath::root(scene.clone()),
+        source_scene_id: scene, generation: 1, batch,
+    }).id();
+    app.world_mut().entity_mut(root).insert(SceneInstanceOwner(owner));
+    click(&mut app, Action::ToggleLodPreview);
+    let request = |app: &mut App| {
+        app.world_mut().run_system_once(crate::ui::placement_transform::sync_lod_preview_request).unwrap();
+        app.world().resource::<MeshLodInspection>().request.map(|request| request.root)
+    };
+    assert_eq!(request(&mut app), Some(root));
+    app.world_mut().entity_mut(batch).remove::<SubsceneActive>();
+    assert_eq!(request(&mut app), None);
+}
+
+#[test]
 fn mesh_lod_buttons_keep_channels_independent_and_update_preview_for_builtin_and_glb() {
     for builtin in [true, false] {
         let (mut app, _, root) = app(PlacementTransformField::LodScreenError);

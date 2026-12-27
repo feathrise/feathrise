@@ -6,7 +6,7 @@ use bevy::{
     prelude::*,
     world_serialization::{InstanceId, WorldAssetRoot, WorldInstance, WorldInstanceSpawner},
 };
-use feathrise_scene::{ScenePlacementInstance, ScenePlacementRuntimePhase, ScenePlacementRuntimeStatus};
+use feathrise_scene::{ScenePlacementRuntimePhase, ScenePlacementRuntimeStatus};
 use feathrise_scene_content::SceneId;
 
 use super::{
@@ -20,7 +20,7 @@ use crate::{
     resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState, SceneEditorViewportState},
     ui::{
         gltf_browser::EditorGltfBrowserState,
-        placement_instances::PlacementInstanceIndex,
+        placement_instances::{PlacementInstanceIndex, PlacementRoots},
         scene_objects::{SceneObjectState, effective_metadata, effective_participation},
     },
 };
@@ -71,7 +71,7 @@ pub(crate) struct GroupGeometry<'w, 's> {
     index: Res<'w, PlacementInstanceIndex>,
     runtime: Option<Res<'w, ScenePlacementRuntimeStatus>>,
     spawner: Option<Res<'w, WorldInstanceSpawner>>,
-    roots: Query<'w, 's, (Entity, &'static ScenePlacementInstance)>,
+    roots: PlacementRoots<'w, 's>,
     instances: Query<'w, 's, &'static WorldInstance>,
     nodes: Query<'w, 's, (
         Option<&'static Children>, Option<&'static Visibility>, Option<&'static InheritedVisibility>,

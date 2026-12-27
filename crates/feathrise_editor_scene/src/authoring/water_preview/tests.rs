@@ -31,7 +31,7 @@ fn incomplete_spline_is_a_valid_preview_intermediate_without_mesh() {
         }],
         waterfalls: Vec::new(),
     };
-    let input = feathrise_editor_scene_model::water::WaterPreviewInput {
+    let input = feathrise_editor_scene_queries::water::WaterPreviewInput {
         scene_id, water: Some(water), layers: Ok(Vec::new()), heights: None,
         terrain_resolution: [0; 2], world_min: [0.; 2], world_max: [0.; 2],
         base_height: 0., height_scale: 1.,
