@@ -1,11 +1,20 @@
 //! 多选建组、成员配置、保存重开与实际播放器验收。
 
+pub(super) mod graph;
+
 use super::{player::*, *};
 use bevy::input::{ButtonState, keyboard::Key, mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase};
 use feathrise_character::character_animation::{GroupBlend, GroupMask, StateGroup};
 const NAMES: [&str; 5] = ["上下身组合", "全身权重组合", "加法组合", "自定义骨骼组合", "一维移动"];
 const AUTHOR_STEPS: usize = 18;
 const PLAY_STEPS: usize = 12;
+
+fn scroll(world: &mut World, window: Entity, viewport: Rect, lines: f32) {
+    move_cursor(world, window, viewport.center().as_dvec2());
+    feathrise_editor_file_manager_model::validation::window_event(world, MouseWheel {
+        window, unit: MouseScrollUnit::Line, x: 0., y: lines, phase: TouchPhase::Moved,
+    });
+}
 
 fn select(world: &mut World, run: &mut Run, window: Entity, action: Action) -> bool {
     let Some(target) = visible(world, |candidate: &Action| *candidate == action) else { return false; };
@@ -16,9 +25,7 @@ fn select(world: &mut World, run: &mut Run, window: Entity, action: Action) -> b
                 // 八方向走跑的规则卡可能高于滚动区；此时只要求真正点击的中心可见。
                 && !contains_bounds(viewport, bounds)
                 && !(bounds.height() > viewport.height() && viewport.contains(bounds.center())) {
-                move_cursor(world, window, viewport.center().as_dvec2());
-                feathrise_editor_file_manager_model::validation::window_event(world, MouseWheel { window,
-                    unit: MouseScrollUnit::Line, x: 0., y: if bounds.center().y < viewport.center().y { 3. } else { -3. }, phase: TouchPhase::Moved });
+                scroll(world, window, viewport, if bounds.center().y < viewport.center().y { 3. } else { -3. });
                 return false;
             }
             break;
@@ -311,6 +318,66 @@ pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &st
     })
 }
 
+// 图和二维规则必须经过相同的全局历史与保存回执，不能靠重写夹具模拟重开。
+#[derive(Default)]
+pub(super) struct MixHistory {
+    accepted: Option<Arc<str>>,
+    submitted: Option<u64>,
+}
+
+fn history(world: &mut World, run: &mut Run, window: Entity, stage: usize, present: bool) -> Result<bool, String> {
+    let expect_rule = stage != 1; // 仅撤销完成后应回到编辑前的定义。
+    if world.resource::<DocumentState>().json.exit_pending() || present != expect_rule { return Ok(false); }
+    let before = run.baseline.as_ref().ok_or("缺少编辑前的控制器正文")?;
+    Ok(match stage {
+        0 => {
+            let committed = proof(world)?;
+            if !committed.dirty || committed.history != (before.history.0 + 1, 0) || committed.source == before.source {
+                return Err("混合规则的完整修改没有形成一笔历史".into());
+            }
+            run.history.accepted = Some(committed.source);
+            global_action(world, run, window, EditorAction::Undo)
+        }
+        1 => {
+            let undone = proof(world)?;
+            if undone.source != before.source || undone.dirty != before.dirty || undone.history != (before.history.0, 1) {
+                return Err("一次撤销没有还原修改前的完整文档".into());
+            }
+            global_action(world, run, window, EditorAction::Redo)
+        }
+        2 => {
+            let doc = world.resource::<DocumentState>().current().ok_or("控制器文档已关闭")?;
+            if Some(&doc.source) != run.history.accepted.as_ref() || !doc.dirty() {
+                return Err("重做后控制器正文或脏状态不符".into());
+            }
+            run.history.submitted = Some(doc.content_revision());
+            global_action(world, run, window, EditorAction::Save)
+        }
+        3 => {
+            let doc = world.resource::<DocumentState>().current().ok_or("控制器文档已关闭")?;
+            if doc.dirty() { return Ok(false); }
+            if run.history.submitted != Some(doc.saved_revision) || Some(&doc.source) != run.history.accepted.as_ref() {
+                return Err("保存回执不属于本次重做后的正文".into());
+            }
+            run.checks.insert(format!("{}_history", run.phase), json!(true));
+            run.checks.insert("saved_content_revision".into(), json!(doc.saved_revision));
+            true
+        }
+        _ => unreachable!(),
+    })
+}
+
+fn solo_clip(world: &World, state: &str) -> Result<Option<AssetId<AnimationClip>>, String> {
+    let Some((player, layer)) = preview_layer(world) else { return Ok(None); };
+    if layer.state != state || layer.blend_progress < 1. { return Ok(None); }
+    let graph = world.get::<AnimationGraphHandle>(player).ok_or("独播缺少动画图")?;
+    let graph = world.resource::<Assets<AnimationGraph>>().get(&graph.0).ok_or("独播图未采用")?;
+    let Some(playing) = samples(world, player, graph) else { return Ok(None); };
+    let [sample] = playing.as_slice() else { return Ok(None); };
+    if sample.duration <= 0. || !sample.duration.is_finite() { return Err("独播片段时长无效".into()); }
+    Ok(Some(sample.clip))
+}
+
 // 同一窗口新建八方向走跑，在保存和独立重开两个阶段核对真实播放节点。
 pub(super) mod directional {
     use super::*;
@@ -322,8 +389,6 @@ pub(super) mod directional {
 
     #[derive(Default)]
     pub(in crate::validation) struct Proof {
-        accepted: Option<Arc<str>>,
-        submitted: Option<u64>,
         clips: [Option<AssetId<AnimationClip>>; 2],
         support: [bool; 2],
     }
@@ -351,7 +416,10 @@ pub(super) mod directional {
     }
 
     fn author(world: &mut World, run: &mut Run, window: Entity, stage: usize) -> Result<bool, String> {
-        if stage >= 9 && world.resource::<DocumentState>().json.exit_pending() { return Ok(false); }
+        if stage >= 9 {
+            let present = rule(world).is_some();
+            return history(world, run, window, stage - 9, present);
+        }
         Ok(match stage {
             0 => select(world, run, window, Action::State(LayerKind::Base, "p15-0".into())),
             1 => { key_state(world, window, KeyCode::ShiftLeft, Key::Shift, ButtonState::Pressed); true }
@@ -370,43 +438,6 @@ pub(super) mod directional {
             7 => unchanged(world, run)? && verify_form(world, 16)?
                 && screenshot(world, run, "controller-directional-dialog.png")?,
             8 => action(world, run, window, Action::Confirm),
-            9 => {
-                if rule(world).is_none() { return Ok(false); }
-                let committed = proof(world)?;
-                if !committed.dirty || committed.history != (run.baseline.as_ref().unwrap().history.0 + 1, 0) {
-                    return Err("二维混合、参数和落脚标记没有形成一笔历史".into());
-                }
-                run.directional.accepted = Some(committed.source);
-                global_action(world, run, window, EditorAction::Undo)
-            }
-            10 => {
-                if rule(world).is_some() { return Ok(false); }
-                let before = run.baseline.as_ref().unwrap();
-                let undone = proof(world)?;
-                if undone.source != before.source || undone.dirty != before.dirty || undone.history != (before.history.0, 1) {
-                    return Err("一次撤销没有还原二维混合前的完整文档".into());
-                }
-                global_action(world, run, window, EditorAction::Redo)
-            }
-            11 => {
-                if rule(world).is_none() { return Ok(false); }
-                let doc = world.resource::<DocumentState>().current().ok_or("二维文档已关闭")?;
-                if Some(&doc.source) != run.directional.accepted.as_ref() || !doc.dirty() {
-                    return Err("重做后状态、参数或标记发生变化".into());
-                }
-                run.directional.submitted = Some(doc.content_revision());
-                global_action(world, run, window, EditorAction::Save)
-            }
-            12 => {
-                let doc = world.resource::<DocumentState>().current().ok_or("二维文档已关闭")?;
-                if doc.dirty() { return Ok(false); }
-                if run.directional.submitted != Some(doc.saved_revision) || Some(&doc.source) != run.directional.accepted.as_ref() {
-                    return Err("二维混合保存回执不属于本次重做后的正文".into());
-                }
-                run.checks.insert("directional_history".into(), json!(true));
-                run.checks.insert("saved_content_revision".into(), json!(doc.saved_revision));
-                true
-            }
             _ => unreachable!(),
         })
     }
@@ -527,14 +558,8 @@ pub(super) mod directional {
             if stage % 2 == 1 {
                 return Ok(select(world, run, window, Action::LayerPlayback(LayerKind::Base, state)));
             }
-            let Some((player, layer)) = preview_layer(world) else { return Ok(false); };
-            if layer.state != state || layer.blend_progress < 1. { return Ok(false); }
-            let graph = world.get::<AnimationGraphHandle>(player).ok_or("独播缺少动画图")?;
-            let graph = world.resource::<Assets<AnimationGraph>>().get(&graph.0).ok_or("独播图未采用")?;
-            let Some(playing) = samples(world, player, graph) else { return Ok(false); };
-            let [sample] = playing.as_slice() else { return Ok(false); };
-            if sample.duration <= 0. || !sample.duration.is_finite() { return Err("独播片段时长无效".into()); }
-            run.directional.clips[ring] = Some(sample.clip);
+            let Some(clip) = solo_clip(world, &state)? else { return Ok(false); };
+            run.directional.clips[ring] = Some(clip);
             if ring == 1 && run.directional.clips[0] == run.directional.clips[1] {
                 return Err("走跑夹具需要两段可以独立识别的动作".into());
             }

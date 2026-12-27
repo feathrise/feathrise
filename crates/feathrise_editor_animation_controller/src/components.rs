@@ -56,6 +56,7 @@ pub(super) struct DialogSlots { pub header: Entity, pub body: Entity, pub footer
 
 #[derive(Component, Clone, PartialEq, Eq)]
 pub(super) enum Action {
+    Graph(super::graph::GraphAction),
     NewState, EditState, DeleteState, NewRule, EditRule, DeleteRule,
     RuleKind(RuleKind), Mix(LayerKind, String), MoveMix(bool), PlayMembers, BlendSpace(bool), DirectionalBlend,
     AxisParameter(String), DirectionParameter(String),
@@ -72,6 +73,6 @@ pub(super) enum Action {
 }
 
 #[derive(Component, Clone, Debug, PartialEq, Eq, Hash)]
-pub(super) enum Field { Name, Seconds, ActionWeight, UpperBodyRoot, MemberWeight(usize), MemberBones(usize),
+pub(super) enum Field { GraphName, GraphFactor, Name, Seconds, ActionWeight, UpperBodyRoot, MemberWeight(usize), MemberBones(usize),
     AxisParameter, AxisThreshold(usize), DirectionParameter, AxisDegrees(usize), SyncGroup, LeftFoot(usize), RightFoot(usize),
     Threshold(usize), TestValue(String) }

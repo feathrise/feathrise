@@ -8,6 +8,8 @@ use feathrise_editor_scene_model::input::EditorAction;
 use feathrise_editor_ui::EditorButtonClick;
 use feathrise_character::character_animation::{Condition, ControllerDefinition, LayerKind, State as AnimationState, Transition, Value};
 
+mod blend_graph;
+
 const PATH: &str = "角色.animation_controller.json";
 
 #[test]

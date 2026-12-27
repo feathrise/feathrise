@@ -101,6 +101,7 @@ pub(super) struct GroupDraft {
     pub existing: bool,
     pub name: String,
     pub upper_body_root: String,
+    pub graph: super::graph::GraphDraft,
     pub mode: BlendMode,
     pub parameter: String,
     pub direction_parameter: String,

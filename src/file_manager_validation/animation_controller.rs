@@ -5,12 +5,16 @@ use feathrise_runtime::character_animation::{Condition, ControllerDefinition, La
 
 pub(super) const SCENARIO: &str = "FEATHRISE_ANIMATION_CONTROLLER_AUTHOR_VALIDATION";
 pub(super) const MARKER: &str = ".animation-controller-fixture";
-pub(super) const PHASES: [&str; 9] = ["edit", "reopen", "preview", "delete", "player", "composition", "composition-reopen",
-    "directional", "directional-reopen"];
+pub(super) const PHASES: [&str; 11] = ["edit", "reopen", "preview", "delete", "player", "composition", "composition-reopen",
+    "directional", "directional-reopen", "graph", "graph-reopen"];
 const PREVIEW_MODEL: &str = "scene/controller-preview-rig.glb";
 const PREVIEW_BLEND: f32 = 0.8;
 const DOCUMENT: &str = "状态图验收.animation_controller.json";
 const PLAYER_DOCUMENT: &str = "玩家组合点播.animation_controller.json";
+const GRAPH_DOCUMENT: &str = "混合图验收.animation_controller.json";
+const GRAPH_SOURCE: &[u8] = include_bytes!(
+    "../../crates/feathrise_editor_animation_controller/tests/fixtures/blend_graph/motion.animation_controller.json"
+);
 
 fn verify_image(work: &Path, name: &str, receipt: &Value) -> Result<(), String> {
     let image = fs::read(work.join(name)).map_err(|error| error.to_string())?;
@@ -148,6 +152,42 @@ fn verify_directional(bytes: &[u8], window: &Value) -> Result<(), String> {
     Ok(())
 }
 
+fn verify_graph(bytes: &[u8], window: &Value) -> Result<(), String> {
+    use feathrise_runtime::character_animation::{BlendOp, BlendPort};
+    let mut doc: ControllerDefinition = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    doc.validate()?;
+    let original: ControllerDefinition = serde_json::from_slice(GRAPH_SOURCE).map_err(|error| error.to_string())?;
+    let rule = doc.group(LayerKind::Base, "ensemble").ok_or("缺少原三成员规则")?;
+    let graph = doc.blend_graph(rule).ok_or("三成员规则未绑定实际输出图")?;
+    let node = |op: BlendOp| graph.nodes.iter().find(|n| n.op == op).map(|n| n.id.as_str()).ok_or("落盘图缺少预期节点或系数");
+    let body = node(BlendOp::Subgraph { graph: "body".into() })?;
+    let breath = node(BlendOp::Member { layer: LayerKind::Base, state: "breath".into() })?;
+    let add = node(BlendOp::Mix { blend: GroupBlend::Add, factor: 0.25 })?;
+    let output = node(BlendOp::Output)?;
+    let checks = &window["checks"];
+    if graph.nodes.len() != 4 || graph.links.len() != 3 || graph.name != "移动挥剑叠加呼吸"
+        || graph.bindings.len() != 1 || checks["graph_id"] != graph.id || checks["disk_sha256"] != sha256(bytes)
+        || checks["preview_unchanged"] != true {
+        return Err("混合图落盘身份、节点、摘要或预览回执不一致".into());
+    }
+    for (from, to, port) in [(body, add, BlendPort::A), (breath, add, BlendPort::B), (add, output, BlendPort::Pose)] {
+        if !graph.links.iter().any(|e| e.from == from && e.to == to && e.port == port) {
+            return Err(format!("落盘缺少连线 {from} → {to}.{port:?}"));
+        }
+    }
+    let id = graph.id.clone();
+    doc.blend_graphs.retain(|g| g.id != id);
+    if doc != original { return Err("原规则、往返过渡或共享子图被图编辑改写".into()); }
+    let weights: [[f32; 3]; 3] = serde_json::from_value(checks["graph_weights"].clone()).map_err(|error| error.to_string())?;
+    let delta: [f32; 3] = serde_json::from_value(checks["joint_deltas"].clone()).map_err(|error| error.to_string())?;
+    let expected = [[1., 0., 0.], [0., 1., 0.25], [0., 1., 0.25]];
+    if weights.into_iter().flatten().zip(expected.into_iter().flatten()).any(|(a,b)| (a-b).abs() > 0.001)
+        || delta.iter().any(|angle| *angle < 0.002) {
+        return Err("腿、挥剑前臂或呼吸脊柱缺少实播权重与旋转证据".into());
+    }
+    Ok(())
+}
+
 pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
     let project_name = crate::native_validation::fixture_project_name("状态机弹框实时预览验收");
     let root = crate::project_template::create_with_control(
@@ -190,10 +230,18 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
     let mut saved_digest = None;
     let mut composition_digest = None;
     let mut directional_digest = None;
+    let mut graph_digest = None;
     for phase in PHASES {
         if phase == "delete" && !cfg!(windows) { continue; } // 可恢复回收只在接入系统回收站的平台验收。
         if matches!(phase, "player" | "composition" | "composition-reopen" | "directional" | "directional-reopen")
             && player_digest.is_none() { continue; }
+        // 独立中性夹具只在原有阶段结束后注入，避免改变文件列表或选片验收。
+        if phase == "graph" {
+            write_new(&root.join("assets").join(GRAPH_DOCUMENT), GRAPH_SOURCE)?;
+            write_new(&root.join("assets/scene/p18-rig.glb"), include_bytes!(
+                "../../crates/feathrise_editor_animation_controller/tests/fixtures/blend_graph/p18-rig.glb"
+            ))?;
+        }
         child.env(SCENARIO, phase);
         let result = build_process::run(&child, &BuildControl::default(), Some(Duration::from_secs(170)), tail)?;
         write_new(&work.join(format!("controller-{phase}.log")), format!("{}\n{}", result.stdout, result.stderr).as_bytes())?;
@@ -209,6 +257,25 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
             return Err("验收进程、工程标题或后台窗口归属不符".into());
         }
         verify_image(work, &format!("controller-{phase}.png"), &window["screenshot"])?;
+        if matches!(phase, "graph" | "graph-reopen") {
+            let bytes = fs::read(root.join("assets").join(GRAPH_DOCUMENT)).map_err(|error| error.to_string())?;
+            verify_graph(&bytes, &window)?;
+            let digest = sha256(&bytes);
+            if phase == "graph" {
+                let checks = &window["checks"];
+                if checks["graph_history"] != true || checks["clipped_release"] != true || checks["cycle_rejected"] != true
+                    || checks["saved_content_revision"].as_u64().is_none() || digest == sha256(GRAPH_SOURCE) {
+                    return Err("未验证裁剪、循环拒绝、单步历史或原保存回执".into());
+                }
+                for name in ["controller-graph-cycle.png", "controller-graph-dialog.png"] {
+                    verify_image(work, name, &window["screenshots"][name])?;
+                }
+                graph_digest = Some(digest);
+            } else if graph_digest.as_ref() != Some(&digest) {
+                return Err("独立重开修改了混合图文件".into());
+            }
+            continue;
+        }
         if matches!(phase, "directional" | "directional-reopen") {
             let bytes = fs::read(root.join("assets").join(PLAYER_DOCUMENT)).map_err(|error| error.to_string())?;
             verify_directional(&bytes, &window)?;
@@ -344,5 +411,6 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
     proof["asset_sha256"] = json!(saved_digest);
     proof["composition_sha256"] = json!(composition_digest);
     proof["directional_sha256"] = json!(directional_digest);
+    proof["graph_sha256"] = json!(graph_digest);
     Ok(())
 }

@@ -52,12 +52,14 @@ struct Run {
     author_toolbars: Option<[(Entity, Rect); 2]>,
     player: player::Proof,
     directional: composition::directional::Proof,
+    graph: composition::graph::Proof,
+    history: composition::MixHistory,
     first_mix: Option<(f64, f32)>, blend_seconds: Option<f64>, first_pose: Option<(Entity, f32)>, pose_delta: Option<f32>,
 }
 
 pub fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(), String> {
     if !matches!(phase.as_str(), "edit" | "reopen" | "preview" | "delete" | "player" | "composition" | "composition-reopen"
-        | "directional" | "directional-reopen")
+        | "directional" | "directional-reopen" | "graph" | "graph-reopen")
         || std::fs::read(work.join(".animation-controller-fixture")).ok().as_deref() != Some(b"animation-controller-v2")
     { return Err("动画控制器验收归属或阶段无效".into()); }
     // 归属确认后仅隐藏本轮作者窗口；仍使用真实窗口目标、原输入系统和 GPU 截图，不争抢桌面。
@@ -69,6 +71,7 @@ pub fn install(app: &mut App, work: PathBuf, phase: String) -> Result<(), String
         preview_layout: None, author_toolbars: None,
         player: player::Proof::default(),
         directional: composition::directional::Proof::default(),
+        graph: default(), history: default(),
         first_mix: None, blend_seconds: None, first_pose: None, pose_delta: None,
     }).add_systems(PreStartup, hide_window)
         .add_systems(PreUpdate, hold.before(bevy::ui::UiSystems::Focus))
@@ -728,6 +731,7 @@ fn step(world: &mut World, run: &mut Run, window: Entity) -> Result<bool, String
         "player" => player::step(world, run, window, &assets),
         "composition" | "composition-reopen" => composition::step(world, run, window, &assets),
         "directional" | "directional-reopen" => composition::directional::step(world, run, window, &assets),
+        "graph" | "graph-reopen" => composition::graph::step(world, run, window, &assets),
         _ => Ok(match run.stage {
             0 => { world.write_message(OpenManagedFile {path:assets.join(NAME)}); true }
             1 => {

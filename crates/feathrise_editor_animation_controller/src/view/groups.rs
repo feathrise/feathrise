@@ -16,6 +16,7 @@ pub(super) fn render(p: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, d
         });
     }
     field(p, h, w.label("规则名称", "Rule name"), Field::Name, &draft.name);
+    super::graph_canvas::render(p, h, w, draft, definition);
     p.spawn(row()).with_children(|p| {
         choice_button(p, h, w.label("固定权重", "Fixed weights"), Action::BlendSpace(false), draft.mode == BlendMode::Fixed);
         choice_button(p, h, w.label("一维混合空间", "1D blend space"), Action::BlendSpace(true), draft.mode == BlendMode::Linear);
@@ -110,12 +111,17 @@ pub(super) fn list(p: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, def
     if rules.peek().is_none() { empty_list(p, h, if studio.mix_filter == MixFilter::All {
         w.label("多选状态后新建混合规则。", "Select states to create a mixing rule.")
     } else { w.label("没有包含当前状态的混合规则。", "No mixing rules contain the current state.") }); }
+    let bindings: std::collections::HashMap<_, _> = definition.blend_graphs.iter().flat_map(|graph|
+        graph.bindings.iter().map(move |key| ((key.layer, key.rule.as_str()), graph))).collect();
     // 先编号再筛选，保留规则在完整优先列表中的位置。
     for (index, rule) in rules {
         p.spawn((RuleRow, Action::Mix(rule.layer, rule.id.clone()), InteractionButton, FocusPolicy::Block,
             Node { min_height: px(60), flex_shrink: 0., padding: UiRect::all(px(10)), ..column() },
             BackgroundColor(c::SLOT_BG), BorderColor::all(Color::NONE))).with_children(|p| {
                 heading(p, h, &format!("{}. {}", index + 1, rule.name));
+                if let Some(graph) = bindings.get(&(rule.layer, rule.id.as_str())) {
+                    caption(p, h, format!("{} · {}", w.label("混合图", "Blend graph"), graph.name), c::TEXT_MUTED);
+                }
                 if let Some(space) = &rule.blend_space {
                     let mut axes = if let Some(axis) = &space.direction {
                         format!("{} · {} / {}", w.label("二维混合空间", "2D blend space"), space.parameter, axis.parameter)

@@ -2,7 +2,11 @@
 
 mod input;
 mod groups;
-pub(super) use input::{input, picks, preview_controls};
+mod graph_canvas;
+pub(super) use graph_canvas::graph_pointer;
+pub(super) use input::{input, new_id, picks, preview_controls};
+#[cfg(feature = "validation")]
+pub(super) use graph_canvas::GraphPort;
 
 pub(super) use super::components::*;
 pub(super) use feathrise_editor_documents_model::session::animation_controller::ControllerPreviewHost;
@@ -325,7 +329,7 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
     toolbars: Query<(Entity, &AuthorToolbar)>,
     children: Query<&Children>,
     mut dialogs: Query<(Entity, &DialogSlots, &mut Node, &mut Visibility, &mut FocusPolicy, &mut UiInteraction), (With<DialogOverlay>, Without<Panel>, Without<PreviewSection>)>,
-    mut painted: Local<Option<(Entity, u64, bool)>>, mut modal_painted: Local<Option<(Entity, String, bool, bool)>>)
+    mut painted: Local<Option<(Entity, u64, bool)>>, mut modal_painted: Local<Option<(Entity, String, bool, bool, u64)>>)
 {
     let Ok((panel, mut node)) = panels.single_mut() else { return; };
     let visible = editor.open && owns_active_document(&docs);
@@ -388,7 +392,7 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
                         p.spawn(row()).with_children(|p| {
                             action_button(p, &h, w.label("上移", "Move up"), Action::MoveMix(true), index.is_some_and(|index| index > 0), None);
                             action_button(p, &h, w.label("下移", "Move down"), Action::MoveMix(false), index.is_some_and(|index| studio.definition.as_ref().is_some_and(|doc| index + 1 < doc.groups.len())), None);
-                            if mix.is_some_and(|(_, rule)| rule.blend_space.is_some()) {
+                            if mix.is_some_and(|(_, rule)| studio.definition.as_ref().is_some_and(|doc| doc.can_play_members(rule))) {
                                 button(p, &h, w.label("联播成员", "Play members"), Action::PlayMembers);
                             }
                             caption(p, &h, w.label("靠上优先", "Top first"), c::TEXT_MUTED);
@@ -491,8 +495,11 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
         focus.set_if_neq(if shown { FocusPolicy::Block } else { FocusPolicy::Pass });
         if !shown { interaction.set_if_neq(UiInteraction::None); }
         if studio.dialog.is_none() { *modal_painted = None; }
-        if shown && (redraw || modal_painted.is_none()) && let Some(dialog) = &studio.dialog {
-            let key = (overlay, dialog_signature(dialog), english, studio.job.is_some());
+        // 选中、拖动和改接只失效混合规则弹框，后方的状态与规则列表继续复用。
+        let graph_revision = match &studio.dialog { Some(Dialog::Group(draft)) => draft.graph.revision, _ => 0 };
+        if shown && (redraw || modal_painted.as_ref().is_none_or(|old| old.4 != graph_revision))
+            && let Some(dialog) = &studio.dialog {
+            let key = (overlay, dialog_signature(dialog), english, studio.job.is_some(), graph_revision);
             if modal_painted.as_ref() != Some(&key) {
                 if modal_painted.as_ref().is_none_or(|old| old.0 != overlay || old.1.split(':').next() != key.1.split(':').next()) {
                     commands.entity(slots.body).insert(ScrollPosition::default());
@@ -791,7 +798,7 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
     // 状态栏只显示当前支撑脚。相位每帧推进，不应因此重绘全部状态和规则行。
     let support = |phase: f32| if phase < 0.5 { w.label(" · 左脚支撑", " · Left support") } else { w.label(" · 右脚支撑", " · Right support") };
     let displayed = |s: &feathrise_character::character_animation::BlendSampleStatus| (
-        s.rule, s.member, s.region, s.value, s.direction_degrees, s.weight, s.support_phase.map(support)
+        s.rule, s.member, s.region, s.value, s.direction_degrees, s.additive, s.weight, s.support_phase.map(support)
     );
     let live_track = |kind| tracks.into_iter().flatten().find(|layer| layer.kind == kind);
     let current = live_track(studio.preview_layer);
@@ -919,7 +926,7 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
             let mut shown = HashSet::new();
             let mut previous = None;
             for sample in samples {
-                if !shown.insert((sample.rule, sample.member, sample.weight.to_bits())) { continue; }
+                if !shown.insert((sample.rule, sample.member, sample.additive, sample.weight.to_bits())) { continue; }
                 let Some(rule) = definition.groups.get(sample.rule) else { continue; };
                 let Some(member) = rule.members.get(sample.member) else { continue; };
                 if let Some(axis) = &rule.blend_space {
@@ -935,6 +942,7 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
                         if let Some(side) = side { rules.push_str(side); }
                     }
                     rules.push_str(if previous == Some(row) { " · " } else { "\n" });
+                    if sample.additive { rules.push_str(w.label("增量 ", "Add ")); }
                     rules.push_str(&format!("{} {:.1}%", state_name(definition, member.layer, &member.state), sample.weight * 100.));
                     previous = Some(row);
                 }

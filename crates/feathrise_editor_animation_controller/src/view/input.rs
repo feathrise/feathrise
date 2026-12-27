@@ -8,7 +8,7 @@ use bevy::{input::mouse::AccumulatedMouseScroll, input_focus::InputFocus, text::
 use feathrise_editor_ui::EditorButtonClick;
 use feathrise_character::character_animation::{ClipRef, ConditionTest, ControllerStatus, Mask, StateGroup, GroupMember, GroupMask, GroupBlend};
 
-fn new_id(prefix: &str) -> String {
+pub(crate) fn new_id(prefix: &str) -> String {
     format!("{prefix}-{}", bevy::asset::uuid::Uuid::new_v4().simple())
 }
 
@@ -27,7 +27,7 @@ fn number(fields: &Fields, key: &Field) -> Result<f32, String> {
     value.is_finite().then_some(value).ok_or_else(|| "请输入有限数字".into())
 }
 
-fn capture(studio: &mut Studio, fields: &Query<(&Field, &EditableText)>) -> Result<(), String> {
+pub(super) fn capture(studio: &mut Studio, fields: &Query<(&Field, &EditableText)>) -> Result<(), String> {
     // 多方向走跑会在一个弹框中产生许多采样字段，每次操作只索引一次，避免逐框重扫。
     let fields = &fields.iter().collect::<Fields>();
     match studio.dialog.as_mut() {
@@ -37,6 +37,13 @@ fn capture(studio: &mut Studio, fields: &Query<(&Field, &EditableText)>) -> Resu
                 let typed = field(fields, &key)?;
                 Ok(if typed == old.trim() { old.to_owned() } else { typed })
             };
+            if let Some(graph) = draft.graph.active() {
+                let name = retained(Field::GraphName, &graph.name)?;
+                let factor = draft.graph.selected_node()
+                    .filter(|node| matches!(node.op, feathrise_character::character_animation::BlendOp::Mix { .. }))
+                    .map(|_| number(fields, &Field::GraphFactor)).transpose()?;
+                draft.graph.capture(name, factor)?;
+            }
             draft.name = retained(Field::Name, &draft.name)?;
             draft.upper_body_root = retained(Field::UpperBodyRoot, &draft.upper_body_root)?;
             if draft.mode != BlendMode::Fixed {
@@ -145,6 +152,7 @@ fn group_draft(studio: &Studio, group: Option<&StateGroup>, additions: Vec<Group
     let fresh = std::iter::successors(Some(thresholds.len() as f32), |t| Some((t + 1.).max(t.next_up())))
         .filter(|t| !used.contains(&t.to_bits()));
     Ok(GroupDraft { kind, id: group.map_or_else(|| new_id("group"), |group| group.id.clone()), existing: group.is_some(),
+        graph: crate::graph::GraphDraft::new(doc, group),
         name: group.map_or_else(String::new, |group| group.name.clone()),
         upper_body_root: doc.upper_body_root.clone().unwrap_or_default(),
         mode: if direction.is_some() { BlendMode::Directional } else if axis.is_some() { BlendMode::Linear } else { BlendMode::Fixed },
@@ -176,6 +184,12 @@ fn confirm_edit(studio: &mut Studio, docs: &DocumentState, edit: edit::Edit,
     Ok(())
 }
 
+pub(super) fn accepts_input(editor: &DocumentContext, documents: &DocumentState,
+    manager: Option<&FileManagerState>, settings: Option<&feathrise_editor_scene_model::workbench::SceneEditorSettingsState>) -> bool {
+    editor.open && !editor.close_requested && !editor.new_scene_dialog_open && owns_active_document(documents)
+        && !settings.is_some_and(|s| s.open) && !manager.is_some_and(FileManagerState::owns_mouse)
+}
+
 pub(in super::super) fn preview_controls(
     mut studio: ResMut<Studio>,
     documents: Res<DocumentState>,
@@ -188,10 +202,7 @@ pub(in super::super) fn preview_controls(
     mut focus: ResMut<InputFocus>,
     mut lists: Query<(&RelativeCursorPosition, &mut ScrollPosition, Option<&DialogBody>), With<ListScroll>>,
 ) {
-    if !editor.open || editor.close_requested || editor.new_scene_dialog_open || !owns_active_document(&documents)
-        || settings.is_some_and(|settings| settings.open)
-        || manager.as_ref().is_some_and(|manager| manager.owns_mouse())
-    { return; }
+    if !accepts_input(&editor, &documents, manager.as_deref(), settings.as_deref()) { return; }
     if keys.just_pressed(KeyCode::Escape) && studio.dialog.is_some() && studio.job.is_none()
         && !fields.iter().any(|(_, text)| text.is_composing())
     {
@@ -215,15 +226,14 @@ pub(in super::super) fn input(
     actions: Query<(&Action, &EditorButtonClick), Changed<EditorButtonClick>>,
     fields: Query<(&Field, &EditableText)>,
     mut manager: Option<ResMut<FileManagerState>>,
+    settings: Option<Res<feathrise_editor_scene_model::workbench::SceneEditorSettingsState>>,
     mut open: Option<ResMut<Messages<OpenAnimationPicker>>>,
     request: Res<Playback>,
     assets: Res<Assets<ControllerAsset>>,
     statuses: Query<&ControllerStatus>,
     keys: Res<ButtonInput<KeyCode>>,
 ) {
-    if !editor.open || editor.close_requested || editor.new_scene_dialog_open
-        || manager.as_ref().is_some_and(|manager| manager.owns_mouse()) || studio.clip_target.is_some()
-    { return; }
+    if !accepts_input(&editor, &documents, manager.as_deref(), settings.as_deref()) || studio.clip_target.is_some() { return; }
     let Some((action, _)) = actions.iter().find(|(_, click)| click.is_clicked()) else { return; };
     let Some(key) = active(&documents).filter(|key| studio.key.as_ref() == Some(key)) else { return; };
     let in_dialog = matches!(action, Action::Confirm | Action::Cancel | Action::ToggleLoop | Action::ToggleInitial
@@ -231,7 +241,7 @@ pub(in super::super) fn input(
         | Action::AddCondition | Action::RemoveCondition(_) | Action::ChooseCondition(_)
         | Action::ConditionState(..) | Action::ConditionTest(_) | Action::Blend(_) | Action::AfterEnd
         | Action::InputActivity(..) | Action::InputBool(_) | Action::InputFloat(_) | Action::InputTrigger(_));
-    let in_dialog = in_dialog || matches!(action, Action::GroupDestination(_) | Action::MemberMask(..) | Action::MemberBlend(..)
+    let in_dialog = in_dialog || matches!(action, Action::Graph(_) | Action::GroupDestination(_) | Action::MemberMask(..) | Action::MemberBlend(..)
         | Action::BlendSpace(_) | Action::DirectionalBlend | Action::AxisParameter(_) | Action::DirectionParameter(_)
         | Action::MemberLoop(_) | Action::MemberDescendants(_) | Action::MemberInvert(_) | Action::RemoveMember(_));
     if studio.dialog.is_some() != in_dialog { return; }
@@ -317,14 +327,19 @@ pub(in super::super) fn input(
             }
             Action::PlayMembers => {
                 let doc = studio.definition.clone().ok_or("文档尚未载入")?;
-                let (index, _) = studio.selected_mix().filter(|(_, g)| studio.mix_visible(g) && g.blend_space.is_some())
-                    .ok_or("请先选择混合空间")?;
+                let (index, _) = studio.selected_mix().filter(|(_, g)| studio.mix_visible(g) && doc.can_play_members(g))
+                    .ok_or("请先选择混合空间或混合图")?;
                 let rule = &doc.groups[index];
                 if rule.members.iter().any(|m| !doc.target_has_clip(m.layer, &m.state)) {
                     return Err("请先为所有采样状态选择动画片段".into());
                 }
                 let (first, rest) = rule.members.split_first().ok_or("混合空间缺少成员")?;
-                studio.play_members(first.layer, &first.state, rest.iter().map(|m| (m.layer, m.state.clone())).collect());
+                if rest.is_empty() && doc.blend_graph(rule).is_some() {
+                    // 单成员没有叠加列表，直接请求规则 ID 才能保留图的局部遮罩和加法通道。
+                    studio.play_members(rule.layer, &rule.id, Vec::new());
+                } else {
+                    studio.play_members(first.layer, &first.state, rest.iter().map(|m| (m.layer, m.state.clone())).collect());
+                }
             }
             Action::Edge(kind, id) => {
                 let from = studio.definition.as_ref().and_then(|def| def.layers.iter().find(|layer| layer.kind == *kind))
@@ -373,6 +388,13 @@ pub(in super::super) fn input(
                 studio.rule_kind = RuleKind::Mixing;
                 show(&mut studio, &key, Dialog::Group(draft), &mut focus);
             }
+            Action::Graph(command) => {
+                if studio.dialog_key.as_ref() != Some(&key) { return Err("文档已变更，请重新打开弹框".into()); }
+                let Some(Dialog::Group(draft)) = studio.dialog.as_mut() else { return Err("混合规则弹框已关闭".into()); };
+                draft.graph_action(command)?;
+                studio.notice.clear();
+                focus.clear();
+            }
             Action::GroupDestination(target) => {
                 let Some(Dialog::Group(draft)) = &studio.dialog else { return Ok(()); };
                 // 重复选择当前目标不应重载磁盘值，保留刚刚录入的阈值和移除的成员。
@@ -380,6 +402,9 @@ pub(in super::super) fn input(
                     if draft.existing && draft.kind == *kind && draft.id == *id { return Ok(()); }
                     Some(studio.definition.as_ref().and_then(|doc| doc.group(*kind, id)).ok_or("混合规则已不存在")?)
                 } else if draft.existing { None } else { return Ok(()); };
+                if draft.graph.changed() {
+                    return Err("当前混合图有未确认的修改，请先确定或取消再切换规则".into());
+                }
                 let additions = draft.additions.clone();
                 studio.dialog = Some(Dialog::Group(group_draft(&studio, group, additions)?));
                 studio.redraw();
