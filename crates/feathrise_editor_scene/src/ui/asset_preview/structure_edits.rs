@@ -136,11 +136,11 @@ pub(crate) fn checked_source(binding: &TreeItemBinding, session: &EditorAuthorin
     Ok(source)
 }
 
-pub(super) fn check_glb_write(source: &std::path::Path, relative: &str,
-    session: Option<&EditorAuthoringSession>, documents: &DocumentState) -> Result<(), String>
+pub(super) fn check_glb_write<'a>(source: &std::path::Path, relative: &str,
+    sessions: impl IntoIterator<Item = &'a EditorAuthoringSession>, documents: &DocumentState) -> Result<(), String>
 {
     if let Some(reason) = documents.file_writes.write_blocker(source) { return Err(reason.into()); }
-    if session.is_some_and(|session| session.saving || session.draft.as_ref()
+    if sessions.into_iter().any(|session| session.saving || session.draft.as_ref()
         .is_some_and(|draft| draft.source_glb_edits.version(relative).is_some()))
     {
         return Err("请先完成当前源 GLB 的保存或文件操作".into());

@@ -78,13 +78,25 @@ pub(crate) fn project_identity(world: &World) -> Option<AnimationProjectIdentity
 pub(crate) fn request(world: &mut World, path: &Path) -> Result<(), String> {
     let save = world.get_resource::<AnimationOperations>().ok_or("动画保存操作尚未初始化")?.save;
     let documents = world.get_resource::<super::DocumentState>().ok_or("工程资产目录尚未初始化")?;
-    if documents.file_writes.blocks_blender(path) {
+    let project = project_identity(world);
+    // 全部保存也会直接访问停放中的标签。它还没有进入本帧宿主的在途清单，
+    // 必须在投递写盘任务前用这份草稿的实际路径复核同源场景编辑。
+    if world.get_resource::<AnimationEditorState>().and_then(|state| state.sessions.get(path))
+        .is_some_and(|session| session.transfer_dirty())
+    {
+        let origin = project.as_ref().and_then(|project| project.origin(path))
+            .ok_or("GLB 保存目标不属于当前工程资产目录")?;
+        // 动画先于场景保存。仅在本次请求中查询各场景的路径索引，不扫描摆放或历史。
+        let active = world.get_resource::<crate::authoring::EditorAuthoringSession>();
+        let parked = world.get_resource::<crate::ui::scene_documents::SceneDocuments>()
+            .into_iter().flat_map(|docs| docs.parked.values().map(|doc| &doc.session));
+        super::super::structure_edits::check_glb_write(path, &origin.relative,
+            active.into_iter().chain(parked), documents)?;
+    } else if documents.file_writes.blocks_blender(path) {
         return Err("该 GLB 正在 Blender 中编辑".into());
-    }
-    if documents.file_writes.blocks_write(path) {
+    } else if documents.file_writes.blocks_write(path) {
         return Err("动画源文件仍由文件整理事务占用，请等待采用真实回执".into());
     }
-    let project = project_identity(world);
     let mut state = world
         .get_resource_mut::<AnimationEditorState>()
         .ok_or("动画会话尚未初始化")?;

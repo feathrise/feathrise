@@ -199,6 +199,89 @@ fn wait_for_save_receipt(app: &mut App) {
 }
 
 #[test]
+fn project_save_rechecks_inactive_glb_transfer_before_launch() {
+    use crate::{
+        authoring::source_glbs::{edit, SourceGlbOperation, SourceGlbTarget},
+        ui::asset_preview::{AnimationEditorState, DocumentState, animation::project_close},
+        ui::scene_documents::{SceneDocumentSnapshot, SceneDocuments},
+    };
+    use feathrise_editor_animation_model::{
+        assembly::AnimationOperations,
+        data::{AnimationDocument, ContentItem, ContentKind, tests::copied_objects::weapons},
+        resources::{Edit, PendingAction, Session, StructureOrigin},
+    };
+
+    isolated(concat!(module_path!(), "::project_save_rechecks_inactive_glb_transfer_before_launch"), |root| {
+        let (mut app, _, _) = editor(root, true);
+        let active = root.join("actor.glb");
+        let target = root.join("models/actor.glb");
+        std::fs::create_dir(root.join("models")).unwrap();
+        for path in [&active, &target] { std::fs::write(path, weapons()).unwrap(); }
+        let library = AnimationDocument::load(&active).unwrap();
+        let material = ContentItem { kind: ContentKind::Material, id: 0 };
+        let before = AnimationDocument::load(&target).unwrap();
+        let source = library.structure_snapshot().unwrap();
+        let after = before.edit_structure(|doc| doc.copy_resource_from(&source, material, root, &default()).map(drop)).unwrap();
+        let mut session = Session::new(after);
+        let import = Edit::Structure { before: before.into(), after: session.document.clone(), origin: StructureOrigin::MaterialImport };
+        session.record_transfer(&PendingAction::Edit(import.clone()));
+        session.history.push(import);
+        session.cursor = 1;
+        assert!(session.transfer_dirty());
+
+        // 切签后宿主只探测活动页。关闭工程和全部保存仍会从盘点中取出原来的非活动草稿。
+        let mut animation = AnimationEditorState { active: Some(active.clone()), transfer_blocked: vec![active.clone()], ..default() };
+        animation.sessions.insert(active, Session::new(library));
+        animation.sessions.insert(target.clone(), session);
+        assert_eq!(animation.sessions.next_draft(None), Some((target.as_path(), false)));
+        app.insert_resource(animation).init_resource::<DocumentState>().insert_resource(AnimationOperations {
+            save: |_, _, _| Err("已到达保存入口".into()),
+            ..feathrise_editor_animation::test_support::operations()
+        });
+        let stage = |app: &mut App, relative: &str| {
+            let mut author = app.world_mut().resource_mut::<EditorAuthoringSession>();
+            let drafts = &mut author.draft.as_mut().unwrap().source_glb_edits;
+            let model = SourceGlbTarget { path: relative.into(), node: None, world: Mat4::IDENTITY };
+            *drafts = edit(root, drafts, model, SourceGlbOperation::Folder("场景编辑".into())).unwrap().unwrap().0;
+        };
+        let allowed = |app: &mut App| {
+            assert_eq!(project_close::request(app.world_mut(), &target), Err("已到达保存入口".into()));
+        };
+        let blocked = |app: &mut App| {
+            let error = project_close::request(app.world_mut(), &target).unwrap_err();
+            assert!(error.contains("源 GLB"), "{error}");
+            assert!(app.world().resource::<AnimationEditorState>().sessions[&target].dirty());
+        };
+        stage(&mut app, "actor.glb");
+        allowed(&mut app);
+
+        // 同名异目录可保存；同源场景草稿一经采用，当帧就不能把写操作交给后台。
+        stage(&mut app, "models/actor.glb");
+        let probe = app.world().resource::<AnimationOperations>().save;
+        app.world_mut().resource_mut::<AnimationOperations>().save = |_, _, _| panic!("同源草稿冲突时不应启动保存");
+        blocked(&mut app);
+
+        // 停放原场景后，活动会话已无草稿。只解除后台的同源编辑，另一份同名草稿继续保留。
+        let parked = app.world_mut().resource_mut::<EditorAuthoringSession>().take_session();
+        let draft = parked.draft.as_ref().unwrap();
+        let scene = draft.scene_id.clone();
+        assert_eq!(app.world_mut().resource_mut::<SceneEditorState>().selected_scene_id.take(), Some(scene.clone()));
+        let mut documents = SceneDocuments::default();
+        documents.upsert(scene.clone(), draft.manifest.display_name.clone(), true);
+        documents.parked.insert(scene.clone(), SceneDocumentSnapshot::with_test_session(parked));
+        app.insert_resource(documents);
+        assert!(app.world().resource::<EditorAuthoringSession>().draft.is_none());
+        blocked(&mut app);
+        let mut documents = app.world_mut().resource_mut::<SceneDocuments>();
+        let parked = documents.parked.get_mut(&scene).unwrap();
+        let edits = &mut parked.session.draft.as_mut().unwrap().source_glb_edits;
+        *edits = edits.only_path("actor.glb").unwrap();
+        app.world_mut().resource_mut::<AnimationOperations>().save = probe;
+        allowed(&mut app);
+    });
+}
+
+#[test]
 fn scene_glb_delete_holds_animation_writes_until_physical_receipt() {
     use crate::{
         authoring::source_glbs::deletion::GlbDeletion,
