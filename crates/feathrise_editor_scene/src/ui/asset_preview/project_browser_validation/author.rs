@@ -37,6 +37,8 @@ mod surface;
 mod mesh_tools;
 #[path = "quads.rs"]
 mod quads;
+#[path = "cleanup.rs"]
+pub(super) mod cleanup;
 
 pub(super) const PATH: &str = "roles/nested/z-author.glb";
 pub(super) const QUADS: &str = "roles/z-quads.glb";
@@ -396,12 +398,18 @@ pub(super) fn advance(
                 return Ok(None);
             }
             if run.author.readback.is_none() && run.author.disk.is_none() {
+                let cleanup = run.character_mode.as_deref() == Some("cleanup");
+                if cleanup {
+                    run.steps.insert("cleanup_ordinary_save".into(), json!(receipt));
+                }
+                let sample = cleanup.then(|| run.work.join("ordinary.glb"));
                 let (original, skin_positions) = match fixture {
                     Fixture::Static => (run.author.original.clone(), None),
                     Fixture::Skinned => (run.skin.original.clone(), Some(run.skin.after.clone())),
                 };
                 run.author.readback = Some(IoTaskPool::get().spawn(async move {
                     let disk = fs::read(source).map_err(|error| error.to_string())?;
+                    if let Some(path) = sample { super::evidence::write_new(&path, &disk)?; }
                     match edit {
                         Edit::Cuboid => verify_geometry(&original, &disk),
                         Edit::Morph => verify_morph(&original, &disk, fixture, skin_positions.as_deref()),

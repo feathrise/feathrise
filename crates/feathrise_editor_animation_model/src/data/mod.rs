@@ -27,6 +27,7 @@ mod scene_recipe_guard;
 mod skeleton_mirror;
 pub use skeleton_mirror::{SkeletonMirror, opposite_name, skeleton_mirror};
 mod structure;
+pub use structure::{GlbCleanupItem, GlbCleanupPreview};
 pub use structure::{
     GlbDependencies, GlbDependency, GlbDependencyIssue, GlbResourceId, GlbResourceUse, visit_material_textures,
     visit_texture_images,

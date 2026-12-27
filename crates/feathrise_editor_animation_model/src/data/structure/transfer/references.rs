@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod fields;
+
 const MATERIAL_EXTENSIONS: [(&str, &[&str]); 13] = [
     ("KHR_materials_anisotropy", &["anisotropyTexture"]),
     (
@@ -60,7 +62,8 @@ fn resource_pointer(value: &Value) -> bool {
 
 /// 已知配方中的序号只在原对象内有意义，修改器基础网格和材质轨道另有显式重映射。
 /// 未知结构可能携带另一张表的编号，不能把它原样写入已有资源的目标。
-fn extras(kind: &str, value: &Value) -> Result<(), String> {
+pub(super) fn private_fields(kind: &str, value: &Value) -> Result<(), String> {
+    fields::check(kind, value)?;
     let Some(extras) = value.get("extras") else { return Ok(()); };
     if extras.is_null() || extras.is_boolean() || extras.is_string() && !resource_pointer(extras) { return Ok(()); }
     for (key, property) in extras.as_object().ok_or("无法证明私有 /extras 不含文件索引")? {
@@ -90,7 +93,7 @@ pub(super) fn plain_kind(kind: &str, value: &Value) -> Result<(), String> {
     if let Some((name, _)) = extensions(value)?.next() {
         return Err(format!("无法安全重映射扩展 {name}"));
     }
-    extras(kind, value)
+    private_fields(kind, value)
 }
 
 /// 场景摆放有自己的身份和配方。文件内检查能读它，移植到另一个文件不能继承该身份。
@@ -146,7 +149,7 @@ pub fn visit_material_textures(
                 Ok(index) => visit(&format!("{pointer}/index"), index)?,
                 Err(e) => { problem.get_or_insert(format!("{pointer} {e}")); }
             }
-            if let Err(e) = extras("", info) { problem.get_or_insert(format!("{pointer} {e}")); }
+            if let Err(e) = private_fields("textureInfo", info) { problem.get_or_insert(format!("{pointer} {e}")); }
             let Ok(entries) = extensions(info) else {
                 problem.get_or_insert(format!("{pointer}/extensions 不是对象"));
                 continue;
@@ -154,7 +157,7 @@ pub fn visit_material_textures(
             for (extension, transform) in entries {
                 if extension != "KHR_texture_transform" || !transform.is_object() {
                     problem.get_or_insert(format!("{pointer} 无法安全重映射扩展 {extension}"));
-                } else if let Err(e) = plain(transform) { problem.get_or_insert(format!("{pointer} {e}")); }
+                } else if let Err(e) = plain_kind(extension, transform) { problem.get_or_insert(format!("{pointer} {e}")); }
             }
         }
         Ok(())
@@ -170,8 +173,8 @@ pub fn visit_material_textures(
             if let Err(e) = plain(extension) { unsupported.get_or_insert(format!("{name} {e}")); }
         } else { unsupported.get_or_insert(format!("无法安全重映射材质扩展 {name}")); }
     }
-    plain(&material["pbrMetallicRoughness"])?;
-    extras("materials", material)?;
+    plain_kind("pbrMetallicRoughness", &material["pbrMetallicRoughness"])?;
+    private_fields("materials", material)?;
     problem.or(unsupported).map_or(Ok(()), Err)
 }
 
@@ -194,10 +197,10 @@ pub fn visit_texture_images(
     for (name, extension) in extensions(texture)? {
         if IMAGE_EXTENSIONS.contains(&name.as_str()) {
             image(extension, &format!("/extensions/{name}/source"))?;
-            if let Err(e) = plain(extension) { unsupported.get_or_insert(format!("{name} {e}")); }
+            if let Err(e) = plain_kind(name, extension) { unsupported.get_or_insert(format!("{name} {e}")); }
         } else { unsupported.get_or_insert(format!("无法安全重映射纹理扩展 {name}")); }
     }
-    extras("textures", texture)?;
+    private_fields("textures", texture)?;
     if let Some(problem) = problem.or(unsupported) { return Err(problem); }
     if !found { return Err("纹理缺少图像来源 source".into()); }
     Ok(())
@@ -215,11 +218,11 @@ pub(in crate::data::structure) fn primitive_materials(
     if primitive.get("material").is_some() { material(primitive, format!("{prefix}/material"))?; }
     if let Some(variants) = primitive.pointer("/extensions/KHR_materials_variants") {
         let mappings = variants.get("mappings").and_then(Value::as_array).ok_or("材质变体缺少映射")?;
-        let mut issue = plain(variants).err();
+        let mut issue = plain_kind("KHR_materials_variants", variants).err();
         for (i, mapping) in mappings.iter().enumerate() {
             let field = format!("{prefix}/extensions/KHR_materials_variants/mappings/{i}/material");
             material(mapping, field)?;
-            if let Err(e) = plain(mapping) { issue.get_or_insert(format!("mappings[{i}] {e}")); }
+            if let Err(e) = plain_kind("mappings", mapping) { issue.get_or_insert(format!("mappings[{i}] {e}")); }
         }
         if let Some(e) = issue { return Err(format!("KHR_materials_variants {e}")); }
     }
@@ -359,9 +362,9 @@ impl References {
             "accessors" => {
                 self.optional(value, "bufferView", "bufferViews");
                 if let Some(sparse) = value.get("sparse") {
-                    if let Err(e) = plain(sparse) { self.issues.push(format!("/sparse {e}")); }
+                    if let Err(e) = plain_kind("sparse", sparse) { self.issues.push(format!("/sparse {e}")); }
                     for key in ["indices", "values"] {
-                        if let Err(e) = plain(&sparse[key]) { self.issues.push(format!("/sparse/{key} {e}")); }
+                        if let Err(e) = plain_kind(key, &sparse[key]) { self.issues.push(format!("/sparse/{key} {e}")); }
                         self.slot(format!("/sparse/{key}/bufferView"), "bufferViews", &sparse[key]["bufferView"]);
                     }
                 }
@@ -369,7 +372,7 @@ impl References {
             "bufferViews" => self.add("/buffer", "buffers", required(value, "buffer")?),
             "buffers" | "samplers" => {}
             "cameras" => {
-                for projection in ["perspective", "orthographic"] { plain(&value[projection])?; }
+                for projection in ["perspective", "orthographic"] { plain_kind(projection, &value[projection])?; }
             }
             _ => return Err(format!("不支持的资源表 {kind}")),
         }
@@ -390,7 +393,7 @@ impl References {
             if primitive.get("indices").is_some() {
                 self.slot(format!("{path}/indices"), "accessors", &primitive["indices"]);
             }
-            if let Err(error) = extras("", primitive) { self.issues.push(format!("{path} {error}")); }
+            if let Err(error) = private_fields("primitives", primitive) { self.issues.push(format!("{path} {error}")); }
             let entries = extensions(primitive).inspect_err(|e| self.issues.push(format!("{path} {e}")));
             for (name, ext) in entries.into_iter().flatten() {
                 if name == "KHR_draco_mesh_compression" {
@@ -437,7 +440,7 @@ impl References {
         let mut used = HashSet::new();
         for (i, channel) in self.entries(clip, "channels").iter().enumerate() {
             active(cancel)?;
-            if let Err(e) = plain(channel) { self.issues.push(format!("channels[{i}] {e}")); }
+            if let Err(e) = plain_kind("channels", channel) { self.issues.push(format!("channels[{i}] {e}")); }
             match required(channel, "sampler") {
                 Ok(sampler) if sampler < samplers.len() => { used.insert(sampler); }
                 Ok(sampler) => self.issues.push(format!("channels[{i}].sampler 指向不存在的 samplers[{sampler}]")),
@@ -450,22 +453,22 @@ impl References {
             if let Some(id) = pointer {
                 self.fields.push((format!("/channels/{i}/target/extensions/KHR_animation_pointer/pointer"), id));
                 let target = &channel["target"];
-                if let Err(e) = extras("", target) { self.issues.push(format!("channels[{i}]/target {e}")); }
+                if let Err(e) = private_fields("target", target) { self.issues.push(format!("channels[{i}]/target {e}")); }
                 for (name, object) in extensions(target)? {
                     if name != "KHR_animation_pointer" {
                         self.issues.push(format!("channels[{i}]/target 不支持扩展 {name}"));
-                    } else if let Err(e) = plain(object) {
+                    } else if let Err(e) = plain_kind(name, object) {
                         self.issues.push(format!("channels[{i}]/target/{name} {e}"));
                     }
                 }
             } else {
-                if let Err(e) = plain(&channel["target"]) { self.issues.push(format!("channels[{i}]/target {e}")); }
+                if let Err(e) = plain_kind("target", &channel["target"]) { self.issues.push(format!("channels[{i}]/target {e}")); }
                 self.slot(format!("/channels/{i}/target/node"), "nodes", &channel["target"]["node"]);
             }
         }
         for (i, sampler) in samplers.iter().enumerate() {
             active(cancel)?;
-            if let Err(e) = plain(sampler) { self.issues.push(format!("samplers[{i}] {e}")); }
+            if let Err(e) = plain_kind("animationSamplers", sampler) { self.issues.push(format!("samplers[{i}] {e}")); }
             let first = self.fields.len();
             for field in ["input", "output"] {
                 self.slot(format!("/samplers/{i}/{field}"), "accessors", &sampler[field]);

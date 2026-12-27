@@ -20,8 +20,9 @@ impl AnimationDocument {
                 }
             };
             self.clips[i].events = events.into();
-            Arc::get_mut(&mut self.source).ok_or("动画事件基线已被占用")?
-                .original_clips[i].events = self.clips[i].events.clone();
+            let baseline = Arc::get_mut(&mut self.source).and_then(|source| Arc::get_mut(&mut source.original_clips))
+                .ok_or("动画事件基线已被占用")?;
+            baseline[i].events = self.clips[i].events.clone();
         }
         Ok(())
     }

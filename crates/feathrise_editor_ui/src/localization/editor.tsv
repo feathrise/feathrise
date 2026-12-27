@@ -692,6 +692,19 @@ animation.content.garment_cancelled	服装操作已取消，模型未改变	Garm
 animation.content.garment_source	已设为来源，可切到另一个图元或 GLB 传递权重	Source set. Switch to another primitive or GLB to transfer weights.
 animation.content.export	所选另存为…	Save Selection As…
 animation.deps.open	检查依赖	Check Dependencies
+animation.deps.health	资产体检	Check GLB
+animation.deps.health_running	正在检查整份 GLB…	Checking the entire GLB…
+animation.deps.health_summary	整份 GLB · 资源 {resources} · 问题 {issues}	Entire GLB · Resources {resources} · Issues {issues}
+animation.deps.no_issues	检查范围内未发现引用问题	No reference issues found in the checked content.
+animation.deps.preview_failed	模型预览加载失败，只能检查可读取的引用。	Model preview failed to load. The report only covers readable references.
+animation.deps.unavailable	GLB 加载失败，无法检查。请重新加载文件。	Cannot inspect the GLB because loading failed. Reload the file.
+animation.deps.no_row	当前目录没有可定位的行，请按报告中的编号和字段检查来源。	No matching row in this tree. Check the resource index and field in the report.
+animation.deps.failed	整份 GLB 检查未完成。{reason}	GLB check incomplete. {reason}
+animation.deps.rig	请先退出外部动作预览	Exit the external animation preview first.
+animation.deps.private_chunk	chunks[{index}] 无法检查私有数据块 {kind} 的引用	chunks[{index}] References in private chunk {kind} could not be checked.
+animation.deps.required_extension	extensionsRequired[{index}] 无法检查必需扩展 {name}	extensionsRequired[{index}] Cannot check required extension {name}.
+animation.deps.default_scene	chunks[0] /scene → scenes[{index}] 不存在	chunks[0] /scene → scenes[{index}] does not exist.
+animation.deps.root_extension	chunks[0] 无法核对 /extensions{field} 的资源引用	chunks[0] Could not verify resource references in /extensions{field}.
 animation.deps.previous_user	上一使用者	Previous User
 animation.deps.next_user	下一使用者	Next User
 animation.deps.running	正在检查所选资源…	Checking selected resources…
@@ -704,6 +717,40 @@ animation.deps.unknown_users	未找到直接使用者，请核对检查问题	No
 animation.deps.select	请选择要检查的 GLB 内容	Select GLB content to inspect.
 animation.deps.busy	请等待当前动画任务完成	Wait for the current animation task to finish.
 animation.deps.cancelled	GLB 资源操作已取消	GLB resource operation canceled.
+animation.cleanup.open	清理未使用资源…	Clean Up Unused Resources…
+animation.cleanup.confirm	确认清理	Confirm Cleanup
+animation.cleanup.running	正在检查整份 GLB 的未使用资源…	Checking the entire GLB for unused resources…
+animation.cleanup.empty	没有未使用的网格、材质、纹理或图像	No unused meshes, materials, textures or images.
+animation.cleanup.summary	{source} · 将删除 {count} 项，重编号 {moved} 项	{source} · {count} to remove, {moved} to renumber
+animation.cleanup.applied	{source} · 已删除 {count} 项，重编号 {moved} 项	{source} · Removed {count}, renumbered {moved}
+animation.cleanup.remove	（待删除）	(to remove)
+animation.cleanup.removed	（已删除）	(removed)
+animation.cleanup.scope	范围为整份 GLB，包含未使用的库资源。请核对未打开场景和脚本中的编号引用。	Applies to the whole GLB, including unused library entries. Check index references in closed scenes and scripts.
+animation.cleanup.references	正在检查已打开场景的摆放和历史…	Checking placements and history in open scenes…
+animation.cleanup.checking	正在核对原文件和外链…	Checking the original file and external assets…
+animation.cleanup.stale	清理预览已过期，请重新检查未使用资源	The cleanup preview expired. Check for unused resources again.
+animation.cleanup.file_changed	GLB 或外链已变化，未应用清理	The GLB or an external asset changed. Cleanup was not applied.
+animation.cleanup.full_model	请先返回完整模型预览，再清理未使用资源	Return to the full model preview before cleaning up.
+animation.cleanup.material_preview	请返回完整模型查看重排后的材质草稿。	Return to the full model to preview the updated material indices.
+animation.cleanup.done	未使用资源已从草稿清理，可撤销。保存后写入 GLB	Unused resources removed from the draft. You can undo this change. Save to update the GLB.
+animation.cleanup.scene_wait	场景文档未就绪，请重新检查引用	Scene documents are unavailable. Check references again.
+animation.cleanup.scene_changed	场景草稿已变化，请重新检查引用	The scene draft changed. Check references again.
+animation.cleanup.tabs_changed	场景标签已变化，请重新检查引用	Scene tabs changed. Check references again.
+animation.cleanup.scene_closed	场景草稿已关闭，请重新检查引用	The scene draft closed. Check references again.
+animation.cleanup.source_busy	请先完成当前源 GLB 的保存或文件操作	Finish saving or editing the source GLB first.
+animation.cleanup.placement	场景「{scene}」的摆放「{user}」仍引用 {ref}，不能清理	Placement “{user}” in scene “{scene}” still uses {ref}. Cleanup is blocked.
+animation.cleanup.history	场景「{scene}」的历史摆放「{user}」仍引用 {ref}，不能清理	The history of scene “{scene}” has a placement “{user}” that still uses {ref}. Cleanup is blocked.
+animation.cleanup.frozen	外部资源未完整冻结，无法清理	Cleanup requires a complete snapshot of external resources.
+animation.cleanup.incomplete	资源依赖不完整，已取消清理。{reason}	Incomplete resource dependencies. Cleanup canceled. {reason}
+animation.cleanup.geometry_digest	nodes[{node}] 场景作者几何摘要失效，无法确认清理后保留原配方	The geometry digest of nodes[{node}] is invalid. Cleanup cannot verify the scene geometry recipe.
+animation.cleanup.geometry_number	nodes[{node}] 的场景作者网格 meshes[{mesh}] 不能改号，已取消清理	The scene geometry at nodes[{node}] requires meshes[{mesh}] to keep its index. Cleanup canceled.
+animation.cleanup.bad_user	清理时使用者编号无效	An invalid user index was found during cleanup.
+animation.cleanup.track_changed	清理时动画指针位置已变化	An animation pointer changed during cleanup.
+animation.cleanup.link_changed	清理时资源引用已变化	A resource reference changed during cleanup.
+animation.cleanup.root_reference	无法核对 GLB 根字段 /{key} 的资源引用	Cannot verify resource references at /{key} in the GLB root.
+animation.cleanup.root_extra	无法核对 GLB 根 /extras/{key} 的资源引用	Cannot verify resource references at /extras/{key} in the GLB root.
+animation.cleanup.root_extension	无法核对 GLB 根扩展 /extensions/{key} 的资源引用	Cannot verify resource references at /extensions/{key} in the GLB root.
+animation.cleanup.variant	无法核对 /extensions/{key}/variants/{index} 的资源引用	Cannot verify resource references at /extensions/{key}/variants/{index}.
 animation.content.confirm	保存副本	Save Copy
 animation.content.overwrite	确认覆盖副本	Confirm Overwrite
 animation.clip.delete	删除动画	Delete Animation

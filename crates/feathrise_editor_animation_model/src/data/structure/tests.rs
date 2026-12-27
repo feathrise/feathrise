@@ -10,6 +10,10 @@ mod humanoid;
 mod materials;
 #[path = "tests/dependencies.rs"]
 mod dependencies;
+#[path = "tests/cleanup.rs"]
+mod cleanup;
+#[path = "tests/cleanup_scale.rs"]
+mod cleanup_scale;
 
 const UNKNOWN_CHUNK: u32 = 0x0ab1_23cd;
 

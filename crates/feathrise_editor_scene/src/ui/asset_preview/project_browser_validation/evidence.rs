@@ -164,7 +164,7 @@ pub(super) fn report(path: &Path, value: &Value) -> Result<(), String> {
     write_new(path, &serde_json::to_vec_pretty(value).map_err(|error| error.to_string())?)
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     OpenOptions::new().write(true).create_new(true).open(path)
         .and_then(|mut file| file.write_all(bytes))
         .map_err(|error| format!("无法独占写入验收证据 {}：{error}", path.display()))

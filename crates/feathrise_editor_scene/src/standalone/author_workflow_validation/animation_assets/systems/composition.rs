@@ -1,11 +1,12 @@
 //! 两份动作从原内容行合入蒙皮角色，通过原窗口按钮撤销、保存、另存并播放磁盘目标。
 
 use super::*;
-use feathrise_editor_animation_model::request::GlbContentDropTarget;
+use feathrise_editor_animation_model::request::{GlbContentDropTarget, GlbTreeSelection};
 
 const SOURCES: [&str; 2] = ["scene/motion-a.glb", "scene/motion-b.glb"];
 const TARGET: &str = "scene/actor.glb";
 const REOPENED: &str = "independent/actor.glb";
+const HEALTH: &str = "scene/asset-health.glb";
 
 #[derive(Default, Debug, Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -42,6 +43,15 @@ enum Step {
     StartPlayback,
     Play,
     Image,
+    HealthSource,
+    HealthPick,
+    HealthCheck,
+    HealthFirst,
+    HealthSecond,
+    HealthReport,
+    HealthLocate,
+    HealthVerify,
+    HealthLocated,
 }
 
 #[derive(Resource, Default)]
@@ -51,6 +61,7 @@ struct Probe {
     index: usize,
     read: Option<Task<Result<Value, String>>>,
     first_pose: Option<(f32, Vec3)>,
+    playback_generation: Option<u64>,
     drag: Option<(Entity, bevy::math::DVec2, bevy::math::DVec2, u8)>,
     scroll_before: Option<f32>,
 }
@@ -89,6 +100,9 @@ fn step(
     let reopened = author.active.as_ref() == Some(&paths.assets.join(REOPENED));
     let clean = author.current().is_some_and(|s| !s.dirty());
     let exported = author.selection_written;
+    let generation = author.model_generation.as_ref().map(|(_, generation)| *generation);
+    let playback_ready = reopened && !busy && author.current().is_some_and(|s| !s.source_changed);
+    let needs_clip = author.current().is_some_and(|s| s.clip != 1);
     let status = author.status.clone();
     let before = probe.step;
     let click = |world: &mut World, fixture: &mut Fixture, name: &str| {
@@ -271,8 +285,20 @@ fn step(
             }
         }
         // 新标签默认收起时间轴，先通过真实树行选中第二片段，不能等待尚未显示的切段按钮。
-        Step::SelectPlaybackClip if click_tree_item(world, fixture, ContentKind::Animation, 1)? => {
-            probe.step = Step::OpenPlaybackClip;
+        Step::SelectPlaybackClip => {
+            if fixture.click.is_none() {
+                if !playback_ready { return Ok(false); }
+                probe.playback_generation = generation;
+            }
+            if click_tree_item(world, fixture, ContentKind::Animation, 1)? {
+                probe.step = Step::OpenPlaybackClip;
+            }
+        }
+        // 新文件的观察通知可能落在点树行、打开时间轴的按下和释放之间。先释放原点击，
+        // 仅在同一路径换代且仍未切段时，等文件复核完再从原树重选，不能把发出点击当作切段成功。
+        Step::OpenPlaybackClip | Step::StartPlayback if fixture.click.is_none() && needs_clip
+            && generation != probe.playback_generation => {
+            if playback_ready { probe.step = Step::SelectPlaybackClip; }
         }
         Step::OpenPlaybackClip if click(world, fixture, "open-clip")? => {
             probe.step = Step::StartPlayback;
@@ -325,7 +351,55 @@ fn step(
                 probe.step = Step::Image;
             }
         }
-        Step::Image if mode_captured(world)? => return Ok(true),
+        Step::Image if mode_captured(world)? => {
+            reveal_asset(world, HEALTH)?;
+            probe.step = Step::HealthSource;
+        }
+        Step::HealthSource if expanded_model_ready(world, HEALTH) && !busy => {
+            if crate::standalone::validation_fixture::open_scene_tree(world)? { probe.step = Step::HealthPick; }
+        }
+        // 先选动作，报告必须覆盖未被动作使用的材质。只通过原按钮和原目录行推进。
+        Step::HealthPick if click_tree_item(world, fixture, ContentKind::Animation, 0)? => probe.step = Step::HealthCheck,
+        Step::HealthCheck if click(world, fixture, "asset-health")? => probe.step = Step::HealthFirst,
+        Step::HealthFirst if !busy => {
+            if let Some(text) = caption(world).filter(|s| s.contains("materials[1]") && s.contains("VENDOR_health_first")) {
+                fixture.created_clip_proof.as_mut().ok_or("缺少体检回执")?["health_first"] = json!(text);
+                if click(world, fixture, "dependency-next")? { probe.step = Step::HealthSecond; }
+            } else if fixture.click.is_some() && click(world, fixture, "dependency-next")? {
+                probe.step = Step::HealthSecond;
+            }
+        }
+        Step::HealthSecond => {
+            if let Some(text) = caption(world).filter(|s| s.contains("materials[2]") && s.contains("VENDOR_health_second")) {
+                fixture.created_clip_proof.as_mut().ok_or("缺少体检回执")?["health_second"] = json!(text);
+                capture_mode(world, "glb-health.png")?;
+                probe.step = Step::HealthReport;
+            }
+        }
+        Step::HealthReport if mode_captured(world)? => probe.step = Step::HealthLocate,
+        Step::HealthLocate if click(world, fixture, "dependency-locate")? => probe.step = Step::HealthVerify,
+        Step::HealthVerify if !busy && caption(world).is_none() => {
+            let Some(row) = tree_item(world, ContentKind::Material, 2) else { return Ok(false); };
+            let highlighted = world.get::<BackgroundColor>(row)
+                .is_some_and(|color| color.0 == feathrise_editor_ui::colors::SELECT_BG);
+            let selection = world.resource::<GlbTreeSelection>();
+            let Some(item) = selection.single_item().filter(|i| i.kind == ContentKind::Material && i.id == 2)
+                else { return Ok(false); };
+            let Some(properties) = selection.properties.as_ref().filter(|_| highlighted) else { return Ok(false); };
+            let author = world.resource::<AnimationEditorState>();
+            let session = author.current().ok_or("体检定位后文档丢失")?;
+            if selection.path != author.active || author.active.as_ref() != Some(&paths.assets.join(HEALTH))
+                || session.dirty() || session.cursor != 0 || !session.history.is_empty() {
+                return Err("体检定位切错文档或产生了历史".into());
+            }
+            fixture.created_clip_proof.as_mut().ok_or("缺少体检回执")?["health_location"] = json!({
+                "kind":item.kind.key(), "index":item.id, "name":properties.name, "highlighted":highlighted,
+                "history":session.history.len(), "dirty":session.dirty(), "cursor":session.cursor,
+            });
+            capture_mode(world, "glb-health-located.png")?;
+            probe.step = Step::HealthLocated;
+        }
+        Step::HealthLocated if mode_captured(world)? => return Ok(true),
         _ => {}
     }
     if before != probe.step {

@@ -161,6 +161,7 @@ enum Stage {
     CloseFrameSettings,
     VerifyEditorFps,
     GlbAuthor(author::Fixture, author::Stage),
+    Cleanup(author::cleanup::Step),
     SkinAuthor(skin::Stage),
     Kinematics(kinematics::Step),
     Character(character::Step),
@@ -433,7 +434,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             run.steps.insert("skeleton_nested".into(), json!(paths));
             match run.character_mode.as_deref() {
                 Some("actions" | "humanoid" | "socket" | "footlock" | "quality" | "root-in-place" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
-                Some("garment") => Stage::FilterAll,
+                Some("garment" | "cleanup" | "cleanup-reopen") => Stage::FilterAll,
                 _ if run.contact().is_some_and(Case::sword) => Stage::FilterAll,
                 _ => Stage::SelectHero,
             }
@@ -485,6 +486,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if !choose_filter(world, run, window, AssetTypeFilter::All) { return Ok(None); }
             if run.character_mode.as_deref() == Some("garment") || run.contact().is_some_and(Case::sword) {
                 Stage::Character(character::Step::OpenClothing(false))
+            } else if matches!(run.character_mode.as_deref(), Some("cleanup" | "cleanup-reopen")) {
+                Stage::GlbAuthor(author::Fixture::Static, author::Stage::OpenFile { reopened:false, second:false })
             } else { Stage::FocusAssetFilter }
         }
         Stage::FocusAssetFilter => {
@@ -1158,8 +1161,15 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             run.steps.insert("editor_title_fps".into(), proof);
             Stage::GlbAuthor(author::Fixture::Static, author::Stage::Assets)
         }
+        Stage::Cleanup(step) => return author::cleanup::advance(world, run, window, step),
         Stage::GlbAuthor(fixture, stage) => {
             let Some(next) = author::advance(world, run, window, fixture, stage)? else { return Ok(None); };
+            // 首窗借用原新建立方体、普通保存及关标签再打开流程。新进程只读，打开后直接复查。
+            if matches!((run.character_mode.as_deref(), next),
+                (Some("cleanup"), author::Stage::SelectPrimitive) | (Some("cleanup-reopen"), author::Stage::ZoomViewport))
+            {
+                return Ok(Some(Stage::Cleanup(author::cleanup::Step::Select)));
+            }
             match (next, fixture) {
                 (author::Stage::Complete, author::Fixture::Static) => Stage::SkinAuthor(skin::Stage::Assets),
                 (author::Stage::Complete, author::Fixture::Skinned) => Stage::Kinematics(kinematics::Step::Clip),

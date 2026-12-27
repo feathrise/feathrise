@@ -52,13 +52,13 @@ pub enum BoneCollectionEdit {
     Remove { index: usize, nodes: Arc<[usize]> },
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct BoneDisplay {
     color: Option<[u8; 3]>,
     locked: bool,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct BoneCollections {
     groups: Vec<BoneCollection>,

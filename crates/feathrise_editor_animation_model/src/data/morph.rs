@@ -7,7 +7,7 @@ use super::{
 use serde_json::Value;
 use std::sync::Arc;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct MorphNode {
     pub(super) weights: Arc<[f32]>,
     names: Arc<[String]>,

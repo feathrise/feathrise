@@ -367,7 +367,7 @@ impl AnimationDocument {
             return Err("仅支持保存独立 GLB 文件".into());
         }
         if self.removed_clips.is_empty() && self.retained_clips.is_empty() && self.clip_durations.is_empty()
-            && self.joint_limits.is_empty() && !self.materials.changed() && self.clips == self.source.original_clips
+            && self.joint_limits.is_empty() && !self.materials.changed() && self.clips == self.source.original_clips.as_ref()
         {
             return Ok(self.source.structure.clone());
         }

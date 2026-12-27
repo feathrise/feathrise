@@ -18,6 +18,7 @@ use feathrise_editor_project_browser_model::file_operations::path_key;
 use std::path::{Path, PathBuf};
 
 pub(crate) mod project_close;
+mod cleanup;
 mod mounted;
 pub(crate) use feathrise_editor_animation_model::mounted::AnimatedPlacement;
 mod source_scene;
@@ -111,7 +112,7 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
         if let Some(animation) = &source.animation {
             for path in animation.source().into_iter()
                 .chain(animation.active.as_deref())
-                .chain(animation.work.as_ref().map(|work| work.path.as_path()))
+                .chain(animation.work.as_ref().map(|work| work.path.as_path()).or_else(|| animation.saving_source()))
                 .chain(animation.directory_pick.as_ref().map(|pick| pick.source.as_path()))
             {
                 if source.documents.file_writes.blocks(path) && !host.reserves_file(path) {
@@ -203,7 +204,8 @@ pub(super) fn install(app: &mut App) {
     }
 
     install_input_boundary(app);
-    app.add_message::<PreviewRigAnimation>()
+    app.init_resource::<feathrise_editor_animation_model::resources::CleanupReferences>()
+        .add_message::<PreviewRigAnimation>()
         .add_message::<OpenSourceMesh>()
         .add_message::<crate::ui::scene_motion::OpenSceneAnimation>()
         .add_systems(Update, mounted::maintain.after(super::workspace::actions)
@@ -234,7 +236,8 @@ pub(super) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            publish_host
+            // 只接在任务阶段的宿主发布之后，同名的输入与表现系统不参与此顺序。
+            (publish_host, cleanup::check).chain()
                 .after(feathrise_editor_scene_model::preview::PreviewStage::Invalidate)
                 .after(crate::authoring::poll_draft_save)
                 .before(AnimationSystems::Drive)

@@ -155,6 +155,7 @@ fn animation_row_input(
 
 fn update(
     project: Res<ProjectAssetTree>,
+    animation: Option<Res<super::AnimationEditorState>>,
     editor: Res<SceneEditorState>,
     documents: Res<DocumentState>,
     workspace: Res<PresetWorkspaceState>,
@@ -193,7 +194,14 @@ fn update(
             && selection.as_ref().is_some_and(|pick| pick.path.as_ref() == Some(&source.absolute)
                 && state.selected_row.and_then(|raw| rows.as_ref().ok()?.get(raw)?.content_item()) == pick.item)));
     directory.request_standalone_file(file, &preview);
-    let loaded = wanted.and_then(|(_, path, _)| directory.file_index(path));
+    // 草稿重排资源后同名旧行可能已指向另一项。可保留完整旧树展示，只给当前文档的目录交互权。
+    let loaded = wanted.and_then(|(root, path, _)| {
+        let draft = animation.as_ref().and_then(|a| a.sessions.get(&root.join(path))).map(|s| &s.document);
+        match directory.file_index(path)? {
+            Ok(_) => directory.ready_index(path, draft).map(Ok),
+            error => Some(error),
+        }
+    });
     (project.0)(AssetTreeFrame {
         state: &mut state, selection: selection.as_deref_mut(), wanted, loaded,
         same_display, compact: sidebar.scene_tree.compact,
@@ -1083,7 +1091,12 @@ mod selection_tests {
             "scenes":[{"nodes":[0]}], "nodes":[{"name":"模型","mesh":0,"skin":0,"children":[1]},{"name":joint,"translation":[x,0,0]}],
             "meshes":[{"primitives":[]}], "skins":[{"joints":[1]}],
         });
-        let directory = browser.load_test_file(&root, path, document("骨骼", 0.0));
+        // 正式缓存只授权当前动画草稿对应的目录，磁盘目录不能替草稿领取属性写入权。
+        let session = Session::new(test_document());
+        let draft = session.document.clone();
+        let load = |cache: &mut EditorGltfBrowserState, json| cache.load_test_directory(&root, path, json, Some(&draft));
+        let directory = load(&mut browser, document("骨骼", 0.0));
+        assert!(browser.ready_index(path, None).is_none());
         let source = Source::new(&root, path, 7, Some(&directory));
         let rows = data::Tree::new(directory, &AtomicBool::new(false)).unwrap();
         let tree = TreeState { last_central_glb: Some(4), selected: Some(source.clone()),
@@ -1098,7 +1111,7 @@ mod selection_tests {
         let mut animation = AnimationEditorState::default();
         animation.active = Some(root.join(path));
         animation.visible = true;
-        animation.sessions.insert(root.join(path), Session::new(test_document()));
+        animation.sessions.insert(root.join(path), session);
         assert!(animation.select_current_clip() && animation.enter_animation_edit());
         animation.current_mut().unwrap().select_node(0);
 
@@ -1223,7 +1236,7 @@ mod selection_tests {
         assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::SceneConfig);
 
         click(&mut app, 5, 4);
-        app.world_mut().resource_mut::<EditorGltfBrowserState>().load_test_file(&root, path, document("骨骼", 3.0));
+        load(&mut app.world_mut().resource_mut::<EditorGltfBrowserState>(), document("骨骼", 3.0));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
             app.update();
@@ -1243,7 +1256,7 @@ mod selection_tests {
         let rebound = app.world().resource::<TreeState>();
         assert!(rebound.work.is_none(), "只换模型实例时立即沿用同一文件目录和已选骨骼");
         assert_eq!(rebound.focus_target(&root, path, 8, 4), Some(FocusTarget::Node(1)));
-        app.world_mut().resource_mut::<EditorGltfBrowserState>().load_test_file(&root, path, document("不同骨骼", 0.0));
+        load(&mut app.world_mut().resource_mut::<EditorGltfBrowserState>(), document("不同骨骼", 0.0));
         app.update();
         assert!(app.world().resource::<GlbTreeSelection>().item.is_none(), "相同行号的其他对象不能冒用先前的选择");
         app.world_mut().resource_mut::<AssetPreviewState>().model = None;
@@ -1253,7 +1266,7 @@ mod selection_tests {
         let mut with_clip = document("不同骨骼", 0.0);
         with_clip["animations"] = serde_json::json!([{"name":"转身"}]);
         app.world_mut().resource_mut::<AssetPreviewState>().model = Some(AssetPreviewModelSession::new(9, Handle::default()));
-        app.world_mut().resource_mut::<EditorGltfBrowserState>().load_test_file(&root, path, with_clip.clone());
+        load(&mut app.world_mut().resource_mut::<EditorGltfBrowserState>(), with_clip.clone());
         let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
         loop {
             app.update();
@@ -1264,7 +1277,7 @@ mod selection_tests {
         let revision = app.world().resource::<TreeState>().revision;
         click(&mut app, revision, 0);
         with_clip["animations"][0]["channels"] = serde_json::json!([{"target":{"node":1}}]);
-        app.world_mut().resource_mut::<EditorGltfBrowserState>().load_test_file(&root, path, with_clip);
+        load(&mut app.world_mut().resource_mut::<EditorGltfBrowserState>(), with_clip);
         app.update();
         let pick = app.world().resource::<GlbTreeSelection>();
         assert_eq!(pick.item, Some(ContentItem { kind: ContentKind::Animation, id: 0 }));

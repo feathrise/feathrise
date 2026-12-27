@@ -98,7 +98,7 @@ pub struct PreviewJoint {
     pub socket: bool,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Source {
     pub path: PathBuf,
     /// 最近一次解码的只读基线。未编码的网格版本只从 structure 读取。
@@ -109,7 +109,8 @@ pub(super) struct Source {
     pub external_complete: bool,
     #[cfg(test)]
     pub buffers: Vec<Arc<[u8]>>,
-    pub original_clips: Vec<Clip>,
+    // 只改资源编号时复用解码基线。可编辑曲线仍属于各自的文档版本。
+    pub original_clips: Arc<[Clip]>,
     pub morph_nodes: Vec<Option<super::morph::MorphNode>>,
     pub preview_joints: Arc<[PreviewJoint]>,
     /// 动画预览可拾取挂点，但权重、IK 和骨骼编号只使用 preview_joints。

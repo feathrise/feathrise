@@ -9,7 +9,7 @@ use crate::{SceneEditorSystemSet, authoring::{EditorAuthoringSession, scene_moti
 use bevy::prelude::*;
 use feathrise_editor_ui::button_input::EditorButtonClick;
 use feathrise_scene_content::SceneId;
-use feathrise_editor_animation_model::request::SourceAnimationNode;
+use feathrise_editor_animation_model::request::{RevealGlbResource, SourceAnimationNode};
 use std::path::{Path, PathBuf};
 
 #[derive(Clone, Debug)]
@@ -83,6 +83,7 @@ fn matches_mesh(wanted: Option<&EditorGltfMeshSelection>, actual: Option<&Editor
 struct Pending {
     scene: Option<SceneId>,
     target: TreeTarget,
+    inspection: Option<RevealGlbResource>,
     viewport_ticket: Option<u64>,
     activate: bool,
     projection: u64,
@@ -113,8 +114,9 @@ struct SourceReveal {
 #[derive(Resource, Default)]
 pub(crate) struct TreeReveal {
     source: Option<SourceReveal>,
+    resource: Option<RevealGlbResource>,
     pending: Option<Pending>,
-    activation: Option<(Entity, Option<SceneId>, TreeTarget)>,
+    activation: Option<(Entity, Pending)>,
     search_click: Option<Entity>,
     pub(super) open_materials: bool,
     pub(in crate::ui) ready_tool: Option<(TreeItemBinding, SourceTool)>,
@@ -131,6 +133,7 @@ impl TreeReveal {
 
     pub(in crate::ui) fn cancel_source(&mut self) {
         self.source = None;
+        self.resource = None;
         self.ready_tool = None;
     }
 
@@ -183,7 +186,7 @@ impl TreeReveal {
     fn request(&mut self, scene: Option<SceneId>, target: TreeTarget, viewport_ticket: Option<u64>) {
         self.open_materials = false;
         self.cancel_source();
-        self.pending = Some(Pending { scene, target, viewport_ticket, activate: viewport_ticket.is_none(), projection: 0, cursor: 0, inner: None,
+        self.pending = Some(Pending { scene, target, inspection: None, viewport_ticket, activate: viewport_ticket.is_none(), projection: 0, cursor: 0, inner: None,
             ancestors: Some(Ancestor::Start) });
         self.activation = None; // 新的正式选择取代尚未送达的旧定位。
     }
@@ -230,12 +233,54 @@ impl TreeReveal {
 
 pub(super) fn install(app: &mut App) {
     app.init_resource::<TreeReveal>()
+        .add_observer(locate_resource)
         .add_systems(Update, activate_result.after(feathrise_editor_ui::EditorUiSystemSet::NumericInput)
             .before(SceneEditorSystemSet::Input))
         .add_systems(Update, prepare.after(crate::viewport::apply_layer_candidate)
             .after(crate::viewport::multi_select::advance_multi_selection)
             .after(super::refresh_gltf_browser_cache).in_set(SceneEditorSystemSet::Tasks))
         .add_systems(PostUpdate, finish.after(bevy::ui::UiSystems::PostLayout));
+}
+
+/// 体检和依赖页只指定引用来源。展开、滚动、选择及虚拟行复核继续走查找的同一条路径。
+fn locate_resource(event: On<RevealGlbResource>, mut reveal: ResMut<TreeReveal>, mut sidebar: ResMut<SceneEditorSidebarState>) {
+    reveal.cancel_source();
+    reveal.pending = None;
+    reveal.activation = None;
+    reveal.resource = Some(event.event().clone());
+    sidebar.navigator = crate::ui::sidebars::EditorNavigatorTab::SceneTree;
+    if !matches!(event.owner.kind, "nodes" | "animations") { sidebar.scene_tree.compact = false; }
+}
+
+fn resource_current(request: &RevealGlbResource, view: &TreeView) -> bool {
+    let (Some(media), Some(workspace), Some(state)) = (&view.media, &view.workspace, &view.animation) else { return false; };
+    request.cancel.upgrade().is_some_and(|flag| !flag.load(std::sync::atomic::Ordering::Acquire))
+        && view.selection.as_ref().is_some_and(|s| s.revision == request.revision)
+        && view.preview.as_ref().is_some_and(|p| p.selected_tab == request.tab && p.external_preview.is_none())
+        && media.animation_target(workspace.active_tab).map(|(id, _)| id) == request.target
+        && state.model_generation.as_ref().filter(|(path, _)| state.active.as_ref() == Some(path)).map(|(_, id)| *id) == request.generation
+        && state.active != state.failed && state.rig_preview.is_none()
+        && state.current().is_some_and(|s| request.version.matches(s) && !s.source_changed && s.pose.is_none())
+}
+
+fn resource_target(request: &RevealGlbResource, view: &TreeView, browser: &EditorGltfBrowserState,
+    editor: &SceneEditorState) -> Option<(Option<SceneId>, TreeTarget)> {
+    let active = view.animation.as_ref()?.active.as_ref()?;
+    if let Some(path) = view.path() {
+        if !view.menu_active(editor) || view.documents.as_ref()?.asset_root().join(path) != *active { return None; }
+        let raw = view.ready_index(browser)?.resource_row(request.owner)?;
+        return Some((None, TreeTarget::Asset { path: path.into(), revision: view.revision(), raw }));
+    }
+    // 场景中同一 GLB 可出现多次。只沿当前动画实例的挂载关系定位，不回退到任意同源对象。
+    let source = view.media.as_ref()?.scene_animation.as_ref()?;
+    if editor.selected_scene_id.as_ref() != Some(&source.scene)
+        || browser.placement_asset_paths.get(&source.instance) != Some(&source.path) { return None; }
+    let file = browser.mounted_file(&source.path)?;
+    let index = browser.ready_index(&source.path, Some(&view.animation.as_ref()?.current()?.document))?;
+    if &file.path != active || !std::sync::Arc::ptr_eq(index, &file.index) { return None; }
+    let raw = file.index.resource_row(request.owner)?;
+    file.index.scene_row(raw, browser.compact_tree).ok()?;
+    Some((Some(source.scene.clone()), TreeTarget::Mounted(FileRow::at(file, Some(source.instance.clone()), raw, browser))))
 }
 
 fn prepare(
@@ -261,6 +306,23 @@ fn prepare(
     let tool;
     let asset_scope = {
         let view = asset.p0();
+        if reveal.pending.as_ref().and_then(|p| p.inspection.as_ref()).is_some_and(|r| !resource_current(r, &view)) {
+            reveal.pending = None;
+        }
+        if let Some(request) = reveal.resource.take() && resource_current(&request, &view) {
+            // 切换完整树后须等待原投影采用，旧 revision 不能选中新行。
+            if view.path().is_some() && view.state().and_then(TreeState::result)
+                .and_then(|rows| rows.as_ref().ok()).is_some_and(|tree| tree.compact() != view.compact()) {
+                reveal.resource = Some(request);
+                return;
+            }
+            let Some((scene, target)) = resource_target(&request, &view, &browser, &editor) else {
+                editor.status = "当前目录没有可定位的行，请按报告中的编号和字段检查来源。".into();
+                return;
+            };
+            reveal.find(scene, target);
+            if let Some(pending) = reveal.pending.as_mut() { pending.inspection = Some(request); }
+        }
         tool = reveal.resolve_source(&view, &browser, &mut editor);
         view.path().map(|path| {
             let available = reveal.pending.as_ref().is_some_and(|request| matches!(&request.target,
@@ -460,14 +522,15 @@ fn finish(
     }
     let request = reveal.pending.take().expect("已核对当前定位");
     if request.activate {
-        reveal.activation = Some((entity, request.scene, request.target));
+        reveal.activation = Some((entity, request));
     }
 }
 
 fn activate_result(mut reveal: ResMut<TreeReveal>, editor: Res<SceneEditorState>, sidebar: Res<SceneEditorSidebarState>,
     asset: TreeView, browser: Res<EditorGltfBrowserState>, mut rows: Query<(Option<&SceneObjectRow>, Option<&Slot>, Option<&SceneEditorGltfBrowserRow>, &mut EditorButtonClick), Or<(With<SceneObjectRow>, With<Slot>)>>) {
     reveal.search_click = None;
-    let Some((entity, scene, target)) = reveal.activation.take() else { return; };
+    let Some((entity, Pending { scene, target, inspection, .. })) = reveal.activation.take() else { return; };
+    if inspection.as_ref().is_some_and(|request| !resource_current(request, &asset)) { return; }
     let current = if let TreeTarget::Asset { path, revision, .. } = &target {
         asset.path() == Some(path.as_str()) && asset.revision() == *revision
     } else { asset.path().is_none() && editor.selected_scene_id.as_ref() == scene.as_ref() };

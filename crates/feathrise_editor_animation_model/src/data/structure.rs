@@ -16,7 +16,6 @@ mod geometry_buffer;
 mod mesh;
 mod surface_work;
 mod extensions;
-mod materials;
 pub use mesh::{EditFace, MeshEditingData};
 pub use mesh::{MeshModifierEdit, MeshModifiers};
 mod loose_placements;
@@ -31,6 +30,7 @@ mod garment;
 pub use skeleton::{JointEdit, is_manual_joint};
 pub(super) use skeleton::joint_set;
 mod transfer;
+pub use transfer::{GlbCleanupItem, GlbCleanupPreview};
 pub use transfer::{
     GlbDependencies, GlbDependency, GlbDependencyIssue, GlbResourceId, GlbResourceUse, visit_material_textures,
     visit_texture_images,
@@ -80,6 +80,12 @@ pub struct GlbStructure {
     pub(super) external: Arc<[super::external::FrozenExternal]>,
 }
 
+enum StructureEdit {
+    General,
+    Mesh(usize),
+    Cleanup,
+}
+
 impl AnimationDocument {
     pub fn has_structure_draft(&self) -> bool { self.structure_disk.is_some() }
 
@@ -107,7 +113,7 @@ impl AnimationDocument {
 
     /// 无实际变更时跳过重新编码和文档历史，避免面外缩放等手势产生空提交。
     pub fn edit_structure_if_changed(&self, edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
-        self.edit_structure_checked(None, edit)
+        self.edit_structure_checked(StructureEdit::General, edit)
     }
 
     /// 原生网格和场景作者配方共存时，只在节点级追加事务验证通过后刷新作者校验。
@@ -117,14 +123,14 @@ impl AnimationDocument {
         if self.scene_author_mesh_node(node)?.is_some() {
             return self.edit_surface_if_changed(node, edit);
         }
-        self.edit_structure_checked(Some(node), edit)
+        self.edit_structure_checked(StructureEdit::Mesh(node), edit)
     }
 
-    fn edit_structure_checked(&self, mesh_node: Option<usize>, edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
+    fn edit_structure_checked(&self, kind: StructureEdit, edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
         let previous = self.structure_snapshot()?;
         let mut structure = previous.as_ref().clone();
         if !edit(&mut structure)? { return Ok(None); }
-        if let Some(node) = mesh_node {
+        if let StructureEdit::Mesh(node) = kind {
             // 带场景配方的原生节点也只改结构。内存中先核验追加范围并刷新可信摘要，
             // 文件交接时再由 SDK 对照最后一次通过校验的完整版本复核所有作者配方。
             // 只有持有作者几何摘要的场景才能重绑。仅有场景 ID 的普通模型仍允许
@@ -135,6 +141,19 @@ impl AnimationDocument {
                 previous.finish_mesh_geometry_change(&mut structure, node)?;
             }
             return self.adopt_document(self.from_draft_structure(structure)?);
+        }
+        // 清理只重排四张资源表和引用，不改节点、关节、采样器或 BIN。未合并其他
+        // 草稿的内嵌模型可以共享原曲线基线，直到实际保存才打包。场景及外链仍完整复核。
+        if matches!(kind, StructureEdit::Cleanup) && Arc::ptr_eq(&previous, &self.source.structure)
+            && previous.external.is_empty() && !previous.has_scene_marker()?
+        {
+            let mut next = self.clone();
+            let source = Arc::make_mut(&mut next.source);
+            source.structure = Arc::new(structure);
+            source.deferred_geometry = true;
+            next.materials = Default::default();
+            next.follow_structure_disk(self);
+            return Ok(Some(next));
         }
         let updated = structure.encode()?;
         // 已采用的结构快照可能包含合法的表面转换，磁盘只用于保存冲突。

@@ -264,7 +264,7 @@ impl AnimationDocument {
                 external_complete: !missing_external_image,
                 #[cfg(test)]
                 buffers,
-                original_clips: clips.clone(),
+                original_clips: Arc::from(clips.as_slice()),
                 morph_nodes,
                 joint_slots: preview_joints.iter().enumerate().map(|(i, joint)| (joint.node, i)).collect(),
                 preview_joints,

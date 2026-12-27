@@ -97,9 +97,16 @@ pub struct MeshGeometryTarget {
     pub generation: u64,
 }
 
-/// 结构历史属于同一文档；来源用于只对权重事务延续问题帧身份。
+/// 结构历史属于同一文档。权重延续问题帧身份，清理需在跨越原编号时复查场景。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StructureOrigin { General, Weights }
+pub enum StructureOrigin { General, Weights, Cleanup(CleanupScope) }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CleanupScope {
+    id: u64,
+    mesh: Option<usize>,
+    material: Option<usize>,
+}
 
 /// 历史只保存被编辑的关键帧，避免每次修改都保留整个动作文件。
 #[derive(Clone)]
@@ -444,6 +451,8 @@ pub struct Session {
     pub elapsed: f64,
     pub page: usize,
     pub history: Vec<Edit>,
+    // 从已保存版本到当前版本经过的清理，每项只存累计变号边界，不复制文档和资源清单。
+    cleanup_steps: Vec<CleanupScope>,
     pub cursor: usize,
     pub saved_cursor: Option<usize>,
     /// 只有原 GLB 保存事务采用了回读文档，才为本文件记录请求和确切版本。
@@ -671,6 +680,7 @@ impl Session {
             elapsed: 0.0,
             page: 0,
             history: Vec::new(),
+            cleanup_steps: Vec::new(),
             cursor: 0,
             saved_cursor: Some(0),
             disk_save: None,
@@ -701,6 +711,7 @@ impl Session {
     }
 
     pub fn record_disk_save(&mut self, request: u64) {
+        self.cleanup_steps.clear();
         self.disk_save = Some((request, AnimationDocumentVersion::capture(self)));
     }
 
@@ -825,8 +836,80 @@ pub struct DependencyReport {
     pub selected: usize,
 }
 
+/// 检查、体检与清理共用同一个工作槽，清理只在用户确认时移交已预览的文档。
+pub enum InspectionReport {
+    Dependencies(DependencyReport),
+    Cleanup(CleanupReview),
+}
+
+pub struct CleanupReview {
+    pub preview: GlbCleanupPreview,
+    pub impact: Arc<CleanupImpact>,
+}
+
+/// 场景扫描只借用文件名和首个变号边界，不能把大文档或清单留在主帧释放。
+pub struct CleanupImpact {
+    pub source: String,
+    // 紧凑重排保持原顺序。从首个删除项起，原编号一定删除或前移。
+    pub first_mesh: Option<usize>,
+    pub first_material: Option<usize>,
+}
+
+/// 场景宿主按原摆放检查预算核对已打开的草稿与历史，只持有本次预览的弱引用。
+#[derive(Resource, Default)]
+pub struct CleanupReferences {
+    pub review: std::sync::Weak<CleanupImpact>,
+    pub result: Option<Result<(), String>>,
+}
+
+/// 清理确认后仍可切换场景。对将再次改变磁盘编号的历史或保存，仅按本次影响发起新核查。
+pub struct CleanupGate {
+    pub path: PathBuf,
+    pub origin: Option<super::host::GlbSaveOrigin>,
+    pub version: AnimationDocumentVersion,
+    pub impact: Arc<CleanupImpact>,
+    pub submitted: bool,
+    pub rejection: Option<String>,
+}
+
+impl Session {
+    // 跨过同一笔历史两次就回到上一编号空间。分支截断后也能保留与磁盘之间尚未抵消的变化。
+    fn cleanup_push(&self, mut step: CleanupScope) -> Option<CleanupScope> {
+        if let Some(last) = self.cleanup_steps.last() {
+            if last.id == step.id { return None; }
+            step.mesh = step.mesh.into_iter().chain(last.mesh).min();
+            step.material = step.material.into_iter().chain(last.material).min();
+        }
+        Some(step)
+    }
+
+    pub fn record_cleanup(&mut self, step: CleanupScope) {
+        if let Some(next) = self.cleanup_push(step) {
+            self.cleanup_steps.push(next);
+        } else {
+            self.cleanup_steps.pop();
+        }
+    }
+
+    pub fn cleanup_gate(&self, path: &Path, origin: Option<&super::host::GlbSaveOrigin>,
+        history: Option<CleanupScope>) -> Option<CleanupGate> {
+        let scope = match history {
+            Some(step) => self.cleanup_push(step).or_else(|| self.cleanup_steps.iter().rev().nth(1).copied()),
+            None => self.cleanup_steps.last().copied(),
+        }?;
+        Some(CleanupGate {
+            path: path.to_owned(), origin: origin.cloned(), version: AnimationDocumentVersion::capture(self),
+            impact: Arc::new(CleanupImpact {
+                source: origin.map_or_else(String::new, |o| o.relative.clone()),
+                first_mesh: scope.mesh, first_material: scope.material,
+            }),
+            submitted: false, rejection: None,
+        })
+    }
+}
+
 pub enum TaskResult {
-    Dependencies(Result<DependencyReport, String>),
+    Dependencies(Result<InspectionReport, String>),
     Quality(Result<QualityReport, String>),
     MixPreview { snapshot: ClipSnapshot, duration: f32, events: Arc<[EventSlot]>, motion: Option<Arc<RootMotionClips>> },
     ModelEdit { owner: ModelEditOwner, expected: Arc<AnimationDocument>, origin: StructureOrigin,
@@ -1239,6 +1322,7 @@ pub struct AnimationEditorState {
     pub save_request_id: u64,
     /// 单槽保存只冻结轻量来源；成功后才发布已核验的精确前后文档身份。
     pub pending_saved_document: Option<AnimationDocumentVersion>,
+    pub cleanup_gate: Option<CleanupGate>,
     pub saved_document_transition: Option<(std::sync::Weak<AnimationDocument>, std::sync::Weak<AnimationDocument>)>,
     /// 单个后台写入槽发布的磁盘变更，由宿主恰好消费一次。
     pub glb_publication: Option<GlbPublication>,
@@ -1254,7 +1338,7 @@ pub struct AnimationEditorState {
     /// 本轮组合的唯一授权，切工程、文件或目标热更立即撤销；后台发布仅持弱引用。
     pub composition_ticket: Option<Arc<()>>,
     /// 单槽任务完成后交给选区面板复核版本；未通过复核的回执不能显示。
-    pub ready_dependencies: Option<Result<DependencyReport, String>>,
+    pub ready_dependencies: Option<Result<InspectionReport, String>>,
     pub rig_bake: Option<RigBake>,
     pub mix: Option<MixDraft>,
     /// 报告与单键校正预览不属于草稿。只有明确确认的修复副本进入文档历史。
@@ -1315,6 +1399,7 @@ impl Default for AnimationEditorState {
             project_save_receipt: None,
             save_request_id: 0,
             pending_saved_document: None,
+            cleanup_gate: None,
             saved_document_transition: None,
             glb_publication: None,
             glb_publication_sequence: 0,
@@ -1396,9 +1481,18 @@ impl AnimationEditorState {
         else { None }
     }
 
+    pub fn cleanup_write_blocker(&self, source: &Path) -> Option<&'static str> {
+        self.source_write_blocker(source).or_else(|| {
+            // 只查文件已有的别名索引，不能让另一份脏会话继续保存重排前的数字引用。
+            self.sessions.source_drafts(source).any(|(path, _)| path != source)
+                .then_some("请先完成当前源 GLB 的保存或文件操作")
+        })
+    }
+
     /// 编辑交接和工程文件服务沿用同一在途盘点，其他源不受当前文件影响。
     pub fn has_source_work(&self, matches: impl Fn(&Path) -> bool) -> bool {
         self.work.as_ref().is_some_and(|work| matches(&work.path))
+            || self.cleanup_gate.as_ref().is_some_and(|gate| matches(&gate.path))
             || self.composition_output.as_deref().is_some_and(&matches)
             || self.pending_model.as_ref().is_some_and(|pending| matches(&pending.source))
             || self.mesh_geometry_work.as_ref().is_some_and(|work| matches(&work.source))
@@ -1411,7 +1505,8 @@ impl AnimationEditorState {
     /// 只有 begin_document_save 冻结了原件版本。另存所选共用任务槽，写的是独立输出文件。
     pub fn saving_source(&self) -> Option<&Path> {
         self.pending_saved_document.as_ref()?;
-        Some(&self.work.as_ref()?.path)
+        self.work.as_ref().map(|work| work.path.as_path())
+            .or_else(|| self.cleanup_gate.as_ref().map(|gate| gate.path.as_path()))
     }
 
     pub fn requested_save_source(&self) -> Option<&Path> {
@@ -1748,7 +1843,8 @@ impl AnimationEditorState {
                 }))
     }
     pub fn busy(&self) -> bool {
-        self.work.is_some() || self.retired.is_some() || self.pending.is_some() || self.pending_model.is_some()
+        self.work.is_some() || self.cleanup_gate.is_some() || self.retired.is_some()
+            || self.pending.is_some() || self.pending_model.is_some()
     }
 
     /// 独立 GLB 网格和形态键提交同一个文档任务，完成后由普通历史更新及保存流程接管。
@@ -1778,6 +1874,25 @@ impl AnimationEditorState {
         self.queue_structure_edit_checked(source, Some(expected), None, edit)
     }
 
+    /// 清理确认只移交已展示的候选。与网格提交共用结构历史及文档工作槽。
+    pub fn queue_prepared_cleanup(&mut self, source: &Path, expected: &Arc<AnimationDocument>,
+        after: Arc<AnimationDocument>, impact: &CleanupImpact) -> Result<(), String> {
+        if !Self::prepared_structure_matches(expected, &after) {
+            return Err("清理预览已过期，请重新检查未使用资源".into());
+        }
+        let scope = CleanupScope { id: next_animation_revision(), mesh: impact.first_mesh, material: impact.first_material };
+        self.queue_document_edit_checked(source, Some(expected), None, None, StructureOrigin::Cleanup(scope),
+            None, move |_| Ok(Some(after)))?;
+        self.composition_ticket = Some(Arc::new(()));
+        Ok(())
+    }
+
+    fn prepared_structure_matches(expected: &AnimationDocument, after: &AnimationDocument) -> bool {
+        !after.read_only && after.has_structure_draft() && after.source_path() == expected.source_path()
+            && Arc::ptr_eq(&expected.source_identity, &after.source_identity)
+            && Arc::ptr_eq(expected.disk_bytes(), after.disk_bytes())
+    }
+
     /// 确认采用画布已验证的同一候选。路径、会话、保存基线与原文档身份均不得跨版本套用。
     pub fn queue_prepared_mesh_edit(
         &mut self, source: &Path, expected: &Arc<AnimationDocument>, node: usize,
@@ -1785,10 +1900,9 @@ impl AnimationEditorState {
         after: Arc<AnimationDocument>,
         check_source: impl FnOnce() -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
-        if after.read_only || !after.has_structure_draft() || after.source_path() != expected.source_path()
-            || !Arc::ptr_eq(&expected.source_identity, &after.source_identity)
-            || !Arc::ptr_eq(expected.disk_bytes(), after.disk_bytes())
-        { return Err("网格预览不属于当前文档或保存基线，请重新开始编辑".into()); }
+        if !Self::prepared_structure_matches(expected, &after) {
+            return Err("网格预览不属于当前文档或保存基线，请重新开始编辑".into());
+        }
         let apply = move |_: &AnimationDocument| {
             check_source()?;
             Ok(Some(after))
@@ -1909,6 +2023,7 @@ impl AnimationEditorState {
         let before = session.document.clone();
         let generation = self.model_generation.as_ref().filter(|(path, _)| path == source).map(|(_, id)| *id);
         let geometry_node = mesh.and_then(|(node, kind)| (kind == MeshCommitKind::Geometry).then_some(node));
+        let cleanup_path = matches!(origin, StructureOrigin::Cleanup(_)).then(|| source.to_owned());
         self.playing = false;
         self.work = Some(Work {
             path: source.to_owned(), generation,
@@ -1932,8 +2047,20 @@ impl AnimationEditorState {
                         let history = if let Some(node) = geometry_node {
                             Edit::MeshGeometry { before, after: after.clone(), node }
                         } else { Edit::Structure { before, after: after.clone(), origin } };
+                        let document = ((*after).clone(), Some(Metadata::new(&after)));
+                        // 确认可能晚于预览很久。最后一步转交 IO 池复核原件和冻结外链，不在输入帧读盘。
+                        let document = if let Some(path) = cleanup_path {
+                            let baseline = expected.clone();
+                            match bevy::tasks::IoTaskPool::get().spawn(async move {
+                                baseline.disk_unchanged(&path)
+                            }).await {
+                                Ok(true) => Ok(document),
+                                Ok(false) => Err("GLB 或外链已变化，未应用清理".into()),
+                                Err(error) => Err(error),
+                            }
+                        } else { Ok(document) };
                         TaskResult::Edit {
-                            document: Ok(((*after).clone(), Some(Metadata::new(&after)))),
+                            document,
                             action: PendingAction::Edit(history),
                             key: None, target: (0, 0), selection: None, feedback: None,
                         }
@@ -2191,6 +2318,29 @@ impl BindingState {
 mod session_cache_tests {
     use super::*;
     use crate::data::tests::test_document;
+
+    #[test]
+    fn cleanup_recheck_follows_the_saved_version_across_multiple_steps_and_branches() {
+        let mut session = Session::new(test_document());
+        let path = Path::new("models/a.glb");
+        let first = CleanupScope { id: 1, mesh: Some(7), material: None };
+        let second = CleanupScope { id: 2, mesh: Some(3), material: Some(1) };
+        assert!(session.cleanup_gate(path, None, None).is_none());
+        session.record_cleanup(first);
+        session.record_cleanup(second);
+        let both = session.cleanup_gate(path, None, None).unwrap().impact;
+        assert_eq!((both.first_mesh, both.first_material), (Some(3), Some(1)));
+        let back = session.cleanup_gate(path, None, Some(second)).unwrap().impact;
+        assert_eq!((back.first_mesh, back.first_material), (Some(7), None));
+        session.record_cleanup(second);
+        assert!(session.cleanup_gate(path, None, Some(first)).is_none());
+        session.record_disk_save(1);
+        assert!(session.cleanup_gate(path, None, None).is_none());
+        session.record_cleanup(first); // 保存后撤销，接着在旧版本上另起分支。
+        session.record_cleanup(CleanupScope { id: 3, mesh: Some(9), material: Some(5) });
+        let branch = session.cleanup_gate(path, None, None).unwrap().impact;
+        assert_eq!((branch.first_mesh, branch.first_material), (Some(7), Some(5)));
+    }
 
     #[test]
     fn mesh_receipt_requires_the_exact_candidate_at_the_current_history_cursor() {

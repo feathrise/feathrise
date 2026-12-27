@@ -542,7 +542,16 @@ impl EditorGltfBrowserState {
 
     #[cfg(test)]
     pub(crate) fn load_test_file(&mut self, root: &std::path::Path, relative: &str, document: serde_json::Value) -> std::sync::Arc<content::Index> {
-        let asset = CachedGltfAsset::test_file(root.join(relative).to_str().unwrap(), document);
+        self.load_test_directory(root, relative, document, None)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn load_test_directory(
+        &mut self, root: &std::path::Path, relative: &str, document: serde_json::Value,
+        draft: Option<&std::sync::Arc<feathrise_editor_animation_model::data::AnimationDocument>>,
+    ) -> std::sync::Arc<content::Index> {
+        let mut asset = CachedGltfAsset::test_file(root.join(relative).to_str().unwrap(), document);
+        asset.draft = draft.map(std::sync::Arc::downgrade);
         let directory = asset.file.as_ref().unwrap().index.clone();
         self.assets.insert(relative.into(), asset);
         directory

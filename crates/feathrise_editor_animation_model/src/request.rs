@@ -15,6 +15,18 @@ pub use tree_selection::{GlbNodeTransform, GlbTreeAction, GlbTreeProperties, Glb
 #[derive(Component)]
 pub struct GlbContentDropTarget(pub String);
 
+/// 依赖与体检只提交来源身份。场景树使用同一份已发布目录查找、展开和选中，不按显示名猜测。
+#[derive(Event, Clone)]
+pub struct RevealGlbResource {
+    pub owner: crate::data::GlbResourceId,
+    pub version: crate::resources::AnimationDocumentVersion,
+    pub tab: Option<u64>,
+    pub target: Option<u64>,
+    pub generation: Option<u64>,
+    pub revision: u64,
+    pub cancel: std::sync::Weak<std::sync::atomic::AtomicBool>,
+}
+
 /// GLB 对象属性复制单个网格节点，目标修权页只读该版本，绝不移动或保存服装源。
 #[derive(Resource, Default)]
 pub struct GarmentClipboard(pub Option<GarmentCopy>);

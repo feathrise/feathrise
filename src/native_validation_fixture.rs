@@ -66,6 +66,7 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
         for (name, bytes) in [("motion-a.glb", action.as_slice()), ("motion-b.glb", action.as_slice()), ("actor.glb", model.as_slice())] {
             fs::write(staging.join("scene").join(name), bytes).map_err(|e| e.to_string())?;
         }
+        write_new(&staging.join("scene/asset-health.glb"), &asset_health_fixture()?)?;
     }
     if label == "常驻工程对比" && std::env::var("FEATHRISE_EMBEDDED_SCENARIO").as_deref() == Ok("project-components") {
         let mut scene = read_sample_placements(&staging)?;
@@ -259,6 +260,22 @@ fn write_animation(assets: &Path) -> Result<(), String> {
     glb.extend_from_slice(&0x004e4942_u32.to_le_bytes());
     glb.extend_from_slice(&binary);
     write_new(&assets.join("scene/animation.glb"), &glb)
+}
+
+/// 预览器可以忽略可选扩展。体检必须发现两份未使用的同名材质，并按文件编号定位第二份。
+pub(super) fn asset_health_fixture() -> Result<Vec<u8>, String> {
+    let bytes = include_bytes!("../crates/feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb");
+    let mut glb = bevy::gltf::gltf::Glb::from_slice(bytes).map_err(|e| e.to_string())?;
+    let mut doc: Value = serde_json::from_slice(&glb.json).map_err(|e| e.to_string())?;
+    let materials = doc["materials"].as_array_mut().ok_or("体检夹具缺少材质表")?;
+    if materials.len() != 1 { return Err("体检夹具的初始材质数量已变".into()); }
+    materials.extend([
+        json!({"name":"FixtureMaterial","extensions":{"VENDOR_health_first":{}}}),
+        json!({"name":"FixtureMaterial","extensions":{"VENDOR_health_second":{}}}),
+    ]);
+    doc["extensionsUsed"] = json!(["VENDOR_health_first", "VENDOR_health_second"]);
+    glb.json = serde_json::to_vec(&doc).map_err(|e| e.to_string())?.into();
+    glb.to_vec().map_err(|e| e.to_string())
 }
 
 /// 两个对象共享一份含上下两个图元的网格，验证替换只影响左下三角，并保留原动画。

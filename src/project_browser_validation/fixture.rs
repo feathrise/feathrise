@@ -361,6 +361,31 @@ pub(super) fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
     glb.document["materials"] = json!([{"doubleSided":true,"pbrMetallicRoughness":{
         "baseColorFactor":[0.82,0.31,0.08,1.0],"metallicFactor":0.0,"roughnessFactor":0.8
     }}]);
+    if !skinned && reverse_first_triangle && std::env::var(super::CHARACTER).as_deref() == Ok("cleanup") {
+        // 0 号网格所属对象已移除。其材质的发光贴图和剩余对象的基础色共用 1 号纹理。
+        // 保留项都排在孤立项之后，防止只核对资源数量时漏掉错误的重编号。
+        let png = include_bytes!("../../tests/fixtures/scene/albedo.png");
+        let view = glb.views.len();
+        glb.views.push(json!({"buffer":0,"byteOffset":glb.binary.len(),"byteLength":png.len()}));
+        glb.binary.extend_from_slice(png);
+        glb.binary.resize(glb.binary.len().next_multiple_of(4), 0);
+        let j = &mut glb.document;
+        j["nodes"][0]["mesh"] = json!(1);
+        let mut live = j["meshes"][0].clone();
+        live["primitives"][0]["material"] = json!(1);
+        live["name"] = json!("使用中");
+        j["meshes"][0]["name"] = json!("旧网格");
+        j["meshes"].as_array_mut().unwrap().push(live);
+        let mut material = j["materials"][0].clone();
+        material["name"] = json!("保留材质");
+        material["pbrMetallicRoughness"]["baseColorTexture"] = json!({"index":1});
+        j["materials"] = json!([{"name":"旧材质","emissiveTexture":{"index":1},
+            "pbrMetallicRoughness":{"baseColorTexture":{"index":0}}},material]);
+        j["samplers"] = json!([{"wrapS":33071},{"wrapS":10497}]);
+        j["textures"] = json!([{"name":"旧纹理","source":0,"sampler":0},{"name":"共用纹理","source":1,"sampler":1}]);
+        j["images"] = json!([{"name":"旧图像","mimeType":"image/png","bufferView":view},
+            {"name":"共用图像","mimeType":"image/png","bufferView":view}]);
+    }
     if skinned && reverse_first_triangle {
         // 故意让独占副本缺少一个可识别的关节名。手动校正不能依赖外部来源动作。
         if std::env::var(super::CHARACTER).as_deref() == Ok("humanoid") {
