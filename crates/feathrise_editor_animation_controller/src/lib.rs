@@ -2,6 +2,7 @@
 
 mod components;
 mod edit;
+mod graph;
 mod preview;
 mod resources;
 mod systems;
@@ -43,7 +44,7 @@ fn install_editing(app: &mut App) {
         .init_resource::<ControllerPreviewRequest>()
         .init_resource::<Playback>()
         .add_message::<PickControllerClip>()
-        .add_systems(Update, (view::preview_controls, view::input, view::picks, systems::publish).chain()
+        .add_systems(Update, (view::preview_controls, view::graph_pointer, view::input, view::picks, systems::publish).chain()
             .after(DocumentStage::Entry).before(DocumentStage::Actions).in_set(SceneEditorSystemSet::Input))
         .add_systems(Update, (systems::sync, systems::publish).chain()
             .after(DocumentStage::Drive).in_set(SceneEditorSystemSet::Tasks));

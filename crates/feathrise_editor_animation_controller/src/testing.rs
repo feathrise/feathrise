@@ -22,6 +22,7 @@ pub fn install(app: &mut App, root: PathBuf, mut document: Document) {
         .init_asset::<Font>()
         .init_resource::<SceneEditorSidebarState>()
         .init_resource::<ButtonInput<KeyCode>>()
+        .init_resource::<ButtonInput<MouseButton>>()
         .init_resource::<InputFocus>()
         .init_resource::<AccumulatedMouseScroll>()
         .insert_resource(DocumentContext { open: true, ..default() })
@@ -59,9 +60,14 @@ pub(super) fn fields(app: &mut App, values: &[(view::Field, &str)], action: view
         app.world_mut().spawn((field.clone(), text)).id()
     }).collect();
     if let Some(Dialog::Group(draft)) = app.world().resource::<Studio>().dialog.clone() {
+        let name = draft.graph.active().map(|g| (view::Field::GraphName, g.name.clone()));
+        let factor = draft.graph.selected_node().and_then(|node| match node.op {
+            feathrise_character::character_animation::BlendOp::Mix { factor, .. } => Some((view::Field::GraphFactor, factor.to_string())),
+            _ => None,
+        });
         let defaults = [(view::Field::Name, draft.name), (view::Field::UpperBodyRoot, draft.upper_body_root),
             (view::Field::AxisParameter, draft.parameter), (view::Field::DirectionParameter, draft.direction_parameter),
-            (view::Field::SyncGroup, draft.sync_group)].into_iter()
+            (view::Field::SyncGroup, draft.sync_group)].into_iter().chain(name).chain(factor)
             .chain(draft.members.into_iter().enumerate().flat_map(|(index, member)|
                 [(view::Field::MemberWeight(index), member.weight), (view::Field::MemberBones(index), member.bones),
                     (view::Field::AxisThreshold(index), member.threshold), (view::Field::AxisDegrees(index), member.degrees),

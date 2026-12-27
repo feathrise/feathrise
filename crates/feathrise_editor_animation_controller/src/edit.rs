@@ -67,6 +67,7 @@ impl Edit {
         match self {
             Self::Group(draft) => {
                 if draft.name.trim().is_empty() { return Err("请输入混合规则名称".into()); }
+                draft.graph.apply(doc)?;
                 let blend_space = draft.blend_space(doc)?;
                 let group = StateGroup { id: draft.id.clone(), name: draft.name, layer: draft.kind,
                     members: draft.members.into_iter().map(|member| member.member).collect(), blend_space };
@@ -83,6 +84,10 @@ impl Edit {
                 doc.groups.swap(index, target);
             }
             Self::RemoveGroup(kind, id) => {
+                for graph in &mut doc.blend_graphs {
+                    // 删除使用者只解除这条绑定，保留共享图和其他规则。
+                    graph.bindings.retain(|b| b.layer != kind || b.rule != id);
+                }
                 doc.groups.retain(|group| group.layer != kind || group.id != id);
                 let layer = doc.layers.iter_mut().find(|layer| layer.kind == kind).ok_or("状态层已不存在")?;
                 layer.transitions.retain_mut(|edge| {
@@ -133,6 +138,9 @@ impl Edit {
                 }
             }
             Self::RemoveState(kind, id) => {
+                if let Some(graph) = doc.blend_graphs.iter().find(|graph| graph.mentions(kind, &id)) {
+                    return Err(format!("混合图「{}」仍引用此状态，请先调整对应节点", graph.name));
+                }
                 if doc.groups.iter().any(|group| group.members.iter().any(|member| member.layer == kind && member.state == id)) {
                     return Err("混合规则仍引用此状态，请先移除规则中的成员".into());
                 }

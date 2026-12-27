@@ -36,18 +36,27 @@ impl CanvasPointer<'_, '_> {
     }
 
     pub fn start_on(&self, canvas: Option<Entity>, button: PointerButton, fallback: Option<Vec2>) -> Option<Vec2> {
-        let Some(press) = self.location(button, true) else { return fallback; };
+        self.visible_point(canvas, button, true, fallback)
+    }
+
+    /// 连线等需要命中可见目标的拖放使用松开时的裁剪与遮挡，既有时间轴仍允许拖出画布。
+    pub fn release_inside(&self, canvas: Entity, button: PointerButton, fallback: Option<Vec2>) -> Option<Vec2> {
+        self.visible_point(Some(canvas), button, false, fallback)
+    }
+
+    fn visible_point(&self, canvas: Option<Entity>, button: PointerButton, down: bool, fallback: Option<Vec2>) -> Option<Vec2> {
+        let Some(location) = self.location(button, down) else { return fallback; };
         let canvas = canvas?;
-        if !self.hit.covers(press, canvas) { return None; }
-        let start = self.hit.normalized(press, canvas)?;
-        // 光标已经移开时，按原位置检查遮挡。渲染层可冒泡到画布，按钮和浮窗不能穿透。
-        if fallback != Some(start) {
-            let hit = self.hit.target_at(press, |_| true)?;
+        if !self.hit.covers(location, canvas) { return None; }
+        let point = self.hit.normalized(location, canvas)?;
+        // 松开时拖动仍被捕获，不能用悬停态代替实际遮挡。渲染层可冒泡到画布，按钮和浮窗不能穿透。
+        if !down || fallback != Some(point) {
+            let hit = self.hit.target_at(location, |_| true)?;
             let owner = std::iter::once(hit).chain(self.parents.iter_ancestors(hit))
                 .find(|entity| self.controls.contains(*entity))?;
             if owner != canvas { return None; }
         }
-        Some(start)
+        Some(point)
     }
 
     pub fn position(&self, cursor: Option<Vec2>) -> Option<Vec2> {

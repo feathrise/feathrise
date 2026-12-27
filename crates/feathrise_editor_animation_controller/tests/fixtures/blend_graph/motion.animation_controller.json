@@ -1,0 +1,178 @@
+{
+  "schema_version": 1,
+  "preview_model": "scene/p18-rig.glb",
+  "upper_body_root": "Spine",
+  "parameters": [],
+  "layers": [
+    {
+      "kind": "base",
+      "initial": "move",
+      "states": [
+        {
+          "id": "move",
+          "name": "移动",
+          "clip": {
+            "path": "scene/p18-rig.glb",
+            "name": "Stride"
+          },
+          "looping": true,
+          "position": [
+            0,
+            0
+          ],
+          "mask": "lower_body"
+        },
+        {
+          "id": "slash",
+          "name": "上半身挥剑",
+          "clip": {
+            "path": "scene/p18-rig.glb",
+            "name": "Slash"
+          },
+          "looping": true,
+          "position": [
+            0,
+            0
+          ],
+          "mask": "upper_body"
+        },
+        {
+          "id": "breath",
+          "name": "呼吸",
+          "clip": {
+            "path": "scene/p18-rig.glb",
+            "name": "BreathingDelta"
+          },
+          "looping": true,
+          "position": [
+            0,
+            0
+          ],
+          "mask": "upper_body"
+        }
+      ],
+      "transitions": [
+        {
+          "id": "move-slash",
+          "from": "move",
+          "to": "slash",
+          "conditions": [],
+          "blend_seconds": 0,
+          "exit_on_finish": false
+        },
+        {
+          "id": "slash-move",
+          "from": "slash",
+          "to": "move",
+          "conditions": [],
+          "blend_seconds": 0,
+          "exit_on_finish": false
+        }
+      ]
+    }
+  ],
+  "groups": [
+    {
+      "id": "ensemble",
+      "name": "移动、挥剑和呼吸",
+      "layer": "base",
+      "members": [
+        {
+          "layer": "base",
+          "state": "move",
+          "mask": "lower_body",
+          "weight": 1,
+          "blend": "blend",
+          "looping": true
+        },
+        {
+          "layer": "base",
+          "state": "slash",
+          "mask": "upper_body",
+          "weight": 1,
+          "blend": "blend",
+          "looping": true
+        },
+        {
+          "layer": "base",
+          "state": "breath",
+          "mask": "upper_body",
+          "weight": 1,
+          "blend": "add",
+          "looping": true
+        }
+      ]
+    }
+  ],
+  "blend_graphs": [
+    {
+      "id": "body",
+      "name": "上下身",
+      "nodes": [
+        {
+          "id": "move",
+          "position": [
+            16,
+            36
+          ],
+          "op": {
+            "kind": "member",
+            "layer": "base",
+            "state": "move"
+          }
+        },
+        {
+          "id": "slash",
+          "position": [
+            16,
+            180
+          ],
+          "op": {
+            "kind": "member",
+            "layer": "base",
+            "state": "slash"
+          }
+        },
+        {
+          "id": "split",
+          "op": {
+            "kind": "mix",
+            "blend": "blend",
+            "factor": 0.5
+          },
+          "position": [
+            150,
+            120
+          ]
+        },
+        {
+          "id": "out",
+          "position": [
+            284,
+            120
+          ],
+          "op": {
+            "kind": "output"
+          }
+        }
+      ],
+      "links": [
+        {
+          "from": "move",
+          "to": "split",
+          "port": "a"
+        },
+        {
+          "from": "slash",
+          "to": "split",
+          "port": "b"
+        },
+        {
+          "from": "split",
+          "to": "out",
+          "port": "pose"
+        }
+      ]
+    }
+  ]
+}
