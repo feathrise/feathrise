@@ -105,7 +105,7 @@ fn graph_is_shared_within_a_stream_and_resets_for_another_skeleton_or_constraint
     let c = constraint(1, RigKind::Spring { stiffness: 100., damping: 16. });
     solve(&doc, &[c], &mut base, &mut state, 0.).unwrap();
     let first = state.clone();
-    assert!(Arc::ptr_eq(&first.springs, &state.springs));
+    assert!(Arc::ptr_eq(&first.history, &state.history));
     base[5].translation = Vec3::X;
     solve(&doc, &[c], &mut base, &mut state, 0.01).unwrap();
     assert!(Arc::ptr_eq(first.plan.as_ref().unwrap(), state.plan.as_ref().unwrap()));
@@ -230,4 +230,31 @@ fn invalid_parameters_and_feedback_through_ancestors_or_poles_are_rejected() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn enabled_zero_weight_rows_validate_live_edges_but_bake_no_keys() {
+    let doc = skeleton();
+    let aim = RigConstraint { weight: 0., ..constraint(1, RigKind::Aim { axis: Vec3::X }) };
+    // 后代反向驱动父级，即使起始权重为零也不能写入一份运行时无法加载的配方。
+    let feedback = RigConstraint { target: 4, ..aim };
+    assert!(validate(&doc.nodes, &[feedback]).unwrap_err().contains("循环"));
+    validate(&doc.nodes, &[RigConstraint { enabled: false, ..feedback }]).unwrap();
+    let spring = constraint(5, RigKind::Spring { stiffness: 80., damping: 8. });
+    let spring = RigConstraint { target: 7, ..spring };
+    assert!(validate(&doc.nodes, &[spring, aim]).unwrap_err().contains("弹簧"));
+
+    validate(&doc.nodes, &[aim]).unwrap();
+    assert!(channels(&doc.nodes, &[aim]).unwrap().is_empty());
+    let mut fk = pose(&doc);
+    fk[5].translation = Vec3::Y;
+    let mut local = fk.clone();
+    let mut state = RigState::default();
+    solve(&doc, &[aim], &mut local, &mut state, 0.).unwrap();
+    assert_eq!(local, fk);
+    let plan = state.plan.clone().unwrap();
+    assert!(plan.required().any(|i| i == 5));
+    solve(&doc, &[RigConstraint { weight: 1., ..aim }], &mut local, &mut state, 0.1).unwrap();
+    assert!(Arc::ptr_eq(&plan, state.plan.as_ref().unwrap()));
+    assert!((local[1].rotation * Vec3::X).abs_diff_eq(Vec3::Y, 1e-5));
 }

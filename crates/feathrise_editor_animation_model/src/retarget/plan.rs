@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 type SkinBounds = Vec<(usize, Vec3, Vec3)>;
 
 /// 仅在绑定或映射任务中读取一次 Scene0。动画节点编号来自当前文档，名称和静置变换可以尚未保存。
-fn snapshot(doc: &AnimationDocument) -> Result<(Skeleton, SkinBounds), String> {
+pub(crate) fn snapshot(doc: &AnimationDocument) -> Result<(Skeleton, SkinBounds), String> {
     let (skin, bounds) = doc.scene_skin();
     let structure = doc.source_structure();
     let mut nodes = Vec::with_capacity(doc.nodes.len());

@@ -1,26 +1,49 @@
-//! 持久骨骼约束只在动画后台姿势中求值。预览和烘焙都基于原始 FK 采样，失败时保留整帧输入。
-
-mod chain;
-mod dynamics;
-mod graph;
+//! 作者适配层保留原入口和文档身份。预览、轨迹、洋葱皮与烘焙均调用 SDK 的同一个计划。
 #[cfg(test)]
 mod tests;
 pub mod two_bone;
 
-use crate::data::{AnimationDocument, GlbStructure, JointLimit, RigConstraint, RigKind};
+use crate::{data::{AnimationDocument, GlbStructure, JointLimit, Node, RigConstraint, RigKind}, types::PoseProperty};
 use bevy::prelude::*;
-pub use graph::{channels, dependencies, validate};
-pub(crate) use graph::{driven, preserve_chains};
-use std::sync::Arc;
+use feathrise_scene_content::rig::{self, Clock, Drive, History, Phase, Plan, Pose, Rule};
+use std::{collections::{BTreeMap, HashSet}, sync::{Arc, Weak}};
 
-/// 主线程交接后台姿势时只复制共享引用。图或文档换代后，弹簧不能接续上一版速度。
 #[derive(Clone, Debug, Default)]
 pub struct RigState {
-    plan: Option<Arc<graph::Plan>>,
-    springs: Arc<dynamics::Springs>,
+    source: Weak<GlbStructure>,
+    drafts: Arc<BTreeMap<usize, Option<JointLimit>>>,
+    plan: Option<Arc<Plan>>,
+    history: Arc<History>,
 }
 
-/// 首帧、跳帧、换片段或回退传入 dt=0，将弹簧对齐到当帧目标。连续预览和烘焙传入秒数。
+fn parents(nodes: &[Node]) -> Vec<Option<usize>> { nodes.iter().map(|n| n.parent).collect() }
+
+fn rules(rows: &[RigConstraint], live: bool) -> Result<Vec<Rule>, String> {
+    rows.iter().map(|&c| Rule::from_row(c, live)).collect()
+}
+
+pub fn validate(nodes: &[Node], constraints: &[RigConstraint]) -> Result<(), String> {
+    rig::validate(&parents(nodes), &rules(constraints, true)?)
+}
+
+/// 骨骼集合只保护实际写入的关节和末端。沿用 SDK 的驱动链，锁定的目标仍可供约束读取。
+pub(crate) fn driven(nodes: &[Node], constraint: RigConstraint) -> Result<Vec<usize>, String> {
+    rig::driven(&parents(nodes), Rule::from_row(constraint, true)?)
+}
+
+pub(crate) fn preserve_chains(before: &[Node], after: &[Node], constraints: &[RigConstraint]) -> Result<(), String> {
+    rig::preserve_chains(&parents(before), &parents(after), &rules(constraints, true)?)
+}
+
+pub fn dependencies(nodes: &[Node], constraints: &[RigConstraint], focus: Option<usize>) -> Result<HashSet<usize>, String> {
+    rig::dependencies(&parents(nodes), &rules(constraints, false)?, focus)
+}
+
+pub fn channels(nodes: &[Node], constraints: &[RigConstraint]) -> Result<Vec<(usize, PoseProperty)>, String> {
+    Ok(rig::channels(&parents(nodes), &rules(constraints, false)?)?.into_iter()
+        .map(|(node, slot)| (node, PoseProperty::ALL[slot])).collect())
+}
+
 pub fn solve(
     document: &AnimationDocument,
     constraints: &[RigConstraint],
@@ -28,152 +51,49 @@ pub fn solve(
     state: &mut RigState,
     dt: f32,
 ) -> Result<(), String> {
-    if !dt.is_finite() || dt < 0. {
-        return Err("骨骼约束采样间隔必须为非负有限秒数".into());
-    }
-    if local.len() != document.nodes.len() {
-        return Err("骨架和姿势的节点数不一致".into());
-    }
+    if !dt.is_finite() || dt < 0. { return Err("骨骼约束采样间隔必须为非负有限秒数".into()); }
+    if local.len() != document.nodes.len() { return Err("骨架和姿势的节点数不一致".into()); }
     if constraints.is_empty() {
         *state = RigState::default();
         return Ok(());
     }
-    let plan = graph::Plan::prepare(document, constraints, state.plan.as_ref())?;
-    let continuous = state.plan.as_ref().is_some_and(|old| Arc::ptr_eq(old, &plan));
-    let mut frame = Frame {
-        document,
-        pose: local.to_vec(),
-        world: vec![Mat4::IDENTITY; local.len()],
-        rest: &plan.rest,
-        previous: &state.springs,
-        next: dynamics::Springs::default(),
-        dt: if continuous { dt } else { 0. },
+    let source = document.rig_source();
+    let rows = rules(constraints, true)?;
+    let plan = if let Some(old) = &state.plan
+        && state.source.ptr_eq(&source) && old.rules() == rows.as_slice()
+        && state.drafts.as_ref() == document.limit_drafts()
+        && old.skeleton().nodes().iter().map(|n| n.parent).eq(document.nodes.iter().map(|n| n.parent))
+    {
+        Arc::clone(old)
+    } else {
+        let (skeleton, _) = crate::retarget::snapshot(document)?;
+        let limits = (0..local.len()).map(|i| document.rotation_limit(i)).collect();
+        let plan = Plan::new(skeleton, rows, limits)?;
+        plan.check_phases()?;
+        // 只检查手柄可写性。骨长与父空间使用当帧采样值验证，不能拿静置长度替代。
+        for row in plan.rules().iter().filter(|r| r.enabled && matches!(r.kind,
+            RigKind::TwoBoneIk { .. } | RigKind::ChainIk { length: 2 })) {
+            let mut node = row.node;
+            for depth in 0..3 {
+                if !document.can_animate_node(node) { return Err("IK 关节缺少可编辑的局部变换".into()); }
+                if depth < 2 { node = document.nodes[node].parent.ok_or("IK 父骨已失效")?; }
+            }
+        }
+        Arc::new(plan)
     };
-    for step in &plan.steps {
-        let i = step.node;
-        let parent = document.nodes[i].parent.map_or(Mat4::IDENTITY, |p| frame.world[p]);
-        for op in &step.operations {
-            frame
-                .apply(op, constraints[op.row], parent)
-                .map_err(|e| format!("第 {} 条约束：{e}", op.row + 1))?;
-        }
-        frame.world[i] = parent * frame.pose[i].to_matrix();
+    let drives: Vec<_> = constraints.iter().copied().map(Drive::from).collect();
+    let mut pose = Pose::new(Arc::clone(&plan));
+    pose.local.copy_from_slice(local);
+    let clock = if dt == 0. { Clock::Reset } else { Clock::Advance(dt) };
+    pose.solve(&drives, &state.history, clock, Phase::Complete)?;
+    local.copy_from_slice(&pose.local);
+    let mut history = History::default();
+    pose.publish(&mut history);
+    state.history = Arc::new(history);
+    if !state.plan.as_ref().is_some_and(|old| Arc::ptr_eq(old, &plan)) {
+        state.drafts = Arc::new(document.limit_drafts().clone());
+        state.source = source;
+        state.plan = Some(plan);
     }
-    local.copy_from_slice(&frame.pose);
-    state.springs = Arc::new(frame.next);
-    state.plan = Some(plan);
     Ok(())
-}
-
-struct Frame<'a> {
-    document: &'a AnimationDocument,
-    pose: Vec<Transform>,
-    world: Vec<Mat4>,
-    rest: &'a [Mat4],
-    previous: &'a dynamics::Springs,
-    next: dynamics::Springs,
-    dt: f32,
-}
-
-impl Frame<'_> {
-    fn apply(&mut self, op: &graph::Operation, c: RigConstraint, parent: Mat4) -> Result<(), String> {
-        let target = self.world[c.target];
-        let goal = target.w_axis.truncate();
-        let node = c.node;
-        let mut value = self.pose[node];
-        match c.kind {
-            RigKind::TwoBoneIk { .. } | RigKind::ChainIk { length: 2 } => {
-                let chain = two_bone::chain(self.document, node, &self.pose, &self.world, Mat4::IDENTITY)?;
-                let pole = match c.kind {
-                    RigKind::TwoBoneIk { pole: Some(i) } => Some(
-                        self.world[i].w_axis.truncate() - parent.transform_point3(chain.local[0].translation),
-                    ),
-                    _ => None,
-                };
-                let (result, _) = two_bone::solve_with_pole(chain, goal, pole)?;
-                for (&i, value) in op.driven.iter().zip(result) {
-                    self.write(i, c, value)?;
-                }
-                return Ok(());
-            }
-            RigKind::ChainIk { .. } => {
-                let rotations =
-                    chain::rotations(&op.driven, node, &self.pose, inverse(parent)?.transform_point3(goal))?;
-                for (&i, rotation) in op.driven.iter().zip(rotations) {
-                    self.write(i, c, Transform::from_rotation(rotation))?;
-                }
-                return Ok(());
-            }
-            RigKind::Twist { axis, length } => {
-                let axis = axis.normalize();
-                let delta = self.document.nodes[c.target].rest_transform().rotation.inverse()
-                    * self.pose[c.target].rotation;
-                let angle = JointLimit::twist_radians(delta, axis).unwrap_or(0.);
-                let short =
-                    (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-                for &i in &op.driven {
-                    let rest = self.document.nodes[i].rest_transform().rotation;
-                    let old =
-                        JointLimit::twist_radians(rest.inverse() * self.pose[i].rotation, axis).unwrap_or(0.);
-                    // 只替换原有扭转分量，保留 FK 的侧摆与弯曲。
-                    let rotation =
-                        self.pose[i].rotation * Quat::from_axis_angle(axis, short / length as f32 - old);
-                    self.write(i, c, Transform::from_rotation(rotation))?;
-                }
-                return Ok(());
-            }
-            RigKind::Parent => {
-                // 目标变换附加在静置相对矩阵上，绑定时保留原偏移。
-                let offset = inverse(self.rest[c.target])? * self.rest[node];
-                value = GlbStructure::decompose_node_matrix(inverse(parent)? * target * offset)?;
-            }
-            RigKind::Copy { rotation: false, scale: false, .. } => {
-                value.translation = inverse(parent)?.transform_point3(goal);
-            }
-            RigKind::Copy { .. } => {
-                value = GlbStructure::decompose_node_matrix(inverse(parent)? * target)?;
-            }
-            RigKind::Aim { axis } => {
-                let from = (value.rotation * (value.scale * axis)).try_normalize().ok_or("朝向轴缩放为零")?;
-                let to = (inverse(parent)?.transform_point3(goal) - value.translation)
-                    .try_normalize()
-                    .ok_or("朝向目标与受约束关节位置重合")?;
-                value.rotation = (two_bone::align(from, to) * value.rotation).normalize();
-            }
-            RigKind::Spring { .. } => {
-                let position = self.next.follow(self.previous, op.row, c, goal, self.dt)?;
-                value.translation = inverse(parent)?.transform_point3(position);
-            }
-        }
-        self.write(node, c, value)
-    }
-
-    fn write(&mut self, node: usize, c: RigConstraint, value: Transform) -> Result<(), String> {
-        let [translation, rotation, scale] = graph::mask(c.kind);
-        let pose = &mut self.pose[node];
-        if translation {
-            pose.translation = pose.translation.lerp(value.translation, c.weight);
-        }
-        if scale {
-            pose.scale = pose.scale.lerp(value.scale, c.weight);
-        }
-        if rotation {
-            let next = pose.rotation.slerp(value.rotation, c.weight).normalize();
-            pose.rotation = self.document.constrain_rotation(node, next);
-        }
-        if !pose.is_finite() {
-            return Err("求解结果包含无效变换".into());
-        }
-        Ok(())
-    }
-}
-
-fn inverse(matrix: Mat4) -> Result<Mat4, String> {
-    if matrix.is_finite() && matrix.determinant() != 0. {
-        let inverse = matrix.inverse();
-        if inverse.is_finite() {
-            return Ok(inverse);
-        }
-    }
-    Err("约束所需的父空间或目标静置空间不可逆".into())
 }

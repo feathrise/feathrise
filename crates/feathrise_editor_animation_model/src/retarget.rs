@@ -4,6 +4,7 @@ use crate::{data::{Channel, Clip}, media::AssetPreviewModelBounds};
 pub use feathrise_scene_content::humanoid::{joint_key, joint_map, retarget as sdk};
 pub use sdk::JointProfile;
 mod plan;
+pub(crate) use plan::snapshot;
 pub use plan::{CORE_JOINTS, Plan, mapped_parent, matched_joints};
 
 pub struct RigRetarget {

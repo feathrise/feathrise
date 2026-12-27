@@ -8,43 +8,12 @@ mod tests;
 
 use super::{AnimationDocument, GlbParent, GlbStructure, Node, is_manual_joint, reader::read_nodes, verify_scene_mesh_edit};
 use bevy::prelude::Vec3;
-use serde::{Deserialize, Serialize};
+pub use feathrise_scene_content::rig::{RigConstraint, RigDefinition, RigKind};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
 const RIG: &str = "feathriseRig";
 const BAKED: &str = "feathriseRigBaked";
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-pub enum RigKind {
-    TwoBoneIk { pole: Option<usize> },
-    Parent,
-    Copy { translation: bool, rotation: bool, scale: bool },
-    Aim { axis: Vec3 },
-    /// 从末端往上解算 length 条骨段，写入 length 个祖先的旋转。
-    ChainIk { length: usize },
-    /// 从所选关节开始，向上共 length 个关节分担目标的局部扭转。
-    Twist { length: usize, axis: Vec3 },
-    Spring { stiffness: f32, damping: f32 },
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RigConstraint {
-    pub node: usize,
-    pub target: usize,
-    pub weight: f32,
-    pub enabled: bool,
-    pub kind: RigKind,
-}
-
-#[derive(Clone, Default, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RigDefinition {
-    pub constraints: Vec<RigConstraint>,
-    pub controllers: Vec<usize>,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum RigEdit {
@@ -70,23 +39,19 @@ impl AnimationDocument {
     }
 }
 
-impl RigDefinition {
-    fn references(&self, contains: impl Fn(usize) -> bool) -> bool {
-        self.constraints.iter().any(|c| contains(c.node) || contains(c.target)
-            || matches!(c.kind, RigKind::TwoBoneIk { pole: Some(i) } if contains(i)))
-    }
+pub(super) fn read(json: &Value, nodes: &[Node]) -> Result<RigDefinition, String> {
+    let rig = RigDefinition::decode(json)?;
+    rig.validate(json, nodes)?;
+    Ok(rig)
+}
 
-    fn decode(json: &Value) -> Result<Self, String> {
-        let Some(value) = json["extras"].get(RIG) else { return Ok(Self::default()); };
-        serde_json::from_value(value.clone()).map_err(|e| format!("控制骨骼或约束记录无法解析：{e}"))
-    }
+// 结构事务仍由编辑器负责，SDK 只识别配方、节点引用与拓扑。
+trait RigStorage {
+    fn validate(&self, json: &Value, nodes: &[Node]) -> Result<(), String>;
+    fn write(&self, json: &mut Value) -> Result<(), String>;
+}
 
-    pub(super) fn read(json: &Value, nodes: &[Node]) -> Result<Self, String> {
-        let rig = Self::decode(json)?;
-        rig.validate(json, nodes)?;
-        Ok(rig)
-    }
-
+impl RigStorage for RigDefinition {
     fn validate(&self, json: &Value, nodes: &[Node]) -> Result<(), String> {
         let mut seen = HashSet::new();
         for &i in &self.controllers {

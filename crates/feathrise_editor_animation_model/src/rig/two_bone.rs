@@ -11,20 +11,9 @@ pub fn chain(
     world: &[Mat4],
     root: Mat4,
 ) -> Result<PoseChain, String> {
-    let parent = |node: usize| {
-        document.nodes.get(node).and_then(|node| node.parent).ok_or("请选择手腕、脚掌等具有两级父骨的末端")
-    };
-    let middle = parent(end)?;
-    let upper = parent(middle)?;
-    let nodes = [upper, middle, end];
-    if nodes.iter().any(|&i| !document.can_animate_node(i) || i >= local.len()) {
-        return Err("IK 关节缺少可编辑的局部变换".into());
-    }
-    let parent = match document.nodes[upper].parent {
-        Some(i) => *world.get(i).ok_or("IK 上段的父空间缺失")?,
-        None => root,
-    };
-    let chain = PoseChain { nodes, local: nodes.map(|i| local[i]), parent };
-    chain.validate()?;
-    Ok(chain)
+    feathrise_scene_content::rig::pose_chain(
+        end, local, world, root,
+        |i| document.nodes.get(i).and_then(|n| n.parent),
+        |i| document.can_animate_node(i),
+    )
 }

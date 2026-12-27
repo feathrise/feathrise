@@ -1,54 +1,9 @@
-//! 单轴关节以静置局部坐标为准。限制只约束作者写入的姿势，已有动画仍按原曲线播放。
-
+//! 关节限制草稿随 GLB 一起撤销和保存。SDK 负责单轴与多轴的静置局部投影。
 use super::AnimationDocument;
-use bevy::prelude::{Quat, Vec3};
+use bevy::prelude::Quat;
 use serde_json::{Value, json};
-
-const KEY: &str = "feathriseJointLimit";
-const AXES: [&str; 3] = ["X", "Y", "Z"];
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct JointLimit {
-    pub axis: usize,
-    pub min: f32,
-    pub max: f32,
-}
-
-impl JointLimit {
-    fn valid(self) -> bool {
-        self.axis < 3 && -180. <= self.min && self.min <= self.max && self.max <= 180.
-    }
-
-    fn read(value: &Value) -> Option<Self> {
-        // 不接管其他版本或附有未知信息的配方，保留原文直至作者处理源文件。
-        if value.as_object()?.len() != 3 {
-            return None;
-        }
-        let limit = Self {
-            axis: AXES.iter().position(|&name| value["axis"] == name)?,
-            min: value["min"].as_f64()? as f32,
-            max: value["max"].as_f64()? as f32,
-        };
-        limit.valid().then_some(limit)
-    }
-
-    /// 关节限制和骨链扭转分配共用四元数投影。绕垂直轴纯半转时没有唯一扭转角。
-    pub(crate) fn twist_radians(delta: Quat, axis: Vec3) -> Option<f32> {
-        let along = delta.xyz().dot(axis);
-        (along * along + delta.w * delta.w >= 1e-12).then(|| 2. * along.atan2(delta.w))
-    }
-
-    fn project(self, rest: Quat, rotation: Quat) -> Quat {
-        let axis = Vec3::AXES[self.axis];
-        let degrees = Self::twist_radians(rest.inverse() * rotation, axis).map_or(0., |angle| {
-            // 以区间中点为中心展开一周，q 与 -q 始终落到相同方向，跨 ±180° 选最近的端点。
-            let start = (self.min + self.max) * 0.5 - 180.;
-            (angle.to_degrees() - start).rem_euclid(360.) + start
-        });
-        let angle = degrees.clamp(self.min, self.max).to_radians();
-        (rest * Quat::from_axis_angle(axis, angle)).normalize()
-    }
-}
+pub use feathrise_scene_content::rig::JointLimit;
+use feathrise_scene_content::rig::{AXES, LIMIT_KEY as KEY, RotationLimit};
 
 impl AnimationDocument {
     pub fn joint_limit(&self, node: usize) -> Option<JointLimit> {
@@ -58,8 +13,19 @@ impl AnimationDocument {
             .unwrap_or_else(|| JointLimit::read(&self.source.json["nodes"][node]["extras"][KEY]))
     }
 
+    pub(crate) fn rotation_limit(&self, node: usize) -> Option<RotationLimit> {
+        match self.joint_limits.get(&node) {
+            Some(draft) => draft.map(RotationLimit::Hinge),
+            None => RotationLimit::read(&self.source.json["nodes"][node]["extras"][KEY]),
+        }
+    }
+
+    pub(crate) fn limit_drafts(&self) -> &std::collections::BTreeMap<usize, Option<JointLimit>> {
+        &self.joint_limits
+    }
+
     pub fn constrain_rotation(&self, node: usize, rotation: Quat) -> Quat {
-        let Some(limit) = self.joint_limit(node) else {
+        let Some(limit) = self.rotation_limit(node) else {
             return rotation;
         };
         limit.project(self.nodes[node].rest_transform().rotation, rotation)
