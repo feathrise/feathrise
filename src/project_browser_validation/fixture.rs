@@ -1,6 +1,8 @@
 //! 工程目录专项的中性素材。生成最小蒙皮人形、独立动作与媒体，不引用真实作者工程。
 
 use super::{sha256, write_new};
+use feathrise_editor_animation::workflow_validation::contact::{Case, fixture};
+use feathrise_editor_animation_model::{data::{AnimationDocument, AnimationEventMarker}, motion::MotionKind, retarget::sdk};
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, fs, path::Path};
 
@@ -20,7 +22,7 @@ pub(crate) fn prepare(assets: &Path) -> Result<BTreeMap<String, String>, String>
         fs::create_dir_all(assets.join(folder)).map_err(|error| error.to_string())?;
     }
     for (path, bytes) in [
-        (HERO, model(true, false)),
+        (HERO, hero(&assets.join(HERO))?),
         (STATIC, model(false, false)),
         (MOTIONS, motions(std::env::var(super::CHARACTER).as_deref() == Ok("retarget"))),
         ("swatch.png", include_bytes!("../../tests/fixtures/scene/albedo.png").to_vec()),
@@ -235,6 +237,31 @@ const BONES: [(&str, usize, [f32; 3]); 15] = [
     ("RightFoot", 13, [0.0, -0.34, 0.0]),
 ];
 
+fn contact_case() -> Option<Case> {
+    Case::read(&std::env::var(super::CHARACTER).ok()?)
+}
+
+/// 只在创建独占工程时写来源。试播、历史和保存都由原窗口命令发起。
+fn hero(path: &Path) -> Result<Vec<u8>, String> {
+    let bytes = model(true, false);
+    let Some(case) = contact_case() else { return Ok(bytes); };
+    let mut source = AnimationDocument::from_glb_bytes(path, bytes)?;
+    match case {
+        Case::Walk | Case::Run => {
+            let run = case == Case::Run;
+            fixture::gait(&mut source, if run { MotionKind::Run } else { MotionKind::Walk }, run)?;
+            if !run {
+                fixture::loop_residual(&mut source, 0)?;
+            }
+        }
+        _ => fixture::sword_action(&mut source)?,
+    }
+    source.clips[0].events = [AnimationEventMarker {
+        name:"接触".into(), start:0.125, end:Some(0.375), params:json!({"role":"hero"}),
+    }].into();
+    source.encode()
+}
+
 fn skeleton(node_count: usize) -> Vec<Value> {
     let mut nodes: Vec<_> = BONES.iter().enumerate().map(|(index, (name, _, offset))| {
         let mut node = json!({"name":format!("mixamorig:{name}"),"translation":offset});
@@ -290,6 +317,7 @@ pub(super) fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
         attributes["TEXCOORD_0"] = json!(uv);
         attributes["COLOR_0"] = json!(colors);
     }
+    let contact = contact_case();
     let (nodes, scenes) = if skinned {
         let joints = glb.accessor(
             (0..12).flat_map(|vertex| [if vertex < 6 { 0_u8 } else { 3 }, 0, 0, 0]),
@@ -298,24 +326,31 @@ pub(super) fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
         let weights = glb.floats((0..12).flat_map(|_| [1.0, 0.0, 0.0, 0.0]), 12, "VEC4");
         attributes["JOINTS_0"] = json!(joints);
         attributes["WEIGHTS_0"] = json!(weights);
-        let mut translations = [BONES[0].2; MODEL_JOINTS];
-        for (index, (_, parent, offset)) in BONES.iter().enumerate() {
-            translations[index] = std::array::from_fn(|axis| {
-                offset[axis] + if index == 0 { 0.0 } else { translations[*parent][axis] }
-            });
+        if let Some(case) = contact { contact_skin(&mut glb, case, reverse_first_triangle) } else {
+            let mut translations = [BONES[0].2; MODEL_JOINTS];
+            for (index, (_, parent, offset)) in BONES.iter().enumerate() {
+                translations[index] = std::array::from_fn(|axis| {
+                    offset[axis] + if index == 0 { 0.0 } else { translations[*parent][axis] }
+                });
+            }
+            let inverse_bind = glb.floats(translations.into_iter().flat_map(|[x, y, z]| [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -x, -y, -z, 1.0,
+            ]), MODEL_JOINTS, "MAT4");
+            let mut nodes = skeleton(MODEL_JOINTS);
+            nodes.push(json!({"name":"HeroMesh","mesh":0,"skin":0}));
+            glb.document["skins"] = json!([{
+                "joints":(0..MODEL_JOINTS).collect::<Vec<_>>(),"inverseBindMatrices":inverse_bind,"skeleton":0
+            }]);
+            // 默认场景指向只含空节点的 Scene1，检验编辑器仍打开 Scene0 的角色。
+            let alternate_root = nodes.len();
+            nodes.push(json!({"name":"OnlyHeroScene1"}));
+            (nodes, json!([{"nodes":[0, MODEL_JOINTS]}, {"nodes":[alternate_root]}]))
         }
-        let inverse_bind = glb.floats(translations.into_iter().flat_map(|[x, y, z]| [
-            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -x, -y, -z, 1.0,
-        ]), MODEL_JOINTS, "MAT4");
-        let mut nodes = skeleton(MODEL_JOINTS);
-        nodes.push(json!({"name":"HeroMesh","mesh":0,"skin":0}));
-        glb.document["skins"] = json!([{
-            "joints":(0..MODEL_JOINTS).collect::<Vec<_>>(),"inverseBindMatrices":inverse_bind,"skeleton":0
-        }]);
-        // 默认场景指向只含空节点的 Scene1，检验编辑器仍打开 Scene0 的角色。
-        let alternate_root = nodes.len();
-        nodes.push(json!({"name":"OnlyHeroScene1"}));
-        (nodes, json!([{"nodes":[0, MODEL_JOINTS]}, {"nodes":[alternate_root]}]))
+    } else if !reverse_first_triangle && let Some(case) = contact.filter(|case| case.sword()) {
+        // 复用单测的多场景握把布局，保留原静态模型几何，真实选择 Scene0 的节点 1。
+        let mut sword = fixture::weapon(Some(case.grip_distance()));
+        sword["nodes"][0]["mesh"] = json!(0);
+        (std::mem::take(sword["nodes"].as_array_mut().unwrap()), sword["scenes"].take())
     } else {
         (vec![json!({"name":"StaticMesh","mesh":0})], json!([{"nodes":[0]}]))
     };
@@ -368,18 +403,47 @@ pub(super) fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
                 "channels":[{"sampler":0,"target":{"node":6,"path":"rotation"}}]}));
         }
     }
+    if skinned && reverse_first_triangle && contact.is_some() {
+        lock_body(&mut glb);
+    }
     if skinned && let Ok(mode @ ("root-motion" | "root-in-place")) = std::env::var(super::CHARACTER).as_deref() {
         root_clip(&mut glb, reverse_first_triangle, mode == "root-motion");
     }
     glb.finish()
 }
 
+/// 共用 P14 骨架和 P13 的掌心、辅助骨与限位。按实际静置世界矩阵生成每个蒙皮槽的逆绑定。
+fn contact_skin(glb: &mut Glb, case: Case, target: bool) -> (Vec<Value>, Value) {
+    let mut scene = fixture::character(target, case == Case::Limited);
+    let rig = sdk::Skeleton::from_json(&scene).expect("自建接触角色骨架");
+    let inverse = glb.floats((1..16).flat_map(|joint| rig.world()[joint].inverse().to_cols_array()), 15, "MAT4");
+    let nodes = scene["nodes"].as_array_mut().unwrap();
+    // 工作台夹具沿用 49 号可见网格及形态轨。只交换目标根、髋，原蒙皮槽顺序不变。
+    nodes.resize_with(MODEL_JOINTS + 1, || json!({}));
+    nodes.swap(16, MODEL_JOINTS);
+    nodes[MODEL_JOINTS]["name"] = json!("HeroMesh");
+    let (wrapper, hips) = if target {
+        nodes.swap(0, 1);
+        nodes[1]["children"] = json!([0]);
+        (1, 0)
+    } else { (0, 1) };
+    let joints: Vec<_> = std::iter::once(hips).chain(2..16).collect();
+    glb.document["skins"] = json!([{"joints":joints,"inverseBindMatrices":inverse,"skeleton":hips}]);
+    let alternate = nodes.len();
+    nodes.push(json!({"name":"OnlyHeroScene1"}));
+    (std::mem::take(nodes), json!([{"nodes":[wrapper, MODEL_JOINTS]}, {"nodes":[alternate]}]))
+}
+
+fn lock_body(glb: &mut Glb) {
+    glb.document["extras"]["feathriseBoneCollections"] = json!({"groups":[
+        {"name":"身体","color":[32,120,160],"nodes":[0,3],"visible":true,"locked":true}
+    ]});
+}
+
 /// 用原有的两份蒙皮。目标始终保留手臂及形态轨，集合锁只保护原有动作，不妨碍追加。
 fn root_clip(glb: &mut Glb, target: bool, cross: bool) {
     if target {
-        glb.document["extras"]["feathriseBoneCollections"] = json!({"groups":[
-            {"name":"身体","color":[32,120,160],"nodes":[0,3],"visible":true,"locked":true}
-        ]});
+        lock_body(glb);
     }
     if target == cross { return; }
     let (hips, from, to) = if cross {

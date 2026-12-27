@@ -4,6 +4,7 @@ pub(crate) mod fixture;
 mod root_motion;
 
 use crate::{build_process::{self, BuildControl}, project::Project};
+use feathrise_editor_animation::workflow_validation::contact::{self, Case};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -41,6 +42,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     let purpose = match std::env::var(CHARACTER).as_deref() {
         Ok("root-motion") => "跨比例根运动验收",
         Ok("root-in-place") => "原地动作验收",
+        Ok(mode) if Case::read(mode).is_some() => "角色接触对照验收",
         _ => "工程目录验收",
     };
     let name = crate::native_validation::fixture_project_name(purpose);
@@ -72,10 +74,11 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         .arg("--target-dir").arg(target).env(ENV, work);
     crate::native_validation::isolate_author_command(&mut command, work)?;
     if let Ok(mode) = std::env::var(CHARACTER) {
-        if !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock" | "quality" | "root-motion" | "root-in-place") {
+        let contact = Case::read(&mode);
+        if contact.is_none() && !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock" | "quality" | "root-motion" | "root-in-place") {
             return Err(format!("未知角色制作验收模式 {mode}"));
         }
-        if matches!(mode.as_str(), "root-motion" | "root-in-place") { proof["project_name"] = json!(name); }
+        if contact.is_some() || matches!(mode.as_str(), "root-motion" | "root-in-place") { proof["project_name"] = json!(name); }
         command.env(CHARACTER, &mode);
         let source = assets.join(fixture::SKIN_AUTHOR);
         let baseline = (mode == "quality").then(||
@@ -511,8 +514,12 @@ fn verify_character(
         return Err(format!("{mode} 未收到两次独立编辑的历史与保存回执"));
     }
     match mode {
-        "root-motion" | "root-in-place" => {
-            for name in ["root-moving.png", "root-fixed.png"] { verify_capture(work, proof, name)?; }
+        _ if Case::read(mode).is_some() || matches!(mode, "root-motion" | "root-in-place") => {
+            let contact = Case::read(mode);
+            let images = if contact.is_some() { ["contact-before.png", "contact-after.png"] }
+                else { ["root-moving.png", "root-fixed.png"] };
+            for name in images { verify_capture(work, proof, name)?; }
+            if contact.is_some_and(Case::locate) { verify_capture(work, proof, "contact-miss.png")?; }
             proof["root_motion"] = root_motion::verify(assets, mode, &original[fixture::SKIN_AUTHOR], proof)?;
         }
         "retarget" => {
@@ -607,7 +614,7 @@ fn verify_character(
         if mode == "humanoid" && proof["reopen"]["window"]["steps"]["humanoid_row"] != proof["window"]["steps"]["humanoid_row"] {
             return Err("重开人形定义后骨盆角色与原窗口不符".into());
         }
-        if matches!(mode, "root-motion" | "root-in-place") {
+        if Case::read(mode).is_some() || matches!(mode, "root-motion" | "root-in-place") {
             root_motion::verify_reopen(proof)?;
         }
         let reopened = &proof["reopen"]["window"]["steps"];

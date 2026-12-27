@@ -86,7 +86,9 @@ impl Display {
         motion: Option<&crate::root_motion::PreparedMotion>,
     ) {
         // 原地试播仍显示同一次提取的移动轨迹。模型空间已适配，场景摆放只在 build 中乘一次。
-        let moving = motion.map(|motion| &motion.moving);
+        let moving = motion.and_then(|motion| {
+            if motion.comparison.is_some() { Some(&state.mix_preview()?.clip) } else { Some(&motion.moving) }
+        });
         let requested = view.and_then(|view| {
             let s = state.current()?;
             let pose = runtime.published_pose.as_ref()?;

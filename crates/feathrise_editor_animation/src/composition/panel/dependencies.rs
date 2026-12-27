@@ -275,8 +275,8 @@ mod tests {
         let world = app.world_mut();
         let pane = world.spawn((Pane, Node::default())).id();
         for (motion, expected) in [
-            (None, Display::Flex), (Some(true), Display::None),
-            (Some(false), Display::None), (None, Display::Flex),
+            (None, Display::Flex), (Some((true, false, false)), Display::None),
+            (Some((false, true, true)), Display::None), (None, Display::Flex),
         ] {
             world.resource_mut::<State>().motion = motion;
             world.run_system_once(labels).unwrap();

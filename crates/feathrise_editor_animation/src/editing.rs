@@ -264,10 +264,10 @@ fn pose_edit(document: &AnimationDocument, clip: usize, samples: &[(f32, PoseDra
         if !draft.get(channel.node).is_some_and(|pose| pose.contains(property)) { continue; }
         existing.insert((channel.node, property));
         let mut after = channel.clone();
-        insert_poses(document, &mut after, property, samples, cancel)?;
+        insert_poses(document, &mut after, property, samples, PoseInput::Authored, cancel)?;
         if after.keys != channel.keys { values.push((index, channel.keys.clone(), after.keys)); }
     }
-    let mut appended = new_pose_tracks(document, original, samples, &existing, cancel)?;
+    let mut appended = new_pose_tracks(document, original, samples, &existing, PoseInput::Authored, cancel)?;
     document.prepare_material_channels(&original.channels, &mut appended);
     if values.is_empty() && appended.is_empty() {
         return Err("没有可修改的关键帧；请选择通道中的关键帧或改变姿势".into());
@@ -276,24 +276,31 @@ fn pose_edit(document: &AnimationDocument, clip: usize, samples: &[(f32, PoseDra
         appended: appended.into(), first_appended: original.channels.len() })
 }
 
-/// 手工插帧、镜像、锁脚和人形动作共用旋转限制、四元数半球及采样器校验。
+/// 作者输入需要限位。求解器先限位再混合权重，写入已解姿势时必须保留混合结果。
+#[derive(Clone, Copy)]
+pub(super) enum PoseInput {
+    Authored,
+    Solved,
+}
+
+/// 手工插帧、镜像、锁脚和接触烘焙共用通道编号、四元数半球及采样器校验。
 pub(super) fn new_pose_tracks(document: &AnimationDocument, original: &Clip, samples: &[(f32, PoseDraft)],
-    existing: &HashSet<(usize,PoseProperty)>, cancel: &AtomicBool) -> Result<Vec<Channel>,String> {
+    existing: &HashSet<(usize,PoseProperty)>, input: PoseInput, cancel: &AtomicBool) -> Result<Vec<Channel>,String> {
     let (_,draft) = samples.first().ok_or("没有要插入的姿势")?;
     let new_tracks: Vec<_> = draft.iter().flat_map(|(node, pose)| {
         PoseProperty::ALL.into_iter().filter(move |&property| pose.contains(property)).map(move |property| (node, property))
     }).filter(|target| !existing.contains(target)).collect();
     let mut appended = document.create_pose_tracks(original, &new_tracks)?;
-    for (channel, (_, property)) in appended.iter_mut().zip(new_tracks) { insert_poses(document, channel, property, samples, cancel)?; }
+    for (channel, (_, property)) in appended.iter_mut().zip(new_tracks) { insert_poses(document, channel, property, samples, input, cancel)?; }
     Ok(appended)
 }
 
 fn insert_poses(document: &AnimationDocument, channel: &mut Channel, property: PoseProperty,
-    samples: &[(f32, PoseDraft)], cancel: &AtomicBool) -> Result<(), String> {
+    samples: &[(f32, PoseDraft)], input: PoseInput, cancel: &AtomicBool) -> Result<(), String> {
     for (time, draft) in samples {
         check_bake_cancel(cancel)?;
         let mut transform = draft.get(channel.node).ok_or("动作中缺少目标关节")?.transform;
-        if property == PoseProperty::Rotation {
+        if property == PoseProperty::Rotation && matches!(input, PoseInput::Authored) {
             transform.rotation = document.constrain_rotation(channel.node, transform.rotation);
         }
         channel.insert_key(*time, pose_key(channel, transform, property, *time))?;

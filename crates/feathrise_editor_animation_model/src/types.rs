@@ -289,6 +289,7 @@ pub struct RootMotionSample {
 
 #[derive(Clone, Debug)]
 pub struct RootMotionClips {
+    pub comparison: Option<Arc<crate::retarget::contact::Comparison>>,
     pub moving: Arc<super::data::Clip>,
     pub in_place: Arc<super::data::Clip>,
     pub target_node: usize,
@@ -299,6 +300,24 @@ pub struct RootMotionClips {
 }
 
 impl RootMotionClips {
+    /// 接触试播的两版始终带同一份根运动。原地版仍单独供轨迹与运动还原使用。
+    pub fn trial_clip(&self, primary: bool) -> &Arc<super::data::Clip> {
+        if let Some(view) = &self.comparison {
+            if primary { &view.corrected } else { &self.moving }
+        } else {
+            self.clip(primary)
+        }
+    }
+
+    pub fn trial_status(&self, selected: &super::data::Clip) -> String {
+        if let Some(view) = &self.comparison {
+            let side = if std::ptr::eq(selected, view.corrected.as_ref()) { "修正后" } else { "修正前" };
+            format!("正在试播{side} · {}", view.report.summary())
+        } else {
+            format!("正在试播「{}」，确认后追加为新动作", selected.name)
+        }
+    }
+
     pub fn clip(&self, moving: bool) -> &Arc<super::data::Clip> {
         if moving { &self.moving } else { &self.in_place }
     }

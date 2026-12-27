@@ -295,6 +295,17 @@ impl Views<'_, '_> {
         let (target_center, target_half) = if selected {
             let Some(frame) = self.asset_selection_frame() else { return; };
             frame
+        } else if host == ViewportHost::Asset
+            && let (Some(editor), Some(runtime), Some(binding)) = (
+                self.animation.as_deref(), self.animation_preview.as_deref(), self.binding.as_deref())
+            && binding.embedded() && editor.preview_requested(preview)
+            && runtime.model_pose_published(editor, preview, binding)
+            && let Some(pose) = runtime.published_pose.as_deref()
+            && let Some(view) = runtime.published_skeleton_view
+        {
+            // 只在用户点“查看全图”时合入已发布姿势与蓝色参照。播放、换版和重开均不接管手调视角。
+            let AssetPreviewModelBounds { minimum, maximum } = pose.framing_bounds(bounds, view.camera);
+            (minimum.midpoint(maximum), (maximum - minimum) * 0.5)
         } else { (center, half) };
         let size = self.canvases.iter().find_map(|(canvas, node)| (canvas.0 == host && node.size().min_element() > 0.0)
             .then_some(node.size().as_uvec2())).unwrap_or(UVec2::ONE);

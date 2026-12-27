@@ -13,6 +13,7 @@ use std::{collections::HashMap, sync::atomic::AtomicBool};
 
 /// 原地和移动版本共用一条时间轴，暂存未经旋转轨筛选的髋朝向，写回后即可释放。
 pub(super) struct Extraction {
+    pub has_root_track: bool,
     pub origin: Vec3,
     pub samples: Vec<RootMotionSample>,
     pub rotations: Vec<Quat>,
@@ -89,13 +90,17 @@ pub(super) fn extract(
     mapping: &Mapping,
     fps: f32,
     same_file: bool,
+    require_root_track: bool,
     cancel: &AtomicBool,
 ) -> Result<Extraction, String> {
     let axes = mapping.motion_axes()?;
     let chain = &axes.source;
     let tracks = ChainTracks::new(clip, chain, mapping.source.local())?;
     let channels = || tracks.tracks.values().flatten().copied();
-    if !channels().any(|c| matches!(c.path.as_str(), "translation" | "rotation")) {
+    // 纯上身剑招可用静置根，显式提取根运动仍要求根链自身有键。
+    let has_root_track = channels()
+        .any(|c| !c.keys.is_empty() && matches!(c.path.as_str(), "translation" | "rotation"));
+    if require_root_track && !has_root_track {
         return Err("当前动作的根到髋骨链上没有位移或旋转关键帧".into());
     }
     let mut times = clip.bake_times(
@@ -199,6 +204,7 @@ pub(super) fn extract(
         rotations.push(rotation);
     }
     Ok(Extraction {
+        has_root_track,
         origin: first.ok_or("根运动缺少首帧")?,
         samples,
         rotations,

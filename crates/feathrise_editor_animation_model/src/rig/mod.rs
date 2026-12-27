@@ -70,23 +70,28 @@ pub fn solve(
     state: &mut RigState,
     dt: f32,
 ) -> Result<(), String> {
-    if !dt.is_finite() || dt < 0. { return Err("骨骼约束采样间隔必须为非负有限秒数".into()); }
-    let clock = if dt == 0. { Clock::Reset } else { Clock::Advance(dt) };
-    solve_with_clock(document, constraints, local, state, clock)
+    solve_with_clock(document, constraints, local, state, offline_clock(dt)?, None)
 }
 
-/// 连续预览显式区分同一时刻的暂停与跳转。轨迹和烘焙仍使用首样本清速的离线接口。
+/// 轨迹和烘焙的零间隔是首样本，必须清速。连续预览则可以显式传入暂停。
+pub fn offline_clock(dt: f32) -> Result<Clock, String> {
+    if !dt.is_finite() || dt < 0. { return Err("骨骼约束采样间隔必须为非负有限秒数".into()); }
+    Ok(if dt == 0. { Clock::Reset } else { Clock::Advance(dt) })
+}
+
+/// 接触烘焙在主骨和次级阶段之间写入髋、足和双手。全部成功后才发布本帧与积分历史。
 pub fn solve_with_clock(
     document: &AnimationDocument,
     constraints: &[RigConstraint],
     local: &mut [Transform],
     state: &mut RigState,
     clock: Clock,
+    contacts: Option<&mut dyn FnMut(&mut [Transform]) -> Result<(), String>>,
 ) -> Result<(), String> {
     if local.len() != document.nodes.len() { return Err("骨架和姿势的节点数不一致".into()); }
     if constraints.is_empty() {
         *state = RigState::default();
-        return Ok(());
+        return contacts.map_or(Ok(()), |apply| apply(local));
     }
     let source = document.rig_source();
     let rows = rules(constraints, true)?;
@@ -115,7 +120,15 @@ pub fn solve_with_clock(
     let drives: Vec<_> = constraints.iter().copied().map(Drive::from).collect();
     let mut pose = Pose::new(Arc::clone(&plan));
     pose.local.copy_from_slice(local);
-    pose.solve(&drives, &state.history, clock, Phase::Complete)?;
+    if let Some(apply) = contacts {
+        pose.solve(&drives, &state.history, clock, Phase::Primary)?;
+        apply(&mut pose.local)?;
+        if plan.has_secondary() {
+            pose.solve(&drives, &state.history, clock, Phase::Secondary)?;
+        }
+    } else {
+        pose.solve(&drives, &state.history, clock, Phase::Complete)?;
+    }
     local.copy_from_slice(&pose.local);
     let mut history = History::default();
     pose.publish(&mut history);

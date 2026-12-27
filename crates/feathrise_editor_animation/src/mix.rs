@@ -153,8 +153,8 @@ pub(super) fn publish(state: &mut AnimationEditorState, snapshot: ClipSnapshot, 
     s.window_start = 0.;
     s.window_span = duration;
     s.page = 0;
-    state.status = if motion.is_some() {
-        format!("正在试播「{}」，确认后追加为新动作", snapshot.clip.name)
+    state.status = if let Some(clips) = &motion {
+        clips.trial_status(&snapshot.clip)
     } else { "正在试播组合。可拖动播放头检查结果，烘焙组合后在当前 GLB 新增独立动作。".into() };
     state.mix.as_mut().unwrap().preview = Some(MixPreview { snapshot, duration, events, previous_view, motion });
     state.playing = true;

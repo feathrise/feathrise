@@ -13,9 +13,9 @@ use std::{collections::HashSet, sync::atomic::AtomicBool};
 #[cfg(test)]
 mod tests;
 
-struct Plant {
-    interval: Contact,
-    center: Transform,
+pub(super) struct Plant {
+    pub(super) interval: Contact,
+    pub(super) center: Transform,
     enter: Transform,
     leave: Transform,
 }
@@ -30,7 +30,7 @@ impl Plant {
         }
     }
 
-    fn new(interval: Contact, travel: Vec3, foot: impl Fn(f32) -> Transform) -> Self {
+    pub(super) fn new(interval: Contact, travel: Vec3, foot: impl Fn(f32) -> Transform) -> Self {
         let center = foot((interval.start + interval.end) * 0.5);
         let mut plant = Self {
             interval,
@@ -48,9 +48,17 @@ impl Plant {
         [plant.enter, plant.leave] = deltas;
         plant
     }
+
+    /// 新的支撑高度同时作用于两侧衔接偏移，摆动期保留原有抬脚曲线。
+    pub(super) fn set_height(&mut self, height: f32) {
+        let shift = height - self.center.translation.y;
+        self.center.translation.y = height;
+        self.enter.translation.y += shift;
+        self.leave.translation.y += shift;
+    }
 }
 
-fn foot_target(plants: &[Plant], phase: f32, travel: Vec3, original: Transform) -> FootGoal {
+pub(super) fn foot_target(plants: &[Plant], phase: f32, travel: Vec3, original: Transform) -> FootGoal {
     // 接缝附近的采样统一展开到上一支撑段之后，首尾两帧使用同一条支撑直线。
     let i = plants.partition_point(|p| p.interval.start <= phase);
     let (p, phase) = if i == 0 {
@@ -73,6 +81,56 @@ fn foot_target(plants: &[Plant], phase: f32, travel: Vec3, original: Transform) 
             .normalize(),
         ..original
     })
+}
+
+pub(super) const UNRELIABLE: &str = "未测得可靠的双脚步幅，请选择首尾连续的原地行走或奔跑动作";
+
+/// 自动锁脚与跨角色校正共用采样格、交替判据和边界细化。无步态的剑招仍可单独求握把。
+pub(super) fn analyze(
+    duration: f32, positions: [[Vec3; 3]; 2], times: &[f32], cancel: &AtomicBool,
+    feet: impl Fn(f32) -> [Vec3; 2],
+) -> Result<Option<stride::Gait>, String> {
+    let mut samples = [[Vec3::ZERO; 2]; stride::STEPS + 1];
+    for (i, sample) in samples.iter_mut().enumerate() {
+        check_bake_cancel(cancel)?;
+        *sample = feet(duration * (i as f32 / stride::STEPS as f32));
+    }
+    let Some(mut gait) = stride::measure(&samples, positions) else { return Ok(None); };
+    if gait.steps().is_none() { return Ok(None); }
+    for (side, spans) in gait.contacts.iter_mut().enumerate() {
+        // 测量格的脚高容差可能包含刚腾空的脚。在边界这一格内回看原键及烘焙帧，
+        // 只收紧单调抬升或落下的边缘，不延长接地，也不根据 IK 能否够到来缩短支撑。
+        let edge = |phase: f32, entering: bool| -> Result<f32, String> {
+            let n = stride::STEPS;
+            let i = (phase * n as f32).round() as usize;
+            let (inside, outside) = if entering { (i + 1, i + n - 1) } else { (i - 1, i + 1) };
+            let height = |j: usize| samples[j % n][side].y;
+            let mut low = height(i);
+            if height(inside) >= low || height(outside) <= low {
+                return Ok(phase);
+            }
+            let cell = inside.min(i);
+            let first = (cell % n) as f32;
+            let [lo, hi] = [first, first + 1.].map(|v| duration * (v / n as f32));
+            let mut result = phase;
+            for &time in times[times.partition_point(|&t| t <= lo)..].iter().take_while(|&&t| t < hi) {
+                check_bake_cancel(cancel)?;
+                let y = feet(time)[side].y;
+                if y < low {
+                    low = y;
+                    result = (cell / n) as f32 + time / duration;
+                }
+            }
+            Ok(result)
+        };
+        for span in spans {
+            check_bake_cancel(cancel)?;
+            span.start = edge(span.start, true)?;
+            span.end = edge(span.end, false)?;
+            if span.start >= span.end { return Ok(None); }
+        }
+    }
+    Ok(gait.steps().map(|_| gait))
 }
 
 /// 原地动作的同一份支撑判定供自动锁脚和只读质量检查使用。接缝处保持展开的相位。
@@ -130,21 +188,6 @@ pub(crate) fn analyze_gait<'a>(
     }
     let rest = RestFrame::new(&document.nodes);
     let positions = legs.map(|leg| leg.map(|node| rest.position(node)));
-    let mut samples = [[Vec3::ZERO; 2]; stride::STEPS + 1];
-    for (i, sample) in samples.iter_mut().enumerate() {
-        check_bake_cancel(cancel)?;
-        let pose = frame(document, clip, duration * (i as f32 / stride::STEPS as f32));
-        *sample = legs.map(|leg| pose.position(leg[2]));
-    }
-    let unreliable = "未测得可靠的双脚步幅，请选择首尾连续的原地行走或奔跑动作";
-    let mut gait = stride::measure(&samples, positions).ok_or(unreliable)?;
-    // 导入的片段可包含多轮步态。步幅按相邻异侧脚落地的距离计，SDK 测得的是整段移动距离。
-    let measured = gait.step_distance().ok_or(unreliable)?;
-    let target = stride.unwrap_or(measured);
-    let travel = gait.front * (target * gait.steps().ok_or(unreliable)? as f32);
-    if !travel.is_finite() {
-        return Err("IK 目标超出浮点范围".into());
-    }
     let mut times = clip.bake_times(
         0.,
         duration,
@@ -152,40 +195,16 @@ pub(crate) fn analyze_gait<'a>(
         |node| ancestors.contains(&node),
         cancel,
     )?;
-    for (side, leg) in legs.iter().enumerate() {
-        // 测量格的脚高容差可能包含刚腾空的脚。在边界这一格内回看原键及烘焙帧，
-        // 只收紧单调抬升或落下的边缘，不延长接地，也不根据 IK 能否够到来缩短支撑。
-        let edge = |phase: f32, entering: bool| -> Result<f32, String> {
-            let n = stride::STEPS;
-            let i = (phase * n as f32).round() as usize;
-            let (inside, outside) = if entering { (i + 1, i + n - 1) } else { (i - 1, i + 1) };
-            let height = |j: usize| samples[j % n][side].y;
-            let mut low = height(i);
-            if height(inside) >= low || height(outside) <= low {
-                return Ok(phase);
-            }
-            let cell = inside.min(i);
-            let first = (cell % n) as f32;
-            let [lo, hi] = [first, first + 1.].map(|v| duration * (v / n as f32));
-            let mut result = phase;
-            for &time in times[times.partition_point(|&t| t <= lo)..].iter().take_while(|&&t| t < hi) {
-                check_bake_cancel(cancel)?;
-                let y = frame(document, clip, time).position(leg[2]).y;
-                if y < low {
-                    low = y;
-                    result = (cell / n) as f32 + time / duration;
-                }
-            }
-            Ok(result)
-        };
-        for span in &mut gait.contacts[side] {
-            check_bake_cancel(cancel)?;
-            let interval = Contact { start: edge(span.start, true)?, end: edge(span.end, false)? };
-            if interval.start >= interval.end {
-                return Err(unreliable.into());
-            }
-            *span = interval;
-        }
+    let gait = analyze(duration, positions, &times, cancel, |time| {
+        let pose = frame(document, clip, time);
+        legs.map(|leg| pose.position(leg[2]))
+    })?.ok_or(UNRELIABLE)?;
+    // 导入的片段可包含多轮步态。步幅按相邻异侧脚落地的距离计，SDK 测得的是整段移动距离。
+    let measured = gait.step_distance().ok_or(UNRELIABLE)?;
+    let target = stride.unwrap_or(measured);
+    let travel = gait.front * (target * gait.steps().ok_or(UNRELIABLE)? as f32);
+    if !travel.is_finite() {
+        return Err("IK 目标超出浮点范围".into());
     }
     for span in gait.contacts.iter().flatten() {
         times.extend([span.start * duration, span.end.fract() * duration]);

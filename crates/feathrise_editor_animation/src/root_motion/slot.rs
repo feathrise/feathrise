@@ -9,6 +9,7 @@ use crate::{
     },
     types::{BakeTarget, Command},
 };
+use feathrise_editor_animation_model::retarget::contact::ContactRequest;
 use std::{
     path::Path,
     sync::{Arc, atomic::AtomicBool},
@@ -22,8 +23,22 @@ pub(crate) fn preview(
     position: usize,
     moving: bool,
 ) -> Result<(), String> {
+    preview_trial(state, source_path, expected, position, moving, None)
+}
+
+pub(crate) fn preview_trial(
+    state: &mut AnimationEditorState,
+    source_path: &Path,
+    expected: &Arc<AnimationDocument>,
+    position: usize,
+    moving: bool,
+    contacts: Option<ContactRequest>,
+) -> Result<(), String> {
     if state.busy() || state.mix.is_some() || !state.visible || !state.can_create_clip() {
         return Err("请先打开可写的目标模型并结束当前试播或编辑任务".into());
+    }
+    if let Some(request) = &contacts {
+        state.check_contact_input(request)?;
     }
     let source = state
         .sessions
@@ -47,6 +62,7 @@ pub(crate) fn preview(
         })
         .ok_or("请先在目标模型中完成外部变更核对并解除其他角色绑定")?;
     let input = RootMotionInput {
+        contacts,
         source: source_path.to_owned(),
         version: AnimationDocumentVersion::capture(source),
         fps: state.fps,
@@ -93,7 +109,9 @@ fn queue(state: &mut AnimationEditorState, target: BakeTarget) {
         cancel: Arc::new(AtomicBool::new(false)),
     }));
     state.playing = false;
-    state.status = "正在处理根运动，按 Esc 取消".into();
+    state.status = if state.mix.as_ref().and_then(|d| d.motion.as_ref()).is_some_and(|m| m.contacts.is_some()) {
+        "正在准备接触对照，按 Esc 取消"
+    } else { "正在处理根运动，按 Esc 取消" }.into();
     state.changed();
 }
 
@@ -104,11 +122,12 @@ pub(crate) fn prepare(
     position: usize,
     moving: bool,
     fps: u32,
+    contacts: Option<&ContactRequest>,
     cancel: &AtomicBool,
 ) -> TaskResult {
-    match super::prepare(source, target, position, fps as f32, cancel) {
+    match super::prepare_trial(source, target, position, fps as f32, contacts, cancel) {
         Ok(prepared) => {
-            let snapshot = ClipSnapshot::generated(prepared.clip(moving).clone());
+            let snapshot = ClipSnapshot::generated(prepared.trial_clip(moving).clone());
             mix::candidate(snapshot, Some(Arc::new(prepared)))
         }
         Err(error) => TaskResult::Copied(Err(error)),
@@ -126,12 +145,29 @@ pub(crate) fn select(state: &mut AnimationEditorState, moving: bool) -> Result<(
         .and_then(|draft| draft.preview.as_mut())
         .ok_or("试播已失效")?;
     let clips = preview.motion.as_ref().ok_or("当前没有根运动候选")?;
-    let selected = clips.clip(moving);
+    let selected = clips.trial_clip(moving);
     if !Arc::ptr_eq(&preview.snapshot.clip, selected) {
         preview.snapshot.clip = selected.clone();
-        state.status = format!("正在试播「{}」，确认后追加为新动作", selected.name);
+        state.status = clips.trial_status(selected);
         state.changed();
     }
+    Ok(())
+}
+
+/// 播放头以秒定位，连续点击跳过同一时刻的其他末端，到片尾回绕。
+pub(crate) fn locate_miss(state: &mut AnimationEditorState) -> Result<(), String> {
+    let view = state.trial_draft().and_then(|d| d.preview.as_ref())
+        .and_then(|p| p.motion.as_ref()).and_then(|m| m.comparison.as_ref())
+        .ok_or("接触试播已失效")?;
+    let misses = &view.report.misses;
+    let next = misses.partition_point(|miss| miss.time <= state.position());
+    let miss = misses.get(next).or_else(|| misses.first()).ok_or("当前片段没有不可达目标")?;
+    let time = miss.time;
+    let message = format!("{}（节点 {}）在 {:.4} 秒不可达，修正后残差 {:.2} 厘米",
+        miss.part, miss.node, time, miss.residual * 100.);
+    state.playing = false;
+    state.seek(time);
+    state.status = message;
     Ok(())
 }
 
@@ -142,9 +178,9 @@ pub(crate) fn confirm(state: &mut AnimationEditorState) -> Result<(), String> {
     let preview = state
         .trial_draft()
         .and_then(|draft| draft.preview.as_ref())
-        .ok_or("来源或目标已变更，请重新试播")?;
+        .ok_or("试播输入已变更，请重新试播")?;
     let clips = preview.motion.as_ref().ok_or("当前没有根运动候选")?;
-    let moving = Arc::ptr_eq(&preview.snapshot.clip, &clips.moving);
+    let moving = Arc::ptr_eq(&preview.snapshot.clip, clips.trial_clip(true));
     let target = BakeTarget::ConfirmRootMotion {
         clips: clips.clone(),
         moving,
@@ -161,7 +197,7 @@ pub(crate) fn dismiss(state: &mut AnimationEditorState) {
             .is_some_and(|draft| draft.motion.is_some())
     {
         mix::dismiss(state);
-        state.status = "已关闭根运动试播，原动作保留".into();
+        state.status = "已关闭试播，原动作保留".into();
     }
 }
 

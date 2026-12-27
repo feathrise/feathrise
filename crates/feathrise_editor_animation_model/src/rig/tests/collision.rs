@@ -113,7 +113,7 @@ fn paused_preview_reuses_velocity_while_scrubbing_resets_the_spring() {
     let sample = |state: &mut RigState, goal: f32, clock| {
         let mut p = pose(&doc);
         p[5].translation = Vec3::X * goal;
-        solve_with_clock(&doc, &[spring()], &mut p, state, clock).unwrap();
+        solve_with_clock(&doc, &[spring()], &mut p, state, clock, None).unwrap();
         p[1].translation
     };
     let mut state = RigState::default();

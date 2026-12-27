@@ -139,7 +139,7 @@ impl SkeletonPresentation<'_, '_> {
     }
 }
 
-fn glyphs(pose: &Pose, document: Option<&AnimationDocument>, world: &[Mat4], view: SkeletonView) -> Vec<Option<JointGlyph>> {
+fn glyphs(pose: &Pose, document: Option<&AnimationDocument>, world: &[Mat4], view: SkeletonView, shift: Vec3) -> Vec<Option<JointGlyph>> {
     let mut selected = None;
     let mut glyphs: Vec<_> = pose
         .skeleton
@@ -151,7 +151,7 @@ fn glyphs(pose: &Pose, document: Option<&AnimationDocument>, world: &[Mat4], vie
                 selected = Some(index);
             }
             let mut glyph = JointGlyph::project_bone(document, joint.node, view.camera,
-                world[joint.node].transform_point3(Vec3::ZERO), active)?;
+                world[joint.node].transform_point3(Vec3::ZERO) + shift, active)?;
             if pose.rig.controllers.contains(&joint.node) { glyph.radius *= 1.8; }
             else if joint.socket { glyph.radius *= 1.5; }
             Some(glyph)
@@ -168,9 +168,9 @@ fn glyphs(pose: &Pose, document: Option<&AnimationDocument>, world: &[Mat4], vie
 /// 各层复用同一套关节轮廓、跨批骨段连接及线宽。重影不复制关节拓扑，也不注册拾取对象。
 fn append_layer(
     batches: &mut VecDeque<[GizmoAsset; 2]>, pose: &Pose, world: &[Mat4], view: SkeletonView,
-    batch_size: usize, document: Option<&AnimationDocument>, tint: Option<Color>,
+    batch_size: usize, document: Option<&AnimationDocument>, tint: Option<Color>, shift: Vec3,
 ) {
-    let glyphs = glyphs(pose, document, world, view);
+    let glyphs = glyphs(pose, document, world, view, shift);
     // 当前姿势使用集合色，选中和前后帧继续用原高亮色区分。
     let shade = |node, fallback| tint.unwrap_or_else(|| bone_color(document, node, fallback));
     for (batch, joints) in pose.skeleton.chunks(batch_size).enumerate() {
@@ -187,7 +187,9 @@ fn append_layer(
             } else { glyph.diamond() };
             let color = if controller { Color::srgb(1., 0.68, 0.14) }
                 else if joint.socket { Color::srgb(0.14, 0.96, 0.86) } else { JOINT_COLOR };
-            lines[usize::from(active)].linestrip(outline, if active { SELECTED_COLOR } else { shade(joint.node, color) });
+            let color = if pose.rig.missed.contains(&joint.node) { Color::srgb(1., 0.08, 0.03) }
+                else if active { SELECTED_COLOR } else { shade(joint.node, color) };
+            lines[usize::from(active)].linestrip(outline, color);
             if let Some(parent) = joint.parent
                 && let Some(outline) = glyphs[parent].and_then(|head| head.bone_to(glyph))
             {
@@ -206,7 +208,11 @@ pub(super) fn build(pose: &Pose, view: SkeletonView) -> SkeletonFrame {
     let mut batches = VecDeque::new();
     let mut batch_size = JOINTS_PER_BATCH;
     let document = pose.document.upgrade();
-    if let Some(onion) = view.onion
+    if let Some((reference, shift)) = pose.reference_layer(view.camera) {
+        batch_size /= 2;
+        append_layer(&mut batches, reference, &reference.world, SkeletonView { selected: None, ..view },
+            batch_size, reference.document.upgrade().as_deref(), Some(Color::srgb(0.25, 0.65, 1.)), shift);
+    } else if let Some(onion) = view.onion
         && let Some(document) = document.as_deref()
         && let Some(clip) = document.clips.get(pose.clip)
     {
@@ -227,10 +233,10 @@ pub(super) fn build(pose: &Pose, view: SkeletonView) -> SkeletonFrame {
                     &mut local, &mut Default::default(), 0.).is_err() { continue; }
             let world = world_matrices_under(&document.nodes, &local, onion.root);
             append_layer(&mut batches, pose, &world, SkeletonView { selected: None, ..view },
-                batch_size, Some(document), Some(color));
+                batch_size, Some(document), Some(color), Vec3::ZERO);
         }
     }
-    append_layer(&mut batches, pose, &pose.world, view, batch_size, document.as_deref(), None);
+    append_layer(&mut batches, pose, &pose.world, view, batch_size, document.as_deref(), None, Vec3::ZERO);
     // 借现有后台空批过滤记录当前骨骼的投影，主线程只看本次发布的回执。
     let mut highlighted = None;
     batches.retain(|lines| {
@@ -244,7 +250,7 @@ pub(super) fn build(pose: &Pose, view: SkeletonView) -> SkeletonFrame {
 pub(super) fn pick(pose: &Pose, view: SkeletonView, at: Vec2) -> Option<usize> {
     let point = at * view.camera.size * view.camera.inverse_scale;
     // 选骨只投影当前已发布姿势，绝不把前后帧轮廓当作可命中的关节。
-    let glyphs = glyphs(pose, pose.document.upgrade().as_deref(), &pose.world, view);
+    let glyphs = glyphs(pose, pose.document.upgrade().as_deref(), &pose.world, view, Vec3::ZERO);
     let joint = glyphs
         .iter()
         .enumerate()
@@ -300,15 +306,19 @@ pub(super) fn onion_skin(world: &World) -> Option<[usize; 2]> {
     // 只数已切到相机当前渲染层的真实顶点，跳过线带分隔符、隐藏层和独立运动轨迹。
     let colors = ONION_COLORS.map(LinearRgba::from);
     let mut counts = [0; 2];
-    for (_, lines) in visible_lines::<AnimationSkeleton>(world) {
-        let data = lines.buffer().buffer();
-        for (point, color) in data.strip_positions.iter().zip(data.strip_colors) {
-            if point.is_finite() && let Some(side) = colors.iter().position(|c| c == color) {
-                counts[side] += 1;
-            }
-        }
+    for (_, color) in vertices(world) {
+        if let Some(side) = colors.iter().position(|c| *c == color) { counts[side] += 1; }
     }
     (counts != [0; 2]).then_some(counts)
+}
+
+#[cfg(any(test, feature = "validation"))]
+pub(super) fn vertices(world: &World) -> impl Iterator<Item = (Vec3, LinearRgba)> {
+    visible_lines::<AnimationSkeleton>(world).flat_map(|(_, lines)| {
+        let data = lines.buffer().buffer();
+        data.strip_positions.iter().zip(data.strip_colors)
+            .filter_map(|(point, color)| point.is_finite().then_some((*point, *color)))
+    })
 }
 
 #[cfg(test)]
@@ -444,6 +454,54 @@ mod tests {
                 assert_eq!(pick(&pose, view, view.camera.project(point).unwrap()), (node == visible).then_some(node));
             }
             assert_eq!(pick(&pose, view, Vec2::ZERO), None);
+        }
+    }
+
+    #[test]
+    fn contact_layers_share_the_budget_but_only_target_is_pickable() {
+        let count = JOINTS_PER_BATCH + 1;
+        let document = moving_joints(count);
+        let at = || Arc::into_inner(for_input_tests_at(document.clone(), 0, 0.5, None).published_pose.unwrap()).unwrap();
+        let mut pose = at();
+        pose.rig.reference = Some(Box::new(at()));
+        pose.rig.reference_spacing = 2.;
+        pose.rig.missed.push(0);
+        let (_, _, view, _) = renderer();
+        let frame = build(&pose, view);
+        assert_eq!(frame.batches.len(), count.div_ceil(JOINTS_PER_BATCH / 2));
+        let data = frame.batches[0][0].buffer().buffer();
+        let blue = LinearRgba::from(Color::srgb(0.25, 0.65, 1.));
+        let red = LinearRgba::from(Color::srgb(1., 0.08, 0.03));
+        assert!(data.strip_colors.contains(&blue) && data.strip_colors.contains(&red));
+        let center = view.camera.project(Vec3::new(0., 0., -5.)).unwrap();
+        assert!(pick(&pose, view, center).is_some());
+        let left = view.camera.project(Vec3::new(-2., 0., -5.)).unwrap();
+        assert!(pick(&pose, view, left).is_none());
+    }
+
+    #[test]
+    fn contact_layers_use_their_own_bone_collections() {
+        let mut doc = test_scene(&json!({
+            "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+            "nodes":[{"name":"Joint0","translation":[0.,0.,-5.],"extras":{"feathrise_joint":true}}],
+            "extras":{"feathriseBoneCollections":{"groups":[
+                {"name":"隐藏","nodes":[0],"color":[35,140,90],"visible":false,"locked":true}
+            ]}}
+        }));
+        doc.clips.push(doc.create_clip().unwrap());
+        let (hidden, shown) = (Arc::new(doc), moving_joints(1));
+        let at = |doc: &Arc<AnimationDocument>| Arc::into_inner(
+            for_input_tests_at(doc.clone(), 0, 0.5, None).published_pose.unwrap()).unwrap();
+        let (_, _, view, _) = renderer();
+        let center = view.camera.project(Vec3::new(0., 0., -5.)).unwrap();
+        let blue = LinearRgba::from(Color::srgb(0.25, 0.65, 1.));
+        for (source, target) in [(&hidden, &shown), (&shown, &hidden)] {
+            let mut pose = at(target);
+            pose.rig.reference = Some(Box::new(at(source)));
+            let frame = build(&pose, view);
+            let data = frame.batches[0][0].buffer().buffer();
+            assert_eq!(data.strip_colors.contains(&blue), source.bone_visible(0));
+            assert_eq!(pick(&pose, view, center), target.bone_visible(0).then_some(0));
         }
     }
 
