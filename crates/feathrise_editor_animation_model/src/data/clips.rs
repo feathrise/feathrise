@@ -71,8 +71,9 @@ impl AnimationDocument {
     pub fn check_complete_channels(&self, clip: &Clip) -> Result<(), String> {
         self.check_event_track(clip)?;
         let count = self.preserved_channel_counts.get(clip.source_index).copied().unwrap_or(0);
-        if clip.channels.is_empty() || clip.channels.len() < count
-            || clip.channels[..count].iter().enumerate().any(|(index, channel)| channel.source_index != index)
+        // 材质行没有原轨编号，不能代替读取时跳过的只读通道。
+        if clip.channels.is_empty()
+            || clip.standard_channels().take(count).map(|channel| channel.source_index).ne(0..count)
         {
             return Err(format!("「{}」含只读通道或没有可编辑的通道，无法处理整个片段", clip.name));
         }

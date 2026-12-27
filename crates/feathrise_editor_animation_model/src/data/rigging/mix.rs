@@ -225,13 +225,7 @@ impl AnimationDocument {
                 }
                 channel.keys.push(Keyframe { time, value, in_tangent: Vec::new(), out_tangent: Vec::new() });
             }
-            if channel.is_material() {
-                // 与材质轨读取器一致，extras 中的轨道不分配 glTF 通道序号。
-                channel.validate()?;
-                clip.channels.push(channel);
-            } else {
-                clip.push_existing_channel(channel)?;
-            }
+            clip.push_existing_channel(channel)?;
         }
         ClipSnapshot { clip: Arc::new(clip), duration: None, retained: None, preserved_channels: 0 }.mark_baked()
     }

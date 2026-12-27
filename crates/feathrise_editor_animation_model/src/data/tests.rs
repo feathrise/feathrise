@@ -340,6 +340,18 @@ fn mesh_channels_from_import_and_appended_tracks_get_one_pair_of_material_rows()
     assert_eq!(added.len(), 1);
     doc.prepare_material_channels(&[], &mut added);
     assert_eq!(added, *channels);
+
+    // 同一文件内追加曲线时，材质行可能已经在两条变换通道之间。
+    let scale = doc.clips[0].channels[1].clone();
+    let clip = doc.clips.last_mut().unwrap();
+    clip.channels.iter_mut().find(|c| c.path == "roughnessFactor").unwrap()
+        .insert_key(0., vec![0.4]).unwrap();
+    clip.push_existing_channel(scale.clone()).unwrap();
+    doc.save_rebased(&path).unwrap();
+    let reopened = AnimationDocument::load(&path).unwrap();
+    let clip = reopened.clips.last().unwrap();
+    assert_eq!(clip.standard_channels().nth(1), Some(&scale));
+    assert_eq!(clip.channels.iter().find(|c| c.path == "roughnessFactor").unwrap().sample(0.), [0.4]);
 }
 
 #[test]
@@ -719,6 +731,23 @@ fn malformed_bounds_and_sparse_accessors_are_read_only_channels() {
             .iter()
             .any(|warning| warning.contains("sparse"))
     );
+}
+
+#[test]
+fn material_rows_cannot_stand_in_for_a_read_only_transform() {
+    let (mut json, binary) = fixture_parts();
+    json["nodes"][0]["mesh"] = json!(0);
+    json["meshes"] = json!([{"primitives":[{"attributes":{"POSITION":1}}]}]);
+    json["accessors"][1]["sparse"] = json!({"count": 1});
+    json["animations"][1]["extras"]["feathrise_material_tracks"] = json!({
+        "node:0": {"roughness":[{"time":0.0,"value":[0.4,0.0,0.0]}]}
+    });
+    let mut doc = AnimationDocument::from_bytes(Path::new("sparse-material.glb"), glb(&json, &binary)).unwrap();
+    assert!(doc.clips[1].channels[0].is_material());
+    let rotation = doc.create_pose_tracks(&doc.clips[1], &[(1, crate::types::PoseProperty::Rotation)]).unwrap();
+    assert_eq!(rotation[0].source_index, 1);
+    doc.clips[1].channels.extend(rotation);
+    assert!(doc.selected_clip(1).unwrap_err().contains("只读通道"));
 }
 
 #[test]

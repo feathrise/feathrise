@@ -68,7 +68,7 @@ impl AnimationDocument {
 
     fn occupied_targets<'a>(&'a self, clip: &'a Clip) -> (usize, HashSet<(usize, &'a str)>) {
         let preserved = self.preserved_channel_counts.get(clip.source_index).copied().unwrap_or(0);
-        let start = preserved.max(clip.standard_channels().next_back().map_or(0, |channel| channel.source_index + 1));
+        let start = preserved.max(clip.next_standard_index());
         (start, self.clip_targets(clip).collect())
     }
 

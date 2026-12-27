@@ -148,9 +148,16 @@ impl Clip {
 
     pub fn push_existing_channel(&mut self, mut channel: Channel) -> Result<(), String> {
         channel.validate()?;
-        channel.source_index = self.channels.len();
+        if !channel.is_material() {
+            channel.source_index = self.next_standard_index();
+        }
         self.channels.push(channel);
         Ok(())
+    }
+
+    /// 材质行写在 extras 中，不能占用下一条 glTF 变换或形态键通道的编号。
+    pub(super) fn next_standard_index(&self) -> usize {
+        self.standard_channels().next_back().map_or(0, |channel| channel.source_index + 1)
     }
 
     pub fn duration(&self) -> f32 {
