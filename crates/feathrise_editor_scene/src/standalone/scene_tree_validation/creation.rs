@@ -105,7 +105,7 @@ pub(in super::super) enum Stage {
     WindZone(wind_zone::Step),
     RootVisible(Case), ExpandSource(u8), Mode(ViewportMode), Undo(Case), Restored(Case),
     PickDirectory(u8, u8), PickFile(u8), ConfirmFile(u8),
-    MoveMesh(u8), MeshMoved, MeshRestored,
+    MoveMesh(u8), MeshMoved, MeshRestored, MeshRedone, MeshReset,
     MotionLayout, MotionScreenshot, SelectParent(u8),
 }
 
@@ -409,23 +409,28 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
             }
             drag_tree_rows(world, point, frame)?.map_or(Stage::MeshMoved, Stage::MoveMesh)
         }
-        Stage::MeshMoved | Stage::MeshRestored => {
+        Stage::MeshMoved | Stage::MeshRestored | Stage::MeshRedone | Stage::MeshReset => {
             let session = world.resource::<EditorAuthoringSession>();
             if session.revision == *revision { return Ok(false); }
             let draft = session.draft.as_ref().ok_or("跨 GLB 拖放缺少场景草稿")?;
             let contains_mesh = |path| draft.source_glb_edits.version(path).is_some_and(|version|
                 version.file.meshes.iter().any(|node| node.mesh_name == MESH && node.node_path.last().is_some_and(|name| name == RENAMED_NODE)));
             let target = format!("{}/models/{NESTED_GLB}.glb", draft.folder.trim_end_matches('/'));
-            let moved = *stage == Stage::MeshMoved;
+            let moved = matches!(*stage, Stage::MeshMoved | Stage::MeshRedone);
             if session.revision != revision.wrapping_add(1) || contains_mesh(ASSET_PATH) == moved
                 || contains_mesh(&target) != moved
-            { return Err("跨 GLB 拖放和撤销应一次迁移完整网格并保留源身份".into()); }
+            { return Err(format!("跨 GLB 拖放、撤销或重做未同步两份草稿，当前阶段 {stage:?}")); }
             let applied = session.revision;
-            if moved && !press_scene_history(world, EditorAction::Undo, pulse) { return Ok(false); }
+            // 复用真实拖放和场景文档历史。重做后再次撤销，后续新建目录继续检查原始归属。
+            let action = if moved { EditorAction::Undo } else { EditorAction::Redo };
+            if *stage != Stage::MeshReset && !press_scene_history(world, action, pulse) { return Ok(false); }
             *revision = applied;
-            if moved {
-                Stage::MeshRestored
-            } else { Stage::Menu(SourceFolder, 0) }
+            match *stage {
+                Stage::MeshMoved => Stage::MeshRestored,
+                Stage::MeshRestored => Stage::MeshRedone,
+                Stage::MeshRedone => Stage::MeshReset,
+                _ => Stage::Menu(SourceFolder, 0),
+            }
         }
         Stage::ExpandSource(frame) => {
             let Some(row) = model_row(world) else { return Ok(false); };

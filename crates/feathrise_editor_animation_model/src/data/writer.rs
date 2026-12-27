@@ -223,14 +223,23 @@ impl AnimationDocument {
 
     /// 写后核验也可能失败；单独返回发布事实，供宿主从实际磁盘刷新而不误报保存成功。
     pub fn save_rebased_with_publication(&self, path: &Path) -> (Result<Self, String>, bool) {
+        self.save_rebased_checked(path, || Ok(()))
+    }
+
+    /// 组合草稿在每次正式替换前复核发布许可。替换成功后必须报告实际回读结果，取消不能撤销已发布的文件。
+    pub fn save_rebased_checked(
+        &self, path: &Path, permit: impl Fn() -> Result<(), String>,
+    ) -> (Result<Self, String>, bool) {
         let mut published = false;
-        let result = self.save_rebased_inner(path, &mut published);
+        let result = self.save_rebased_inner(path, &mut published, permit);
         (result, published)
     }
 
-    fn save_rebased_inner(&self, path: &Path, published: &mut bool) -> Result<Self, String> {
+    fn save_rebased_inner(
+        &self, path: &Path, published: &mut bool, permit: impl Fn() -> Result<(), String>,
+    ) -> Result<Self, String> {
         // 回读核验复用实际写入的编码字节，避免再编码一遍完整 GLB。
-        let expected = self.write_current(path, published)?;
+        let expected = self.write_current(path, published, permit)?;
         let saved = Self::load(path)?;
         // 保存与重读之间也可能发生外部导出，不能把另一份文件当成本次草稿的版本基线。
         if saved.source.bytes.as_ref() != expected.as_slice() {
@@ -243,6 +252,23 @@ impl AnimationDocument {
     }
 
     pub(super) fn rebase(&self, mut saved: Self) -> Result<Self, String> {
+        if saved.clips.len() < self.clips.len() {
+            return Err("结构编辑丢失了已有动画，已保留原草稿".into());
+        }
+        // 结构事务只在旧片段后追加。旧片段继续使用会话稀疏编号，新增片段保留重读的键、事件和原轨数。
+        let mut appended = saved.clips.split_off(self.clips.len());
+        let mut counts = self.preserved_channel_counts.clone();
+        if !appended.is_empty() {
+            counts.resize(self.next_clip_index(), 0);
+            for clip in &mut appended {
+                saved.check_complete_channels(clip)?;
+                // 与 Session::new 一样补齐材质编辑空行，只处理本次新增片段。
+                saved.prepare_material_channels(&[], &mut clip.channels);
+                let count = saved.preserved_channel_counts[clip.source_index];
+                clip.source_index = counts.len();
+                counts.push(count);
+            }
+        }
         let parsed = std::mem::replace(&mut saved.clips, self.clips.clone());
         saved.clips.sort_unstable_by_key(|clip| clip.source_index);
         // 文件按稳定片段身份排序写出。层级编辑可能换算了局部 TRS，不能用旧轴的键覆盖它。
@@ -277,7 +303,8 @@ impl AnimationDocument {
                 }
             }
         }
-        saved.preserved_channel_counts = self.preserved_channel_counts.clone();
+        saved.clips.append(&mut appended);
+        saved.preserved_channel_counts = counts;
         saved.materials = self.materials.clone();
         saved.materials.rebase();
         // 已核对本次编码的精确字节，节点身份未变；保存不应使同源跨动作剪贴板失效。
@@ -294,10 +321,13 @@ impl AnimationDocument {
 
     /// 保存只作用于已加载的原文件；成功后会话重新读取以建立下一次保存的精确字节基线。
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        self.write_current(path, &mut false).map(drop)
+        self.write_current(path, &mut false, || Ok(())).map(drop)
     }
 
-    fn write_current(&self, path: &Path, published: &mut bool) -> Result<Vec<u8>, String> {
+    fn write_current(
+        &self, path: &Path, published: &mut bool, permit: impl Fn() -> Result<(), String>,
+    ) -> Result<Vec<u8>, String> {
+        permit()?;
         if self.read_only {
             return Err("文件不是可写 GLB 或外部资源未完整冻结，仅可查看".into());
         }
@@ -328,7 +358,7 @@ impl AnimationDocument {
             {
                 return Err("动画文件为只读，草稿已保留".into());
             }
-            Ok(())
+            permit()
         };
         verify()?;
         if bytes.as_slice() != self.disk_bytes().as_ref() {

@@ -184,11 +184,13 @@ fn animation_ui_fixed_pool_setup_and_all_pages_reuse_entities() {
         assert_eq!(entity.get::<Node>().unwrap().overflow, Overflow::scroll_y());
     }
     app.update();
-    // 原数值栏、组合层和步幅栏共用同一面板，切换通道、页面和片段时均复用。
-    assert_eq!(count::<AnimationNumericInput>(&mut app), 15 + 8 + 1);
+    // 原数值栏、组合层、洋葱皮间隔和步幅共用同一面板，切换通道、页面和片段时均复用。
+    assert_eq!(count::<AnimationNumericInput>(&mut app), 15 + 8 + 1 + 1);
     let world = app.world_mut();
-    assert_eq!(world.query::<&AnimationNumericInput>().iter(world)
-        .filter(|field| field.field == AnimationNumericField::FootStride).count(), 1);
+    for expected in [AnimationNumericField::OnionStep, AnimationNumericField::FootStride] {
+        assert_eq!(world.query::<&AnimationNumericInput>().iter(world)
+            .filter(|field| field.field == expected).count(), 1);
+    }
     let fields: Vec<_> = app
         .world_mut()
         .query_filtered::<Entity, With<AnimationNumericInput>>()

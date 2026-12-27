@@ -258,6 +258,7 @@ pub(super) enum MenuTarget {
         focus: bool,
         selected: Option<std::sync::Arc<Vec<usize>>>,
         file: Option<TreeItemBinding>,
+        objects: Option<feathrise_editor_animation_model::request::GlbObjectCommand>,
         /// 当前右键节点编号，及是否为空挂点。文件根和材质分组没有节点。
         node: Option<(usize, bool)>,
     },
@@ -301,7 +302,10 @@ impl MenuTarget {
                 && source.object.menu_has(action, session),
             Self::Batch { .. } => !creation && action.is_batch(),
             Self::Cinematic { .. } => !creation && self.allows(action),
-            Self::Asset { binding, selected, file, focus, node, .. } => match action {
+            Self::Asset { binding, selected, file, focus, node, objects, .. } => match action {
+                SceneMenuAction::CopyGlbObjects => !creation && objects.as_ref().is_some_and(|cmd| cmd.1.is_some()),
+                SceneMenuAction::PasteGlbObjects => !creation && objects.as_ref()
+                    .is_some_and(|cmd| cmd.1.is_none() && cmd.0.clipboard.is_some()),
                 SceneMenuAction::Focus => !creation && *focus && selected.is_none(),
                 SceneMenuAction::NewGlbContent if node.is_some() => !creation && file.is_some(),
                 SceneMenuAction::NewSocket => creation && node.is_some() && file.is_some(),

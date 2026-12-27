@@ -112,7 +112,7 @@ pub(super) fn input(action: Action, panel: &mut State, state: &mut AnimationEdit
         }
     };
     let source = if mode == Mode::Definition { None } else {
-        Some(panel.copied.as_ref().filter(|copy| copy.root == panel.root)
+        Some(panel.copied.as_ref().filter(|copy| copy.kind() == ContentKind::Animation && copy.root == panel.root)
             .ok_or("请先复制来源文件的动作")?.document.clone())
     };
     if matches!(action, Toggle | Definition | Auto) {

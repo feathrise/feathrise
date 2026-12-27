@@ -26,6 +26,12 @@ pub(super) struct AnimationContext<'w, 's> {
 }
 
 impl AnimationContext<'_, '_> {
+    /// 输入法组合及其结束帧独占 Esc。面板、拖拽及后台任务必须看见同一次取消。
+    pub(super) fn cancel_requested(&self, keys: Option<&ButtonInput<KeyCode>>) -> bool {
+        keys.is_some_and(|keys| keys.just_pressed(KeyCode::Escape))
+            && self.text.as_deref().is_none_or(|guard| !guard.block_shortcuts)
+    }
+
     pub(super) fn source_matches(
         &self,
         editor: &super::resources::AnimationEditorState,

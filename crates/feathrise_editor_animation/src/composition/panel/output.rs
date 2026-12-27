@@ -14,7 +14,7 @@ pub(super) fn export(
     root: &Path,
     path: &Path,
     doc: Arc<AnimationDocument>,
-    spans: Vec<ContentSpan>,
+    spans: impl AsRef<[ContentSpan]>,
     overwrite: Option<(PathBuf, String)>,
     ticket: std::sync::Weak<()>,
 ) -> Result<SelectionOutput, String> {
@@ -44,7 +44,9 @@ pub(super) fn export(
             });
         }
     }
-    let bytes = doc.encode_selection_in(&doc.resolve_content(&spans)?, Some(&root))?;
+    let cancelled = || ticket.strong_count() == 0;
+    let rows = doc.tree_rows_checked(spans.as_ref(), cancelled)?;
+    let bytes = doc.encode_selection_in(&doc.resolve_content_checked(&rows, cancelled)?, Some(&root))?;
     let current = || {
         ticket
             .upgrade()

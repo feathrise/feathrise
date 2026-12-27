@@ -1394,6 +1394,7 @@ fn media_tabs_keep_entities_and_bindings_across_motion_switch_and_rename() {
             assert_eq!(target.0, "models/改名.glb");
             if let AssetPreviewWorkspaceAction::ActivateTab(_) = action {
                 assert_eq!(drop.unwrap().0, target.0);
+                assert_eq!(drop.unwrap().1, 8);
                 let label = world.get::<Children>(entity).unwrap()[0];
                 assert_eq!(world.get::<Text>(label).unwrap().as_str(), "改名.glb");
             }

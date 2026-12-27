@@ -513,7 +513,7 @@ pub(super) fn sync_presentation(
         media_tab_caption,
         |id, path| (
             (AssetPreviewWorkspaceAction::ActivateTab(id),
-             feathrise_editor_animation_model::request::GlbContentDropTarget(path.to_owned())),
+             feathrise_editor_animation_model::request::GlbContentDropTarget(path.to_owned(), id)),
             AssetPreviewWorkspaceAction::CloseTab(id),
         ),
     );

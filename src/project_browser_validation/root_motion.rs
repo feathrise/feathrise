@@ -194,18 +194,8 @@ pub(super) fn verify(
 }
 
 pub(super) fn verify_reopen(proof: &Value) -> Result<(), String> {
-    let name = proof["project_name"].as_str().ok_or("缺少工程名")?;
-    let first = &proof["window"];
+    verify_window_pair(proof)?;
     let again = &proof["reopen"]["window"];
-    if [first, again].iter().any(|w| {
-        w["pid"].as_u64().is_none_or(|id| id == 0)
-            || w["window_title"]
-                .as_str()
-                .is_none_or(|title| !title.contains(name))
-    }) || first["pid"] == again["pid"]
-    {
-        return Err("未在同一自建工程的两个独立编辑器进程中验收".into());
-    }
     let disk = &proof["root_motion"];
     if disk["contact"] == true {
         let end = disk["duration"].as_f64().ok_or("缺少落盘时长")? as f32;

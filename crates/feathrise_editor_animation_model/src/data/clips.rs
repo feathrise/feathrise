@@ -38,7 +38,12 @@ impl AnimationDocument {
 
     /// 时间轴和源文件树的草稿选区都按稳定身份定位，可跨改名、删除及保存后的重排。
     pub fn clip_position(&self, id: usize) -> Option<usize> {
-        self.clips.binary_search_by_key(&id, |clip| clip.source_index).ok()
+        // 草稿目录可倒序展示，仍按当前顺序二分。磁盘数组另由 disk_clip_index 定位。
+        let descending = self.clips.first()?.source_index > self.clips.last()?.source_index;
+        self.clips.binary_search_by(|clip| {
+            let order = clip.source_index.cmp(&id);
+            if descending { order.reverse() } else { order }
+        }).ok()
     }
 
     /// 已保存目录名称用于校验行身份，作者可能已改名或持有删除前的无名片段占位名称。

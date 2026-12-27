@@ -128,7 +128,9 @@ pub(super) fn visible(panel: &State, action: Action, selection: &GlbTreeSelectio
 }
 
 fn inspect(doc: &AnimationDocument, spans: &[ContentSpan], root: &Path, cancel: &AtomicBool) -> Result<DependencyReport, String> {
-    let items = doc.resolve_content(spans)?;
+    // 稳定动画编号只在文档工作槽内转换。依赖检查与复制、另存使用同一份完整选区。
+    let rows = doc.tree_rows_checked(spans, || cancel.load(Ordering::Acquire))?;
+    let items = doc.resolve_content_cancellable(&rows, cancel)?;
     let data = doc.selection_dependencies_in(&items, Some(root), cancel)?;
     let mut rows: Vec<_> = data.resources.iter().enumerate().filter_map(|(i, r)| r.selected.then_some(i)).collect();
     let selected = rows.len();
@@ -161,7 +163,7 @@ pub(super) fn input(action: Action, panel: &mut State, state: &mut AnimationEdit
     let session = state.sessions.get(&path).filter(|s| !s.source_changed && s.pose.is_none())
         .ok_or("请先处理来源更新或未插帧的临时姿势")?;
     let doc = session.document.clone();
-    let spans = selection.document_spans(&path, &doc);
+    let spans = selection.frozen_spans(&path);
     if spans.is_empty() || selection.revision != panel.selection_revision.unwrap_or_default() {
         return Err("请选择要检查的 GLB 内容".into());
     }
@@ -188,12 +190,12 @@ pub(super) fn close(panel: &mut State, retirement: Option<&mut AuthoringRetireme
 
 /// 任务归还前不释放文档信用。发起后换选区、重开同路径、热重载或取消时，整份结果随旧版本退役。
 pub(super) fn poll(mut panel: ResMut<State>, mut state: ResMut<AnimationEditorState>,
-    host: Res<AnimationHost>, preview: Res<AssetPreviewState>, selection: Res<GlbTreeSelection>,
+    context: AnimationContext, preview: Res<AssetPreviewState>, selection: Res<GlbTreeSelection>,
     media: Res<AssetPreviewWorkspace>,
     keys: Option<Res<ButtonInput<KeyCode>>>, mut retirement: Option<ResMut<AuthoringRetirement>>) {
-    let escape = keys.as_deref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape));
+    let escape = context.cancel_requested(keys.as_deref());
     if panel.dependency_busy && !state.busy() { panel.dependency_busy = false; }
-    if let Some(view) = &panel.inspection && (escape || !view.current(&state, &host, &preview, &selection, &media)
+    if let Some(view) = &panel.inspection && (escape || !view.current(&state, &context.host, &preview, &selection, &media)
         || view.report.is_none() && state.ready_dependencies.is_none() && state.work.is_none()) {
         close(&mut panel, retirement.as_deref_mut());
     }
@@ -247,6 +249,35 @@ mod tests {
                 input(action, &mut panel, &mut state, world.resource(), world.resource(), world.resource(), world.resource(), None).unwrap();
             });
         });
+    }
+
+    #[test]
+    fn mixed_dependencies_resolve_the_frozen_reverse_selection_in_the_worker() {
+        let dir = crate::data::tests::TemporaryDirectory::new();
+        let path = dir.0.join("反选.glb");
+        crate::data::tests::write_directory_clip_fixture(&path, "出鞘");
+        let mut doc = AnimationDocument::load(&path).unwrap();
+        doc.clips.reverse();
+        let doc = Arc::new(doc);
+        let mut selection = GlbTreeSelection::default();
+        let clip = Some(ContentItem { kind:ContentKind::Animation, id:0 });
+        selection.select(path.clone(), clip, false, false, false);
+        selection.all_in_document(&doc, ContentKind::Animation);
+        selection.select(path.clone(), clip, true, false, false);
+        selection.select(path.clone(), Some(ContentItem { kind:ContentKind::Node, id:1 }), true, false, false);
+        let spans = selection.frozen_spans(&path);
+        assert!(!selection.only_animations() && Arc::ptr_eq(&spans, &selection.frozen_spans(&path)));
+        selection.clear();
+        let panel = State { path: Some(path.clone()), shown: Some(doc.clone()), ..default() };
+        let row = GlbTreeRow { path, item: clip.unwrap() };
+        assert!(panel.freeze_row(&selection, &row).is_some(), "倒序目录未选中单行的拖入仍按稳定编号查找");
+        let report = inspect(&doc, &spans, &dir.0, &AtomicBool::new(false)).unwrap();
+        assert_eq!(report.selected, 2);
+        assert!(report.data.get("nodes", 1).unwrap().selected);
+        assert_eq!(report.data.get("animations", 1).unwrap().name, "出鞘");
+        assert!(report.data.get("animations", 1).unwrap().selected);
+        assert!(!report.data.get("animations", 0).unwrap().selected);
+        assert!(inspect(&doc, &spans, &dir.0, &AtomicBool::new(true)).is_err());
     }
 
     #[test]

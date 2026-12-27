@@ -14,6 +14,8 @@ pub(super) fn panel(item: ContentItem) -> (App, TemporaryDirectory, PathBuf) {
     selection.select(path.clone(), Some(item), false, false, false);
     app.insert_resource(selection)
         .init_resource::<State>()
+        .init_resource::<GlbObjectMenu>()
+        .add_message::<GlbObjectCommand>()
         .init_resource::<GarmentClipboard>()
         .init_resource::<ButtonInput<KeyCode>>()
         .add_systems(Update, (input.before(drive::drive), sync.after(drive::drive)));

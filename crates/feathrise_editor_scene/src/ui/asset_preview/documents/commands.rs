@@ -211,7 +211,8 @@ fn glb_status<'a>(
     } else if geometry {
         // 材质槽和节点结构共用当前 GLB 的历史游标。仅在相邻项确属文件编辑时放行，
         // 避免时间轴关闭后误撤销其他片段的曲线编辑或把命令传给后台场景。
-        let file_edit = |action: &PendingAction| session.structure_action(action) || session.material_action(action);
+        let file_edit = |action: &PendingAction| session.structure_action(action) || session.material_action(action)
+            || session.import_action(action);
         (pending_save || file_edit(&PendingAction::Save), file_edit(&PendingAction::Undo), file_edit(&PendingAction::Redo))
     } else { (pending_save, false, false) };
     let file_blocker = documents.file_writes.write_blocker(source);

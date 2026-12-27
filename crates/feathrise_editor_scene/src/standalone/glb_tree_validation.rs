@@ -975,7 +975,7 @@ fn row_caption(world: &World, row: Entity) -> Option<(Entity, Entity)> {
 }
 
 /// 行中心可能正好是深层节点的展开箭头或行内控件。名称取文字与裁剪区的交集。
-pub(in crate::standalone) fn caption_point(world: &World, row: Entity) -> Option<DVec2> {
+pub(crate) fn caption_point(world: &World, row: Entity) -> Option<DVec2> {
     let (caption, text) = row_caption(world, row)?;
     let bounds = |entity| Some(Rect::from_center_size(world.get::<UiGlobalTransform>(entity)?.translation, world.get::<ComputedNode>(entity)?.size()));
     let visible = bounds(caption)?.intersect(bounds(text)?);

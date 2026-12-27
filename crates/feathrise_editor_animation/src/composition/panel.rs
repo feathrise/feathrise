@@ -17,8 +17,10 @@ use bevy::{
 };
 use feathrise_editor_animation_model::{
     assembly::AnimationSystems,
+    host::AnimationProjectIdentity,
+    resources::TransferFile,
     media::{AssetPreviewState, AssetPreviewWorkspace},
-    request::{GarmentClipboard, GarmentCopy, GlbTreeRow, GlbTreeSelection},
+    request::{GarmentClipboard, GarmentCopy, GlbObjectCommand, GlbObjectContext, GlbObjectMenu, GlbTreeRow, GlbTreeSelection},
 };
 use feathrise_editor_core::{EditorTextInput, FONT_PATH, SceneEditorSystemSet};
 use feathrise_editor_ui::{
@@ -36,6 +38,7 @@ mod material_preview;
 mod output;
 #[cfg(test)]
 mod quality_tests;
+mod transfer;
 mod view;
 use feathrise_editor_animation_model::retarget::contact::{ContactRequest, sockets};
 use output::export;
@@ -53,6 +56,8 @@ struct OutputName;
 enum Button {
     OpenClip,
     Copy,
+    CopyObjects,
+    PasteObjects,
     CopyGarment,
     Paste,
     Adapt,
@@ -87,6 +92,8 @@ pub(super) struct Copied {
     spans: Arc<[ContentSpan]>,
     root: PathBuf,
     origin: PathBuf,
+    tab: Option<u64>,
+    version: Option<AnimationDocumentVersion>,
 }
 
 struct CopyInfo {
@@ -101,6 +108,10 @@ pub(super) struct State {
     selection_revision: Option<u64>,
     shown: Option<Arc<AnimationDocument>>,
     path: Option<PathBuf>,
+    project: Option<AnimationProjectIdentity>,
+    model: (Option<Entity>, Option<u64>),
+    tab: Option<u64>,
+    version: Option<AnimationDocumentVersion>,
     root: PathBuf,
     export: bool,
     exporting: bool,
@@ -116,19 +127,21 @@ pub(super) struct State {
     // 面板只记作者挑选的确切版本。文档卸载或换代后要求重新指定武器。
     weapon: Option<(PathBuf, usize, AnimationDocumentVersion)>,
     drag: Option<Copied>,
-    pending_drop: Option<(PathBuf, Copied)>,
+    pending_drop: Option<(TransferFile, Copied)>,
+    drop_entered: bool,
+    drop_hint: Option<String>,
     slots_open: bool,
     slot_node: Option<usize>,
     active_slot: Option<usize>,
     slot_controls: (bool, bool, bool),
     writable: bool,
     slot_page: usize,
-    slot_drag: Option<(std::sync::Weak<AnimationDocument>, usize)>,
     slot_hover: Option<usize>,
 }
 
 pub(crate) fn install(app: &mut App) {
-    app.init_resource::<State>().init_resource::<GlbTreeSelection>().init_resource::<GarmentClipboard>()
+    app.init_resource::<GlbObjectMenu>().add_message::<GlbObjectCommand>()
+        .init_resource::<State>().init_resource::<GlbTreeSelection>().init_resource::<GarmentClipboard>()
         .add_systems(
             Update,
             input
@@ -161,6 +174,8 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
     }
     let button = match action {
         "copy" => Button::Copy,
+        "copy-objects" => Button::CopyObjects,
+        "paste-objects" => Button::PasteObjects,
         "copy-garment" => Button::CopyGarment,
         "paste" => Button::Paste,
         "mapping" => Button::Map(mapping::Action::Toggle),
@@ -208,34 +223,23 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
         })
 }
 
-impl State {
-    fn freeze(&self, selection: &GlbTreeSelection) -> Option<Copied> {
-        let spans = selection.document_spans(self.path.as_deref()?, self.shown.as_deref()?);
-        if spans.is_empty() || spans.iter().any(|s| s.kind != ContentKind::Animation) {
-            return None;
-        }
-        Some(Copied {
-            document: self.shown.clone()?,
-            spans: spans.into(),
-            root: self.root.clone(),
-            origin: self.path.clone()?,
-        })
-    }
-}
-
-fn copy_info(copied: &Copied, draft: bool) -> CopyInfo {
-    let mut spans = copied.spans.to_vec();
-    spans.sort_unstable_by_key(|span| span.first);
+fn copy_info(copied: &Copied, draft: bool, projected: Option<usize>) -> CopyInfo {
+    // Ctrl、Shift、框选、文件混选均在投影时去重计数。单选和单类别全选只含一个区间。
+    let limit = copied.spans.len().min(6);
+    let mut spans = copied.document.tree_rows_checked(&copied.spans[..limit], || false).unwrap_or_default();
+    spans.sort_unstable_by_key(|span| (span.kind,span.first));
+    let mut previous = None;
     let mut next = 0;
     let mut count = 0;
     let mut names = Vec::new();
-    // 重叠区间只计一次；名称只读取前六项，整组动画仍由原快照处理。
+    // 重叠区间只计一次；名称只读取前六项，完整选择仍由原快照处理。
     for span in spans {
+        if previous != Some(span.kind) { next = 0; previous = Some(span.kind); }
         let first = span.first.max(next);
         if first > span.last { continue; }
         count += span.last - first + 1;
         for row in (first..=span.last).take(6usize.saturating_sub(names.len())) {
-            if let Some((_, name)) = copied.document.content_at(ContentKind::Animation, row) {
+            if let Some((_, name)) = copied.document.content_at(span.kind, row) {
                 names.push(format!("{} · {name}", row + 1));
             }
         }
@@ -243,7 +247,7 @@ fn copy_info(copied: &Copied, draft: bool) -> CopyInfo {
     }
     let source = copied.origin.strip_prefix(&copied.root).unwrap_or(&copied.origin)
         .to_string_lossy().replace('\\', "/");
-    CopyInfo { names, count, source, draft }
+    CopyInfo { names, count: projected.unwrap_or(count), source, draft }
 }
 
 
@@ -292,7 +296,9 @@ fn input(
     body: Query<&RelativeCursorPosition, With<Body>>,
     mut fields: Query<(Entity, &mut EditableText), With<OutputName>>,
     keys: Option<Res<ButtonInput<KeyCode>>>,
+    mut menu: MessageReader<GlbObjectCommand>,
 ) {
+    let command = menu.read().last();
     let (available, focused) = {
         let c = contexts.p0();
         (
@@ -300,11 +306,12 @@ fn input(
                 && !c.host.weights_own_viewport
                 && !c.guard.blocked()
                 && !c.host.scene_dragging
-                && (panel.pending_drop.is_some() || c.host.selected_asset == preview.selected_path),
+                && panel.project == c.host.project_identity && panel.root == c.host.asset_root
+                && (panel.pending_drop.is_some() || media.active(c.host.tab) || c.host.selected_asset == preview.selected_path),
             c.text_input_focused(),
         )
     };
-    if !available {
+    if !available || contexts.p0().cancel_requested(keys.as_deref()) {
         return;
     }
     if state.busy() {
@@ -327,6 +334,7 @@ fn input(
         return;
     };
     if panel.path.as_ref() != Some(&path)
+        || panel.tab.is_some_and(|id| preview.selected_tab != Some(id) || media.expanded.as_ref().is_none_or(|tab| tab.id != id))
         || !panel
             .shown
             .as_ref()
@@ -337,11 +345,16 @@ fn input(
     if panel
         .pending_drop
         .as_ref()
-        .is_some_and(|(target, _)| target == &path)
+        .is_some_and(|(target, _)| target.path == path)
     {
-        let (_, source) = panel.pending_drop.take().unwrap();
+        let (target, source) = panel.pending_drop.take().unwrap();
         panel.show_feedback = true;
-        if let Err(error) = queue_paste(&mut state, source, false) {
+        if panel.tab != Some(target.tab) || panel.version.as_ref() != Some(&target.version)
+            || !source.live(&state, &media)
+        {
+            state.status = "拖放的来源或目标已变化，请重新选择".into();
+            state.changed();
+        } else if let Err(error) = panel.paste(&mut state, source, true, false) {
             state.status = error;
             state.changed();
         }
@@ -368,6 +381,13 @@ fn input(
     let keys = keys.as_deref();
     let ctrl = keys.is_some_and(|k| k.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]));
     let mut action = buttons.iter().find(|(_, c)| c.is_clicked()).map(|(b, _)| *b);
+    let menu_row = if let Some(GlbObjectCommand(binding, row)) = command {
+        if panel.object_context(selection.revision).as_ref() != Some(binding)
+            || state.sessions.get(&path).is_none_or(|s| !binding.version.matches(s))
+        { return; }
+        action = Some(if row.is_some() { Button::CopyObjects } else { Button::PasteObjects });
+        row.as_ref()
+    } else { None };
     if open && item.is_some_and(|item| item.kind == ContentKind::Node) {
         // 只有经源路径和网格号复核、实际选中的节点才会带此标记。直接展开，重复定位不能反向关掉。
         panel.slots_open = panel.slot_node.is_some() && doc.can_replace_material();
@@ -381,7 +401,7 @@ fn input(
         if keys.is_some_and(|k| k.just_pressed(KeyCode::KeyC)) { action = Some(Button::Copy); }
         if keys.is_some_and(|k| k.just_pressed(KeyCode::KeyV)) { action = Some(Button::Paste); }
         if let Some(item) = item && keys.is_some_and(|k| k.just_pressed(KeyCode::KeyA)) {
-            selection.all_of_kind(&doc, item.kind);
+            selection.all_in_document(&doc, item.kind);
         }
     }
     let Some(action) = action else {
@@ -396,7 +416,7 @@ fn input(
     state.mouse_owned = true;
     if matches!(
         action,
-        Button::Copy
+        Button::Copy | Button::CopyObjects | Button::PasteObjects
             | Button::CopyGarment
             | Button::Paste
             | Button::Adapt
@@ -442,18 +462,29 @@ fn input(
             let context = contexts.p0();
             material::action(action, &doc, &mut panel, &mut state, context.host.project_identity.as_ref());
         }
-        Button::Copy if state.current().is_some_and(|session| session.pose.is_some())
+        Button::Copy | Button::CopyObjects if state.current().is_some_and(|session| session.pose.is_some())
             || state.sessions.get(&path).is_some_and(|session| session.pose.is_some()) => {
                 state.status = "请先插入或还原临时姿势".into();
             }
-        Button::Copy => match panel.freeze(&selection) {
+        Button::Copy | Button::CopyObjects if doc.read_only => {
+            state.status = doc.warnings.first().cloned().unwrap_or_else(|| "来源只读，请检查 GLB 及其外部资源".into());
+        }
+        Button::Copy | Button::CopyObjects if !state.can_freeze_transfer(&path) => {
+            state.status = "请先处理来源更新或未确认的操作".into();
+        }
+        Button::Copy | Button::CopyObjects => match menu_row.map_or_else(
+            || panel.freeze(&selection), |row| panel.freeze_row(&selection, row)) {
             Some(copied) => {
                 panel.mapping.close();
-                panel.copied_info = Some(copy_info(&copied, state.sessions.get(&path).is_some_and(|session| session.dirty())));
-                panel.copied = Some(copied);
-                state.status = "已复制所选动画，打开目标 GLB 后粘贴".into();
+                let count = selection.visible_count().filter(|_| menu_row.is_none_or(|row| selection.contains(&row.path, row.item)));
+                panel.copied_info = Some(copy_info(&copied, state.sessions.get(&path).is_some_and(|session| session.dirty()), count));
+                state.status = if copied.kind() == ContentKind::Node {
+                    "已复制所选模型，打开另一个 GLB 后粘贴"
+                } else { "已复制所选动画，打开目标 GLB 后粘贴" }.into();
+                let previous = panel.copied.replace(copied);
+                if let Some(retirement) = retirement.as_deref_mut() { retirement.push(previous); }
             }
-            None => state.status = "请先选择一个或多个动画片段".into(),
+            None => state.status = "请在独立 GLB 中选择同类模型节点或动画片段".into(),
         },
         Button::MarkWeapon => {
             if !updated && tree_bound && let Some(item) = selection.single_item()
@@ -480,8 +511,8 @@ fn input(
                     .ok_or_else(|| "请在当前模型选择一个动画片段".to_owned())
                     .and_then(|row| root_motion::preview(&mut state, &path, &doc, row, true)),
                 _ => panel.copied.as_ref()
-                    .filter(|copy| copy.root == panel.root && panel.copied_info.as_ref().is_some_and(|info| info.count == 1))
-                    .and_then(|copy| Some((copy, copy.spans.first()?.first)))
+                    .filter(|copy| copy.kind() == ContentKind::Animation && copy.root == panel.root && panel.copied_info.as_ref().is_some_and(|info| info.count == 1))
+                    .and_then(|copy| Some((copy, copy.document.clip_position(copy.spans.first()?.first)?)))
                     .ok_or_else(|| "请先复制一个来源动作".to_owned())
                     .and_then(|(copy, row)| {
                         let contacts = match action {
@@ -508,20 +539,20 @@ fn input(
                 state.status = error;
             }
         }
-        Button::Paste | Button::Adapt => {
+        Button::Paste | Button::PasteObjects | Button::Adapt => {
             if panel.mapping.open() { state.status = "请先应用或关闭骨架映射".into(); return; }
             let result = panel
                 .copied
                 .clone()
-                .filter(|c| c.root == panel.root)
-                .ok_or_else(|| "请先从来源 GLB 复制动作".to_owned())
-                .and_then(|c| queue_paste(&mut state, c, action == Button::Adapt));
+                .filter(|c| c.root == panel.root && (action != Button::PasteObjects || c.kind() == ContentKind::Node))
+                .ok_or_else(|| "请先从来源 GLB 复制模型或动作".to_owned())
+                .and_then(|c| panel.paste(&mut state, c, false, action == Button::Adapt));
             if let Err(error) = result {
                 state.status = error;
             }
         }
         Button::Export => {
-            if selection.document_spans(&path, &doc).is_empty() {
+            if selection.frozen_spans(&path).is_empty() {
                 state.status = "请先选择要另存的 GLB 内容".into();
             } else if let Ok((entity, mut edit)) = fields.single_mut() {
                 let relative = path.strip_prefix(&panel.root).unwrap_or(path.as_path());
@@ -555,7 +586,7 @@ fn input(
                 Ok(path) => path,
                 Err(error) => { state.status = error; state.changed(); return; }
             };
-            let spans = selection.document_spans(&path, &doc);
+            let spans = selection.frozen_spans(&path);
             let overwrite = state
                 .export_overwrite
                 .take()
@@ -634,7 +665,7 @@ mod tests {
         let frozen = panel.freeze(&selection).expect("动画选区可复制");
         select(&mut selection, ContentKind::Node, 0, true, false);
         assert!(panel.freeze(&selection).is_none(), "跨类别选区不能当成整组动画复制");
-        let info = copy_info(&frozen, true);
+        let info = copy_info(&frozen, true, None);
         assert_eq!(info.count, 7);
         assert_eq!(info.names.len(), 6);
         assert_eq!(info.names[0], "1 · 挥剑");

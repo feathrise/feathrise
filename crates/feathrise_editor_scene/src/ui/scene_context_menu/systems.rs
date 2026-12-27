@@ -31,6 +31,7 @@ use bevy::{
 use feathrise_editor_ui::{ActiveNumericInput, ActiveNumericInputScrub, EditorButtonClick};
 use feathrise_editor_project_browser_model::file_operations::{FileEntryStamp, FileSources};
 use std::path::Path;
+use feathrise_editor_animation_model::request::{GlbObjectCommand, GlbObjectMenu};
 
 const TREE_DOUBLE_CLICK_SECONDS: f64 = 0.36; // 沿用原场景对象的双击间隔，独立于玩法虚拟时间。
 
@@ -58,6 +59,8 @@ pub(crate) struct MenuContext<'w, 's> {
     host: Option<Res<'w, crate::workbench::WorkbenchModel>>,
     file_manager: Option<Res<'w, FileManagerState>>,
     asset: TreeView<'w>,
+    object_menu: Option<Res<'w, GlbObjectMenu>>,
+    object_rows: Query<'w, 's, &'static feathrise_editor_animation_model::request::GlbTreeRow>,
     search: Option<Res<'w, crate::ui::sidebars::scene_tree_search::SceneTreeSearchUi>>,
     batch: Option<Res<'w, crate::authoring::placement_batch::PlacementBatchState>>,
     objects: Option<Res<'w, crate::ui::scene_objects::SceneObjectState>>,
@@ -192,7 +195,10 @@ pub(super) fn valid_target<F: QueryFilter>(
         MenuTarget::Cinematic { row, revision, path, stamp } => context.cinematic_enabled(editor)
             && rows.get(*row).is_ok_and(|(_, _, _, node, _)| node.display != Display::None)
             && context.cinematic_row(*row, editor) == Some((*revision, path.as_path(), *stamp)),
-        MenuTarget::Asset { row, binding, branch, focus, file, node, .. } => context.asset_enabled(editor)
+        MenuTarget::Asset { row, binding, branch, focus, file, node, objects, .. } => context.asset_enabled(editor)
+            && objects.as_ref().is_none_or(|cmd|
+                context.object_menu.as_deref().and_then(|menu| menu.0.as_ref()) == Some(&cmd.0)
+                && cmd.1.as_ref().is_none_or(|item| context.object_rows.get(*row).ok() == Some(item)))
             && file.as_ref().is_none_or(|file| context.asset.file_binding_matches(file))
             && node.is_none_or(|expected| context.browser.as_deref()
                 .and_then(|browser| context.asset.socket_target(browser, binding.1)) == Some(expected))
@@ -427,8 +433,16 @@ pub(super) fn control_menu(
                 .and_then(|browser| context.asset.socket_target(browser, binding.1));
             let file = if node.is_some() { context.asset.freeze_file() } else { context.asset.menu_file(binding.1) };
             let focus = context.asset.menu_focus(binding);
-            return (selected.is_some() || branch || file.is_some() || focus)
-                .then_some(MenuTarget::Asset { row: entity, binding, branch, focus, selected, file, node });
+            let objects = context.object_menu.as_deref().and_then(|m| m.0.as_ref()).and_then(|ctx| {
+                let current = context.asset.freeze_file()?;
+                if ctx.tab != current.tab || current.asset_root.join(current.path) != ctx.path { return None; }
+                if binding.1 == usize::MAX { return Some(GlbObjectCommand(ctx.clone(), None)); }
+                let row = context.object_rows.get(entity).ok()?;
+                (row.path == ctx.path && row.item.kind == feathrise_editor_animation_model::data::ContentKind::Node)
+                    .then(|| GlbObjectCommand(ctx.clone(), Some(row.clone())))
+            });
+            return (selected.is_some() || branch || file.is_some() || focus || objects.is_some())
+                .then_some(MenuTarget::Asset { row: entity, binding, branch, focus, selected, file, node, objects });
         }
         if cinematic_enabled && let Some((revision, path, stamp)) = context.cinematic_row(entity, &editor) {
             return Some(MenuTarget::Cinematic { row: entity, revision, path: path.to_owned(), stamp });
@@ -577,7 +591,7 @@ pub(super) fn queue_tree_double_click(
             }
             TreeClickTarget::Scene(source) => menu.queue_focus(MenuTarget::Author { source, branch: None }),
             TreeClickTarget::Asset { row, binding, clip: None } => menu.queue_focus(MenuTarget::Asset {
-                row, binding, branch: false, focus: true, selected: None, file: None, node: None,
+                row, binding, branch: false, focus: true, selected: None, file: None, node: None, objects: None,
             }),
         }
     } else {
@@ -608,6 +622,7 @@ pub(super) fn dispatch(
     rows: Query<MenuRows>,
     mut menu: ResMut<SceneContextMenuState>,
     mut branch_actions: MessageWriter<BranchCommand>,
+    mut object_commands: Option<ResMut<Messages<GlbObjectCommand>>>,
     (mut open_files, mut file_commands): (Option<ResMut<Messages<OpenManagedFile>>>,
         Option<ResMut<Messages<FileManagerCommand>>>),
 ) {
@@ -685,6 +700,10 @@ pub(super) fn dispatch(
         MenuTarget::Author { source, .. } => menu.ready = Some(SceneObjectRequest { target: source.object, action, name }),
         MenuTarget::Batch { target, .. } if target.current(&editor, &context.session) => {
             menu.batch_ready = Some((target, action, name));
+        }
+        MenuTarget::Asset { objects: Some(command), .. }
+            if matches!(action, SceneMenuAction::CopyGlbObjects | SceneMenuAction::PasteGlbObjects) => {
+            if let Some(commands) = object_commands.as_deref_mut() { commands.write(command); }
         }
         MenuTarget::Asset { binding, focus: true, .. } if action == SceneMenuAction::Focus => {
             menu.asset_focus_ready = Some(binding);

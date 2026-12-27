@@ -7,6 +7,7 @@ mod skin_pick;
 mod kinematics;
 mod character;
 mod root_motion;
+mod object_copy;
 
 pub(crate) use author::offset_x_field;
 pub(crate) use skin::{embedded_frame, visible_modeling_positions};
@@ -164,6 +165,7 @@ enum Stage {
     SkinAuthor(skin::Stage),
     Kinematics(kinematics::Step),
     Character(character::Step),
+    ObjectCopy(object_copy::Step),
     RootMotion(root_motion::Step),
     Complete,
 }
@@ -179,6 +181,9 @@ struct Run {
     character_mode: Option<String>,
     rig_controls: bool,
     contact_readback: Option<root_motion::Readback>,
+    object_pointer: Option<(DVec2, u8)>,
+    object_drag: Option<(Entity, DVec2, DVec2, u8)>,
+    object_digest: Option<Task<(u64, String)>>,
     field_step: u8,
     replacement_size: u64,
     stage: Stage,
@@ -245,10 +250,16 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
     let skin = skin::Witness::new(fs::read(skin_source).map_err(|error| error.to_string())?);
     let replacement_size = fs::metadata(assets.join(STATIC)).map_err(|error| error.to_string())?.len();
     let now = Instant::now();
+    let character_mode = std::env::var("FEATHRISE_CHARACTER_AUTHOR_VALIDATION").ok();
+    let stage = match character_mode.as_deref() {
+        Some("object-copy") => Stage::ObjectCopy(object_copy::Step::Begin),
+        Some("object-copy-reopen") => Stage::ObjectCopy(object_copy::Step::Reopen),
+        _ => Stage::OpenDirectory,
+    };
     app.insert_resource(Run {
-        work, assets, original_motion, author, skin, replacement_size, stage: Stage::OpenDirectory, started: now, stage_started: now,
+        work, assets, original_motion, author, skin, replacement_size, stage, started: now, stage_started: now,
         kinematics: Default::default(),
-        character_mode: std::env::var("FEATHRISE_CHARACTER_AUTHOR_VALIDATION").ok(),
+        character_mode, object_pointer: None, object_drag: None, object_digest: None,
         rig_controls: std::env::var("FEATHRISE_RIG_CONTROLS_VALIDATION").as_deref() == Ok("1"),
         contact_readback: None,
         field_step: 0,
@@ -1191,6 +1202,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if next == kinematics::Step::Complete { Stage::Complete } else { Stage::Kinematics(next) }
         }
         Stage::Character(step) => return character::advance(world, run, window, step),
+        Stage::ObjectCopy(step) => return object_copy::advance(world, run, window, step),
         Stage::RootMotion(step) => return root_motion::advance(world, run, window, step),
         Stage::Complete => return Ok(None),
     };

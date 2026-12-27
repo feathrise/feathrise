@@ -60,6 +60,10 @@ struct HostInputs<'w, 's> {
     sidebar: Res<'w, SceneEditorSidebarState>,
     workspace: Res<'w, PresetWorkspaceState>,
     documents: Res<'w, DocumentState>,
+    authoring: Option<Res<'w, crate::authoring::EditorAuthoringSession>>,
+    tree: Option<Res<'w, super::gltf_tree::TreeState>>,
+    glb_root: Query<'w, 's, (&'static super::gltf_tree::Slot, &'static bevy::ui::RelativeCursorPosition,
+        &'static InheritedVisibility), With<crate::ui::gltf_browser::SceneTreeRootRow>>,
     workbench: Option<Res<'w, crate::workbench::WorkbenchModel>>,
     shared_commands: Option<Res<'w, Messages<super::documents::RequestDocumentCommand>>>,
     preview: Option<Res<'w, AssetPreviewState>>,
@@ -82,6 +86,21 @@ pub(crate) fn sync_blender_writes(animation: &mut Mut<AnimationEditorState>, wri
         animation.write_source_key = path_key;
         animation.changed(); // 旧按钮按下、临时数值绑定不得在占用或解锁后重放。
     }
+}
+
+// 不能使用上一帧的悬停状态。页签、文件根和画布都在当前帧的输入派发前判定。
+fn publish_drop_hover(source: HostInputs, mut host: ResMut<AnimationHost>) {
+    use crate::viewport::components::ViewportHost;
+    host.glb_drop_hover = source.media.as_deref().filter(|media| media.active(source.workspace.active_tab))
+        .and_then(|media| media.expanded.as_ref()).filter(|tab| {
+            source.preview.as_ref().is_some_and(|p| p.selected_tab == Some(tab.id)
+                && p.selected_path.as_deref() == Some(tab.path.as_str()) && p.external_preview.is_none())
+                && (source.pointer.document_input(ViewportHost::Asset).is_some_and(|frame| frame.hovered)
+                    || source.tree.as_ref().is_some_and(|tree| tree.last_central_glb == Some(tab.id)
+                        && tree.selected.as_ref().is_some_and(|s| s.path == tab.path)
+                        && source.glb_root.iter().any(|(slot, cursor, visible)| visible.get() && cursor.cursor_over()
+                            && slot.identity() == Some((tree.revision, usize::MAX)))))
+        }).map(|tab| tab.id);
 }
 
 fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
@@ -113,6 +132,8 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
                 .chain(animation.active.as_deref())
                 .chain(animation.work.as_ref().map(|work| work.path.as_path()))
                 .chain(animation.directory_pick.as_ref().map(|pick| pick.source.as_path()))
+                .chain(animation.transfer_work.as_ref().and_then(|t| t.live_source.as_ref()).map(|file| file.path.as_path()))
+                .chain(animation.composition_output.as_deref())
             {
                 if source.documents.file_writes.blocks(path) && !host.reserves_file(path) {
                     host.file_reserved_sources.push(path.to_owned());
@@ -121,7 +142,25 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
         }
     }
     if let Some(animation) = source.animation {
-        sync_blender_writes(&mut animation.into(), &source.documents.file_writes);
+        let mut animation: Mut<AnimationEditorState> = animation.into();
+        sync_blender_writes(&mut animation, &source.documents.file_writes);
+        // 只探测组合事务实际使用的文件，和建模入口共用场景源草稿与保存冲突检查。
+        let mut blocked = Vec::new();
+        let preview = source.preview.as_ref().and_then(|p| p.selected_path.as_ref()).map(|p| root.join(p));
+        for path in preview.as_deref().into_iter()
+            .chain(animation.active.as_deref())
+            .chain(animation.work.as_ref().map(|w| w.path.as_path()))
+            .chain(animation.composition_output.as_deref())
+            .chain(animation.transfer_work.as_ref().and_then(|t| t.live_source.as_ref()).map(|f| f.path.as_path()))
+        {
+            let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else { continue; };
+            if super::structure_edits::check_glb_write(path, &relative.replace('\\', "/"),
+                source.authoring.as_deref(), &source.documents).is_err() && !blocked.iter().any(|p: &PathBuf| p == path)
+            {
+                blocked.push(path.to_owned());
+            }
+        }
+        if animation.transfer_blocked != blocked { animation.transfer_blocked = blocked; }
     }
     host.tab = source.workspace.active_tab;
     use crate::viewport::components::ViewportHost;
@@ -223,6 +262,11 @@ pub(super) fn install(app: &mut App) {
             AnimationSystems::Preview
                 .after(feathrise_editor_scene_model::preview::PreviewStage::Poll)
                 .before(feathrise_editor_scene_model::preview::PreviewStage::View),
+        )
+        .add_systems(
+            Update,
+            publish_drop_hover.before(feathrise_editor_animation_model::host::GlbDragInput)
+                .before(SceneEditorSystemSet::Input),
         )
         .add_systems(
             Update,

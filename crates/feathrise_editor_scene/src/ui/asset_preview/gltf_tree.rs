@@ -468,6 +468,7 @@ impl TreeInput<'_> {
         reveal: Option<&mut crate::ui::gltf_browser::TreeReveal>) {
         if !self.allowed(editor) || !self.current() { return; }
         let Some(state) = self.state.as_deref_mut().filter(|s| s.viewport_revision() == Some(revision)) else { return; };
+        let multiple = !matches!(&rows, ViewportRows::Click { additive:false, .. });
         let primary = match rows {
             ViewportRows::Click { hit: Some(raw), additive } => {
                 let remove = additive && state.selected_rows.binary_search(&raw).is_ok();
@@ -481,6 +482,7 @@ impl TreeInput<'_> {
             ViewportRows::Click { hit: None, .. } => None,
             ViewportRows::Box(rows) => {
                 // 公共框选按目录序递增收集，直接接管完整结果，避免在发布帧重扫层级或重排大选集。
+                state.clear_selection();
                 state.selected_row = rows.last().copied();
                 state.selection_anchor = state.selected_row;
                 state.selected_rows = Arc::new(rows);
@@ -492,6 +494,9 @@ impl TreeInput<'_> {
             return;
         };
         self.inspect_row(raw, editor, sidebar, false, default());
+        if multiple && let Some((state, pick)) = self.state.as_mut().zip(self.selection.as_mut()) {
+            state.project_rows(pick, true);
+        }
         if sidebar.scene_tree.follow_selection && sidebar.scene_tree_visible()
             && let (Some(reveal), Some(path)) = (reveal, editor.selected_asset.as_deref())
         {
@@ -519,8 +524,15 @@ impl TreeInput<'_> {
         if state.result().and_then(|result| result.as_ref().ok())
             .and_then(|tree| tree.view_target(index, tree.compact())).is_none() { return false; }
         let modifiers = if sidebar.right == EditorRightSidebarTab::Weights { Default::default() } else { modifiers };
+        // 末行种类不能代表整组。只有显式 Ctrl+A 保留未展开行的稳定选择。
+        let projected = modifiers.range || modifiers.toggle && !self.selection.as_ref().is_some_and(|s| s.explicit_all);
         state.select_rows(index, visible, modifiers);
         self.inspect_row(index, editor, sidebar, false, modifiers);
+        if sidebar.right != EditorRightSidebarTab::Weights
+            && let Some((state, pick)) = self.state.as_mut().zip(self.selection.as_mut())
+        {
+            if projected || modifiers.toggle && pick.item.is_none() { state.project_rows(pick, false); }
+        }
         true
     }
 
@@ -1037,6 +1049,77 @@ mod selection_tests {
         assert_eq!(state.full_path(2).as_deref(), Some(long_name.as_str()));
         assert!(state.search_index().unwrap().extended_search_name(1).unwrap().ends_with("mixedsuffix"));
         assert_eq!(state.search_index().unwrap().search_label(1, EditorLocale::default()).unwrap(), "长".repeat(192));
+    }
+
+    #[test]
+    fn shift_and_viewport_use_selected_rows_not_raw_node_number_ranges() {
+        use feathrise_editor_animation_model::data::ContentKind;
+        let row = |kind, index, depth| data::Row { kind, index, depth, name:String::new() };
+        let tree = test_tree(vec![
+            row(data::Kind::Scene,0,0), row(data::Kind::Node,4,1), row(data::Kind::Node,0,1),
+            row(data::Kind::Scene,1,0), row(data::Kind::Node,2,1),
+        ]);
+        // 场景根不占显示行。按真实树槽的可见位置传参，不能用原行号模拟 Shift。
+        let first = tree.visible_position(2).unwrap();
+        let last = tree.visible_position(1).unwrap();
+        let source = Source::new(Path::new("project"), "model.glb", 1, None);
+        let path = source.absolute.clone();
+        let mut state = TreeState { selected: Some(source.clone()), complete: Some((source, Ok(tree))), ..default() };
+        let mut pick = GlbTreeSelection::default();
+        let node = |id| ContentItem { kind:ContentKind::Node, id };
+        state.select_rows(2, first, default());
+        state.select_rows(1, last, TreeModifiers { range:true, toggle:false });
+        pick.select(path.clone(), Some(node(4)), false, true, false);
+        state.project_rows(&mut pick, true);
+        assert_eq!(pick.visible_count(), Some(2));
+        assert!(pick.contains(&path,node(0)) && pick.contains(&path,node(4)));
+        assert!(!pick.contains(&path,node(2)), "第二场景的节点不能按数字连选");
+        state.selected_rows = Arc::new(vec![1,4]);
+        pick.select(path.clone(), Some(node(2)), false, false, false);
+        state.project_rows(&mut pick, true);
+        assert!(pick.contains(&path,node(4)) && pick.contains(&path,node(2)));
+        assert!(!pick.contains(&path,node(0)), "框选必须交付完整结果并清理上次范围");
+    }
+
+    #[test]
+    fn animation_only_requires_every_selected_row_to_be_an_animation() {
+        use feathrise_editor_animation_model::data::ContentKind;
+        let row = |kind, index, depth| data::Row { kind, index, depth, name:String::new() };
+        let tree = test_tree(vec![row(data::Kind::Animation, 8, 0), row(data::Kind::Animation, 3, 0),
+            row(data::Kind::Scene, 0, 0), row(data::Kind::Node, 5, 1)]);
+        let source = Source::new(Path::new("project"), "model.glb", 1, None);
+        let mut state = TreeState { selected:Some(source.clone()), complete:Some((source.clone(),Ok(tree))), ..default() };
+        let mut pick = GlbTreeSelection::default();
+        pick.select(source.absolute, Some(ContentItem { kind:ContentKind::Animation, id:8 }), false, false, false);
+        for (rows, animations) in [(vec![0,1], true), (vec![0,2],false), (vec![0,1,2,3],false)] {
+            state.selected_rows = Arc::new(rows);
+            state.project_rows(&mut pick, false);
+            assert_eq!(pick.only_animations(), animations);
+        }
+        pick.begin_visible();
+        assert!(!pick.only_animations());
+    }
+
+    #[test]
+    fn unsupported_primitive_rejects_the_whole_group_but_duplicate_node_rows_are_legal() {
+        let row = |kind, index, depth| data::Row { kind,index,depth,name:String::new() };
+        let tree = test_tree(vec![row(data::Kind::Scene,0,0),row(data::Kind::Node,0,1),
+            row(data::Kind::Mesh(0),0,2),row(data::Kind::Primitive { mesh:0 },0,3),
+            row(data::Kind::Node,8,1),row(data::Kind::Scene,1,0),row(data::Kind::Node,8,1)]);
+        let source = Source::new(Path::new("project"), "model.glb", 1, None);
+        let mut state = TreeState { selected:Some(source.clone()), complete:Some((source.clone(),Ok(tree))), ..default() };
+        let mut pick = GlbTreeSelection::default();
+        let path = source.absolute;
+        let node = ContentItem { kind:feathrise_editor_animation_model::data::ContentKind::Node, id:8 };
+        pick.select(path.clone(),Some(node),false,false,false);
+        state.selected_rows = Arc::new(vec![3,4]);
+        state.project_rows(&mut pick,false);
+        assert!(pick.contains(&path,node) && !pick.has_items());
+        assert!(pick.frozen_spans(&path).is_empty() && !pick.only_kind(node.kind));
+        state.selected_rows = Arc::new(vec![4,6]);
+        state.project_rows(&mut pick,false);
+        assert_eq!(pick.visible_count(), Some(1));
+        assert!(pick.only_kind(node.kind) && pick.single_item() == Some(node));
     }
 
     #[test]

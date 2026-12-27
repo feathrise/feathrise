@@ -527,6 +527,8 @@ impl std::ops::Deref for Tree {
 }
 
 impl Tree {
+    pub(crate) fn shared_index(&self) -> Arc<Index> { self.index.clone() }
+
     pub fn new(index: Arc<Index>, cancel: &AtomicBool) -> Result<Self, String> {
         let len = index.len();
         let size = len.max(1).next_power_of_two();

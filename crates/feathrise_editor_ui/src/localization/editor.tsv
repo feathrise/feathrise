@@ -611,6 +611,14 @@ animation.content.textures	纹理	Textures
 animation.content.images	图像	Images
 animation.content.cameras	相机	Cameras
 animation.content.copy	复制动作	Copy Clips
+animation.content.copy_objects	复制模型	Copy Models
+animation.content.paste_objects	粘贴模型	Paste Models
+animation.content.drop_here	松开复制到 {target}	Release to copy into {target}
+animation.content.objects_copied	已复制模型（●） {names}（共 {count} 项，来源 {source} · {version}）	Copied models (●) {names} ({count} total, source {source} · {version})
+animation.content.object_notice	已复制所选模型，打开另一个 GLB 后粘贴	Models copied. Open another GLB to paste them.
+animation.content.cancel_copy	已取消跨文件复制	Cross-file copy cancelled.
+animation.content.changed_copy	拖放的来源或目标已变化，请重新选择	The source or destination changed. Select the items again.
+animation.content.failed_copy	复制已取消或文档已变化，目标草稿保留	Copy cancelled or document changed. The target draft is unchanged.
 animation.content.copied	已复制所选动画（●）：{names}（共 {count} 个，来源 {source} · {version}）	Copied clips (●): {names} ({count} total, source {source} · {version})
 animation.content.draft	当前草稿	Current draft
 animation.content.disk	磁盘版本	Disk version

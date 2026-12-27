@@ -152,6 +152,7 @@ pub(super) fn drive(
     }
     // 形态工具暂时接管输入，保留原动作绑定，退回时沿用已加载的双容器。
     state.visible = state.source().is_some() && context.view_available(&preview, &media);
+    let escape = context.cancel_requested(keyboard.as_deref());
     // 检查与修复仍按时间轴归属判断，根运动仅在同一动画目标中保留票据。
     if state.composition_ticket.is_some() && (!host.open || host.closing || host.switching_scene
         || host.weights_own_viewport
@@ -159,7 +160,7 @@ pub(super) fn drive(
             && !(b.root_motion && media.animation_target(host.tab).is_some_and(|(tab, path)|
                 preview.selected_tab == Some(tab) && state.active.as_ref().is_some_and(|p| *p == documents.asset_root().join(path)))))
         || state.composition_output.is_none() && state.rig_bake.is_none()
-            && keyboard.as_deref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape))) {
+            && escape) {
         state.composition_ticket = None;
     }
     if !state.visible || host.geometry_owns_viewport {
@@ -168,7 +169,31 @@ pub(super) fn drive(
         state.timeline_held = false;
     }
 
-    let escape = keyboard.as_deref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape));
+    // Esc 和任何一次身份失配都不可逆地撤销本次跨文件请求，迟到的成功结果也不能进入历史。
+    if let Some(transfer) = &state.transfer_work
+        && (escape || state.composition_ticket.is_none() || !context.window_accepts_input()
+            || !transfer.current(&state, host, &media, &preview))
+    {
+        transfer.cancel.store(true, std::sync::atomic::Ordering::Release);
+        state.composition_ticket = None;
+    }
+    // 动作命令先经 pending，再交给唯一任务槽。切签若恰好发生在这两步间，不能向新目标发起旧命令。
+    if state.transfer_work.is_some() && state.work.is_none() && (state.composition_ticket.is_none()
+        || !matches!(&state.pending, Some(PendingAction::Command(super::editing::Command::ImportClips { .. }))))
+    {
+        if matches!(&state.pending, Some(PendingAction::Command(super::editing::Command::ImportClips { .. }))) {
+            state.pending = None;
+        }
+        state.transfer_work = None;
+    }
+    if let Some((project, _)) = &state.transfer_save
+        && (escape || host.project_identity.as_ref() != Some(project)
+            || state.work.as_ref().is_some_and(|work| state.transfer_blocked.contains(&work.path))
+            || state.work.as_ref().is_none_or(|work| state.sessions.get(&work.path).is_none_or(|session|
+                state.pending_saved_document.as_ref().is_none_or(|saved| !saved.matches(session)))))
+    {
+        state.transfer_save = None;
+    }
     super::rig::poll_bake(&mut state, escape);
     // 不丢弃旧任务句柄：即使切换文件，旧工作真正结束前仍占唯一并发槽。
     let completed = state
@@ -181,6 +206,8 @@ pub(super) fn drive(
         let moved_during_read = std::mem::take(&mut state.moved_during_read);
         let geometry_work = state.mesh_geometry_work.take();
         let composition_current = state.composition_ticket.take().is_some();
+        let transfer = state.transfer_work.take();
+        state.transfer_save = None;
         let bake = state.rig_bake.take();
         let cancelled_bake = bake.as_ref().filter(|b| b.cancel.load(std::sync::atomic::Ordering::Acquire));
         let (model_owner, expected, hidden_weight, pose, completed) = match completed {
@@ -264,7 +291,9 @@ pub(super) fn drive(
             && matches!(&completed, TaskResult::Load(_) | TaskResult::RigLoad { .. } | TaskResult::Unchanged | TaskResult::DirtySourceChanged);
         let completed =
             if reserved_read || (stale_source && matches!(&completed, TaskResult::Unchanged | TaskResult::DirtySourceChanged | TaskResult::Load(_)))
-                || cancelled_bake.is_some() || ((batch || bake.is_some()) && (!composition_current || !is_current || stale_source))
+                || cancelled_bake.is_some() || ((batch || bake.is_some() || transfer.is_some())
+                    && (!composition_current || !is_current || stale_source))
+                || transfer.as_ref().is_some_and(|work| work.cancel.load(std::sync::atomic::Ordering::Acquire))
                 || (model_owner.is_some() && !confirmed_mesh && (!model_current || !pose_current || stale_source || replaced_document))
                 // 同文件材质撤销编辑的是已冻结的作者草稿。子资产在原路径换代不能吞掉用户刚确认的历史动作。
                 || (asset_edit && !confirmed_mesh && if model_owner.is_some() { !model_current } else {
@@ -279,6 +308,7 @@ pub(super) fn drive(
                 if !reserved_read { state.failed = None; }
                 if is_current && !reserved_read {
                     state.status = if let Some(bake) = cancelled_bake { bake.cancel_notice }
+                        else if transfer.is_some() { "复制已取消或文档已变化，目标草稿保留" }
                         else if !pose_current { "动作帧已变化，权重草稿仍保留" }
                         else if replaced_document { "GLB 草稿已变化，本次编辑未采用" }
                         else if stale_source { "GLB 来源已更新，正在复验磁盘文件" }
@@ -426,6 +456,11 @@ pub(super) fn drive(
                     feedback,
                 } => match document {
                     Ok((document, metadata)) => {
+                        // 只有采用时持有跨文件许可的导入才标在历史上，重做不再持有原任务。
+                        let mut action = action;
+                        if transfer.is_some() && let PendingAction::Edit(Edit::AppendClips { cross_file, .. }) = &mut action {
+                            *cross_file = true;
+                        }
                         let created_clip = matches!(&action, PendingAction::Edit(Edit::AppendClip(_)
                             | Edit::AppendClips { generated: true, .. }));
                         let mut clips_changed = false;
@@ -470,6 +505,9 @@ pub(super) fn drive(
                                     });
                                 }
                             }
+                            let transfer_edit = matches!(applied_edit, Some(Edit::Structure {
+                                origin:StructureOrigin::ObjectImport | StructureOrigin::MaterialImport, ..
+                            } | Edit::AppendClips { cross_file:true, .. }));
                             let clip_metadata = matches!(applied_edit, Some(Edit::RenameClip { .. } | Edit::Event { .. }));
                             let events_changed = matches!(applied_edit, Some(Edit::Event { .. }));
                             let joint_limit = matches!(applied_edit, Some(Edit::JointLimit { .. }));
@@ -484,6 +522,7 @@ pub(super) fn drive(
                             // 切换插值只改变通道采样，保留同轨道的活动键与跨键选区，使切线可立即拖动。
                             let keep_keys = matches!(applied_edit, Some(Edit::Interpolation { .. }))
                                 && session.clip == target.0 && session.channel == Some(target.1);
+                            if transfer_edit { session.record_transfer(&action); }
                             match action {
                                 PendingAction::Edit(edit) => {
                                     if session
@@ -524,7 +563,10 @@ pub(super) fn drive(
                             // 旧树的折叠索引随旧文档在后台释放，不在采用帧清空大容器。
                             let previous_tree = (clips_changed || channels_changed || structure)
                                 .then(|| session.reset_channel_tree());
-                            if clips_changed || (clip_metadata || resized.is_some()) && session.clip != target.0 {
+                            // 追加或撤销其他片段时，原动作仍在原位，保留播放头和当前轨道。
+                            let keep_clip = structure && previous.clips.get(session.clip).zip(session.document.clips.get(session.clip))
+                                .is_some_and(|(old, new)| old.source_index == new.source_index);
+                            if clips_changed && !keep_clip || (clip_metadata || resized.is_some()) && session.clip != target.0 {
                                 // 删除后选列表中相邻的片段，撤销删除直接选中还原的身份。
                                 session.select_clip(target.0);
                             } else if events_changed {
@@ -618,6 +660,8 @@ pub(super) fn drive(
                             } else if state.sessions.get(&work.path).is_some_and(|session| session.mesh_visual_revalidation.is_some())
                                 && mesh_action {
                                 "作者历史已更新；正在重新核对文件和网格来源"
+                            } else if transfer.is_some() {
+                                "已复制到目标 GLB，可撤销或保存"
                             } else if structure {
                                 "GLB 结构草稿已更新，保存后刷新模型预览"
                             } else if material {
@@ -647,6 +691,10 @@ pub(super) fn drive(
                         state.retired = Some(Retired::Result(TaskResult::Save { result, published: false, origin: None }));
                         return;
                     }
+                    // 项目关闭和停放标签也要拿到真实发布状态，不能把已替换后的回读失败当成未写入。
+                    let result = result.map_err(|error| if published {
+                        format!("已写入，重开验证失败，草稿保留：{error}")
+                    } else { error });
                     state.project_save_receipt = Some((work.path.clone(), result.as_ref().map(|_| ()).map_err(Clone::clone)));
                     match result {
                     Ok(document) => {
@@ -655,7 +703,8 @@ pub(super) fn drive(
                         let Some((session, before)) = current.zip(saved_before)
                             .filter(|(session, before)| session.pose.is_none() && before.matches(session))
                         else {
-                            let error = "GLB 旧版本已完成校验，当前动画会话或草稿已变化";
+                            let error = if published { "GLB 已写入，当前动画会话或草稿已变化" }
+                                else { "GLB 旧版本已完成校验，当前动画会话或草稿已变化" };
                             if published && let Some(session) = state.sessions.get_mut(&work.path) {
                                 session.source_changed = true;
                                 session.external_change_confirmed = false;
@@ -675,6 +724,7 @@ pub(super) fn drive(
                         let transition = (!stale_source).then(|| (before.document, Arc::downgrade(&document)));
                         let previous = std::mem::replace(&mut session.document, document);
                         session.saved_cursor = Some(before.cursor);
+                        session.mark_transfers_saved();
                         session.source_changed = stale_source;
                         session.external_change_confirmed = false;
                         session.record_disk_save(request);
@@ -694,7 +744,9 @@ pub(super) fn drive(
                     }
                     Err(error) => {
                         if is_current {
-                            state.status = format!("保存失败，草稿保留：{error}");
+                            state.status = if published { error } else {
+                                format!("保存失败，草稿保留：{error}")
+                            };
                         }
                     }
                     }
@@ -901,7 +953,7 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
         Some((input.source.clone(), state.sessions[&input.source].document.clone(),
             path.clone(), session.document.clone(), input.contacts.clone()))
     } else { None };
-    if model.is_none() && !root_motion && !state.editable() && !material && !structure && !save_draft && !matches!(&action,
+    if model.is_none() && !root_motion && !state.editable() && !material && !structure && !session.import_action(&action) && !save_draft && !matches!(&action,
         PendingAction::Reload
             | PendingAction::Command(super::editing::Command::Copy { .. } | super::editing::Command::CreateClip
                 | super::editing::Command::ImportClips { .. } | super::editing::Command::GenerateMotions { .. })
@@ -1017,6 +1069,8 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                 }
                 result
             })
+        } else if let Some(transfer) = &state.transfer_work {
+            transfer.clone().verify_edit(task)
         } else { task };
         state.work = Some(Work { path, generation, task });
         return;
@@ -1128,7 +1182,8 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                     target.1, document.clips[target.0].channels[target.1].keys[index].time,
                 ));
                 let document = result.map(|_| {
-                    let metadata = (!material).then(|| Metadata::new(&document));
+                    // 跨文件材质导入同时属于结构历史，撤销时仍需重建完整元数据。
+                    let metadata = (!material || structure).then(|| Metadata::new(&document));
                     (document, metadata)
                 });
                 let result = TaskResult::Edit {
@@ -1164,13 +1219,23 @@ pub(super) fn launch_save(state: &mut AnimationEditorState, path: &std::path::Pa
     let source = path.clone();
     let origin = project.map(|project| project.origin(&path).ok_or("GLB 保存目标不属于当前工程资产目录"))
         .transpose()?;
+    let transfer = session.transfer_dirty();
+    if transfer && state.transfer_blocked.contains(&path) { return Err("请先完成同一源 GLB 的场景编辑或保存".into()); }
+    if transfer && project.is_none() { return Err("组合工程已切换，未发布当前草稿".into()); }
     state.begin_document_save(AnimationDocumentVersion::capture(session));
+    state.transfer_save = project.filter(|_| transfer).map(|project| (project.clone(), Arc::new(())));
+    let permit = state.transfer_save.as_ref().map(|(_, permit)| Arc::downgrade(permit));
     state.status = if snapshot.has_material_draft() || snapshot.has_structure_draft() { "正在校验磁盘版本并保存 GLB" }
         else { "正在后台校验磁盘版本并保存动画" }.to_owned();
     state.work = Some(Work {
         path, generation,
         task: IoTaskPool::get().spawn(async move {
-            let (result, published) = snapshot.save_rebased_with_publication(&source);
+            let (result, published) = snapshot.save_rebased_checked(&source, || {
+                if permit.as_ref().is_some_and(|ticket| ticket.strong_count() == 0) {
+                    return Err("本次组合保存已取消或原工程已变化".into());
+                }
+                Ok(())
+            });
             TaskResult::Save { result, published, origin }
         }),
     });

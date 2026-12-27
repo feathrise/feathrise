@@ -130,14 +130,22 @@ pub(crate) fn queue_prepared_mesh(
 pub(crate) fn checked_source(binding: &TreeItemBinding, session: &EditorAuthoringSession, documents: &DocumentState)
     -> Result<std::path::PathBuf, String>
 {
+    if binding.asset_root.as_path() != documents.asset_root() { return Err("源 GLB 所在工程已变化".into()); }
     let source = binding.asset_root.join(&binding.path);
-    if let Some(reason) = documents.file_writes.write_blocker(&source) { return Err(reason.into()); }
-    if binding.asset_root.as_path() != documents.asset_root() || session.saving
-        || session.draft.as_ref().is_some_and(|draft| draft.source_glb_edits.version(&binding.path).is_some())
+    check_glb_write(&source, &binding.path, Some(session), documents)?;
+    Ok(source)
+}
+
+pub(super) fn check_glb_write(source: &std::path::Path, relative: &str,
+    session: Option<&EditorAuthoringSession>, documents: &DocumentState) -> Result<(), String>
+{
+    if let Some(reason) = documents.file_writes.write_blocker(source) { return Err(reason.into()); }
+    if session.is_some_and(|session| session.saving || session.draft.as_ref()
+        .is_some_and(|draft| draft.source_glb_edits.version(relative).is_some()))
     {
         return Err("请先完成当前源 GLB 的保存或文件操作".into());
     }
-    Ok(source)
+    Ok(())
 }
 
 fn queue_checked(

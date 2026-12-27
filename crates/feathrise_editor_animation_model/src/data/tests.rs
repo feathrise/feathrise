@@ -8,6 +8,7 @@ mod events;
 mod morph;
 #[cfg(test)]
 mod publication;
+pub mod copied_objects;
 pub mod skin_partition_fixture;
 
 use super::{

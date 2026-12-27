@@ -50,7 +50,8 @@ pub(crate) fn scene() -> impl Scene {
         Body RelativeCursorPosition::default() Node { display: Display::None, width: percent(100), min_width: px(0),
                 flex_direction: FlexDirection::Column, row_gap: px(2) }
         Children [
-            ~{wrap()} Children [@button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
+            ~{wrap()} Children [@button(Button::CopyObjects, "复制模型")-- @button(Button::PasteObjects, "粘贴模型")--
+                @button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
                 @button(Button::RootFromSelection, "提取所选根运动")--
                 @button(Button::RootFromClipboard, "适配已复制根运动")--
                 @button(Button::MarkWeapon, "指定持握武器")--
@@ -82,6 +83,8 @@ pub(super) fn sync(
     mut panel: ResMut<State>,
     state: Res<AnimationEditorState>,
     host: Res<feathrise_editor_animation_model::host::AnimationHost>,
+    media: Res<AssetPreviewWorkspace>,
+    preview: Res<AssetPreviewState>,
     mut body: Query<&mut Node, (With<Body>, Without<Output>, Without<Button>)>,
     mut out: Query<&mut Node, (With<Output>, Without<Button>, Without<Body>)>,
     mut buttons: Query<(
@@ -92,6 +95,7 @@ pub(super) fn sync(
     )>,
     selection: Res<GlbTreeSelection>,
     mut garment: ResMut<GarmentClipboard>,
+    mut menu: ResMut<GlbObjectMenu>,
     mut retirement: Option<ResMut<feathrise_editor_core::retirement::AuthoringRetirement>>,
 ) {
     let current = state
@@ -99,6 +103,14 @@ pub(super) fn sync(
         .as_ref()
         .and_then(|p| state.sessions.get(p))
         .map(|s| &s.document);
+    let tab = media.expanded.as_ref().filter(|tab| media.active(host.tab)
+        && preview.selected_tab == Some(tab.id)
+        && state.active.as_ref().is_some_and(|p| *p == host.asset_root.join(&tab.path))).map(|tab| tab.id);
+    let version = state.active.as_ref().and_then(|p| state.sessions.get(p)).map(AnimationDocumentVersion::capture);
+    let model = (preview.scene_root(), preview.model.as_ref().map(|m| m.generation));
+    if panel.model != model { panel.model = model; }
+    if panel.tab != tab { panel.tab = tab; }
+    if panel.version != version { panel.version = version; }
     let refreshed = panel.path != state.active
         || !match (current, &panel.shown) {
             (Some(a), Some(b)) => Arc::ptr_eq(a, b),
@@ -114,11 +126,12 @@ pub(super) fn sync(
             panel.slot_node = None;
             panel.slot_page = 0;
             panel.active_slot = None;
-            panel.slot_drag = None;
+            panel.slot_hover = None;
             panel.slots_open = false;
         }
         panel.path.clone_from(&state.active);
-        panel.shown = current.cloned();
+        let old = std::mem::replace(&mut panel.shown, current.cloned());
+        if let Some(retirement) = retirement.as_deref_mut() { retirement.push(old); }
         panel.export = false;
         panel.exporting = false;
     }
@@ -133,30 +146,35 @@ pub(super) fn sync(
         panel.confirming = confirming;
     }
     // 拖放只授权这次标签切换。转到第三个文件或目标读取失败后不保留迟到动作。
+    let active_drop = media.expanded.as_ref().filter(|_| media.active(host.tab)).map(|t| t.id);
+    if panel.pending_drop.as_ref().is_some_and(|(target, _)| active_drop == Some(target.tab)) {
+        panel.drop_entered = true;
+    }
     if panel.pending_drop.as_ref().is_some_and(|(target, source)| {
-        state.failed.as_ref() == Some(target)
-            || state
-                .active
-                .as_ref()
-                .is_some_and(|p| p != &source.origin && p != target)
+        active_drop.is_none() || active_drop != Some(target.tab) && (panel.drop_entered || active_drop != source.tab)
+            || state.failed.as_ref() == Some(&target.path) || !source.live(&state, &media)
+            || !media.tabs().any(|tab| tab.id == target.tab && host.asset_root.join(&tab.path) == target.path)
+            || state.active.as_ref().is_some_and(|p| p != &source.origin && *p != target.path)
     }) {
         panel.pending_drop = None;
     }
-    if panel.root != host.asset_root {
+    if panel.root != host.asset_root || panel.project != host.project_identity {
         panel.mapping.close();
         let previous = garment.0.take();
         if let Some(retirement) = retirement.as_deref_mut() { retirement.push(previous); }
         panel.root.clone_from(&host.asset_root);
-        panel.copied = None;
+        panel.project.clone_from(&host.project_identity);
+        let previous = panel.copied.take();
+        if let Some(retirement) = retirement.as_deref_mut() { retirement.push(previous); }
         panel.copied_info = None;
         panel.weapon = None;
         panel.drag = None;
         panel.pending_drop = None;
-        panel.slot_drag = None;
+        panel.slot_hover = None;
     }
     if panel.slots_open && !host.sidebar_assets_visible {
         panel.slots_open = false;
-        panel.slot_drag = None;
+        panel.slot_hover = None;
     }
     let writable = panel.path.as_ref().is_some_and(|path| state.source_write_blocker(path).is_none());
     // 预览的开始和取消不换文档或选区，仍须撤下或恢复原粘贴及材质按钮。
@@ -173,15 +191,20 @@ pub(super) fn sync(
     if !panel.is_changed() && !refreshed && !selection.is_changed() {
         return;
     }
+    menu.0 = panel.object_context(selection.revision);
     let display = |show| if show { Display::Flex } else { Display::None };
     let bound = selection.path == panel.path;
     let item = selection.item.filter(|_| bound);
-    let can_paste = clip_context(&selection, panel.path.as_deref()) && panel.copied.is_some() && state.can_create_clip();
+    let can_paste = clip_context(&selection, panel.path.as_deref())
+        && panel.copied.as_ref().is_some_and(|c| c.kind() == ContentKind::Animation) && state.can_create_clip();
+    let paste_objects = writable && tab.is_some() && !panel.mapping.open()
+        && current.is_some_and(|doc| !doc.read_only)
+        && panel.copied.as_ref().is_some_and(|c| c.kind() == ContentKind::Node && panel.path.as_ref() != Some(&c.origin));
     // 文件本身即可定义角色；只读目录长度，不为显示按钮在每帧遍历关节。
     let can_define = writable && current.is_some_and(|doc| !doc.read_only && doc.content_count(ContentKind::Skin) > 0);
     let can_export = bound && selection.has_items() && current.is_some_and(|doc| !doc.read_only);
     for mut n in &mut body {
-        n.display = display(current.is_some() && (motion.is_some() || can_define || item.is_some() || panel.copied.is_some() || panel.exporting || panel.show_feedback));
+        n.display = display(current.is_some() && (motion.is_some() || can_define || item.is_some() || current.is_some_and(|doc| doc.read_only) || panel.copied.is_some() || panel.drag.is_some() || panel.exporting || panel.show_feedback));
     }
     for mut n in &mut out {
         n.display = display(panel.export);
@@ -201,6 +224,8 @@ pub(super) fn sync(
                 && panel.copied_info.as_ref().is_some_and(|info| info.count == 1), false),
             Button::OpenClip => (item.is_some_and(|i| i.kind == ContentKind::Animation), false),
             Button::Copy => (can_export && selection.only_animations(), false),
+            Button::CopyObjects => (tab.is_some() && can_export && selection.only_kind(ContentKind::Node), false),
+            Button::PasteObjects => (paste_objects, false),
             Button::CopyGarment => (can_export && selection.single_item().is_some_and(|i|
                 i.kind == ContentKind::Node && current.is_some_and(|d| d.material_slot_count(i.id) > 0)), false),
             Button::Export => (can_export, false),
@@ -213,7 +238,7 @@ pub(super) fn sync(
             Button::Slot(i) => {
                 let slot = panel.slot_page * material::SLOTS + i;
                 (current.zip(panel.slot_node).is_some_and(|(d,n)| slot < d.material_slot_count(n)),
-                    if panel.slot_drag.is_some() { panel.slot_hover == Some(i) } else { panel.active_slot == Some(slot) })
+                    if panel.drag.as_ref().is_some_and(|c| c.kind() == ContentKind::Material) { panel.slot_hover == Some(i) } else { panel.active_slot == Some(slot) })
             }
             Button::SlotsPrevious => (panel.slot_page > 0, false),
             Button::SlotsNext => (current.zip(panel.slot_node).is_some_and(|(d,n)| (panel.slot_page + 1) * material::SLOTS < d.material_slot_count(n)), false),
@@ -244,13 +269,15 @@ pub(super) fn feedback(
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
     for (mut text, mut node) in &mut clipboard {
-        let info = panel.copied_info.as_ref().filter(|_| clip_context(&selection, panel.path.as_deref()));
+        let objects = panel.copied.as_ref().is_some_and(|c| c.kind() == ContentKind::Node);
+        let info = panel.copied_info.as_ref().filter(|_| objects || clip_context(&selection, panel.path.as_deref()));
         node.display = if info.is_some() { Display::Flex } else { Display::None };
         if let Some(info) = info {
             let mut names = info.names.join("、");
             if info.count > info.names.len() { names.push_str(" …"); }
             let version = locale.text(if info.draft { "animation.content.draft" } else { "animation.content.disk" });
-            let message = locale.format("animation.content.copied", &[
+            let key = if objects { "animation.content.objects_copied" } else { "animation.content.copied" };
+            let message = locale.format(key, &[
                 ("names", names), ("count", info.count.to_string()),
                 ("source", info.source.clone()), ("version", version.to_owned()),
             ]);
@@ -258,7 +285,10 @@ pub(super) fn feedback(
         }
     }
     for (mut text, mut node) in &mut lines {
-        let visible = panel.dependency_busy || panel.show_feedback && !state.status.is_empty();
+        let hint = panel.drop_hint.as_ref().filter(|_| panel.drag.is_some());
+        // 空动画模型也必须看得见读取阶段记录的缺失外链和只读原因。
+        let warning = panel.shown.as_ref().filter(|doc| doc.read_only).and_then(|doc| doc.warnings.first());
+        let visible = panel.dependency_busy || hint.is_some() || warning.is_some() || panel.show_feedback && !state.status.is_empty();
         let display = if visible {
             Display::Flex
         } else {
@@ -267,7 +297,14 @@ pub(super) fn feedback(
         if node.display != display {
             node.display = display;
         }
-        if visible {
+        if let Some(path) = hint {
+            let message = locale.format("animation.content.drop_here", &[("target", path.clone())]);
+            if text.as_str() != message { **text = message; }
+        } else if let (Some(warning), Some(path)) = (warning, &panel.path) {
+            let source = path.strip_prefix(&panel.root).unwrap_or(path).display();
+            let message = format!("{source} · {}", locale.editor_notice(warning));
+            if text.as_str() != message { **text = message; }
+        } else if visible {
             let message = locale.editor_notice(if panel.dependency_busy { "请等待当前动画任务完成" } else { &state.status });
             if text.as_str() != message.as_ref() { **text = message.into_owned(); }
         }
