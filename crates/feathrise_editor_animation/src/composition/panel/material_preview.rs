@@ -30,6 +30,7 @@ enum Cleanup {
 #[derive(Resource, Default)]
 struct Draw {
     source: Option<String>,
+    projected: Option<bevy::asset::AssetPath<'static>>,
     material_source: Option<std::sync::Weak<()>>,
     handles: BTreeMap<PreviewMaterial, Handle<StandardMaterial>>,
     revision: Option<std::sync::Weak<BTreeMap<MaterialSlot, Option<usize>>>>,
@@ -58,8 +59,9 @@ impl Draw {
             ))
             .or_insert_with(|| match index {
                 Some(index) => {
-                    let reference =
-                        bevy::asset::AssetPath::from(format!("{path}#Material{index}/std"));
+                    let reference = self.projected.clone()
+                        .unwrap_or_else(|| bevy::asset::AssetPath::from(PathBuf::from(path)))
+                        .with_label(format!("Material{index}/std"));
                     server
                         .get_handle(reference.clone())
                         .unwrap_or_else(|| server.load(reference))
@@ -153,14 +155,19 @@ fn preview(
                     .and_then(|p| p.strip_prefix(&host.asset_root).ok())
                     == Some(Path::new(path))
         });
+    // 压缩数组后，磁盘 MaterialN 可能已是别的材质。等同版完整画面发布，沿用它的 GLTF 路径和标签。
+    let projected = owner.filter(|(_, s)| s.document.has_structure_draft())
+        .and_then(|(_, s)| scene.displayed_model_document(&s.document)?.gltf.path());
+    let owner = owner.filter(|(_, s)| !s.document.has_structure_draft() || projected.is_some());
     let identity = owner.map(|(_, s)| Arc::downgrade(&s.document.source_identity));
     let same = match (&draw.material_source, &identity) {
         (Some(a), Some(b)) => std::sync::Weak::ptr_eq(a, b),
         (None, None) => true,
         _ => false,
     };
-    if !same {
+    if !same || draw.projected.as_ref() != projected {
         draw.retire_materials();
+        draw.projected = projected.cloned();
         draw.material_source = identity;
     }
     let active = owner.filter(|(_, s)| !s.source_changed);

@@ -86,6 +86,7 @@ pub enum HistoryLayer<'a> {
 
 /// 读取作者私有的场景与历史，无需为预设删除复制草稿、地形或历史栈。
 /// 每步只借一条摆放。空历史命令也前进一步，保证扫描不跨越帧预算。
+#[derive(Clone, Copy)]
 pub enum PlacementStep<'a> {
     Draft(&'a ScenePlacementRecord),
     History(&'a ScenePlacementRecord),
@@ -94,6 +95,7 @@ pub enum PlacementStep<'a> {
 }
 
 pub trait ReferenceSession {
+    fn next_glb_draft(&self, after: Option<&String>) -> Option<String>;
     fn placement(&self, index: usize, snapshot: usize, history: bool) -> PlacementStep<'_>;
     fn identity(&self, kind: ReferenceKind) -> SourceIdentity;
     fn scene(&self) -> Option<(&str, bool)>;
@@ -110,6 +112,46 @@ pub trait ReferenceDocuments {
     fn changing(&self) -> bool;
     fn next_scene(&self, previous: Option<&SceneId>) -> Option<SceneId>;
     fn session(&self, id: &SceneId) -> Option<&dyn ReferenceSession>;
+}
+
+/// 碰撞层和 GLB 共用打开场景、停放标签和可恢复历史的分帧遍历。
+/// 回调返回 false 时原地让出一个预算单位，下一步继续核对该摆放的下一处材质槽。
+#[derive(Default)]
+pub struct PlacementCursor {
+    parked: Option<SceneId>,
+    index: usize,
+    snapshot: usize,
+}
+
+impl PlacementCursor {
+    pub fn advance(&mut self, active: &dyn ReferenceSession, docs: &dyn ReferenceDocuments,
+        include_parked: bool, history: bool,
+        mut visit: impl FnMut(&dyn ReferenceSession, PlacementStep<'_>) -> Result<bool, String>,
+    ) -> Result<bool, String> {
+        for _ in 0..CHECKS_PER_FRAME {
+            let session = match &self.parked {
+                None => active,
+                Some(id) => docs.session(id).ok_or("场景标签已变化，请重新检查引用")?,
+            };
+            let step = session.placement(self.index, self.snapshot, history);
+            if !visit(session, step)? { continue; }
+            match step {
+                PlacementStep::History(_) => self.snapshot += 1,
+                PlacementStep::Draft(_) | PlacementStep::NextCommand => {
+                    self.index += 1;
+                    self.snapshot = 0;
+                }
+                PlacementStep::End => {
+                    if !include_parked { return Ok(true); }
+                    self.parked = docs.next_scene(self.parked.as_ref());
+                    if self.parked.is_none() { return Ok(true); }
+                    self.index = 0;
+                    self.snapshot = 0;
+                }
+            }
+        }
+        Ok(false)
+    }
 }
 
 #[derive(PartialEq, Eq)]

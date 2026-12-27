@@ -97,6 +97,19 @@ fn command_layer(
 }
 
 impl ReferenceSession for EditorAuthoringSession {
+    fn next_glb_draft(&self, after: Option<&String>) -> Option<String> {
+        let draft = self.draft.as_ref()?;
+        // 将主文件按原键顺序插入草稿游标，比较时统一由宿主计算平台路径键。
+        let next = draft.source_glb_edits.next_path(after);
+        if draft.placement_glb_hash.is_some() {
+            let main = draft.placements_path();
+            if after.is_none_or(|path| path < &main) && next.is_none_or(|path| &main < path) {
+                return Some(main);
+            }
+        }
+        next.cloned()
+    }
+
     fn placement(&self, index: usize, snapshot: usize, history: bool) -> feathrise_editor_preset_workspace::references::PlacementStep<'_> {
         use feathrise_editor_preset_workspace::references::PlacementStep;
         let Some(draft) = &self.draft else { return PlacementStep::End };

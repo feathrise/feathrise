@@ -13,6 +13,7 @@ mod tests;
 #[cfg(feature = "validation")]
 pub(crate) use panel::original_button;
 pub(super) use panel::{install, material_slots, scene};
+pub(super) use panel::State as CompositionPanel;
 
 #[cfg(test)]
 pub(super) fn import(

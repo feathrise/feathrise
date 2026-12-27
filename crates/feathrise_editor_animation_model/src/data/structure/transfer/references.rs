@@ -60,7 +60,7 @@ fn resource_pointer(value: &Value) -> bool {
 
 /// 已知配方中的序号只在原对象内有意义，修改器基础网格和材质轨道另有显式重映射。
 /// 未知结构可能携带另一张表的编号，不能把它原样写入已有资源的目标。
-fn extras(kind: &str, value: &Value) -> Result<(), String> {
+pub(super) fn extras(kind: &str, value: &Value) -> Result<(), String> {
     let Some(extras) = value.get("extras") else { return Ok(()); };
     if extras.is_null() || extras.is_boolean() || extras.is_string() && !resource_pointer(extras) { return Ok(()); }
     for (key, property) in extras.as_object().ok_or("无法证明私有 /extras 不含文件索引")? {

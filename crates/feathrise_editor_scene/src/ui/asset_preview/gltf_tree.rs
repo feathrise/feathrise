@@ -155,6 +155,7 @@ fn animation_row_input(
 
 fn update(
     project: Res<ProjectAssetTree>,
+    animation: Option<Res<super::AnimationEditorState>>,
     editor: Res<SceneEditorState>,
     documents: Res<DocumentState>,
     workspace: Res<PresetWorkspaceState>,
@@ -193,7 +194,14 @@ fn update(
             && selection.as_ref().is_some_and(|pick| pick.path.as_ref() == Some(&source.absolute)
                 && state.selected_row.and_then(|raw| rows.as_ref().ok()?.get(raw)?.content_item()) == pick.item)));
     directory.request_standalone_file(file, &preview);
-    let loaded = wanted.and_then(|(_, path, _)| directory.file_index(path));
+    // 草稿重排资源后同名旧行可能已指向另一项。可保留完整旧树展示，只给当前文档的目录交互权。
+    let loaded = wanted.and_then(|(root, path, _)| {
+        let draft = animation.as_ref().and_then(|a| a.sessions.get(&root.join(path))).map(|s| &s.document);
+        match directory.file_index(path)? {
+            Ok(_) => directory.ready_index(path, draft).map(Ok),
+            error => Some(error),
+        }
+    });
     (project.0)(AssetTreeFrame {
         state: &mut state, selection: selection.as_deref_mut(), wanted, loaded,
         same_display, compact: sidebar.scene_tree.compact,

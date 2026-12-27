@@ -16,51 +16,73 @@ pub(super) fn known_extension(name: &str) -> bool {
         | "EXT_meshopt_compression" | "KHR_meshopt_compression" | "EXT_mesh_gpu_instancing")
 }
 
-/// 清理节点和材质都要检查声明及实际扩展。分片摘要、交互图和 LOD 可能另存资源序号。
-pub(super) fn check_cleanup_extensions(json: &Value) -> Result<(), String> {
-    let check = |name: &str| {
-        if !known_extension(name) || matches!(name, "FEATHRISE_skin_partitions" | "KHR_interactivity" | "MSFT_lod") {
-            return Err(format!("无法核对扩展 {name} 的资源引用，已取消清理"));
-        }
-        Ok(())
-    };
+/// 分片摘要、交互图和 LOD 可能另存资源序号。
+fn cleanup_extension(name: &str) -> Result<(), String> {
+    if !known_extension(name) || matches!(name, "FEATHRISE_skin_partitions" | "KHR_interactivity" | "MSFT_lod") {
+        return Err(format!("无法核对扩展 {name} 的资源引用，已取消清理"));
+    }
+    Ok(())
+}
+
+/// 全文件依赖检查还会核对每条实际引用，避免重复扫描整个 JSON。
+pub(super) fn check_cleanup_declarations(json: &Value) -> Result<(), String> {
     for key in ["extensionsUsed", "extensionsRequired"] {
         for name in super::list(json, key)? {
-            check(name.as_str().ok_or("GLB 扩展名无效")?)?;
+            cleanup_extension(name.as_str().ok_or("GLB 扩展名无效")?)?;
         }
     }
-    check_extensions(json, check, || Ok(()))
+    Ok(())
+}
+
+pub(super) fn check_cleanup_extensions(json: &Value) -> Result<(), String> {
+    check_cleanup_fields(json, |_, _| Ok(()))
+}
+
+/// 仅材质整理不检查无关的几何和图片数据。检查实际扩展时一起核对私有字段，避免再次走完整份 JSON。
+pub(super) fn check_cleanup_fields(
+    json: &Value, extras: impl Fn(Option<&str>, &Value) -> Result<(), String>,
+) -> Result<(), String> {
+    check_cleanup_declarations(json)?;
+    visit_fields(json, cleanup_extension, extras, || Ok(()))
 }
 
 pub(super) fn check_extensions(
     json: &Value, check: impl Fn(&str) -> Result<(), String>, poll: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    let mut stack = vec![json];
+    visit_fields(json, check, |_, _| Ok(()), poll)
+}
+
+fn visit_fields(
+    json: &Value, check: impl Fn(&str) -> Result<(), String>,
+    extras: impl Fn(Option<&str>, &Value) -> Result<(), String>, poll: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    // None 为根对象，根表的条目携带表名，嵌套字段不继承上层表允许的专用属性。
+    let mut stack = vec![(json, None)];
     let mut visited = 0usize;
-    while let Some(value) = stack.pop() {
+    while let Some((value, kind)) = stack.pop() {
         visited = visited.wrapping_add(1);
         if visited % 256 == 0 { poll()?; }
         match value {
             Value::Object(fields) => for (key, child) in fields {
-                if key == "extras" { continue; } // extras 不属于 glTF 扩展声明。
+                if key == "extras" { extras(kind, value)?; continue; }
                 if key == "extensions" {
                     let extensions = child.as_object().ok_or("GLB 扩展表无效")?;
                     for (name, extension) in extensions {
                         check(name)?;
                         if name != "FEATHRISE_skin_partitions" {
                             stack.try_reserve(1).map_err(|_| "无法分配扩展引用检查空间")?;
-                            stack.push(extension);
+                            stack.push((extension, Some("")));
                         }
                     }
                 } else if matches!(child, Value::Object(_) | Value::Array(_)) {
                     stack.try_reserve(1).map_err(|_| "无法分配扩展引用检查空间")?;
-                    stack.push(child);
+                    stack.push((child, Some(if kind.is_none() { key.as_str() } else { "" })));
                 }
             },
             Value::Array(items) => for child in items {
                 if matches!(child, Value::Object(_) | Value::Array(_)) {
                     stack.try_reserve(1).map_err(|_| "无法分配扩展引用检查空间")?;
-                    stack.push(child);
+                    stack.push((child, kind));
                 }
             },
             _ => {}

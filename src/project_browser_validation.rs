@@ -2,6 +2,7 @@
 
 pub(crate) mod fixture;
 mod root_motion;
+mod cleanup;
 
 use crate::{build_process::{self, BuildControl}, project::Project};
 use serde_json::{Value, json};
@@ -40,6 +41,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
 fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
     let purpose = match std::env::var(CHARACTER).as_deref() {
         Ok("root-motion") => "跨比例根运动验收",
+        Ok("cleanup") => "GLB主动清理验收",
         Ok("root-in-place") => "原地动作验收",
         _ => "工程目录验收",
     };
@@ -72,6 +74,11 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         .arg("--target-dir").arg(target).env(ENV, work);
     crate::native_validation::isolate_author_command(&mut command, work)?;
     if let Ok(mode) = std::env::var(CHARACTER) {
+        if mode == "cleanup" {
+            command.env(CHARACTER, &mode);
+            run_window(&command, work, proof)?;
+            return cleanup::verify(command, work, &assets, original, proof);
+        }
         if !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock" | "quality" | "root-motion" | "root-in-place") {
             return Err(format!("未知角色制作验收模式 {mode}"));
         }
@@ -87,7 +94,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     run_window(&command, work, proof)?;
     verify_browser(work, &root, original, rig_controls, proof)?;
     if rig_controls {
-        reopen_window(command, work, proof)?;
+        reopen(&mut command, work, proof, "reopen")?;
         let saved = &proof["window"]["steps"]["secondary_saved"];
         let reopened = &proof["reopen"]["window"]["steps"]["secondary_reopened"];
         let bytes = fs::read(assets.join(fixture::SKIN_AUTHOR)).map_err(|e| e.to_string())?;
@@ -105,16 +112,6 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
 }
 
 /// 复用同一自建工程和归属检查，但新进程拥有独立偏好、全局插件目录和截图回执。
-fn reopen_window(mut command: Command, work: &Path, proof: &mut Value) -> Result<(), String> {
-    let output = work.join("reopen");
-    fs::create_dir(&output).map_err(|e| e.to_string())?;
-    command.env(CHARACTER, "reopen");
-    crate::native_validation::isolate_author_command(&mut command, &output)?;
-    proof["reopen"] = json!({});
-    run_window(&command, &output, &mut proof["reopen"])?;
-    verify_capture(&output, &proof["reopen"], "reopen.png")
-}
-
 fn run_window(command: &Command, work: &Path, proof: &mut Value) -> Result<(), String> {
     let child = build_process::run(command, &BuildControl::default(), Some(Duration::from_secs(150)), tail)?;
     write_new(&work.join("process.log"), format!("{}\n{}", child.stdout, child.stderr).as_bytes())?;
@@ -495,9 +492,20 @@ fn verify_capture(work: &Path, proof: &Value, name: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// 同一自有工程再起一个编辑器，使用新的偏好和证据目录；不复用前一进程的内存或截图。
+fn reopen(command: &mut Command, work: &Path, proof: &mut Value, mode: &str) -> Result<(), String> {
+    let output = work.join("reopen");
+    fs::create_dir(&output).map_err(|e| e.to_string())?;
+    command.env(CHARACTER, mode);
+    crate::native_validation::isolate_author_command(command, &output)?;
+    proof["reopen"] = json!({});
+    run_window(command, &output, &mut proof["reopen"])?;
+    verify_capture(&output, &proof["reopen"], "reopen.png")
+}
+
 /// 只允许修改自建的蒙皮副本。父进程复读实际文件，再用独立偏好启动第二个编辑器。
 fn verify_character(
-    mode: &str, command: Command, work: &Path, assets: &Path,
+    mode: &str, mut command: Command, work: &Path, assets: &Path,
     original: std::collections::BTreeMap<String, String>, proof: &mut Value,
 ) -> Result<(), String> {
     let source = assets.join(fixture::SKIN_AUTHOR);
@@ -603,7 +611,7 @@ fn verify_character(
     }
     if mode != "retarget" {
         if original[fixture::SKIN_AUTHOR] == saved { return Err("保存后模型没有变化".into()); }
-        reopen_window(command, work, proof)?;
+        reopen(&mut command, work, proof, "reopen")?;
         if mode == "humanoid" && proof["reopen"]["window"]["steps"]["humanoid_row"] != proof["window"]["steps"]["humanoid_row"] {
             return Err("重开人形定义后骨盆角色与原窗口不符".into());
         }
@@ -676,7 +684,7 @@ fn verify_clothing(assets: &Path, saved: &Path) -> Result<Value, String> {
 
 pub(crate) fn preflight(project: &Project) -> Result<Option<PathBuf>, String> {
     let Some(work) = std::env::var_os(ENV).map(PathBuf::from) else { return Ok(None); };
-    let output = if std::env::var(CHARACTER).as_deref() == Ok("reopen") {
+    let output = if matches!(std::env::var(CHARACTER).as_deref(), Ok("reopen" | "cleanup-reopen")) {
         if read_json(&work.join("window.json"))?["passed"] != true {
             return Err("缺少同工程编辑进程的验收回执".into());
         }

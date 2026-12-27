@@ -16,7 +16,6 @@ mod geometry_buffer;
 mod mesh;
 mod surface_work;
 mod extensions;
-mod materials;
 pub use mesh::{EditFace, MeshEditingData};
 pub use mesh::{MeshModifierEdit, MeshModifiers};
 mod loose_placements;
@@ -31,6 +30,7 @@ mod garment;
 pub use skeleton::{JointEdit, is_manual_joint};
 pub(super) use skeleton::joint_set;
 mod transfer;
+pub use transfer::{GlbCleanupItem, GlbCleanupPreview};
 pub use transfer::{
     GlbDependencies, GlbDependency, GlbDependencyIssue, GlbResourceId, GlbResourceUse, visit_material_textures,
     visit_texture_images,

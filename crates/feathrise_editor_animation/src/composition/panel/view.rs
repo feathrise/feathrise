@@ -59,7 +59,8 @@ pub(crate) fn scene() -> impl Scene {
                 @button(Button::Map(mapping::Action::Definition), "人形定义")--
                 @button(Button::CopyGarment, "复制为服装")-- @button(Button::Export, "所选另存为…")--
                 @button(Button::Dependency(dependencies::Action::Open), "检查依赖")--
-                @button(Button::Dependency(dependencies::Action::Health), "资产体检")]--
+                @button(Button::Dependency(dependencies::Action::Health), "资产体检")--
+                @button(Button::Dependency(dependencies::Action::Cleanup), "清理未使用资源…")]--
             @dependencies::scene()--
             @mapping::scene()--
             ClipboardInfo Text("") Pickable::IGNORE Node { display: Display::None, width: percent(100), min_width: px(0) }
@@ -79,6 +80,8 @@ pub(super) fn sync(
     mut panel: ResMut<State>,
     state: Res<AnimationEditorState>,
     host: Res<feathrise_editor_animation_model::host::AnimationHost>,
+    preview: Res<AssetPreviewState>,
+    media: Res<AssetPreviewWorkspace>,
     mut body: Query<&mut Node, (With<Body>, Without<Output>, Without<Button>)>,
     mut out: Query<&mut Node, (With<Output>, Without<Button>, Without<Body>)>,
     mut buttons: Query<(
@@ -160,6 +163,8 @@ pub(super) fn sync(
     if panel.load_failed != failed { panel.load_failed = failed; }
     // 预览的开始和取消不换文档或选区，仍须撤下或恢复原粘贴及材质按钮。
     if panel.writable != writable { panel.writable = writable; }
+    let cleanable = dependencies::can_clean(&state, &host, &preview, &media);
+    if panel.cleanable != cleanable { panel.cleanable = cleanable; }
     let controls = state.current().filter(|_| panel.slots_open && writable).map_or((false,false,false), |s|
         (s.material_action(&PendingAction::Undo),s.material_action(&PendingAction::Redo),s.dirty()));
     if panel.slot_controls != controls { panel.slot_controls = controls; }
@@ -231,12 +236,14 @@ pub(super) fn sync(
 pub(super) fn feedback(
     panel: Res<State>,
     state: Res<AnimationEditorState>,
+    preview: Res<AssetPreviewState>,
     selection: Res<GlbTreeSelection>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     mut lines: Query<(&mut Text, &mut Node), (With<Feedback>, Without<ClipboardInfo>)>,
     mut clipboard: Query<(&mut Text, &mut Node), (With<ClipboardInfo>, Without<Feedback>)>,
 ) {
-    if !panel.is_changed() && !state.is_changed() && !selection.is_changed() && !locale.as_ref().is_some_and(|l| l.is_changed()) {
+    if !panel.is_changed() && !state.is_changed() && !selection.is_changed() && !preview.is_changed()
+        && !locale.as_ref().is_some_and(|l| l.is_changed()) {
         return;
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
@@ -265,11 +272,18 @@ pub(super) fn feedback(
             node.display = display;
         }
         if visible {
-            let message = if panel.load_failed {
+            let mut message = if panel.load_failed {
                 format!("{}\n{}", locale.text("animation.deps.unavailable"), locale.editor_notice(&state.status)).into()
             } else {
                 locale.editor_notice(if panel.dependency_busy { "请等待当前动画任务完成" } else { &state.status })
             };
+            if !panel.load_failed && panel.slots_open && !panel.dependency_busy
+                && state.current().is_some_and(|s| s.document.has_structure_draft() && s.document.has_material_draft())
+                && preview.model.as_ref().is_some_and(|m| m.target != feathrise_editor_animation_model::media::AssetPreviewModelTarget::Scene0)
+            {
+                message.to_mut().push('\n');
+                message.to_mut().push_str(locale.text("animation.cleanup.material_preview"));
+            }
             if text.as_str() != message.as_ref() { **text = message.into_owned(); }
         }
     }

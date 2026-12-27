@@ -1,12 +1,15 @@
 //! 单槽后台加载、编辑、保存及身份检查；后台计算结束前继续显示上一完整姿态。
 
 use feathrise_editor_animation_model::{host::AnimationHost, media::{AssetPreviewWorkspace, AssetPreviewState}};
+use feathrise_editor_animation_model::request::GlbTreeSelection;
 use super::{context::AnimationContext, data::AnimationDocument, resources::*};
 use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool, futures::check_ready},
 };
 use std::{path::Path, sync::Arc};
+
+mod cleanup;
 
 fn load_project_animation(root: &Path, source: &Path) -> Result<Session, String> {
     // 从场景树或文件栏显式打开的 GLB 必须仍位于工程资产根，重载时也不能跟到工程外。
@@ -85,6 +88,9 @@ pub(super) fn drive(
     time: Res<Time<Real>>,
     runtime: Option<Res<super::preview::PreviewRuntime>>,
     binding: Option<Res<BindingState>>,
+    panel: Option<Res<super::composition::CompositionPanel>>,
+    mut tree: Option<ResMut<GlbTreeSelection>>,
+    mut cleanup_references: Option<ResMut<CleanupReferences>>,
     mut state: ResMut<AnimationEditorState>,
 ) {
     let host = &context.host;
@@ -170,6 +176,7 @@ pub(super) fn drive(
 
     let escape = keyboard.as_deref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape));
     super::rig::poll_bake(&mut state, escape);
+    if state.cleanup_gate.is_some() && !cleanup::advance(&mut state, host, cleanup_references.as_deref_mut(), escape) { return; }
     // 不丢弃旧任务句柄：即使切换文件，旧工作真正结束前仍占唯一并发槽。
     let completed = state
         .work
@@ -177,6 +184,7 @@ pub(super) fn drive(
         .and_then(|work| check_ready(&mut work.task));
     if let Some(completed) = completed {
         let work = state.work.take().unwrap();
+        let history_rejected = state.cleanup_gate.take().and_then(|gate| gate.rejection);
         state.composition_output = None; // 后台真正归还工作槽后，所选另存的目标才能交给其他作者。
         let moved_during_read = std::mem::take(&mut state.moved_during_read);
         let geometry_work = state.mesh_geometry_work.take();
@@ -260,10 +268,21 @@ pub(super) fn drive(
             TaskResult::Edit { action: PendingAction::Edit(Edit::Structure { before, .. } | Edit::MeshGeometry { before, .. }), .. }
                 if state.sessions.get(&work.path).is_none_or(|session| !Arc::ptr_eq(&session.document, before)));
         let asset_edit = material || structure;
+        // 预览确认比普通结构操作多一层授权。这里是唯一发布点，撤销重做仍按既有历史执行。
+        let mut cleanup = false;
+        let expired_cleanup = if let TaskResult::Edit {
+            action: PendingAction::Edit(Edit::Structure { origin: StructureOrigin::Cleanup(_), after, .. }), ..
+        } = &completed {
+            cleanup = true;
+            !composition_current || moved_during_read || state.busy()
+                || panel.as_deref().zip(tree.as_deref()).is_none_or(|(panel, selection)|
+                    !panel.approves_cleanup(&state, host, &preview, selection, &media, cleanup_references.as_deref(), after))
+        } else { false };
         let reserved_read = (moved_during_read || documents.reserves_file(&work.path))
             && matches!(&completed, TaskResult::Load(_) | TaskResult::RigLoad { .. } | TaskResult::Unchanged | TaskResult::DirtySourceChanged);
         let completed =
-            if reserved_read || (stale_source && matches!(&completed, TaskResult::Unchanged | TaskResult::DirtySourceChanged | TaskResult::Load(_)))
+            if history_rejected.is_some() || expired_cleanup || reserved_read
+                || (stale_source && matches!(&completed, TaskResult::Unchanged | TaskResult::DirtySourceChanged | TaskResult::Load(_)))
                 || cancelled_bake.is_some() || ((batch || bake.is_some()) && (!composition_current || !is_current || stale_source))
                 || (model_owner.is_some() && !confirmed_mesh && (!model_current || !pose_current || stale_source || replaced_document))
                 // 同文件材质撤销编辑的是已冻结的作者草稿。子资产在原路径换代不能吞掉用户刚确认的历史动作。
@@ -279,6 +298,8 @@ pub(super) fn drive(
                 if !reserved_read { state.failed = None; }
                 if is_current && !reserved_read {
                     state.status = if let Some(bake) = cancelled_bake { bake.cancel_notice }
+                        else if let Some(reason) = history_rejected.as_deref() { reason }
+                        else if expired_cleanup { "清理预览已过期，请重新检查未使用资源" }
                         else if !pose_current { "动作帧已变化，权重草稿仍保留" }
                         else if replaced_document { "GLB 草稿已变化，本次编辑未采用" }
                         else if stale_source { "GLB 来源已更新，正在复验磁盘文件" }
@@ -458,6 +479,15 @@ pub(super) fn drive(
                                 PendingAction::Redo => session.history.get(session.cursor),
                                 _ => None,
                             };
+                            // 资源库索引在清理、撤销和重做时都会变。清掉混选及按号选择的资源，
+                            // 避免同名的下一项继承旧选择。单独选中的节点、骨架、动作和相机不换号。
+                            if matches!(applied_edit, Some(Edit::Structure { origin: StructureOrigin::Cleanup(_), .. }))
+                                && let Some(tree) = tree.as_deref_mut().filter(|t| t.path.as_ref() == Some(&work.path))
+                                && tree.single_item().is_none_or(|item| matches!(item.kind,
+                                    crate::data::ContentKind::Material | crate::data::ContentKind::Texture | crate::data::ContentKind::Image))
+                            {
+                                tree.select(work.path.clone(), None, false, false, false);
+                            }
                             if is_current && !session.source_changed && !session.mesh_visual_needs_proof() && !stale_source
                                 && let Some(Edit::MeshGeometry { node, .. }) = applied_edit {
                                 let origin = geometry_work.as_ref().filter(|origin| origin.source == work.path
@@ -484,6 +514,9 @@ pub(super) fn drive(
                             // 切换插值只改变通道采样，保留同轨道的活动键与跨键选区，使切线可立即拖动。
                             let keep_keys = matches!(applied_edit, Some(Edit::Interpolation { .. }))
                                 && session.clip == target.0 && session.channel == Some(target.1);
+                            if let Some(Edit::Structure { origin: StructureOrigin::Cleanup(step), .. }) = applied_edit {
+                                session.record_cleanup(*step);
+                            }
                             match action {
                                 PendingAction::Edit(edit) => {
                                     if session
@@ -618,6 +651,8 @@ pub(super) fn drive(
                             } else if state.sessions.get(&work.path).is_some_and(|session| session.mesh_visual_revalidation.is_some())
                                 && mesh_action {
                                 "作者历史已更新；正在重新核对文件和网格来源"
+                            } else if cleanup {
+                                "未使用资源已从草稿清理，可撤销。保存后写入 GLB"
                             } else if structure {
                                 "GLB 结构草稿已更新，保存后刷新模型预览"
                             } else if material {
@@ -1089,6 +1124,11 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                 node: *node, target });
         }
         let forward = !matches!(action, PendingAction::Undo);
+        if let Edit::Structure { origin: StructureOrigin::Cleanup(step), .. } = &edit {
+            let origin = project.and_then(|p| p.origin(&path));
+            state.cleanup_gate = session.cleanup_gate(&path, origin.as_ref(), Some(*step));
+            if state.cleanup_gate.is_some() { state.status = "正在检查已打开场景的摆放和历史…".into(); }
+        }
         if !material { state.playing = false; }
         state.work = Some(Work {
             path,
@@ -1149,23 +1189,41 @@ pub(super) fn launch_save(state: &mut AnimationEditorState, path: &std::path::Pa
     if session.pose.is_some() { return Err("请先插入或重置未提交姿态，再保存动画".into()); }
     let snapshot = session.document.clone();
     if snapshot.read_only { return Err("该动画源为只读，草稿已保留".into()); }
-    let generation = state.model_generation.as_ref()
-        .filter(|(current, _)| current == path).map(|(_, generation)| *generation);
-    let path = path.to_path_buf();
-    let source = path.clone();
-    let origin = project.map(|project| project.origin(&path).ok_or("GLB 保存目标不属于当前工程资产目录"))
+    let origin = project.map(|project| project.origin(path).ok_or("GLB 保存目标不属于当前工程资产目录"))
         .transpose()?;
+    let gate = session.cleanup_gate(path, origin.as_ref(), None);
     state.begin_document_save(AnimationDocumentVersion::capture(session));
-    state.status = if snapshot.has_material_draft() || snapshot.has_structure_draft() { "正在校验磁盘版本并保存 GLB" }
-        else { "正在后台校验磁盘版本并保存动画" }.to_owned();
+    if let Some(gate) = gate {
+        state.cleanup_gate = Some(gate);
+        state.status = "正在检查已打开场景的摆放和历史…".into();
+    } else {
+        start_save(state, path.to_owned(), origin, Ok(snapshot));
+    }
+    Ok(())
+}
+
+/// 只有已确认的清理改变编号时，保存先等待场景回复。成功、失败和磁盘发布仍使用原回执。
+fn start_save(state: &mut AnimationEditorState, path: std::path::PathBuf,
+    origin: Option<feathrise_editor_animation_model::host::GlbSaveOrigin>,
+    snapshot: Result<Arc<AnimationDocument>, String>) {
+    let generation = state.model_generation.as_ref()
+        .filter(|(current, _)| current == &path).map(|(_, generation)| *generation);
+    let source = path.clone();
+    state.status = match &snapshot {
+        Ok(doc) if doc.has_material_draft() || doc.has_structure_draft() => "正在校验磁盘版本并保存 GLB".into(),
+        Ok(_) => "正在后台校验磁盘版本并保存动画".into(),
+        Err(error) => error.clone(),
+    };
     state.work = Some(Work {
         path, generation,
         task: IoTaskPool::get().spawn(async move {
-            let (result, published) = snapshot.save_rebased_with_publication(&source);
+            let (result, published) = match snapshot {
+                Ok(snapshot) => snapshot.save_rebased_with_publication(&source),
+                Err(reason) => (Err(reason), false),
+            };
             TaskResult::Save { result, published, origin }
         }),
     });
-    Ok(())
 }
 
 #[cfg(test)]

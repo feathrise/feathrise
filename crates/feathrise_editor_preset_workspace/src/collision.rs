@@ -1,6 +1,6 @@
 //! 碰撞配置与场景共用的选择器挂载点、删除保护与分帧摆放引用。
 //! 场景只借出一个游标访问的记录，磁盘结果与面板状态均由碰撞编辑器持有。
-use crate::references::{CHECKS_PER_FRAME, PlacementStep, ReferenceDocuments, ReferenceSession};
+use crate::references::{PlacementCursor, PlacementStep, ReferenceDocuments, ReferenceSession};
 use bevy::prelude::*;
 use feathrise_editor_scene_model::collision::mesh_collision_enabled;
 use feathrise_editor_ui::InteractionButton;
@@ -111,9 +111,7 @@ pub struct Scan {
     pub source: Snapshot,
     pub rows: BTreeSet<ReferenceRow>,
     pub result: Option<Result<(), String>>,
-    parked: Option<SceneId>,
-    index: usize,
-    snapshot: usize,
+    cursor: PlacementCursor,
 }
 
 impl Scan {
@@ -131,9 +129,7 @@ impl Scan {
             source: source.clone(),
             rows: default(),
             result: None,
-            parked: None,
-            index: 0,
-            snapshot: 0,
+            cursor: PlacementCursor::default(),
         }
     }
 
@@ -146,51 +142,16 @@ impl Scan {
         if !self.source.matches(current) || docs.changing() {
             return Err("场景草稿已变化，请重新检查引用".into());
         }
-        for _ in 0..CHECKS_PER_FRAME {
-            let session = match &self.parked {
-                None => active,
-                Some(id) => docs.session(id).ok_or("场景标签已变化，请重新检查引用")?,
-            };
-            let step = session.placement(self.index, self.snapshot, !self.id.is_world());
-            match step {
-                PlacementStep::Draft(record) | PlacementStep::History(record) => {
-                    let history = matches!(step, PlacementStep::History(_));
-                    if reference(record, self.id) {
-                        let (scene, _) = session.scene().ok_or("场景草稿已关闭，请重新检查引用")?;
-                        self.rows.insert(row(
-                            scene,
-                            record,
-                            if history {
-                                "撤销历史"
-                            } else {
-                                "打开的草稿"
-                            },
-                        ));
-                    }
-                    if history {
-                        self.snapshot += 1;
-                    } else {
-                        self.index += 1;
-                    }
-                }
-                PlacementStep::NextCommand => {
-                    self.index += 1;
-                    self.snapshot = 0;
-                }
-                PlacementStep::End => {
-                    if self.scope == ReferenceScope::Current {
-                        return Ok(true);
-                    }
-                    self.parked = docs.next_scene(self.parked.as_ref());
-                    if self.parked.is_none() {
-                        return Ok(true);
-                    }
-                    self.index = 0;
-                    self.snapshot = 0;
-                }
+        self.cursor.advance(active, docs, self.scope == ReferenceScope::All, !self.id.is_world(), |session, step| {
+            if let PlacementStep::Draft(record) | PlacementStep::History(record) = step
+                && reference(record, self.id)
+            {
+                let (scene, _) = session.scene().ok_or("场景草稿已关闭，请重新检查引用")?;
+                let source = if matches!(step, PlacementStep::History(_)) { "撤销历史" } else { "打开的草稿" };
+                self.rows.insert(row(scene, record, source));
             }
-        }
-        Ok(false)
+            Ok(true)
+        })
     }
 }
 

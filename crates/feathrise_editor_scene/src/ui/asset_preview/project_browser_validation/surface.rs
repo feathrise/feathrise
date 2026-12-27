@@ -25,7 +25,7 @@ const UV_STEP: &str = "standalone_glb_uv_check";
 const CUSTOM: [u8; 3] = [39, 72, 64];
 
 /// 读取实际可见图元和已加载的材质、贴图，不使用待应用的文档数据代替画面。
-fn displayed(world: &World) -> Option<(&[[f32; 2]], bool)> {
+pub(super) fn displayed(world: &World) -> Option<(&[[f32; 2]], bool)> {
     let entity = visible_mesh(world)?;
     let mesh = &world.get::<Mesh3d>(entity)?.0;
     let material = &world.get::<MeshMaterial3d<StandardMaterial>>(entity)?.0;

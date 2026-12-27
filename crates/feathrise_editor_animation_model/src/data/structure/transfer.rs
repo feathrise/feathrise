@@ -9,14 +9,16 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 
+mod cleanup;
 mod dependencies;
 mod garment;
 mod nodes;
 mod references;
 mod selection;
+pub use cleanup::{GlbCleanupItem, GlbCleanupPreview};
 pub use dependencies::{GlbDependencies, GlbDependency, GlbDependencyIssue, GlbResourceId, GlbResourceUse};
 pub use references::{visit_material_textures, visit_texture_images};
-pub(super) use references::{animation_pointer, primitive_materials};
+pub(super) use references::animation_pointer;
 pub(super) use nodes::collect_subtrees;
 use references::References;
 
