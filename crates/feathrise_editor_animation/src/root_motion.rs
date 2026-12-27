@@ -18,17 +18,25 @@ use crate::{
 };
 use bevy::prelude::*;
 use feathrise_editor_animation_model::retarget::sdk::{Mapping, rotation_of};
+use feathrise_editor_animation_model::retarget::contact::ContactRequest;
 use sampling::{ChainTracks, Extraction};
 use std::sync::{Arc, atomic::AtomicBool};
 
 pub(super) use crate::types::RootMotionClips as PreparedMotion;
 
-/// 只在现有烘焙槽调用。即使来源只有平移，也先建骨架快照并提取运动，再走旋转适配。
-pub(super) fn prepare(
+#[cfg(test)]
+pub(super) fn prepare(source: &AnimationDocument, target: &AnimationDocument, position: usize, fps: f32,
+    cancel: &AtomicBool) -> Result<PreparedMotion, String> {
+    prepare_trial(source, target, position, fps, None, cancel)
+}
+
+/// 根运动和接触校正同时复用映射、约束烘焙与采样时钟。
+pub(crate) fn prepare_trial(
     source: &AnimationDocument,
     target: &AnimationDocument,
     position: usize,
     fps: f32,
+    request: Option<&ContactRequest>,
     cancel: &AtomicBool,
 ) -> Result<PreparedMotion, String> {
     check_bake_cancel(cancel)?;
@@ -54,14 +62,20 @@ pub(super) fn prepare(
         None
     };
     let clip = baked.as_deref().unwrap_or(original);
-    let extraction = sampling::extract(clip, duration, &mapping, fps, same_file, cancel)?;
+    let extraction = sampling::extract(clip, duration, &mapping, fps, same_file, request.is_none(), cancel)?;
+    // 只有实际提取了根轨才豁免旋转贡献。静置根的剑招仍须通过 P14 的片段覆盖检查，
+    // 否则仅有形态键的片段也会从静置姿势产生握剑动作。
+    let extracted = extraction.has_root_track.then_some(&axes.source);
     let base = if same_file {
+        if extracted.is_none() {
+            clip.check_rotation_coverage(&mapping)?;
+        }
         // 同源按节点身份保留辅助骨、形态键与材质轨，不能丢给只传旋转的跨骨架通道筛选。
         let mut copy = clip.clone();
         copy.source_index = target.new_imported_clip(&original.name).source_index;
         copy
     } else {
-        composition::adapted_clip(target, clip, duration, &mapping, Some(&axes.source), || {
+        composition::adapted_clip(target, clip, duration, &mapping, extracted, || {
             check_bake_cancel(cancel)
         })?
     };
@@ -82,14 +96,24 @@ pub(super) fn prepare(
     moving.name = format!("{}-根运动", original.name);
     in_place.name = format!("{}-原地", original.name);
     check_bake_cancel(cancel)?;
-    Ok(PreparedMotion {
+    let mut prepared = PreparedMotion {
+        comparison: None,
         moving: Arc::new(moving),
         in_place: Arc::new(in_place),
         target_node: axes.target.hips,
         anchor,
         baked: has_constraints(target) || same_file && source.rig_is_baked(position),
         samples: extraction.samples.into(),
-    })
+    };
+    if let Some(request) = request {
+        let input = crate::kinematics::contact::Input {
+            source, target, position, plan: &plan, mapping: &mapping, request, cancel,
+        };
+        let comparison = input.compare(&mut prepared, baked)?;
+        prepared.comparison = Some(Arc::new(comparison));
+        check_bake_cancel(cancel)?;
+    }
+    Ok(prepared)
 }
 
 fn has_constraints(doc: &AnimationDocument) -> bool {
@@ -162,12 +186,13 @@ fn bake(
     if same_file {
         // 带运动的同源副本保留原插值，包括样条切线。显式结束时间由标准轨道承载。
         let end = extraction.samples.last().ok_or("根运动缺少结束帧")?.time;
-        if let Some(c) = original.channels.iter_mut().find(|c| {
-            c.node == node
-                && !c.keys.is_empty()
-                && matches!(c.path.as_str(), "rotation" | "translation" | "scale")
-        }) {
-            c.hold_until(end);
+        if original.duration() < end {
+            // 纯上身剑招允许静置根。沿用已有的非空变换轨承载片尾停顿，保留停顿内的事件。
+            let track = original.channels.iter_mut()
+                .filter(|c| !c.keys.is_empty() && PoseProperty::from_path(&c.path).is_some())
+                .min_by_key(|c| c.node != node)
+                .ok_or("缺少承载片尾停顿的变换轨道")?;
+            track.hold_until(end);
         }
     } else {
         moving.apply(&mut original, target, node)?;
@@ -233,7 +258,7 @@ pub(super) fn append(
     target: &AnimationDocument,
     moving: bool,
 ) -> Result<Edit, String> {
-    let selected = prepared.clip(moving);
+    let selected = prepared.trial_clip(moving);
     if !target.can_create_clip()
         || target.new_imported_clip("").source_index != selected.source_index
     {

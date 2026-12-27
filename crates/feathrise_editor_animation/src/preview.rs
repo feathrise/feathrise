@@ -208,6 +208,26 @@ fn prepare_placed_pose(
     }
 }
 
+/// 复用目标的采样时间、场景摆放与姿势任务。原始动作已经烘焙过约束时复用同一烘焙结果。
+fn attach_reference(pose: &mut Pose, source: Arc<AnimationDocument>,
+    comparison: &feathrise_editor_animation_model::retarget::contact::Comparison)
+{
+    let reference = prepare_placed_pose(source, comparison.source_position, pose.time, None,
+        pose.rig.root * comparison.aligned_from_source, None, comparison.baked_source.as_ref());
+    pose.rig.reference_spacing = comparison.spacing * pose.rig.root.transform_vector3(Vec3::Y).length();
+    pose.rig.reference = Some(Box::new(reference));
+    // 播放头可落在两个烘焙点之间。新增驱动轨共用同一组秒值，按最近采样标记所有不可达末端。
+    let misses = &comparison.report.misses;
+    if misses.is_empty() { return; }
+    let Some(track) = comparison.corrected.channels.last() else { return; };
+    let keys = &track.keys;
+    let right = keys.partition_point(|key| key.time < pose.time);
+    let Some(sample) = keys[right.saturating_sub(1)..(right + 1).min(keys.len())].iter()
+        .min_by(|a,b| (a.time - pose.time).abs().total_cmp(&(b.time - pose.time).abs())) else { return; };
+    let first = misses.partition_point(|miss| miss.time < sample.time);
+    pose.rig.missed.extend(misses[first..].iter().take_while(|miss| miss.time == sample.time).map(|miss| miss.node));
+}
+
 fn retire(runtime: &mut PreviewRuntime) {
     if let Some(old) = runtime.published_pose.take() {
         runtime.retired.poses.push(old);
@@ -536,6 +556,11 @@ pub(super) fn drive(
             let draft = super::quality::repair::draft(&editor)
                 .or_else(|| editor.current()?.pose.as_ref()).cloned();
             let mix = editor.mix_preview().map(|snapshot| snapshot.clip.clone());
+            let reference = editor.trial_draft().and_then(|draft| {
+                let source = &draft.motion.as_ref()?.source;
+                let comparison = draft.preview.as_ref()?.motion.as_ref()?.comparison.as_ref()?;
+                Some((editor.sessions.get(source)?.document.clone(), comparison.clone()))
+            });
             let retarget = binding.as_ref().filter(|binding| mix.is_none() && binding.ready())
                 .and_then(|binding| binding.mapping.as_ref()?.retarget.as_ref())
                 .filter(|rig| rig.supports(clip)).cloned();
@@ -553,7 +578,9 @@ pub(super) fn drive(
                         pose
                     } else if let Some(document) = snapshot {
                         let mut pose = prepare_placed_pose(document, clip, position, draft, root, previous.as_deref(), mix.as_ref());
-                        if let Some(rig) = retarget {
+                        if let Some((source, comparison)) = reference {
+                            attach_reference(&mut pose, source, &comparison);
+                        } else if let Some(rig) = retarget {
                             apply_retarget(&mut pose, &rig)?;
                         }
                         Arc::new(pose)
@@ -697,6 +724,34 @@ pub(super) fn drive(
             }
         }
     }
+}
+
+#[test]
+fn contact_reference_uses_same_second_placement_and_frozen_source() {
+    use feathrise_editor_animation_model::retarget::contact::{Comparison, ContactReport, Miss};
+    let source = Arc::new(super::data::tests::test_document());
+    let mut frozen = source.clips[0].clone();
+    frozen.channels.retain(|c| c.path == "translation");
+    let track = frozen.channels.last_mut().unwrap();
+    let node = track.node;
+    track.insert_key(0.375, vec![1., 2., 3.]).unwrap();
+    let snapshot = Arc::new(frozen);
+    let comparison = Comparison {
+        source_position: 0, baked_source: Some(snapshot.clone()),
+        aligned_from_source: Mat4::from_translation(Vec3::X), spacing: 2., corrected: snapshot,
+        report: ContactReport { misses: vec![Miss {
+            node, time: 0.375, part: "主手", residual: 0.04, clamped: true, limited: false,
+        }], ..default() },
+    };
+    let root = Mat4::from_rotation_y(0.4);
+    let mut pose = prepare_placed_pose(source.clone(), 0, 0.375, None, root, None, None);
+    attach_reference(&mut pose, source.clone(), &comparison);
+    let reference = pose.rig.reference.as_ref().unwrap();
+    assert_eq!(pose.time, reference.time);
+    assert_eq!(reference.rig.root, root * comparison.aligned_from_source);
+    assert_eq!(reference.local[node].translation, Vec3::new(1., 2., 3.));
+    assert_ne!(pose.local[node].translation, reference.local[node].translation);
+    assert_eq!(pose.rig.missed, [node]);
 }
 
 #[test]

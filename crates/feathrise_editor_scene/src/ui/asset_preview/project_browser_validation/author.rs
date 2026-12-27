@@ -1009,7 +1009,7 @@ pub(super) fn zoom_viewport(world: &mut World, window: Entity, y: f32) -> bool {
     true
 }
 
-fn frame_button(world: &mut World) -> Option<Entity> {
+pub(super) fn frame_button(world: &mut World) -> Option<Entity> {
     world.query::<(Entity, &SceneEditorActionButton, &ViewportHost, &ComputedNode, Has<InteractionDisabled>)>()
         .iter(world).find_map(|(entity, action, host, layout, disabled)| {
             (*host == ViewportHost::Asset && action.0 == EditorAction::FrameScene && !layout.is_empty() && !disabled)

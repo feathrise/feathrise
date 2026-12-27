@@ -53,6 +53,10 @@ pub(crate) fn scene() -> impl Scene {
             ~{wrap()} Children [@button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
                 @button(Button::RootFromSelection, "提取所选根运动")--
                 @button(Button::RootFromClipboard, "适配已复制根运动")--
+                @button(Button::MarkWeapon, "指定持握武器")--
+                @button(Button::CompareFeet, "走跑接触对照")-- @button(Button::CompareSword, "双手剑对照")--
+                @button(Button::ContactVersion(false), "修正前")-- @button(Button::ContactVersion(true), "修正后")--
+                @button(Button::LocateMiss, "定位不可达")--
                 @button(Button::RootVersion(true), "带运动")-- @button(Button::RootVersion(false), "原地")--
                 @button(Button::RootBake, "烘焙为新动作")-- @button(Button::RootClose, "关闭试播")--
                 @button(Button::Map(mapping::Action::Toggle), "骨架映射")--
@@ -143,6 +147,7 @@ pub(super) fn sync(
         panel.root.clone_from(&host.asset_root);
         panel.copied = None;
         panel.copied_info = None;
+        panel.weapon = None;
         panel.drag = None;
         panel.pending_drop = None;
         panel.slot_drag = None;
@@ -159,7 +164,8 @@ pub(super) fn sync(
     if panel.slot_controls != controls { panel.slot_controls = controls; }
     let motion = state.trial_draft().and_then(|d| d.preview.as_ref()).and_then(|preview| {
         let clips = preview.motion.as_ref()?;
-        Some(Arc::ptr_eq(&preview.snapshot.clip, &clips.moving))
+        Some((Arc::ptr_eq(&preview.snapshot.clip, clips.trial_clip(true)), clips.comparison.is_some(),
+            clips.comparison.as_ref().is_some_and(|view| !view.report.misses.is_empty())))
     });
     if panel.motion != motion { panel.motion = motion; }
     if !panel.is_changed() && !refreshed && !selection.is_changed() {
@@ -180,12 +186,16 @@ pub(super) fn sync(
     }
     for (button, mut node, mut color, mut click) in &mut buttons {
         let (show, active) = match *button {
-            Button::RootVersion(moving) => (motion.is_some(), motion == Some(moving)),
+            Button::RootVersion(moving) => (matches!(motion, Some((_, false, _))), motion.is_some_and(|v| v.0 == moving)),
+            Button::ContactVersion(after) => (matches!(motion, Some((_, true, _))), motion.is_some_and(|v| v.0 == after)),
+            Button::LocateMiss => (motion.is_some_and(|v| v.2), false),
             Button::RootBake | Button::RootClose => (motion.is_some(), false),
             _ if motion.is_some() => (false, false),
             Button::RootFromSelection => (bound && selection.single_item().is_some_and(|i| i.kind == ContentKind::Animation)
                 && !panel.mapping.open() && state.can_create_clip(), false),
-            Button::RootFromClipboard => (can_paste && !panel.mapping.open()
+            Button::MarkWeapon => (bound && selection.single_item().is_some_and(|item| item.kind == ContentKind::Node
+                && current.and_then(|doc| doc.nodes.get(item.id)).is_some_and(|node| node.name == sockets::GRIP)), false),
+            Button::RootFromClipboard | Button::CompareFeet | Button::CompareSword => (can_paste && !panel.mapping.open()
                 && panel.copied_info.as_ref().is_some_and(|info| info.count == 1), false),
             Button::OpenClip => (item.is_some_and(|i| i.kind == ContentKind::Animation), false),
             Button::Copy => (can_export && selection.only_animations(), false),

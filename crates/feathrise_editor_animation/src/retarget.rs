@@ -94,10 +94,76 @@ pub(super) fn mapping(
     })
 }
 
+/// 单测直接读取骨架，实窗将同一层级与蒙皮槽接入正式 GLB 夹具。
+#[cfg(any(test, feature = "validation", feature = "runtime_test_support"))]
+pub(crate) fn test_rig_scene(scale: f32, yaw: f32, arm_angle: f32) -> serde_json::Value {
+    use serde_json::json;
+    let joint = |name, children: &[usize], at: Vec3, rotation: Quat| {
+        let mut node = json!({
+            "name": format!("mixamorig:{name}"),
+            "translation": (at / scale).to_array(),
+            "rotation": rotation.to_array(),
+        });
+        // glTF 的 children 一旦存在就必须至少包含一个子节点。
+        if !children.is_empty() { node["children"] = json!(children); }
+        node
+    };
+    let identity = Quat::IDENTITY;
+    let nodes = vec![
+        json!({"name":"Wrapper", "children":[1], "scale":[scale,scale,scale], "rotation":Quat::from_rotation_y(yaw).to_array()}),
+        joint("Hips", &[2, 10, 13], Vec3::Y, identity),
+        joint("Spine", &[3, 4, 7], Vec3::Y * 0.4, identity),
+        joint("Head", &[], Vec3::Y * 0.4, identity),
+        joint(
+            "LeftArm",
+            &[5],
+            Vec3::X * 0.2,
+            Quat::from_rotation_z(arm_angle),
+        ),
+        joint("LeftForeArm", &[6], Vec3::X * 0.34, identity),
+        joint("LeftHand", &[], Vec3::X * 0.28, identity),
+        joint(
+            "RightArm",
+            &[8],
+            Vec3::NEG_X * 0.2,
+            Quat::from_rotation_z(-arm_angle),
+        ),
+        joint("RightForeArm", &[9], Vec3::NEG_X * 0.34, identity),
+        joint("RightHand", &[], Vec3::NEG_X * 0.28, identity),
+        joint("LeftUpLeg", &[11], Vec3::X * 0.12, identity),
+        joint("LeftLeg", &[12], Vec3::NEG_Y * 0.42, identity),
+        joint("LeftFoot", &[], Vec3::NEG_Y * 0.42, identity),
+        joint("RightUpLeg", &[14], Vec3::NEG_X * 0.12, identity),
+        joint("RightLeg", &[15], Vec3::NEG_Y * 0.42, identity),
+        joint("RightFoot", &[], Vec3::NEG_Y * 0.42, identity),
+        json!({"name":"Body", "mesh":0, "skin":0}),
+    ];
+    json!({
+        "asset": {"version": "2.0"},
+        "nodes": nodes,
+        "scenes": [{"nodes":[0,16]}],
+        "skins": [{"joints": (1..16).collect::<Vec<_>>()}],
+        "meshes": [{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "accessors": [{"min":[-1.0,0.0,-0.5],"max":[1.0,2.0,0.5]}],
+    })
+}
+
 #[cfg(any(test, feature = "runtime_test_support"))]
 pub(super) mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rig_fixture_omits_children_on_leaf_nodes() {
+        let scene = test_rig_scene(0.01, 0.8, 0.);
+        for (index, node) in scene["nodes"].as_array().unwrap().iter().enumerate() {
+            if matches!(index, 3 | 6 | 9 | 12 | 15 | 16) {
+                assert!(node.get("children").is_none());
+            } else {
+                assert!(!node["children"].as_array().unwrap().is_empty());
+            }
+        }
+    }
 
     #[test]
     fn relative_rotation_preserves_target_length_scale_and_calibrates_arm_angle() {
@@ -118,52 +184,7 @@ pub(super) mod tests {
     }
 
     pub(crate) fn test_rig(scale: f32, yaw: f32, arm_angle: f32) -> AnimationDocument {
-        let joint = |name, children: &[usize], at: Vec3, rotation: Quat| {
-            json!({
-                "name": format!("mixamorig:{name}"),
-                "children": children,
-                "translation": (at / scale).to_array(),
-                "rotation": rotation.to_array(),
-            })
-        };
-        let identity = Quat::IDENTITY;
-        let nodes = vec![
-            json!({"name":"Wrapper", "children":[1], "scale":[scale,scale,scale], "rotation":Quat::from_rotation_y(yaw).to_array()}),
-            joint("Hips", &[2, 10, 13], Vec3::Y, identity),
-            joint("Spine", &[3, 4, 7], Vec3::Y * 0.4, identity),
-            joint("Head", &[], Vec3::Y * 0.4, identity),
-            joint(
-                "LeftArm",
-                &[5],
-                Vec3::X * 0.2,
-                Quat::from_rotation_z(arm_angle),
-            ),
-            joint("LeftForeArm", &[6], Vec3::X * 0.34, identity),
-            joint("LeftHand", &[], Vec3::X * 0.28, identity),
-            joint(
-                "RightArm",
-                &[8],
-                Vec3::NEG_X * 0.2,
-                Quat::from_rotation_z(-arm_angle),
-            ),
-            joint("RightForeArm", &[9], Vec3::NEG_X * 0.34, identity),
-            joint("RightHand", &[], Vec3::NEG_X * 0.28, identity),
-            joint("LeftUpLeg", &[11], Vec3::X * 0.12, identity),
-            joint("LeftLeg", &[12], Vec3::NEG_Y * 0.42, identity),
-            joint("LeftFoot", &[], Vec3::NEG_Y * 0.42, identity),
-            joint("RightUpLeg", &[14], Vec3::NEG_X * 0.12, identity),
-            joint("RightLeg", &[15], Vec3::NEG_Y * 0.42, identity),
-            joint("RightFoot", &[], Vec3::NEG_Y * 0.42, identity),
-            json!({"name":"Body", "mesh":0, "skin":0}),
-        ];
-        super::super::data::tests::test_scene(&json!({
-            "asset": {"version": "2.0"},
-            "nodes": nodes,
-            "scenes": [{"nodes":[0,16]}],
-            "skins": [{"joints": (1..16).collect::<Vec<_>>()}],
-            "meshes": [{"primitives":[{"attributes":{"POSITION":0}}]}],
-            "accessors": [{"min":[-1.0,0.0,-0.5],"max":[1.0,2.0,0.5]}],
-        }))
+        super::super::data::tests::test_scene(&test_rig_scene(scale, yaw, arm_angle))
     }
 
     #[test]

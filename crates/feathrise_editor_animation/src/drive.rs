@@ -890,7 +890,7 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
             return;
         };
         Some((input.source.clone(), state.sessions[&input.source].document.clone(),
-            path.clone(), session.document.clone()))
+            path.clone(), session.document.clone(), input.contacts.clone()))
     } else { None };
     if model.is_none() && !root_motion && !state.editable() && !material && !structure && !save_draft && !matches!(&action,
         PendingAction::Reload
@@ -932,6 +932,7 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
         } else if matches!(command, super::editing::Command::GenerateMotions { .. }) {
             state.composition_ticket = Some(Arc::new(()));
         }
+        let contacts = motion_files.as_ref().and_then(|files| files.4.clone());
         let task = AsyncComputeTaskPool::get().spawn(async move {
                 // 检查借用共享文档，只产出定位数据。不可落入下方克隆文档、应用历史的写入分支。
                 if let Command::Bake { target: BakeTarget::InspectQuality(report), cancel, .. } = command {
@@ -953,7 +954,9 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                 if let Command::Bake {
                     target: BakeTarget::PreviewRootMotion { source, position, moving }, fps, cancel, ..
                 } = &command {
-                    return super::root_motion::slot::prepare(source, &snapshot, *position, *moving, *fps, cancel);
+                    return super::root_motion::slot::prepare(
+                        source, &snapshot, *position, *moving, *fps, contacts.as_ref(), cancel,
+                    );
                 }
                 // 按合并后的键恢复选区，原区间直接平移会把沿途未移动的键也选中。
                 let mut selected = super::types::KeySelection::default();
@@ -988,14 +991,20 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                     Err(error) => TaskResult::Copied(Err(error)),
                 }
         });
-        // 停放的来源可能没有资产热更新通知。沿用同一个 Work，在发布试播或历史前复核两份磁盘基线。
-        let task = if let Some((source, input, path, target)) = motion_files {
+        // 停放的来源可能没有资产热更新通知。沿用同一个 Work，在发布试播或历史前复核全部输入文件。
+        let task = if let Some((source, input, path, target, contacts)) = motion_files {
             IoTaskPool::get().spawn(async move {
                 let result = task.await;
                 if matches!(&result, TaskResult::MixPreview { .. } | TaskResult::Edit { document: Ok(_), .. })
-                    && let Err(error) = super::root_motion::slot::verify_files(&source, &input, &path, &target)
                 {
-                    return TaskResult::Copied(Err(error));
+                    use feathrise_editor_animation_model::retarget::contact::ContactRequest;
+                    let check = super::root_motion::slot::verify_files(&source, &input, &path, &target)
+                        .and_then(|()| match contacts {
+                            Some(ContactRequest::Sword { path, document, .. }) =>
+                                document.disk_unchanged(&path)?.then_some(()).ok_or_else(|| "武器已在磁盘上变化，请重新载入后再试播".into()),
+                            _ => Ok(()),
+                        });
+                    if let Err(error) = check { return TaskResult::Copied(Err(error)); }
                 }
                 result
             })

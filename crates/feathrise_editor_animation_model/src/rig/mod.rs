@@ -51,11 +51,24 @@ pub fn solve(
     state: &mut RigState,
     dt: f32,
 ) -> Result<(), String> {
+    solve_frame(document, constraints, local, state, dt, None)
+}
+
+/// 接触烘焙在同一次 SDK 求解的主骨与次级阶段之间写入髋、足和双手。
+/// 两阶段及接触都成功后才发布积分历史。普通预览和烘焙保持单次完整求解。
+pub fn solve_frame(
+    document: &AnimationDocument,
+    constraints: &[RigConstraint],
+    local: &mut [Transform],
+    state: &mut RigState,
+    dt: f32,
+    contacts: Option<&mut dyn FnMut(&mut [Transform]) -> Result<(), String>>,
+) -> Result<(), String> {
     if !dt.is_finite() || dt < 0. { return Err("骨骼约束采样间隔必须为非负有限秒数".into()); }
     if local.len() != document.nodes.len() { return Err("骨架和姿势的节点数不一致".into()); }
     if constraints.is_empty() {
         *state = RigState::default();
-        return Ok(());
+        return contacts.map_or(Ok(()), |apply| apply(local));
     }
     let source = document.rig_source();
     let rows = rules(constraints, true)?;
@@ -85,7 +98,15 @@ pub fn solve(
     let mut pose = Pose::new(Arc::clone(&plan));
     pose.local.copy_from_slice(local);
     let clock = if dt == 0. { Clock::Reset } else { Clock::Advance(dt) };
-    pose.solve(&drives, &state.history, clock, Phase::Complete)?;
+    if let Some(apply) = contacts {
+        pose.solve(&drives, &state.history, clock, Phase::Primary)?;
+        apply(&mut pose.local)?;
+        if plan.has_secondary() {
+            pose.solve(&drives, &state.history, clock, Phase::Secondary)?;
+        }
+    } else {
+        pose.solve(&drives, &state.history, clock, Phase::Complete)?;
+    }
     local.copy_from_slice(&pose.local);
     let mut history = History::default();
     pose.publish(&mut history);

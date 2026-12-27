@@ -61,7 +61,7 @@ use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings, viewport::View
 use feathrise_editor_animation_model::assembly::AnimationCreateClipMenu;
 use feathrise_editor_documents_model::search::components::{SearchAction, SearchBody, SearchReferenceControls, SearchTextControls};
 use feathrise_editor_ui::{UiInteraction, context_help::ContextHelpButton, localization::EditorLocale};
-use workflow_validation::{AnimationCommand, KeyIdentity};
+use workflow_validation::{AnimationCommand, KeyIdentity, contact::{self, Case}};
 use serde_json::{Map, Value, json};
 use std::{
     fs,
@@ -177,6 +177,7 @@ struct Run {
     skin: skin::Witness,
     kinematics: kinematics::Witness,
     character_mode: Option<String>,
+    contact_readback: Option<root_motion::Readback>,
     field_step: u8,
     replacement_size: u64,
     stage: Stage,
@@ -200,6 +201,12 @@ struct Run {
     replacement_revision: Option<u64>,
     steps: Map<String, Value>,
     screenshots: Map<String, Value>,
+}
+
+impl Run {
+    fn contact(&self) -> Option<Case> {
+        Case::read(self.character_mode.as_deref()?)
+    }
 }
 
 struct PlaybackWitness {
@@ -241,6 +248,7 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
         work, assets, original_motion, author, skin, replacement_size, stage: Stage::OpenDirectory, started: now, stage_started: now,
         kinematics: Default::default(),
         character_mode: std::env::var("FEATHRISE_CHARACTER_AUTHOR_VALIDATION").ok(),
+        contact_readback: None,
         field_step: 0,
         click: None, first_directory_click: false, initial_tools: None,
         splitter_x: None, tab: None, inspector_view: None, picker: None, playback: None,
@@ -416,6 +424,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             match run.character_mode.as_deref() {
                 Some("actions" | "humanoid" | "socket" | "footlock" | "quality" | "root-in-place" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
                 Some("garment") => Stage::FilterAll,
+                _ if run.contact().is_some_and(Case::sword) => Stage::FilterAll,
                 _ => Stage::SelectHero,
             }
         }
@@ -432,7 +441,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if !world.get_resource::<AssetPreviewState>().is_some_and(|preview| {
                 matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
             }) { return Ok(None); }
-            if run.character_mode.as_deref() == Some("root-motion") {
+            if run.character_mode.as_deref() == Some("root-motion") || run.contact().is_some() {
                 return Ok(Some(Stage::RootMotion(root_motion::Step::Select)));
             }
             if [GlbInspectorToggle::More, GlbInspectorToggle::FileInfo].into_iter()
@@ -460,11 +469,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             {
                 return Ok(None);
             }
-            Stage::FilterAll
+            if run.contact().is_some() { Stage::SelectHero } else { Stage::FilterAll }
         }
         Stage::FilterAll => {
             if !choose_filter(world, run, window, AssetTypeFilter::All) { return Ok(None); }
-            if run.character_mode.as_deref() == Some("garment") {
+            if run.character_mode.as_deref() == Some("garment") || run.contact().is_some_and(Case::sword) {
                 Stage::Character(character::Step::OpenClothing(false))
             } else { Stage::FocusAssetFilter }
         }
@@ -1158,7 +1167,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                     _ => {}
                 }
             }
-            if next == skin::Stage::OpenClip && matches!(run.character_mode.as_deref(), Some("root-motion" | "root-in-place")) {
+            if next == skin::Stage::OpenClip && (run.contact().is_some()
+                || matches!(run.character_mode.as_deref(), Some("root-motion" | "root-in-place"))) {
                 return Ok(Some(Stage::RootMotion(root_motion::Step::Begin)));
             }
             if next == skin::Stage::Select && matches!(run.character_mode.as_deref(), Some("actions" | "footlock" | "quality" | "reopen")) {

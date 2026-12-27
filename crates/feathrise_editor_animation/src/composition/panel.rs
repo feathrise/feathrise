@@ -5,7 +5,7 @@ use super::super::{
     root_motion::slot as root_motion,
     request::open_clip,
     data::{AnimationDocument, ContentKind, ContentSpan},
-    resources::{AnimationEditorState, PendingAction, SelectionOutput, TaskResult, Work},
+    resources::{AnimationDocumentVersion, AnimationEditorState, PendingAction, SelectionOutput, TaskResult, Work},
     types::Command,
 };
 use bevy::{
@@ -36,6 +36,7 @@ mod output;
 #[cfg(test)]
 mod quality_tests;
 mod view;
+use feathrise_editor_animation_model::retarget::contact::{ContactRequest, sockets};
 use output::export;
 pub(crate) use view::{material_slots, scene};
 use view::sync;
@@ -56,6 +57,11 @@ enum Button {
     Adapt,
     RootFromSelection,
     RootFromClipboard,
+    MarkWeapon,
+    CompareFeet,
+    CompareSword,
+    ContactVersion(bool),
+    LocateMiss,
     RootVersion(bool),
     RootBake,
     RootClose,
@@ -102,7 +108,9 @@ pub(super) struct State {
     copied_info: Option<CopyInfo>,
     mapping: mapping::Editor,
     /// None 为常规目录，试播时记录当前版本以便按变化刷新同一组控件。
-    motion: Option<bool>,
+    motion: Option<(bool, bool, bool)>,
+    // 面板只记作者挑选的确切版本。文档卸载或换代后要求重新指定武器。
+    weapon: Option<(PathBuf, usize, AnimationDocumentVersion)>,
     drag: Option<Copied>,
     pending_drop: Option<(PathBuf, Copied)>,
     slots_open: bool,
@@ -160,6 +168,12 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
         "adapt" => Button::Adapt,
         "root-selected" => Button::RootFromSelection,
         "root-copied" => Button::RootFromClipboard,
+        "contact-weapon" => Button::MarkWeapon,
+        "contact-feet" => Button::CompareFeet,
+        "contact-sword" => Button::CompareSword,
+        "contact-before" => Button::ContactVersion(false),
+        "contact-after" => Button::ContactVersion(true),
+        "contact-miss" => Button::LocateMiss,
         "root-moving" => Button::RootVersion(true),
         "root-fixed" => Button::RootVersion(false),
         "root-bake" => Button::RootBake,
@@ -350,7 +364,7 @@ fn input(
     };
     // 试播时只允许切换这份候选、确认或关闭。树双击和粘贴快捷键也走同一分发。
     if state.mix.as_ref().is_some_and(|draft| draft.motion.is_some())
-        && !matches!(action, Button::RootVersion(_) | Button::RootBake | Button::RootClose)
+        && !matches!(action, Button::RootVersion(_) | Button::ContactVersion(_) | Button::LocateMiss | Button::RootBake | Button::RootClose)
     {
         return;
     }
@@ -362,6 +376,7 @@ fn input(
             | Button::Paste
             | Button::Adapt
             | Button::RootFromSelection | Button::RootFromClipboard | Button::RootVersion(_) | Button::RootBake
+            | Button::MarkWeapon | Button::CompareFeet | Button::CompareSword | Button::ContactVersion(_) | Button::LocateMiss
             | Button::Export
             | Button::Confirm
             | Button::Overwrite
@@ -405,9 +420,23 @@ fn input(
             }
             None => state.status = "请先选择一个或多个动画片段".into(),
         },
-        Button::RootFromSelection | Button::RootFromClipboard | Button::RootVersion(_) | Button::RootBake => {
+        Button::MarkWeapon => {
+            if !updated && tree_bound && let Some(item) = selection.single_item()
+                && item.kind == ContentKind::Node
+                && doc.nodes.get(item.id).is_some_and(|node| node.name == sockets::GRIP)
+            {
+                let version = AnimationDocumentVersion::capture(&state.sessions[&path]);
+                panel.weapon = Some((path, item.id, version));
+                state.status = "已选定武器。复制来源动作后，在目标角色上选择双手剑对照".into();
+            }
+        }
+        Button::LocateMiss => {
+            if let Err(error) = root_motion::locate_miss(&mut state) { state.status = error; }
+        }
+        Button::RootFromSelection | Button::RootFromClipboard | Button::RootVersion(_) | Button::RootBake
+        | Button::CompareFeet | Button::CompareSword | Button::ContactVersion(_) => {
             let result = match action {
-                Button::RootVersion(moving) => root_motion::select(&mut state, moving),
+                Button::RootVersion(moving) | Button::ContactVersion(moving) => root_motion::select(&mut state, moving),
                 Button::RootBake => root_motion::confirm(&mut state),
                 _ if panel.mapping.open() => Err("请先应用或关闭骨架映射".into()),
                 Button::RootFromSelection => selection.single_item()
@@ -418,8 +447,22 @@ fn input(
                 _ => panel.copied.as_ref()
                     .filter(|copy| copy.root == panel.root && panel.copied_info.as_ref().is_some_and(|info| info.count == 1))
                     .and_then(|copy| Some((copy, copy.spans.first()?.first)))
-                    .ok_or_else(|| "请先复制一个要适配根运动的片段".to_owned())
-                    .and_then(|(copy, row)| root_motion::preview(&mut state, &copy.origin, &copy.document, row, true)),
+                    .ok_or_else(|| "请先复制一个来源动作".to_owned())
+                    .and_then(|(copy, row)| {
+                        let contacts = match action {
+                            Button::CompareFeet => Some(ContactRequest::Feet),
+                            Button::CompareSword => {
+                                let (path, grip_node, identity) = panel.weapon.as_ref().ok_or("请先在武器上选择 Socket_Grip 并指定武器")?;
+                                let weapon = state.sessions.get(path).ok_or("武器已关闭，请重新指定")?;
+                                Some(ContactRequest::Sword {
+                                    path: path.clone(), grip_node: *grip_node,
+                                    document: weapon.document.clone(), version: identity.clone(),
+                                })
+                            }
+                            _ => None,
+                        };
+                        root_motion::preview_trial(&mut state, &copy.origin, &copy.document, row, true, contacts)
+                    }),
             };
             if let Err(error) = result { state.status = error; }
         }

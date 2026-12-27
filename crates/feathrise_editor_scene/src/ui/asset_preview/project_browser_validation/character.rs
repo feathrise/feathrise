@@ -49,7 +49,10 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
     let state = world.resource::<AnimationEditorState>();
     let current = state.sessions.get(&source);
     let humanoid = run.character_mode.as_deref() == Some("humanoid");
+    let weapon = run.contact().is_some_and(Case::sword);
+    let accessory = if weapon { STATIC } else { author::PATH };
     let history = match run.character_mode.as_deref() {
+        _ if run.contact().is_some() => "root",
         Some("humanoid") => "humanoid",
         Some("garment") => "garment",
         Some("socket") => "socket",
@@ -110,23 +113,28 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             }
         }
         OpenClothing(second) => {
-            let row = asset_row(world, author::PATH);
+            let row = asset_row(world, accessory);
             if !click_entity(world, run, window, row) { return Ok(None); }
             if second { SelectClothing } else { OpenClothing(true) }
         }
         SelectClothing => {
-            if author::active_file(world, author::PATH).is_none() {
+            if author::active_file(world, accessory).is_none() {
                 return Ok((run.stage_started.elapsed() > Duration::from_millis(650))
                     .then_some(Stage::Character(OpenClothing(false))));
             }
-            let row = gltf_tree::validation_node_row(world, 0);
+            let row = gltf_tree::validation_node_row(world, usize::from(weapon));
+            if weapon && row.is_none() {
+                skin::collapse_skeleton(world, run, window);
+                return Ok(None);
+            }
             if !click_entity(world, run, window, row) { return Ok(None); }
             Copy
         }
         Copy => {
-            let button = bridge::composition_button(world, "copy-garment");
+            let key = if weapon { "contact-weapon" } else { "copy-garment" };
+            let button = bridge::composition_button(world, key);
             if !click_control(world, run, window, button) { return Ok(None); }
-            return Ok(Some(Stage::SkinAuthor(skin::Stage::Assets)));
+            return Ok(Some(if weapon { Stage::RestoreDirectory } else { Stage::SkinAuthor(skin::Stage::Assets) }));
         }
         OpenWeights => {
             if !click_weight(world, run, window, Weight::Open) { return Ok(None); }
@@ -350,7 +358,8 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         }
         Reopen => {
             let Some(s) = current.filter(|s| !state.busy() && !s.dirty()) else { return Ok(None); };
-            if matches!(s.document.clips.as_slice(), [_, added] if matches!(added.name.as_str(), "冲刺转身-根运动" | "冲刺转身-原地")) {
+            if matches!(s.document.clips.as_slice(), [_, added] if matches!(added.name.as_str(), "冲刺转身-根运动" | "冲刺转身-原地")
+                || added.name.ends_with("-接触校正")) {
                 return Ok(Some(Stage::RootMotion(root_motion::Step::Select)));
             }
             if has_hip(s) { return Ok(Some(Stage::Character(OpenDefinition))); }

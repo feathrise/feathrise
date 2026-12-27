@@ -6,6 +6,7 @@ use bevy::prelude::*;
 use std::{collections::HashSet, sync::atomic::AtomicBool};
 
 pub(super) use feathrise_editor_animation_model::rig::two_bone::{align, chain, solve, solve_with_pole};
+pub(crate) mod contact;
 mod gait;
 pub(super) use gait::{analyze_gait, auto_lock};
 

@@ -16,6 +16,51 @@ fn node(parent: Option<usize>) -> Node {
 }
 
 #[test]
+fn framing_comparison_includes_the_travelling_pair_without_changing_the_pose() {
+    use crate::{data::tests::test_scene, kinematics::contact::fixture, root_motion};
+    use feathrise_editor_animation_model::{gizmo::GizmoCamera, motion::MotionKind, retarget::contact::ContactRequest};
+    use feathrise_editor_core::viewport::ViewportView;
+    let mut source = test_scene(&fixture::character(false, false));
+    fixture::gait(&mut source, MotionKind::Run, true).unwrap();
+    let source = Arc::new(source);
+    let target = Arc::new(test_scene(&fixture::character(true, false)));
+    let pair = root_motion::prepare_trial(&source, &target, 0, 60., Some(&ContactRequest::Feet),
+        &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    let comparison = pair.comparison.as_ref().unwrap();
+    let clip = &comparison.corrected;
+    let mut pose = prepare_placed_pose(target.clone(), 0, clip.duration(), None, Mat4::IDENTITY, None, Some(clip));
+    attach_reference(&mut pose, source.clone(), comparison);
+    let model = AssetPreviewModelBounds { minimum: Vec3::new(-0.5, 0.5, -0.2), maximum: Vec3::new(0.5, 1.5, 0.2) };
+    let size = UVec2::new(1120, 420);
+    let camera = |view: ViewportView| {
+        let (mut transform, mut projection) = (Transform::default(), Projection::default());
+        view.apply(size.x as f32 / size.y as f32, &mut transform, &mut projection);
+        GizmoCamera::from_projection(&projection, &transform.into(), size.as_vec2(), 1.).unwrap()
+    };
+    for orthographic in [false, true] {
+        let mut view = ViewportView { orthographic, ..default() };
+        view.set_bounds(Vec3::Y, (model.maximum - model.minimum) * 0.5);
+        view.frame(view.scene_center, view.scene_half_extents, size);
+        let bounds = pose.framing_bounds(model, camera(view));
+        let right = view.rotation() * Vec3::X;
+        view.frame(bounds.minimum.midpoint(bounds.maximum), (bounds.maximum - bounds.minimum) * 0.5, size);
+        let lens = camera(view);
+        let (reference, shift) = pose.reference_layer(lens).unwrap();
+        assert!(shift.abs_diff_eq(-right * comparison.spacing, 1e-4));
+        let mut spans = [Rect::EMPTY; 2];
+        for (i, (rig, offset)) in [(reference, shift), (&pose, Vec3::ZERO)].into_iter().enumerate() {
+            for joint in &*rig.skeleton {
+                let p = lens.project(rig.world[joint.node].w_axis.truncate() + offset).unwrap();
+                assert!(p.abs().max_element() < 0.5);
+                spans[i] = spans[i].union_point(p);
+            }
+        }
+        assert!(spans[0].max.x < spans[1].min.x, "{spans:?}");
+        assert!((pose.world[pair.target_node].w_axis.z - 1.90 * (0.94 / 0.84)).abs() < 2e-4);
+    }
+}
+
+#[test]
 fn unordered_parent_chain_preserves_animated_translation_and_scale() {
     let nodes = vec![node(Some(2)), node(None), node(Some(1))];
     let local = vec![

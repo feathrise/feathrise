@@ -25,6 +25,10 @@ pub use feathrise_scene_content::SceneMotionMaterialSample;
 /// 连续播放才继承上个已发布姿态的弹簧状态。临时姿势、跳帧和换片不共享速度。
 #[derive(Default)]
 pub struct RigFrame {
+    /// 同一采样任务和同一发布代次内的只读参照。相机重投不能从当前播放头重建另一帧。
+    pub reference: Option<Box<Pose>>,
+    pub reference_spacing: f32,
+    pub missed: Vec<usize>,
     pub root: Mat4,
     /// 组合草稿与源动作共用片段编号，离开试播后不能拿上一帧组合姿态开始编辑。
     pub mix: bool,
@@ -74,6 +78,25 @@ impl WeightPoseTicket {
 }
 
 impl Pose {
+    /// 在相机水平轴上按实际体型并排。分栏只影响骨架绘制和显式取景，拾取、蒙皮与烘焙沿用原坐标。
+    pub fn reference_layer(&self, camera: GizmoCamera) -> Option<(&Pose, Vec3)> {
+        let source = self.rig.reference.as_deref()?;
+        let edge = |x| camera.unproject(Vec3::new(x, 0., f32::EPSILON));
+        let left = (edge(-1.)? - edge(1.)?).try_normalize()?;
+        Some((source, left * self.rig.reference_spacing))
+    }
+
+    /// “查看全图”同时保留静态模型、已移动的关节和只读参照，不扫描节点或重算姿势。
+    pub fn framing_bounds(&self, model: AssetPreviewModelBounds, camera: GizmoCamera) -> AssetPreviewModelBounds {
+        let mut minimum = model.minimum.min(self.bounds.minimum);
+        let mut maximum = model.maximum.max(self.bounds.maximum);
+        if let Some((source, shift)) = self.reference_layer(camera) {
+            minimum = minimum.min(source.bounds.minimum + shift);
+            maximum = maximum.max(source.bounds.maximum + shift);
+        }
+        AssetPreviewModelBounds { minimum, maximum }
+    }
+
     /// 内嵌动作与外部重定向均按模型节点编号提供目标世界姿态。
     pub fn model_matrices(&self, embedded: bool) -> Option<&[Mat4]> {
         if embedded { Some(&self.world) } else { self.model_world.as_deref() }

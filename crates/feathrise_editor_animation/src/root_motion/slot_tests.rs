@@ -21,7 +21,9 @@ fn state(app: &App) -> &AnimationEditorState {
     app.world().resource()
 }
 
-fn start() -> (App, TemporaryDirectory, PathBuf) {
+mod contact_tests;
+
+fn setup() -> (App, TemporaryDirectory, PathBuf) {
     let dir = TemporaryDirectory::new();
     let path = dir.0.join(FILE);
     let source = dir.0.join("冲刺.glb");
@@ -53,6 +55,12 @@ fn start() -> (App, TemporaryDirectory, PathBuf) {
             Session::new(AnimationDocument::load(file).unwrap()),
         );
     }
+    (app, dir, source)
+}
+
+fn start() -> (App, TemporaryDirectory, PathBuf) {
+    let (mut app, dir, source) = setup();
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
     let expected = state.sessions[&source].document.clone();
     slot::preview(&mut state, &source, &expected, 0, false).unwrap();
     (app, dir, source)

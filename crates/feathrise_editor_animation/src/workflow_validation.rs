@@ -1,5 +1,7 @@
 //! 原动画控件和真实模型预览的有限桥；只投递既有输入契约，不改文档、相机或Assets。
 
+#[cfg(feature = "validation")]
+pub mod contact;
 mod types;
 pub use types::*;
 
@@ -15,8 +17,13 @@ use std::path::Path;
 /// 从实际落盘文档取片段姿态；验收复用与视口发布相同的采样、层级和静置值规则。
 #[cfg(feature = "validation")]
 pub fn pose_world_at(document: &AnimationDocument, clip: usize, time: f32) -> Option<Vec<Mat4>> {
-    let local = super::preview::sampled_local(&document.nodes, &document.clips.get(clip)?.channels, time);
-    Some(super::preview::world_matrices(&document.nodes, &local))
+    Some(clip_world(document, document.clips.get(clip)?, time))
+}
+
+#[cfg(feature = "validation")]
+fn clip_world(document: &AnimationDocument, clip: &super::data::Clip, time: f32) -> Vec<Mat4> {
+    let local = super::preview::sampled_local(&document.nodes, &clip.channels, time);
+    super::preview::world_matrices(&document.nodes, &local)
 }
 
 /// 独占的 1 秒 Walk 朝 +Z，每半秒前进 0.5 米。取左右支撑段内部四个整帧，
