@@ -1,8 +1,9 @@
 //! 将已确认的弹框草稿变成一笔文档修订；状态、规则、引用和入口一起校验。
 
-use super::types::{GroupDraft, RuleDraft, StateDraft};
+use super::types::{BlendMode, GroupDraft, RuleDraft, StateDraft};
 use feathrise_character::character_animation::{
-    BlendSpace1D, Condition, ControllerDefinition, Layer, LayerKind, Parameter, State, StateGroup, Transition, Value,
+    BlendSpace, Condition, ControllerDefinition, DirectionAxis, FootMarkers, FootSync,
+    Layer, LayerKind, Parameter, State, StateGroup, Transition, Value,
 };
 
 pub(super) enum Edit {
@@ -21,33 +22,60 @@ fn loses_all_links(edge: &Transition, id: &str) -> bool {
     edge.from == id || matches!(edge.targets.as_slice(), [target] if target == id)
 }
 
+impl GroupDraft {
+    fn blend_space(&self, doc: &mut ControllerDefinition) -> Result<Option<BlendSpace>, String> {
+        if self.mode == BlendMode::Fixed { return Ok(None); }
+        // 两轴与规则在同一笔后台事务中创建；现有参数保留默认值，类型和样本合法性由 SDK 统一检查。
+        let mut parameter = |id: &str| -> Result<String, String> {
+            if id.trim().is_empty() { return Err("请输入混合空间的浮点参数 ID".into()); }
+            if !doc.parameters.iter().any(|p| p.id == id) {
+                doc.parameters.push(Parameter { id: id.into(), name: id.into(), default: Value::Float(0.) });
+            }
+            Ok(id.into())
+        };
+        let speed = parameter(&self.parameter)?;
+        let thresholds = self.members.iter().map(|m| m.threshold.parse::<f32>()
+            .map_err(|_| "请输入有效的采样阈值")).collect::<Result<_, _>>()?;
+        let direction = if self.mode == BlendMode::Directional {
+            let degrees = self.members.iter().map(|m| m.degrees.parse::<f32>()
+                .map_err(|_| "请输入有效的方向角度")).collect::<Result<_, _>>()?;
+            Some(DirectionAxis { parameter: parameter(&self.direction_parameter)?, degrees })
+        } else { None };
+        let group = self.sync_group.as_str();
+        let sync = if group.trim().is_empty() {
+            if self.members.iter().any(|m| !m.left_foot.is_empty() || !m.right_foot.is_empty()) {
+                return Err("已填写落脚标记，请指定同步组或清空标记".into());
+            }
+            None
+        } else {
+            // 留空的一对表示该成员独立计时，待机等非步态片段不必伪造左右脚事件。
+            let markers = self.members.iter().map(|m| match (m.left_foot.as_str(), m.right_foot.as_str()) {
+                ("", "") => Ok(None),
+                (left, right) => match (left.parse::<f32>(), right.parse::<f32>()) {
+                    (Ok(left), Ok(right)) => Ok(Some(FootMarkers { left, right })),
+                    _ => Err(format!("成员 {} 需同时填写左右落脚相位，或同时留空", m.member.state)),
+                },
+            }).collect::<Result<_, _>>()?;
+            Some(FootSync { group: group.into(), markers })
+        };
+        Ok(Some(BlendSpace { parameter: speed, thresholds, direction, sync }))
+    }
+}
+
 impl Edit {
     pub(super) fn apply(self, doc: &mut ControllerDefinition) -> Result<(), String> {
         match self {
             Self::Group(draft) => {
                 if draft.name.trim().is_empty() { return Err("请输入混合规则名称".into()); }
-                let blend_space = if draft.linear {
-                    let id = draft.parameter.trim();
-                    if id.is_empty() { return Err("请输入一维混合空间的浮点参数 ID".into()); }
-                    let thresholds = draft.members.iter().map(|member| member.threshold.parse::<f32>()
-                        .map_err(|_| "请输入有效的采样阈值")).collect::<Result<Vec<_>, _>>()?;
-                    // 参数在同一笔规则事务中创建。已有参数继续用其默认值，类型冲突由 SDK 报错。
-                    if !doc.parameters.iter().any(|p| p.id == id) {
-                        doc.parameters.push(Parameter { id: id.into(), name: id.into(), default: Value::Float(0.) });
-                    }
-                    Some(BlendSpace1D { parameter: id.into(), thresholds })
-                } else { None };
-                let group = StateGroup { id: draft.id.clone(), name: draft.name.trim().into(), layer: draft.kind,
+                let blend_space = draft.blend_space(doc)?;
+                let group = StateGroup { id: draft.id.clone(), name: draft.name, layer: draft.kind,
                     members: draft.members.into_iter().map(|member| member.member).collect(), blend_space };
                 if draft.existing {
                     *doc.groups.iter_mut().find(|group| group.layer == draft.kind && group.id == draft.id)
                         .ok_or("混合规则已不存在")? = group;
                 } else { doc.groups.push(group); }
-                doc.upper_body_root = (!draft.upper_body_root.trim().is_empty()).then(|| draft.upper_body_root.trim().to_owned());
-                // 混合规则不再是入口。读取旧文档时清除它自己的旧入口引用。
-                for layer in &mut doc.layers {
-                    if layer.kind == draft.kind && layer.initial == draft.id { layer.initial.clear(); }
-                }
+                // 新规则不设置入口，旧控制器的原组入口与骨骼根保留精确身份。
+                doc.upper_body_root = (!draft.upper_body_root.trim().is_empty()).then_some(draft.upper_body_root);
             }
             Self::MoveGroup(kind, id, up) => {
                 let index = doc.groups.iter().position(|rule| rule.layer == kind && rule.id == id).ok_or("混合规则已不存在")?;

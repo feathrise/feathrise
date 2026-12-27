@@ -5,7 +5,8 @@ use feathrise_runtime::character_animation::{Condition, ControllerDefinition, La
 
 pub(super) const SCENARIO: &str = "FEATHRISE_ANIMATION_CONTROLLER_AUTHOR_VALIDATION";
 pub(super) const MARKER: &str = ".animation-controller-fixture";
-pub(super) const PHASES: [&str; 7] = ["edit", "reopen", "preview", "delete", "player", "composition", "composition-reopen"];
+pub(super) const PHASES: [&str; 9] = ["edit", "reopen", "preview", "delete", "player", "composition", "composition-reopen",
+    "directional", "directional-reopen"];
 const PREVIEW_MODEL: &str = "scene/controller-preview-rig.glb";
 const PREVIEW_BLEND: f32 = 0.8;
 const DOCUMENT: &str = "状态图验收.animation_controller.json";
@@ -61,6 +62,20 @@ fn copy_player_fixture(source: &Path, assets: &Path) -> Result<String, String> {
     attack.mask = Mask::UpperBody;
     // 自有夹具使用循环动作，持续核对目标切换、组成员取样及停止重播。
     attack.looping = true;
+    // 在自有夹具中复用两段真动作。只准备独立状态，二维规则、参数和标记必须从窗口创建。
+    let base = definition.layers.iter_mut().find(|layer| layer.kind == LayerKind::Base).ok_or("玩家夹具缺少主体轨")?;
+    for (ring, names) in [&["行走"][..], &["奔跑", "跑步"][..]].into_iter().enumerate() {
+        let source = base.states.iter().find(|state| names.contains(&state.name.as_str()) && state.clip.is_some())
+            .ok_or_else(|| format!("玩家夹具缺少有片段的{}", names[0]))?.clone();
+        for i in 0..8 {
+            let mut alias = source.clone();
+            alias.id = format!("p15-{}", ring * 8 + i);
+            alias.name = format!("{}{}°", if ring == 0 { "走" } else { "跑" }, i * 45);
+            alias.mask = Mask::FullBody;
+            alias.looping = true;
+            base.states.push(alias);
+        }
+    }
     definition.validate()?;
     let model = definition.preview_model.as_deref().ok_or("玩家夹具未指定模型")?;
     let mut references = std::collections::HashSet::from([model]);
@@ -77,7 +92,7 @@ fn copy_player_fixture(source: &Path, assets: &Path) -> Result<String, String> {
     Ok(sha256(&document))
 }
 
-fn verify_composition(bytes: &[u8]) -> Result<(), String> {
+fn verify_composition(bytes: &[u8]) -> Result<ControllerDefinition, String> {
     let definition: ControllerDefinition = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
     definition.validate()?;
     for (index, name) in ["上下身组合", "全身权重组合", "加法组合", "自定义骨骼组合", "一维移动"].into_iter().enumerate() {
@@ -90,7 +105,8 @@ fn verify_composition(bytes: &[u8]) -> Result<(), String> {
             } else { state.name != "普通攻击" })
             || walk.blend != GroupBlend::Blend || second.blend != if index == 2 { GroupBlend::Add } else { GroupBlend::Blend }
         { return Err(format!("{name} 的成员引用或混合模式未保留")); }
-        if index == 4 && group.blend_space.as_ref().is_none_or(|space| space.parameter != "speed" || space.thresholds != [2., 6.]) {
+        if index == 4 && group.blend_space.as_ref().is_none_or(|space| space.parameter != "speed" || space.thresholds != [2., 6.]
+            || space.direction.is_some() || space.sync.is_some()) {
             return Err("一维移动的浮点参数或采样阈值未保存".into());
         }
         let expected = match index { 1 => [0.63, 0.37], 2 => [1., 0.37], _ => [1., 1.] };
@@ -105,6 +121,29 @@ fn verify_composition(bytes: &[u8]) -> Result<(), String> {
                 && matches!(&second.mask, GroupMask::Custom { bones, descendants: true, invert: false } if !bones.is_empty()),
         };
         if !masks { return Err(format!("{name} 的骨骼范围未保存")); }
+    }
+    Ok(definition)
+}
+
+fn verify_directional(bytes: &[u8], window: &Value) -> Result<(), String> {
+    let definition = verify_composition(bytes)?;
+    let group = definition.groups.iter().find(|g| g.layer == LayerKind::Base && g.name == "八方向走跑")
+        .ok_or("落盘没有二维混合规则")?;
+    let axis = group.blend_space.as_ref().ok_or("落盘没有速度轴")?;
+    let direction = axis.direction.as_ref().ok_or("落盘没有方向轴")?;
+    let sync = axis.sync.as_ref().ok_or("落盘没有同步组")?;
+    // 先经 SDK validate 确认各数组与成员等长，再按作者保存顺序核对每个标记。
+    if group.members.len() != 16 || axis.parameter != "speed" || direction.parameter != "p15_heading" || sync.group != "gait"
+        || window["checks"]["directional_id"] != group.id || window["checks"]["disk_sha256"] != sha256(bytes)
+    { return Err("落盘的二维身份、参数、同步组或回执摘要不符".into()); }
+    for (i, member) in group.members.iter().enumerate() {
+        let left = i as f32 / 16.;
+        let right = (left + if i < 8 { 0.5 } else { 0.375 }).fract();
+        if member.layer != LayerKind::Base || member.state != format!("p15-{i}") || member.mask != GroupMask::FullBody
+            || !member.looping || member.blend != GroupBlend::Blend
+            || axis.thresholds[i] != (if i < 8 { 2. } else { 6. }) || direction.degrees[i] != ((i % 8) * 45) as f32
+            || !sync.markers[i].as_ref().is_some_and(|m| m.left == left && m.right == right)
+        { return Err(format!("落盘第 {i} 个二维样本、循环或落脚相位不符")); }
     }
     Ok(())
 }
@@ -150,9 +189,11 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
     crate::native_validation::isolate_author_command(&mut child, work)?;
     let mut saved_digest = None;
     let mut composition_digest = None;
+    let mut directional_digest = None;
     for phase in PHASES {
         if phase == "delete" && !cfg!(windows) { continue; } // 可恢复回收只在接入系统回收站的平台验收。
-        if matches!(phase, "player" | "composition" | "composition-reopen") && player_digest.is_none() { continue; }
+        if matches!(phase, "player" | "composition" | "composition-reopen" | "directional" | "directional-reopen")
+            && player_digest.is_none() { continue; }
         child.env(SCENARIO, phase);
         let result = build_process::run(&child, &BuildControl::default(), Some(Duration::from_secs(170)), tail)?;
         write_new(&work.join(format!("controller-{phase}.log")), format!("{}\n{}", result.stdout, result.stderr).as_bytes())?;
@@ -168,6 +209,26 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
             return Err("验收进程、工程标题或后台窗口归属不符".into());
         }
         verify_image(work, &format!("controller-{phase}.png"), &window["screenshot"])?;
+        if matches!(phase, "directional" | "directional-reopen") {
+            let bytes = fs::read(root.join("assets").join(PLAYER_DOCUMENT)).map_err(|error| error.to_string())?;
+            verify_directional(&bytes, &window)?;
+            let digest = sha256(&bytes);
+            for check in ["directional_ring", "directional_seam", "support_motion", "directional_feedback", "preview_unchanged"] {
+                if window["checks"][check] != true { return Err(format!("二维混合缺少验收证据：{check}")); }
+            }
+            let shot = format!("controller-{phase}-seam.png");
+            verify_image(work, &shot, &window["screenshots"][&shot])?;
+            if phase == "directional" {
+                if window["checks"]["directional_history"] != true || composition_digest.as_ref() == Some(&digest) {
+                    return Err("二维确认、撤销重做或保存未完成".into());
+                }
+                verify_image(work, "controller-directional-dialog.png", &window["screenshots"]["controller-directional-dialog.png"])?;
+                directional_digest = Some(digest);
+            } else if directional_digest.as_ref() != Some(&digest) {
+                return Err("新进程重开后二维规则文件发生变化".into());
+            }
+            continue;
+        }
         if phase == "player" {
             for check in ["selection_preserves_playback", "stopped_selection", "playback_toggle", "playback_clock", "playback_colors",
                 "exclusive_live_switch", "single_target_stop", "global_playback_toggle", "stable_preview_layout",
@@ -282,5 +343,6 @@ pub(super) fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<
     }
     proof["asset_sha256"] = json!(saved_digest);
     proof["composition_sha256"] = json!(composition_digest);
+    proof["directional_sha256"] = json!(directional_digest);
     Ok(())
 }

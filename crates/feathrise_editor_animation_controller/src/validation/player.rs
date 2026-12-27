@@ -21,7 +21,7 @@ pub(super) struct Sample {
     pub(super) mask: u64,
     pub(super) weight: f32,
     pub(super) time: f32,
-    duration: f32,
+    pub(super) duration: f32,
 }
 
 pub(super) fn samples(world: &World, player: Entity, graph: &AnimationGraph) -> Option<Vec<Sample>> {

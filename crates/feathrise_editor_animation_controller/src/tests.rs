@@ -27,6 +27,10 @@ fn mapless_editor_installs_or_reuses_one_character_player() {
 
 fn app(fixture: &Fixture, definition: &ControllerDefinition) -> App {
     fixture.write_at(PATH, serde_json::to_vec_pretty(definition).unwrap());
+    open_app(fixture)
+}
+
+fn open_app(fixture: &Fixture) -> App {
     let mut app = App::new();
     testing::install(&mut app, fixture.root.clone(), fixture.document_at(PATH));
     app.insert_resource(feathrise_editor_documents::content_operations())
@@ -272,6 +276,94 @@ fn blend_space_authoring_creates_float_and_uses_one_history_step() {
 }
 
 #[test]
+fn directional_space_preserves_contacts_across_edits_history_and_disk_reopen() {
+    use view::{Action as A, Field as F};
+    let fixture = Fixture::new();
+    let mut doc = ControllerDefinition::humanoid_template();
+    doc.layers.truncate(1);
+    doc.layers[0].transitions.clear();
+    for state in &mut doc.layers[0].states {
+        state.clip = Some(feathrise_character::character_animation::ClipRef { path: "motion.glb".into(), name: state.id.clone() });
+    }
+    let mut app = app(&fixture, &doc);
+    let original = source(&app);
+    click(&mut app, A::State(LayerKind::Movement, "idle".into()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::ShiftLeft);
+    click(&mut app, A::State(LayerKind::Movement, "run".into()));
+    app.world_mut().resource_mut::<ButtonInput<KeyCode>>().release(KeyCode::ShiftLeft);
+    click(&mut app, A::AddToGroup);
+    fields(&mut app, &[(F::Name, "后退")], A::DirectionalBlend);
+    fields(&mut app, &[(F::AxisParameter, "speed"), (F::DirectionParameter, "heading"), (F::SyncGroup, "stride"),
+        (F::AxisThreshold(1), "2"), (F::AxisDegrees(1), "170"), (F::LeftFoot(1), "0.8"), (F::RightFoot(1), "0.2"),
+        (F::AxisThreshold(2), "2"), (F::AxisDegrees(2), "-170"), (F::LeftFoot(2), "0.1")], A::Confirm);
+    wait(&mut app, settled);
+    assert_eq!(source(&app), original, "单脚标记出错时不能提交另一轴或污染文档");
+    assert!(app.world().resource::<Studio>().notice.contains("左右落脚"));
+    for id in ["speed", "grounded"] {
+        fields(&mut app, &[(F::RightFoot(2), "0.67"), (F::DirectionParameter, id)], A::Confirm);
+        wait(&mut app, settled);
+        assert_eq!(source(&app), original, "两轴同名或复用开关时应拒绝整笔修改");
+    }
+    // 切换模式后仍要找回原成员的角度、标记和独立计时的待机样本。
+    fields(&mut app, &[(F::DirectionParameter, "heading")], A::BlendSpace(false));
+    fields(&mut app, &[], A::DirectionalBlend);
+    fields(&mut app, &[], A::Confirm);
+    wait(&mut app, settled);
+    let authored = source(&app);
+    let saved: ControllerDefinition = serde_json::from_str(&authored).unwrap();
+    assert_eq!(saved.parameters.len(), doc.parameters.len() + 1);
+    let group = &saved.groups[0];
+    let space = group.blend_space.as_ref().unwrap();
+    assert_eq!(space.thresholds, [0., 2., 2.]);
+    let direction = space.direction.as_ref().unwrap();
+    assert_eq!(direction.parameter, "heading");
+    assert_eq!(direction.degrees, [0., 170., -170.]);
+    let sync = space.sync.as_ref().unwrap();
+    assert_eq!(sync.group, "stride");
+    assert!(sync.markers[0].is_none());
+    assert_eq!(sync.markers[1].as_ref().unwrap().right, 0.2);
+    assert_eq!(sync.markers[2].as_ref().unwrap().right, 0.67);
+    document_command(&mut app, EditorAction::Undo);
+    assert_eq!(source(&app), original);
+    document_command(&mut app, EditorAction::Redo);
+    assert_eq!(source(&app), authored);
+    document_command(&mut app, EditorAction::Save);
+    wait(&mut app, |world| !world.resource::<DocumentState>().current().unwrap().dirty());
+    drop(app);
+    // 从原文件新建会话，不以序列化内存对象重写夹具来冒充重开结果。
+    let mut app = open_app(&fixture);
+    assert_eq!(app.world().resource::<Studio>().definition.as_deref(), Some(&saved));
+    click(&mut app, A::Mix(group.layer, group.id.clone()));
+    click(&mut app, A::PlayMembers);
+    click(&mut app, A::PreviewInputs);
+    fields(&mut app, &[(F::TestValue("speed".into()), "2"), (F::TestValue("heading".into()), "-179")], A::Confirm);
+    let studio = app.world().resource::<Studio>();
+    assert_eq!(studio.rule_target.as_deref(), Some("idle"));
+    assert_eq!(studio.overlays, [(group.layer, "walk".into()), (group.layer, "run".into())]);
+    assert_eq!(studio.values.get("heading"), Some(&Value::Float(-179.)));
+    assert_eq!(source(&app), authored);
+    click(&mut app, A::EditRule);
+    fields(&mut app, &[], A::RemoveMember(0));
+    fields(&mut app, &[], A::Confirm);
+    wait(&mut app, settled);
+    let rule = &app.world().resource::<Studio>().definition.as_ref().unwrap().groups[0];
+    let space = rule.blend_space.as_ref().unwrap();
+    assert_eq!(rule.members, group.members[1..]);
+    assert_eq!(space.direction.as_ref().unwrap().degrees, direction.degrees[1..]);
+    assert_eq!(space.sync.as_ref().unwrap().markers, sync.markers[1..]);
+    // 回到一维时只移除方向轴，已配置的同步组仍跟随成员。
+    click(&mut app, A::EditRule);
+    fields(&mut app, &[], A::BlendSpace(true));
+    fields(&mut app, &[(F::AxisThreshold(1), "6")], A::Confirm);
+    wait(&mut app, settled);
+    let rule = &app.world().resource::<Studio>().definition.as_ref().unwrap().groups[0];
+    let space = rule.blend_space.as_ref().unwrap();
+    assert_eq!(space.thresholds, [2., 6.]);
+    assert!(space.direction.is_none());
+    assert_eq!(space.sync.as_ref().unwrap().markers, sync.markers[1..]);
+}
+
+#[test]
 fn blend_space_appending_members_avoids_conflicts_and_keeps_thresholds_on_remove() {
     use view::{Action as A, Field as F};
     let fixture = Fixture::new();
@@ -320,6 +412,46 @@ fn blend_space_appending_members_avoids_conflicts_and_keeps_thresholds_on_remove
 }
 
 #[test]
+fn directional_confirm_preserves_legacy_group_target_parameters_weights_and_mask() {
+    use feathrise_character::character_animation::{BlendSpace, ClipRef, DirectionAxis, FootMarkers,
+        FootSync, GroupBlend, GroupMask, GroupMember, Parameter, StateGroup};
+    use view::Action as A;
+    let fixture = Fixture::new();
+    let mut doc = ControllerDefinition::humanoid_template();
+    doc.layers.truncate(1);
+    doc.layers[0].transitions.clear();
+    let layer = doc.layers[0].kind;
+    for state in &mut doc.layers[0].states {
+        state.clip = Some(ClipRef { path: "motion.glb".into(), name: state.id.clone() });
+    }
+    for id in [" speed ", " heading "] {
+        doc.parameters.push(Parameter { id: id.into(), name: id.into(), default: Value::Float(2.) });
+    }
+    doc.layers[0].initial = "move".into();
+    doc.upper_body_root = Some(" Spine ".into());
+    doc.groups.push(StateGroup {
+        layer, id: "move".into(), name: " 旧规则 ".into(),
+        members: ["walk", "run"].map(|state| GroupMember {
+            layer, state: state.into(), weight: 0.13927284, looping: true, blend: GroupBlend::Blend,
+            mask: GroupMask::Custom { bones: vec![" Arm;Pivot ".into()], descendants: false, invert: true },
+        }).to_vec(),
+        blend_space: Some(BlendSpace {
+            parameter: " speed ".into(), thresholds: vec![2., 2.],
+            direction: Some(DirectionAxis { parameter: " heading ".into(), degrees: vec![170., -170.] }),
+            sync: Some(FootSync { group: " 步伐 ".into(), markers: vec![Some(FootMarkers { left: 0.8, right: 0.2 }), None] }),
+        }),
+    });
+    doc.validate().unwrap();
+    let mut app = app(&fixture, &doc);
+    click(&mut app, A::Mix(layer, "move".into()));
+    click(&mut app, A::EditRule);
+    fields(&mut app, &[], A::Confirm);
+    wait(&mut app, settled);
+    assert!(app.world().resource::<Studio>().dialog.is_none());
+    assert_eq!(serde_json::from_str::<ControllerDefinition>(&source(&app)).unwrap(), doc);
+}
+
+#[test]
 fn blend_space_selection_keeps_legacy_rule_ids_scoped_to_their_layers() {
     use feathrise_character::character_animation::{BlendSpace1D, ClipRef, GroupBlend, GroupMask, GroupMember, StateGroup};
     use view::{Action as A, Field as F};
@@ -332,7 +464,7 @@ fn blend_space_selection_keeps_legacy_rule_ids_scoped_to_their_layers() {
     }
     let group = |layer, name: &str, states: [&str; 2]| StateGroup {
         layer, name: name.into(), id: "shared".into(),
-        blend_space: Some(BlendSpace1D { parameter: "speed".into(), thresholds: vec![0., 1.] }),
+        blend_space: Some(BlendSpace1D { parameter: "speed".into(), thresholds: vec![0., 1.], direction: None, sync: None }),
         members: states.map(|id| GroupMember { layer, state: id.into(), weight: 1.,
             mask: GroupMask::FullBody, blend: GroupBlend::Blend, looping: true }).to_vec(),
     };

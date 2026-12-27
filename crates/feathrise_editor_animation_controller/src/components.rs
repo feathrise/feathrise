@@ -57,7 +57,8 @@ pub(super) struct DialogSlots { pub header: Entity, pub body: Entity, pub footer
 #[derive(Component, Clone, PartialEq, Eq)]
 pub(super) enum Action {
     NewState, EditState, DeleteState, NewRule, EditRule, DeleteRule,
-    RuleKind(RuleKind), Mix(LayerKind, String), MoveMix(bool), PlayMembers, BlendSpace(bool), AxisParameter(String),
+    RuleKind(RuleKind), Mix(LayerKind, String), MoveMix(bool), PlayMembers, BlendSpace(bool), DirectionalBlend,
+    AxisParameter(String), DirectionParameter(String),
     TransitionFilter(TransitionFilter), MixFilter(MixFilter),
     AddToGroup, GroupDestination(Option<(LayerKind, String)>), MemberMask(usize, GroupMask), MemberBlend(usize, GroupBlend),
     MemberLoop(usize), MemberDescendants(usize), MemberInvert(usize), RemoveMember(usize),
@@ -70,6 +71,7 @@ pub(super) enum Action {
     InputActivity(LayerKind, String), InputBool(String), InputFloat(String), InputTrigger(String),
 }
 
-#[derive(Component, Clone, Debug, PartialEq, Eq)]
+#[derive(Component, Clone, Debug, PartialEq, Eq, Hash)]
 pub(super) enum Field { Name, Seconds, ActionWeight, UpperBodyRoot, MemberWeight(usize), MemberBones(usize),
-    AxisParameter, AxisThreshold(usize), Threshold(usize), TestValue(String) }
+    AxisParameter, AxisThreshold(usize), DirectionParameter, AxisDegrees(usize), SyncGroup, LeftFoot(usize), RightFoot(usize),
+    Threshold(usize), TestValue(String) }

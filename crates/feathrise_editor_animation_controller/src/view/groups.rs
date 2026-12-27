@@ -1,7 +1,7 @@
-//! 混合规则配置固定权重或以浮点参数驱动的一维阈值，列表顺序决定区域优先级。
+//! 固定权重、一维阈值和速度方向采样共用同一份成员草稿，列表顺序决定区域优先级。
 
 use super::*;
-use super::super::GroupDraft;
+use super::super::{BlendMode, GroupDraft};
 use feathrise_character::character_animation::ControllerDefinition;
 
 pub(super) fn render(p: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, draft: &GroupDraft, definition: &ControllerDefinition) {
@@ -17,19 +17,34 @@ pub(super) fn render(p: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, d
     }
     field(p, h, w.label("规则名称", "Rule name"), Field::Name, &draft.name);
     p.spawn(row()).with_children(|p| {
-        choice_button(p, h, w.label("固定权重", "Fixed weights"), Action::BlendSpace(false), !draft.linear);
-        choice_button(p, h, w.label("一维混合空间", "1D blend space"), Action::BlendSpace(true), draft.linear);
+        choice_button(p, h, w.label("固定权重", "Fixed weights"), Action::BlendSpace(false), draft.mode == BlendMode::Fixed);
+        choice_button(p, h, w.label("一维混合空间", "1D blend space"), Action::BlendSpace(true), draft.mode == BlendMode::Linear);
+        choice_button(p, h, w.label("二维混合空间", "2D blend space"), Action::DirectionalBlend, draft.mode == BlendMode::Directional);
     });
-    let linear = draft.linear;
-    if linear {
-        field(p, h, w.label("浮点参数 ID", "Float parameter ID"), Field::AxisParameter, &draft.parameter);
-        p.spawn(row()).with_children(|p| {
-            for param in definition.parameters.iter().filter(|p| matches!(p.default, Value::Float(_))) {
-                choice_button(p, h, &param.name, Action::AxisParameter(param.id.clone()), param.id == draft.parameter);
-            }
-        });
-        paragraph(p, h, w.label("新参数默认值为 0。在「预览输入」调整数值，按相邻阈值混合，超出范围保持端点。",
-            "New parameters default to 0. Preview inputs blend adjacent thresholds and clamp to the end points."), c::TEXT_MUTED);
+    let sampled = draft.mode != BlendMode::Fixed;
+    let directional = draft.mode == BlendMode::Directional;
+    if sampled {
+        let mut axis = |label: &str, key: Field, value: &str, choose: fn(String) -> Action| {
+            field(p, h, label, key, value);
+            p.spawn(row()).with_children(|p| {
+                for param in definition.parameters.iter().filter(|p| matches!(p.default, Value::Float(_))) {
+                    choice_button(p, h, &param.name, choose(param.id.clone()), param.id == value);
+                }
+            });
+        };
+        axis(if directional { w.label("速度参数 ID", "Speed parameter ID") } else { w.label("浮点参数 ID", "Float parameter ID") },
+            Field::AxisParameter, &draft.parameter, Action::AxisParameter);
+        if directional {
+            axis(w.label("方向参数 ID", "Direction parameter ID"), Field::DirectionParameter, &draft.direction_parameter, Action::DirectionParameter);
+            paragraph(p, h, w.label("速度不小于 0。正前方为 0°，向右为正。同速可配多个方向，零速只需一个待机样本。",
+                "Use nonnegative speeds. Forward is 0° and right is positive. Add directions at each speed and only one idle at zero."), c::TEXT_MUTED);
+        } else {
+            paragraph(p, h, w.label("新参数默认值为 0。在「预览输入」调整数值，按相邻阈值混合，超出范围保持端点。",
+                "New parameters default to 0. Preview inputs blend adjacent thresholds and clamp to the end points."), c::TEXT_MUTED);
+        }
+        field(p, h, w.label("同步组（可选）", "Sync group (optional)"), Field::SyncGroup, &draft.sync_group);
+        paragraph(p, h, w.label("同组循环动作按左右落脚对齐。相位从 0 到小于 1，例如 0.1 和 0.6。两项留空的成员独立播放。",
+            "Looping clips in a group align at foot contacts. Use phases in [0, 1), e.g. 0.1 and 0.6. Leave both blank to play independently."), c::TEXT_MUTED);
     }
     paragraph(p, h, w.label("以下状态都在播放时自动匹配；部位冲突时列表靠上的规则优先。", "Matches when all members are playing; higher rules take priority per region."), c::TEXT_MUTED);
     for (index, draft) in draft.members.iter().enumerate() {
@@ -54,8 +69,22 @@ pub(super) fn render(p: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, d
                 toggle(p, h, w, w.label("包含子骨骼", "Include descendants"), descendants, Action::MemberDescendants(index));
                 toggle(p, h, w, w.label("反选范围", "Invert region"), invert, Action::MemberInvert(index));
             }
-            if linear {
-                field(p, h, w.label("采样阈值", "Sample threshold"), Field::AxisThreshold(index), &draft.threshold);
+            if sampled {
+                // 相邻字段沿用工作台文本框与 Tab 顺序，每组只占一行。
+                let pair = || Node { display: Display::Grid, width: percent(100), flex_shrink: 0.,
+                    grid_template_columns: vec![RepeatedGridTrack::flex(2, 1.)], column_gap: px(8), ..default() };
+                if directional {
+                    p.spawn(pair()).with_children(|p| {
+                        field(p, h, w.label("速度", "Speed"), Field::AxisThreshold(index), &draft.threshold);
+                        field(p, h, w.label("方向（°）", "Direction (°)"), Field::AxisDegrees(index), &draft.degrees);
+                    });
+                } else {
+                    field(p, h, w.label("采样阈值", "Sample threshold"), Field::AxisThreshold(index), &draft.threshold);
+                }
+                p.spawn(pair()).with_children(|p| {
+                    field(p, h, w.label("左脚落地相位", "Left foot contact"), Field::LeftFoot(index), &draft.left_foot);
+                    field(p, h, w.label("右脚落地相位", "Right foot contact"), Field::RightFoot(index), &draft.right_foot);
+                });
             } else {
                 p.spawn(row()).with_children(|p| {
                     caption(p, h, w.label("混合方式", "Mixing"), c::TEXT_MUTED);
@@ -88,7 +117,11 @@ pub(super) fn list(p: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, def
             BackgroundColor(c::SLOT_BG), BorderColor::all(Color::NONE))).with_children(|p| {
                 heading(p, h, &format!("{}. {}", index + 1, rule.name));
                 if let Some(space) = &rule.blend_space {
-                    caption(p, h, format!("{} · {}", w.label("一维混合空间", "1D blend space"), space.parameter), c::TEXT_MUTED);
+                    let mut axes = if let Some(axis) = &space.direction {
+                        format!("{} · {} / {}", w.label("二维混合空间", "2D blend space"), space.parameter, axis.parameter)
+                    } else { format!("{} · {}", w.label("一维混合空间", "1D blend space"), space.parameter) };
+                    if let Some(sync) = &space.sync { axes.push_str(&format!(" · {} {}", w.label("同步组", "Sync"), sync.group)); }
+                    paragraph(p, h, axes, c::TEXT_MUTED);
                 }
                 for (i, member) in rule.members.iter().enumerate() {
                     let region = match member.mask {
@@ -96,7 +129,13 @@ pub(super) fn list(p: &mut ChildSpawnerCommands, h: &Handle<Font>, w: Words, def
                         GroupMask::LowerBody => w.label("下半身", "Lower body"), GroupMask::Custom { .. } => w.label("自定义骨骼", "Custom bones"),
                     };
                     let effect = if let Some(space) = &rule.blend_space {
-                        format!("{} {}", w.label("阈值", "Threshold"), space.thresholds[i])
+                        let mut effect = if let Some(axis) = &space.direction {
+                            format!("{} {} · {}°", w.label("速度", "Speed"), space.thresholds[i], axis.degrees[i])
+                        } else { format!("{} {}", w.label("阈值", "Threshold"), space.thresholds[i]) };
+                        if let Some(markers) = space.sync.as_ref().and_then(|s| s.markers[i].as_ref()) {
+                            effect.push_str(&format!(" · {} {} / {}", w.label("左 / 右", "L / R"), markers.left, markers.right));
+                        }
+                        effect
                     } else {
                         format!("{}% · {}", member.weight * 100.,
                             if member.blend == GroupBlend::Add { w.label("加法", "Add") } else { w.label("权重", "Blend") })

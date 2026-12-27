@@ -12,30 +12,51 @@ fn new_id(prefix: &str) -> String {
     format!("{prefix}-{}", bevy::asset::uuid::Uuid::new_v4().simple())
 }
 
-fn field(fields: &Query<(&Field, &EditableText)>, key: &Field) -> Result<String, String> {
-    let (_, input) = fields.iter().find(|(field, _)| *field == key).ok_or("输入字段已失效")?;
+type Fields<'a> = std::collections::HashMap<&'a Field, &'a EditableText>;
+
+fn field(fields: &Fields, key: &Field) -> Result<String, String> {
+    let input = fields.get(key).ok_or("输入字段已失效")?;
     if input.is_composing() || !input.pending_edits.is_empty() || input.pending_paste.is_some() {
         return Err("请先确认输入内容".into());
     }
     Ok(input.value().to_string().trim().to_owned())
 }
 
-fn number(fields: &Query<(&Field, &EditableText)>, key: &Field) -> Result<f32, String> {
+fn number(fields: &Fields, key: &Field) -> Result<f32, String> {
     let value = field(fields, key)?.parse::<f32>().map_err(|_| "请输入有效数字")?;
     value.is_finite().then_some(value).ok_or_else(|| "请输入有限数字".into())
 }
 
 fn capture(studio: &mut Studio, fields: &Query<(&Field, &EditableText)>) -> Result<(), String> {
+    // 多方向走跑会在一个弹框中产生许多采样字段，每次操作只索引一次，避免逐框重扫。
+    let fields = &fields.iter().collect::<Fields>();
     match studio.dialog.as_mut() {
         Some(Dialog::Group(draft)) => {
-            draft.name = field(fields, &Field::Name)?;
-            draft.upper_body_root = field(fields, &Field::UpperBodyRoot)?;
-            if draft.linear { draft.parameter = field(fields, &Field::AxisParameter)?; }
+            // 确认已有规则应保留旧名称的首尾空格，也不能让旧参数 ID 改指另一个同名参数。
+            let retained = |key: Field, old: &str| -> Result<String, String> {
+                let typed = field(fields, &key)?;
+                Ok(if typed == old.trim() { old.to_owned() } else { typed })
+            };
+            draft.name = retained(Field::Name, &draft.name)?;
+            draft.upper_body_root = retained(Field::UpperBodyRoot, &draft.upper_body_root)?;
+            if draft.mode != BlendMode::Fixed {
+                draft.parameter = retained(Field::AxisParameter, &draft.parameter)?;
+                draft.sync_group = retained(Field::SyncGroup, &draft.sync_group)?;
+            }
+            if draft.mode == BlendMode::Directional {
+                draft.direction_parameter = retained(Field::DirectionParameter, &draft.direction_parameter)?;
+            }
             for (index, member) in draft.members.iter_mut().enumerate() {
-                if draft.linear { member.threshold = field(fields, &Field::AxisThreshold(index))?; }
-                else { member.weight = field(fields, &Field::MemberWeight(index))?; }
+                if draft.mode == BlendMode::Fixed {
+                    member.weight = field(fields, &Field::MemberWeight(index))?;
+                } else {
+                    member.threshold = field(fields, &Field::AxisThreshold(index))?;
+                    member.left_foot = field(fields, &Field::LeftFoot(index))?;
+                    member.right_foot = field(fields, &Field::RightFoot(index))?;
+                    if draft.mode == BlendMode::Directional { member.degrees = field(fields, &Field::AxisDegrees(index))?; }
+                }
                 if matches!(member.member.mask, GroupMask::Custom { .. }) {
-                    member.bones = field(fields, &Field::MemberBones(index))?;
+                    member.bones = retained(Field::MemberBones(index), &member.bones)?;
                 }
             }
         }
@@ -87,23 +108,32 @@ fn state_draft(kind: LayerKind, upper_body_root: String) -> StateDraft {
         clip: None, looping: true, initial: false, mask: Mask::FullBody, action_weight: "100".into(), upper_body_root }
 }
 
-fn member_draft(member: GroupMember, threshold: f32) -> GroupMemberDraft {
+fn member_draft(member: GroupMember, threshold: f32, degrees: f32,
+    markers: Option<&feathrise_character::character_animation::FootMarkers>) -> GroupMemberDraft {
     let bones = match &member.mask { GroupMask::Custom { bones, .. } => bones.join("; "), _ => String::new() };
-    GroupMemberDraft { weight: (member.weight * 100.).to_string(), threshold: threshold.to_string(), bones, member }
+    GroupMemberDraft { weight: (member.weight * 100.).to_string(), threshold: threshold.to_string(), degrees: degrees.to_string(),
+        left_foot: markers.map(|m| m.left.to_string()).unwrap_or_default(),
+        right_foot: markers.map(|m| m.right.to_string()).unwrap_or_default(), bones, member }
 }
 
 fn group_draft(studio: &Studio, group: Option<&StateGroup>, additions: Vec<GroupMember>) -> Result<GroupDraft, String> {
     let doc = studio.definition.as_ref().ok_or("文档尚未载入")?;
     let axis = group.and_then(|group| group.blend_space.as_ref());
+    let direction = axis.and_then(|space| space.direction.as_ref());
+    let sync = axis.and_then(|space| space.sync.as_ref());
+    // 避免为两轴建议同一参数，也不覆盖旧文档里已用作开关的 ID。
+    let ids: HashSet<_> = doc.parameters.iter().map(|p| p.id.as_str()).collect();
+    let suggest = |base: &str, other: &str| {
+        let mut id = base.to_owned();
+        let mut suffix = 2;
+        while ids.contains(id.as_str()) || id == other { id = format!("{base}_{suffix}"); suffix += 1; }
+        id
+    };
     let parameter = axis.map(|space| space.parameter.clone()).or_else(|| doc.parameters.iter()
-        .find(|p| matches!(p.default, Value::Float(_))).map(|p| p.id.clone())).unwrap_or_else(|| {
-            // 旧控制器可以把 speed 用作开关。只建议空闲 ID，手填的冲突仍由 SDK 明确拒绝。
-            let ids: HashSet<_> = doc.parameters.iter().map(|p| p.id.as_str()).collect();
-            let mut id = "speed".to_owned();
-            let mut suffix = 2;
-            while ids.contains(id.as_str()) { id = format!("speed_{suffix}"); suffix += 1; }
-            id
-        });
+        .find(|p| matches!(p.default, Value::Float(_))).map(|p| p.id.clone())).unwrap_or_else(|| suggest("speed", ""));
+    let direction_parameter = direction.map(|axis| axis.parameter.clone()).or_else(|| doc.parameters.iter()
+        .find(|p| p.id == "direction" && p.id != parameter && matches!(p.default, Value::Float(_))).map(|p| p.id.clone()))
+        .unwrap_or_else(|| suggest("direction", &parameter));
     let kind = group.map_or(studio.layer, |group| group.layer);
     let mut members = group.map_or_else(Vec::new, |group| group.members.clone());
     for member in &additions {
@@ -116,9 +146,13 @@ fn group_draft(studio: &Studio, group: Option<&StateGroup>, additions: Vec<Group
         .filter(|t| !used.contains(&t.to_bits()));
     Ok(GroupDraft { kind, id: group.map_or_else(|| new_id("group"), |group| group.id.clone()), existing: group.is_some(),
         name: group.map_or_else(String::new, |group| group.name.clone()),
-        upper_body_root: doc.upper_body_root.clone().unwrap_or_default(), linear: axis.is_some(), parameter,
-        members: members.into_iter().zip(thresholds.iter().copied().chain(fresh))
-            .map(|(member, threshold)| member_draft(member, threshold)).collect(), additions })
+        upper_body_root: doc.upper_body_root.clone().unwrap_or_default(),
+        mode: if direction.is_some() { BlendMode::Directional } else if axis.is_some() { BlendMode::Linear } else { BlendMode::Fixed },
+        parameter, direction_parameter, sync_group: sync.map(|s| s.group.clone()).unwrap_or_default(),
+        members: members.into_iter().zip(thresholds.iter().copied().chain(fresh)).enumerate()
+            .map(|(i, (member, threshold))| member_draft(member, threshold,
+                direction.and_then(|axis| axis.degrees.get(i)).copied().unwrap_or_default(),
+                sync.and_then(|s| s.markers.get(i)).and_then(Option::as_ref))).collect(), additions })
 }
 
 fn new_mix(studio: &Studio) -> Result<GroupDraft, String> {
@@ -198,7 +232,7 @@ pub(in super::super) fn input(
         | Action::ConditionState(..) | Action::ConditionTest(_) | Action::Blend(_) | Action::AfterEnd
         | Action::InputActivity(..) | Action::InputBool(_) | Action::InputFloat(_) | Action::InputTrigger(_));
     let in_dialog = in_dialog || matches!(action, Action::GroupDestination(_) | Action::MemberMask(..) | Action::MemberBlend(..)
-        | Action::BlendSpace(_) | Action::AxisParameter(_)
+        | Action::BlendSpace(_) | Action::DirectionalBlend | Action::AxisParameter(_) | Action::DirectionParameter(_)
         | Action::MemberLoop(_) | Action::MemberDescendants(_) | Action::MemberInvert(_) | Action::RemoveMember(_));
     if studio.dialog.is_some() != in_dialog { return; }
     if studio.job.is_some() && !matches!(action, Action::State(..) | Action::Edge(..) | Action::Playback
@@ -284,12 +318,12 @@ pub(in super::super) fn input(
             Action::PlayMembers => {
                 let doc = studio.definition.clone().ok_or("文档尚未载入")?;
                 let (index, _) = studio.selected_mix().filter(|(_, g)| studio.mix_visible(g) && g.blend_space.is_some())
-                    .ok_or("请先选择一维混合空间")?;
+                    .ok_or("请先选择混合空间")?;
                 let rule = &doc.groups[index];
                 if rule.members.iter().any(|m| !doc.target_has_clip(m.layer, &m.state)) {
                     return Err("请先为所有采样状态选择动画片段".into());
                 }
-                let (first, rest) = rule.members.split_first().ok_or("一维混合空间缺少成员")?;
+                let (first, rest) = rule.members.split_first().ok_or("混合空间缺少成员")?;
                 studio.play_members(first.layer, &first.state, rest.iter().map(|m| (m.layer, m.state.clone())).collect());
             }
             Action::Edge(kind, id) => {
@@ -404,13 +438,18 @@ pub(in super::super) fn input(
                 match studio.dialog.clone().ok_or("弹框已关闭")? {
                     Dialog::Group(mut draft) => {
                         for member in &mut draft.members {
-                            if draft.linear {
-                                member.member.blend = GroupBlend::Blend;
-                                member.member.weight = 1.;
-                            } else {
+                            if draft.mode != BlendMode::Fixed {
+                                // 采样空间只改变混合方式，旧权重在切回固定规则时仍有意义。
+                                if member.member.blend == GroupBlend::Add {
+                                    member.member.blend = GroupBlend::Blend;
+                                    member.member.weight = 1.;
+                                }
+                            } else if member.weight != (member.member.weight * 100.).to_string() {
                                 member.member.weight = member.weight.parse::<f32>().map_err(|_| "请输入有效的成员权重")? / 100.;
                             }
-                            if let GroupMask::Custom { bones, .. } = &mut member.member.mask {
+                            // 未改动的权重不做百分比往返，旧骨名中的分号也不能被布局操作拆开。
+                            if let GroupMask::Custom { bones, .. } = &mut member.member.mask
+                                && member.bones != bones.join("; ") {
                                 *bones = member.bones.split([';', '；', '\n']).map(str::trim).filter(|bone| !bone.is_empty()).map(str::to_owned).collect();
                             }
                         }
@@ -461,12 +500,21 @@ pub(in super::super) fn input(
                 if let Some(Dialog::State(draft)) = studio.dialog.as_mut() { draft.initial = !draft.initial; }
                 studio.redraw();
             }
-            Action::BlendSpace(enabled) => {
-                if let Some(Dialog::Group(draft)) = studio.dialog.as_mut() { draft.linear = *enabled; }
+            Action::BlendSpace(_) | Action::DirectionalBlend => {
+                if let Some(Dialog::Group(draft)) = studio.dialog.as_mut() {
+                    draft.mode = match action {
+                        Action::BlendSpace(false) => BlendMode::Fixed,
+                        Action::BlendSpace(true) => BlendMode::Linear,
+                        _ => BlendMode::Directional,
+                    };
+                }
                 studio.redraw();
             }
-            Action::AxisParameter(id) => {
-                if let Some(Dialog::Group(draft)) = studio.dialog.as_mut() { draft.parameter.clone_from(id); }
+            Action::AxisParameter(id) | Action::DirectionParameter(id) => {
+                if let Some(Dialog::Group(draft)) = studio.dialog.as_mut() {
+                    if matches!(action, Action::AxisParameter(_)) { draft.parameter.clone_from(id); }
+                    else { draft.direction_parameter.clone_from(id); }
+                }
                 studio.redraw();
             }
             Action::MemberMask(index, mask) => {

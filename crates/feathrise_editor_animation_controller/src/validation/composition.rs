@@ -1,4 +1,5 @@
 //! 多选建组、成员配置、保存重开与实际播放器验收。
+
 use super::{player::*, *};
 use bevy::input::{ButtonState, keyboard::Key, mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase};
 use feathrise_character::character_animation::{GroupBlend, GroupMask, StateGroup};
@@ -12,10 +13,12 @@ fn select(world: &mut World, run: &mut Run, window: Entity, action: Action) -> b
     while let Some(entity) = ancestor {
         if world.get::<view::ListScroll>(entity).is_some() {
             if let Some((bounds, viewport)) = ui_bounds(world, target).zip(ui_bounds(world, entity))
-                && !contains_bounds(viewport, bounds) {
+                // 八方向走跑的规则卡可能高于滚动区；此时只要求真正点击的中心可见。
+                && !contains_bounds(viewport, bounds)
+                && !(bounds.height() > viewport.height() && viewport.contains(bounds.center())) {
                 move_cursor(world, window, viewport.center().as_dvec2());
                 feathrise_editor_file_manager_model::validation::window_event(world, MouseWheel { window,
-                    unit: MouseScrollUnit::Line, x: 0., y: if bounds.min.y < viewport.min.y { 3. } else { -3. }, phase: TouchPhase::Moved });
+                    unit: MouseScrollUnit::Line, x: 0., y: if bounds.center().y < viewport.center().y { 3. } else { -3. }, phase: TouchPhase::Moved });
                 return false;
             }
             break;
@@ -61,7 +64,7 @@ fn author(world: &mut World, run: &mut Run, window: Entity, index: usize, stage:
         13 if index == 3 => select(world, run, window, Action::MemberInvert(0)),
         15 => {
             unchanged(world, run)?;
-            if !verify_form(world)? { return Ok(false); }
+            if !verify_form(world, 2)? { return Ok(false); }
             if index == 0 { screenshot(world, run, "controller-group-dialog.png")? }
             else if index == 3 { screenshot(world, run, "controller-group-custom-dialog.png")? }
             else if index == 4 { screenshot(world, run, "controller-space-dialog.png")? }
@@ -76,9 +79,9 @@ fn author(world: &mut World, run: &mut Run, window: Entity, index: usize, stage:
         _ => true,
     })
 }
-fn verify_form(world: &mut World) -> Result<bool, String> {
+fn verify_form(world: &mut World, members: usize) -> Result<bool, String> {
     let cards: Vec<_> = world.query_filtered::<Entity, With<view::GroupMemberCard>>().iter(world).collect();
-    if cards.len() != 2 { return Ok(false); }
+    if cards.len() != members { return Ok(false); }
     for card in cards {
         let Some(bounds) = ui_bounds(world, card) else { return Ok(false); };
         let mut previous = bounds.min.y;
@@ -88,13 +91,18 @@ fn verify_form(world: &mut World) -> Result<bool, String> {
                 return Err("组成员表单控件相互遮挡或超出卡片".into());
             }
             previous = rect.max.y;
-            if let Some(children) = world.get::<Children>(child)
-                && children.iter().any(|entity| world.get::<Field>(entity).is_some()) {
-                for entity in children.iter() {
-                    if ui_bounds(world, entity).is_none_or(|inner| !contains_bounds(rect, inner)) {
-                        return Err("组成员输入框或标签被压缩，未保留实际高度".into());
-                    }
+            // 兼顾旧的单列字段和速度/方向、左右脚双列字段。逐个核对标签、输入框以及同排间距。
+            let mut right = rect.min.x;
+            let nested = world.get::<Children>(child).into_iter().flat_map(|children| children.iter());
+            for wrapper in std::iter::once(child).chain(nested) {
+                let Some(items) = world.get::<Children>(wrapper) else { continue; };
+                if !items.iter().any(|entity| world.get::<Field>(entity).is_some()) { continue; }
+                let Some(box_rect) = ui_bounds(world, wrapper) else { return Ok(false); };
+                if box_rect.min.x < right - 0.5 || !contains_bounds(rect, box_rect)
+                    || items.iter().any(|entity| ui_bounds(world, entity).is_none_or(|r| !contains_bounds(box_rect, r))) {
+                    return Err("组成员字段重叠、越界或输入框高度不足".into());
                 }
+                right = box_rect.max.x;
             }
         }
     }
@@ -301,4 +309,270 @@ pub(super) fn step(world: &mut World, run: &mut Run, window: Entity, assets: &st
         17 => action(world, run, window, Action::MixFilter(MixFilter::All)),
         _ => return capture(world, run),
     })
+}
+
+// 同一窗口新建八方向走跑，在保存和独立重开两个阶段核对真实播放节点。
+pub(super) mod directional {
+    use super::*;
+    use feathrise_editor_file_manager_model::validation::key_state;
+
+    const TITLE_2D: &str = "八方向走跑";
+    const AUTHOR: usize = 13;
+    const HEADING: &str = "p15_heading";
+
+    #[derive(Default)]
+    pub(in crate::validation) struct Proof {
+        accepted: Option<Arc<str>>,
+        submitted: Option<u64>,
+        clips: [Option<AssetId<AnimationClip>>; 2],
+        support: [bool; 2],
+    }
+
+    fn rule(world: &World) -> Option<(usize, &StateGroup)> {
+        world.resource::<Studio>().definition.as_ref()?.groups.iter().enumerate()
+            .find(|(_, group)| group.layer == LayerKind::Base && group.name == TITLE_2D)
+    }
+
+    fn configure(world: &mut World) -> bool {
+        // 错开各方向的落脚点，让同一实际片段按不同局部时间取样，跑步还覆盖跨零的标记。
+        let mut ready = field(world, Field::Name, TITLE_2D);
+        ready &= field(world, Field::AxisParameter, "speed");
+        ready &= field(world, Field::DirectionParameter, HEADING);
+        ready &= field(world, Field::SyncGroup, "gait");
+        for i in 0..16 {
+            let left = i as f32 / 16.;
+            let right = (left + if i < 8 { 0.5 } else { 0.375 }).fract();
+            ready &= field(world, Field::AxisThreshold(i), if i < 8 { "2" } else { "6" });
+            ready &= field(world, Field::AxisDegrees(i), &((i % 8) * 45).to_string());
+            ready &= field(world, Field::LeftFoot(i), &left.to_string());
+            ready &= field(world, Field::RightFoot(i), &right.to_string());
+        }
+        ready
+    }
+
+    fn author(world: &mut World, run: &mut Run, window: Entity, stage: usize) -> Result<bool, String> {
+        if stage >= 9 && world.resource::<DocumentState>().json.exit_pending() { return Ok(false); }
+        Ok(match stage {
+            0 => select(world, run, window, Action::State(LayerKind::Base, "p15-0".into())),
+            1 => { key_state(world, window, KeyCode::ShiftLeft, Key::Shift, ButtonState::Pressed); true }
+            2 => select(world, run, window, Action::State(LayerKind::Base, "p15-15".into())),
+            3 => {
+                key_state(world, window, KeyCode::ShiftLeft, Key::Shift, ButtonState::Released);
+                if world.resource::<Studio>().selected_states.len() != 16 {
+                    return Err("未选中两圈八方向状态".into());
+                }
+                run.baseline = Some(proof(world)?);
+                true
+            }
+            4 => action(world, run, window, Action::AddToGroup),
+            5 => select(world, run, window, Action::DirectionalBlend),
+            6 => configure(world),
+            7 => unchanged(world, run)? && verify_form(world, 16)?
+                && screenshot(world, run, "controller-directional-dialog.png")?,
+            8 => action(world, run, window, Action::Confirm),
+            9 => {
+                if rule(world).is_none() { return Ok(false); }
+                let committed = proof(world)?;
+                if !committed.dirty || committed.history != (run.baseline.as_ref().unwrap().history.0 + 1, 0) {
+                    return Err("二维混合、参数和落脚标记没有形成一笔历史".into());
+                }
+                run.directional.accepted = Some(committed.source);
+                global_action(world, run, window, EditorAction::Undo)
+            }
+            10 => {
+                if rule(world).is_some() { return Ok(false); }
+                let before = run.baseline.as_ref().unwrap();
+                let undone = proof(world)?;
+                if undone.source != before.source || undone.dirty != before.dirty || undone.history != (before.history.0, 1) {
+                    return Err("一次撤销没有还原二维混合前的完整文档".into());
+                }
+                global_action(world, run, window, EditorAction::Redo)
+            }
+            11 => {
+                if rule(world).is_none() { return Ok(false); }
+                let doc = world.resource::<DocumentState>().current().ok_or("二维文档已关闭")?;
+                if Some(&doc.source) != run.directional.accepted.as_ref() || !doc.dirty() {
+                    return Err("重做后状态、参数或标记发生变化".into());
+                }
+                run.directional.submitted = Some(doc.content_revision());
+                global_action(world, run, window, EditorAction::Save)
+            }
+            12 => {
+                let doc = world.resource::<DocumentState>().current().ok_or("二维文档已关闭")?;
+                if doc.dirty() { return Ok(false); }
+                if run.directional.submitted != Some(doc.saved_revision) || Some(&doc.source) != run.directional.accepted.as_ref() {
+                    return Err("二维混合保存回执不属于本次重做后的正文".into());
+                }
+                run.checks.insert("directional_history".into(), json!(true));
+                run.checks.insert("saved_content_revision".into(), json!(doc.saved_revision));
+                true
+            }
+            _ => unreachable!(),
+        })
+    }
+
+    type Probe = (f32, f32, &'static [(usize, f32)]);
+    const SEAM: &[(usize, f32)] = &[(0, 0.375), (7, 0.375), (8, 0.125), (15, 0.125)];
+    const CASES: &[Probe] = &[
+        (2., 0., &[(0, 1.)]), (2., 45., &[(1, 1.)]), (2., 90., &[(2, 1.)]), (2., 135., &[(3, 1.)]),
+        (2., 180., &[(4, 1.)]), (2., -180., &[(4, 1.)]), (2., -135., &[(5, 1.)]),
+        (2., -90., &[(6, 1.)]), (2., -45., &[(7, 1.)]), (6., 0., &[(8, 1.)]),
+        (3., 337.5, SEAM), (3., -22.5, SEAM),
+    ];
+
+    fn observe(world: &mut World, run: &mut Run, case: usize) -> Result<bool, String> {
+        let (speed, heading, expected) = CASES[case];
+        let Some(label) = active_rules_text(world) else { return Ok(false); };
+        if !label.contains(TITLE_2D) || !label.contains(HEADING) { return Ok(false); }
+        let Some((player, _)) = preview_layer(world) else { return Ok(false); };
+        let (arm, _) = bone(world, player, "RightForeArm").ok_or("二维夹具缺少前臂")?;
+        let (leg, _) = bone(world, player, "LeftUpLeg").ok_or("二维夹具缺少大腿")?;
+        let Some(status) = status(world) else { return Ok(false); };
+        let (index, group) = rule(world).ok_or("二维规则已失效")?;
+        let points = &status.blend_samples;
+        if status.active_mixing_rule_indices != [index] || points.is_empty()
+            || points.iter().any(|p| p.rule != index || p.value != speed || p.direction_degrees != Some(heading)) {
+            return Ok(false);
+        }
+        let phase = points[0].support_phase.filter(|p| (0.0..1.0).contains(p)).ok_or("二维回执没有有效支撑相位")?;
+        let regions: std::collections::BTreeSet<_> = points.iter().map(|p| p.region).collect();
+        for region in regions {
+            let mut local: Vec<_> = points.iter().filter(|p| p.region == region).collect();
+            local.sort_unstable_by_key(|p| p.member);
+            if local.len() != expected.len() || local.iter().zip(expected).any(|(p, &(i, w))| {
+                p.member != i || p.support_phase != Some(phase) || !p.weight.is_finite() || (p.weight - w).abs() > 0.001
+            }) { return Err(format!("速度 {speed} 方向 {heading} 区域 {region} 权重或相位不符：{local:?}")); }
+        }
+        let graph_id = world.get::<AnimationGraphHandle>(player).ok_or("预览缺少动画图")?.0.id();
+        let graph = world.resource::<Assets<AnimationGraph>>().get(graph_id).ok_or("二维动画图未登记")?;
+        let playing = samples(world, player, graph).ok_or("实际二维播放节点缺失")?;
+        let mut measured = Vec::new();
+        for bone in [arm, leg] {
+            let mask = graph.mask_groups.get(&bone).copied().unwrap_or_default();
+            let mut visible: Vec<_> = playing.iter().filter(|p| p.mask & mask == 0).collect();
+            for &(i, weight) in expected {
+                let id = &group.members[i].state;
+                let seconds = seconds(world, id).ok_or("二维成员没有实际时钟")?;
+                // 两圈左右脚间隔分别为 1/2、3/8，从共同支撑相位换算预期的片段内位置。
+                let split = if i < 8 { 0.5 } else { 0.375 };
+                let local = i as f32 / 16. + if phase < 0.5 { phase * 2. * split }
+                    else { split + (phase * 2. - 1.) * (1. - split) };
+                let found = visible.iter().position(|p| {
+                    let error = (p.time / p.duration - local).rem_euclid(1.);
+                    Some(p.clip) == run.directional.clips[i / 8] && p.duration > 0.
+                        && (p.weight - weight).abs() < 0.001 && error.min(1. - error) < 0.001
+                        && (p.time - seconds.rem_euclid(p.duration)).abs() < 0.001
+                }).ok_or_else(|| format!("{id} 的实际片段、权重或支撑相位与回执不符"))?;
+                let p = visible.swap_remove(found);
+                measured.push(json!([i, p.weight, p.time, p.duration]));
+            }
+            if !visible.is_empty() { return Err("二维混合留下多余的部位贡献".into()); }
+        }
+        if case + 1 == CASES.len() {
+            let side = usize::from(phase >= 0.5);
+            let labels = [["左脚支撑", "Left support"], ["右脚支撑", "Right support"]];
+            // 实际播放和右栏可能相差一个调度阶段。等最后一次负角输入、支撑脚和四项贡献同时可见再截图。
+            if !label.contains(&format!("{HEADING}={heading}°"))
+                || !labels[side].iter().any(|word| label.contains(*word)) { return Ok(false); }
+            if label.matches(HEADING).count() != 1 || label.matches("37.5%").count() != 2
+                || label.matches("12.5%").count() != 2 {
+                return Err(format!("方向输入重复或权重显示不完整：{label}"));
+            }
+            let Some(text) = visible(world, |_: &view::ActiveRules| true) else { return Ok(false); };
+            let parent = world.get::<ChildOf>(text).ok_or("生效规则缺少滚动区")?.parent();
+            let (Some(area), Some(content)) = (ui_bounds(world, parent), ui_bounds(world, text)) else { return Ok(false); };
+            if !contains_bounds(area, content) {
+                return Err(format!("八方向走跑的四个权重未能完整显示：{area:?} / {content:?}"));
+            }
+            run.directional.support[side] = true;
+            run.checks.insert(format!("seam_support_{side}"), json!({"phase":phase, "samples":measured}));
+            if !run.directional.support.iter().all(|seen| *seen) { return Ok(false); }
+            let file = format!("controller-{}-seam.png", run.phase);
+            if !screenshot(world, run, &file)? { return Ok(false); }
+            for key in ["directional_ring", "directional_seam", "support_motion", "directional_feedback"] {
+                run.checks.insert(key.into(), json!(true));
+            }
+        }
+        Ok(true)
+    }
+
+    pub(in crate::validation) fn step(
+        world: &mut World, run: &mut Run, window: Entity, assets: &std::path::Path,
+    ) -> Result<bool, String> {
+        let Some(stage) = run.stage.checked_sub(1) else {
+            world.write_message(OpenManagedFile { path: assets.join(DOCUMENT) });
+            return Ok(true);
+        };
+        if !ready_document(world, DOCUMENT) { return Ok(false); }
+        let author_steps = if run.phase == "directional" { AUTHOR } else { 0 };
+        if stage < author_steps { return author(world, run, window, stage); }
+        let stage = stage - author_steps;
+        let (_, group) = rule(world).ok_or("保存或重开后没有八方向走跑")?;
+        let id = group.id.clone();
+        if group.members.len() != 16 { return Err("二维规则的成员数发生变化".into()); }
+        if stage == 0 {
+            let doc = world.resource::<DocumentState>().current().unwrap();
+            if doc.dirty() { return Err("二维文档没有停在已保存版本".into()); }
+            let digest: String = doc.disk.digest.iter().map(|byte| format!("{byte:02x}")).collect();
+            run.checks.insert("directional_id".into(), json!(id));
+            run.checks.insert("disk_sha256".into(), json!(digest));
+            run.baseline = Some(proof(world)?);
+            return Ok(action(world, run, window, Action::RuleKind(RuleKind::Mixing)));
+        }
+        unchanged(world, run)?;
+        // 独播两段原始状态实际绑定的片段，避免只拿控制器自己的回执证明控制器输出正确。
+        if (1..=4).contains(&stage) {
+            let ring = (stage - 1) / 2;
+            let state = format!("p15-{}", ring * 8);
+            if stage % 2 == 1 {
+                return Ok(select(world, run, window, Action::LayerPlayback(LayerKind::Base, state)));
+            }
+            let Some((player, layer)) = preview_layer(world) else { return Ok(false); };
+            if layer.state != state || layer.blend_progress < 1. { return Ok(false); }
+            let graph = world.get::<AnimationGraphHandle>(player).ok_or("独播缺少动画图")?;
+            let graph = world.resource::<Assets<AnimationGraph>>().get(&graph.0).ok_or("独播图未采用")?;
+            let Some(playing) = samples(world, player, graph) else { return Ok(false); };
+            let [sample] = playing.as_slice() else { return Ok(false); };
+            if sample.duration <= 0. || !sample.duration.is_finite() { return Err("独播片段时长无效".into()); }
+            run.directional.clips[ring] = Some(sample.clip);
+            if ring == 1 && run.directional.clips[0] == run.directional.clips[1] {
+                return Err("走跑夹具需要两段可以独立识别的动作".into());
+            }
+            return Ok(true);
+        }
+        Ok(match stage {
+            5 => select(world, run, window, Action::Mix(LayerKind::Base, id)),
+            6 => action(world, run, window, Action::EditRule),
+            7 => {
+                let Some(Dialog::Group(draft)) = &world.resource::<Studio>().dialog else { return Ok(false); };
+                if draft.mode != crate::BlendMode::Directional || draft.parameter != "speed"
+                    || draft.direction_parameter != HEADING || draft.sync_group != "gait" || draft.members.len() != 16
+                    || draft.members.iter().enumerate().any(|(i, member)| {
+                        let left = i as f32 / 16.;
+                        let right = (left + if i < 8 { 0.5 } else { 0.375 }).fract();
+                        member.threshold.parse::<f32>().ok() != Some(if i < 8 { 2. } else { 6. })
+                            || member.degrees.parse::<f32>().ok() != Some(((i % 8) * 45) as f32)
+                            || member.left_foot.parse::<f32>().ok() != Some(left)
+                            || member.right_foot.parse::<f32>().ok() != Some(right)
+                    })
+                { return Err("重新编辑未回显速度、方向、同步组或落脚标记".into()); }
+                verify_form(world, 16)? && action(world, run, window, Action::Cancel)
+            }
+            8 => action(world, run, window, Action::PlayMembers),
+            _ => {
+                let case = (stage - 9) / 4;
+                let Some(&(speed, heading, _)) = CASES.get(case) else {
+                    run.checks.insert("preview_unchanged".into(), json!(true));
+                    return capture(world, run);
+                };
+                match (stage - 9) % 4 {
+                    0 => action(world, run, window, Action::PreviewInputs),
+                    1 => field(world, Field::TestValue("speed".into()), &speed.to_string())
+                        && field(world, Field::TestValue(HEADING.into()), &heading.to_string()),
+                    2 => action(world, run, window, Action::Confirm),
+                    _ => observe(world, run, case)?,
+                }
+            }
+        })
+    }
 }

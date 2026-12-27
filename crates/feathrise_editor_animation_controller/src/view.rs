@@ -239,19 +239,18 @@ pub(super) fn mount(mut commands: Commands, hosts: Query<Entity, Added<DocumentC
                 padding: UiRect::all(px(10)), overflow: Overflow::clip(), ..column() }, BackgroundColor(c::PANEL_BG)))
                 .with_children(|p| {
                     p.spawn((PreviewControls, row()));
-                    // 为双层回执和等待原因保留固定高度，避免切换状态时移动 3D 画布。
-                    p.spawn((CurrentStatus, Text::default(), font(&h, 11.), TextColor(c::TEXT_MUTED),
-                        TextLayout::no_wrap(), Pickable::IGNORE,
-                        Node { width: percent(100), height: px(56), flex_shrink: 0., overflow: Overflow::clip(), ..default() }));
-                    // 生效规则独立滚动并预留固定高度；长规则名不截断，也不挤动实时模型画布。
-                    p.spawn((ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
-                        feathrise_editor_ui::EditorScrollArea,
-                        Node { height: px(72), flex_shrink: 0., overflow: Overflow::scroll_y(), ..column() }))
-                        .with_children(|p| {
-                            p.spawn((ActiveRules, Text::default(), font(&h, 11.), TextColor(c::TEXT_PRIMARY), Pickable::IGNORE,
-                                TextLayout::linebreak(LineBreak::AnyCharacter),
-                                Node { width: percent(100), min_width: px(0), min_height: px(32), flex_shrink: 0., ..default() }));
-                        });
+                    // 多方向联播可能列出整圈动作。两块回执共用定高滚动区，长名称可换行且不挤动画布。
+                    for (rules, height, color) in [(false, 56., c::TEXT_MUTED), (true, 72., c::TEXT_PRIMARY)] {
+                        p.spawn((ListScroll, RelativeCursorPosition::default(), ScrollPosition::default(),
+                            feathrise_editor_ui::EditorScrollArea,
+                            Node { height: px(height), flex_shrink: 0., overflow: Overflow::scroll_y(), ..column() }))
+                            .with_children(|p| {
+                                let mut text = p.spawn((Text::default(), font(&h, 11.), TextColor(color), Pickable::IGNORE,
+                                    TextLayout::linebreak(LineBreak::WordOrCharacter),
+                                    Node { width: percent(100), min_width: px(0), min_height: px(height), flex_shrink: 0., ..default() }));
+                                if rules { text.insert(ActiveRules); } else { text.insert(CurrentStatus); }
+                            });
+                    }
                     // 真实模型宿主保持稳定，重绘列表和弹框不能拆掉相机及动画时钟。
                     p.spawn((ControllerPreviewHost, Node { flex_grow: 1., flex_basis: px(0), min_height: px(70), ..column() }));
                 });
@@ -514,7 +513,8 @@ pub(super) fn present(mut commands: Commands, studio: Res<Studio>, docs: Res<Doc
 // 文本框自身保留正在输入的文本；播放器回执不重建模态草稿节点。
 fn dialog_signature(dialog: &Dialog) -> String {
     match dialog {
-        Dialog::Group(draft) => format!("group:{:?}:{}:{}:{}:{:?}", draft.kind, draft.id, draft.linear, draft.parameter,
+        Dialog::Group(draft) => format!("group:{:?}:{}:{:?}:{:?}:{:?}", draft.kind, draft.id, draft.mode,
+            (&draft.parameter, &draft.direction_parameter),
             draft.members.iter().map(|member| (&member.member.state, &member.member.mask, member.member.blend, member.member.looping)).collect::<Vec<_>>()),
         Dialog::State(draft) => format!("state:{}:{:?}:{}:{}:{:?}:{:?}", draft.id, draft.kind, draft.looping, draft.initial, draft.clip, draft.mask),
         Dialog::Rule(draft) => {
@@ -786,10 +786,15 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
     let playing = adopted_status.filter(|_| studio.playing);
     let mixing_rules = playing.map_or(&[][..], |status| status.active_mixing_rule_indices.as_slice());
     let samples = playing.map_or(&[][..], |status| status.blend_samples.as_slice());
-    let live_track = |kind| tracks.into_iter().flatten().find(|layer| layer.kind == kind);
-    let current = live_track(studio.preview_layer);
     let english = matches!(locale.as_deref(), Some(EditorLocale::English));
     let w = Words(english);
+    // 状态栏只显示当前支撑脚。相位每帧推进，不应因此重绘全部状态和规则行。
+    let support = |phase: f32| if phase < 0.5 { w.label(" · 左脚支撑", " · Left support") } else { w.label(" · 右脚支撑", " · Right support") };
+    let displayed = |s: &feathrise_character::character_animation::BlendSampleStatus| (
+        s.rule, s.member, s.region, s.value, s.direction_degrees, s.weight, s.support_phase.map(support)
+    );
+    let live_track = |kind| tracks.into_iter().flatten().find(|layer| layer.kind == kind);
+    let current = live_track(studio.preview_layer);
     let state = current.map(|layer| layer.state.as_str());
     let requested = studio.preview_target();
     // 直接切换会先记录目标，再收到播放器回执；停止的层不显示过期请求。
@@ -825,7 +830,7 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
         })
         || key.waiting_target.as_deref() != waiting_target || key.waiting_reason.as_deref() != waiting_reason
         || key.overlays.len() != overlays.len() || key.overlays.iter().zip(overlays).any(|((kind, state), now)| *kind != now.kind || *state != now.state)
-        || key.mixing_rules != mixing_rules || key.samples != samples
+        || key.mixing_rules != mixing_rules || key.samples.iter().map(displayed).ne(samples.iter().map(displayed))
         || key.playing != studio.playing || key.adopted != adopted
         || key.layer != Some(studio.preview_layer));
     if changed {
@@ -912,13 +917,26 @@ pub(super) fn feedback(mut commands: Commands, studio: Res<Studio>, docs: Res<Do
                 w.label("切换规则", "Transition rules"), if transitions.is_empty() { none.to_owned() } else { transitions.join("、") });
             // 只显示 SDK 实际写入的权重，重复的骨骼分区不重复列出相同结果。
             let mut shown = HashSet::new();
+            let mut previous = None;
             for sample in samples {
                 if !shown.insert((sample.rule, sample.member, sample.weight.to_bits())) { continue; }
                 let Some(rule) = definition.groups.get(sample.rule) else { continue; };
                 let Some(member) = rule.members.get(sample.member) else { continue; };
                 if let Some(axis) = &rule.blend_space {
-                    rules.push_str(&format!("\n{} = {} · {} {:.1}%", axis.parameter, sample.value,
-                        state_name(definition, member.layer, &member.state), sample.weight * 100.));
+                    // 同一规则的两档走跑共享输入。每档的方向邻点排在一起，独立计时的成员不借用支撑脚。
+                    let side = sample.support_phase.map(support);
+                    let heading = (sample.rule, side);
+                    let row = (heading, axis.thresholds[sample.member]);
+                    if previous.is_none_or(|(key, _)| key != heading) {
+                        rules.push_str(&format!("\n{}={}", axis.parameter, sample.value));
+                        if let (Some(direction), Some(degrees)) = (&axis.direction, sample.direction_degrees) {
+                            rules.push_str(&format!(" · {}={degrees}°", direction.parameter));
+                        }
+                        if let Some(side) = side { rules.push_str(side); }
+                    }
+                    rules.push_str(if previous == Some(row) { " · " } else { "\n" });
+                    rules.push_str(&format!("{} {:.1}%", state_name(definition, member.layer, &member.state), sample.weight * 100.));
+                    previous = Some(row);
                 }
             }
             for (mut text, active_rules) in &mut current_status { text.set_if_neq(Text::new(if active_rules { rules.clone() } else { label.clone() })); }

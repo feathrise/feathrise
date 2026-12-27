@@ -88,6 +88,9 @@ pub(super) struct GroupMemberDraft {
     pub weight: String,
     /// 随成员一起增删，不随排序或临时切回固定权重而错位。
     pub threshold: String,
+    pub degrees: String,
+    pub left_foot: String,
+    pub right_foot: String,
     pub bones: String,
 }
 
@@ -98,12 +101,17 @@ pub(super) struct GroupDraft {
     pub existing: bool,
     pub name: String,
     pub upper_body_root: String,
-    pub linear: bool,
+    pub mode: BlendMode,
     pub parameter: String,
+    pub direction_parameter: String,
+    pub sync_group: String,
     pub members: Vec<GroupMemberDraft>,
     /// 多选只作为配置成员；规则自身不拥有播放入口或播放时间。
     pub additions: Vec<feathrise_character::character_animation::GroupMember>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BlendMode { Fixed, Linear, Directional }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum RuleKind { #[default] Transition, Mixing }
