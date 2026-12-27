@@ -58,6 +58,13 @@ pub(super) async fn adjust_and_save(
 }
 
 pub(super) fn verify_clips(animated: &AnimationDocument, saved: &AnimationDocument) -> Result<Vec<Value>, String> {
+    // 重开后用真实节点号和父链核对蒙皮，不能仅凭同名动作判断引用未变。
+    let joints = animated.skin_preview_topology();
+    if joints != saved.skin_preview_topology()
+        || joints.iter().any(|j| animated.nodes[j.node].name != saved.nodes[j.node].name)
+    {
+        return Err("重开后蒙皮的节点、父链或关节名发生变化".into());
+    }
     if saved.clips.len() != animated.clips.len() {
         return Err("重开后动画数量不符".into());
     }
@@ -71,7 +78,8 @@ pub(super) fn verify_clips(animated: &AnimationDocument, saved: &AnimationDocume
         }
         for (before, after) in expected.channels.iter().zip(&clip.channels) {
             after.validate()?;
-            if before.node != after.node || before.path != after.path || before.keys.len() != after.keys.len()
+            if before.node != after.node || before.node_name != after.node_name
+                || before.path != after.path || before.keys.len() != after.keys.len()
                 || after.sample(0.) != after.sample(clip.duration())
                 || before.keys.iter().zip(&after.keys).any(|(a,b)| a.time != b.time
                     || a.value.iter().zip(&b.value).any(|(x,y)| (x - y).abs() > 1e-5))
@@ -92,7 +100,7 @@ pub(super) fn manual_joint(path: &Path) -> Result<Value, String> {
         let mut joints = skin.joints();
         let root = joints.next().ok_or("骨架没有根关节")?;
         let child = joints.nth(64).ok_or("重开后缺少新挤出的末端骨骼")?;
-        if root.name() != Some("mixamorig:Hips") || !root.children().any(|node| node.index() == child.index())
+        if root.name() != Some("Hips") || !root.children().any(|node| node.index() == child.index())
             || !child.name().is_some_and(|name| name.starts_with("Bone.") && name.ends_with("tool"))
             || !bevy::math::Quat::from_array(child.transform().decomposed().1)
                 .abs_diff_eq(bevy::math::Quat::from_rotation_y(15.0_f32.to_radians()), 1e-5)
@@ -101,7 +109,7 @@ pub(super) fn manual_joint(path: &Path) -> Result<Value, String> {
             || identity.replace(child.index()).is_some_and(|previous| previous != child.index())
         { return Err("新增关节的父级、静置姿态或逆绑定未保留".into()); }
     }
-    Ok(json!({"node":identity.ok_or("新增关节未绑定")?,"parent":"mixamorig:Hips","offset":[0.,0.2,0.],"suffix":"tool","roll_degrees":15}))
+    Ok(json!({"node":identity.ok_or("新增关节未绑定")?,"parent":"Hips","offset":[0.,0.2,0.],"suffix":"tool","roll_degrees":15}))
 }
 
 fn publish(document: &AnimationDocument, path: &Path) -> Result<AnimationDocument, String> {
@@ -130,7 +138,7 @@ fn adjust_shoulder(
         }
     }
     let (surface, vertex, arm, _) = doc.surfaces().enumerate().filter_map(|(surface, part)| {
-        let arm = part.skin.joints.iter().position(|bone| bone.name == "mixamorig:LeftArm")?;
+        let arm = part.skin.joints.iter().position(|bone| bone.name == "LeftArm")?;
         let center = part.skin.joints[arm].rest;
         let (vertex, dist) = doc.rest_positions(surface).iter().enumerate()
             .filter(|(_, p)| counts[&(part.node, p.to_array().map(f32::to_bits))] > 1)

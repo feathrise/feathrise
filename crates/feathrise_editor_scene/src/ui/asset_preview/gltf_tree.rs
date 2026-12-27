@@ -1273,9 +1273,10 @@ mod selection_tests {
         // 外部动作源节点 0 映射到角色节点 1。画布/时间轴选骨和结束修权应恢复同一行。
         use feathrise_editor_animation_model::{request::{PreviewRigAnimation, RigPreviewRequest}, types::{BindingIdentity, EmbeddedNodeIndex}};
         let motion = root.join("motions/turn.glb");
+        let (source, mapping) = feathrise_editor_animation::test_support::reordered_hip_binding();
         let (revision, request) = {
             let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
-            animation.sessions.insert(motion.clone(), Session::new(test_document()));
+            animation.sessions.insert(motion.clone(), Session::new(source));
             animation.rig_preview = Some(RigPreviewRequest { ticket: 12, source: motion.clone(), ready: true, failed: false,
                 request: PreviewRigAnimation { model_path: path.into(), animation_path: "motions/turn.glb".into(), clip_index: 0,
                     host_path: path.into(), host_generation: 9, host_tab: 4, asset_root: root, recheck_source: false } });
@@ -1291,8 +1292,7 @@ mod selection_tests {
         let joint = app.world_mut().spawn(EmbeddedNodeIndex(1)).id();
         let mut binding = super::super::animation::WeightBinding {
             identity: Some(BindingIdentity { source: motion, revision, request, model: path.into(), retarget: true, target: None, embedded_generation: None }),
-            active: true, mapping: Some(SkeletonMapping { names: [("不同骨骼".into(), 0)].into_iter().collect(),
-                embedded_nodes: default(), retarget: None }), ..default()
+            active: true, mapping: Some(mapping), ..default()
         };
         binding.banks[0].root = Some(joint);
         binding.banks[0].nodes.insert(0, joint);

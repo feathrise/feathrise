@@ -480,9 +480,32 @@ pub(super) fn verify(
             ));
         }
         let joints = node.skin().map_or(0, |skin| skin.joints().len());
-        if skinned && joints != 65
-        {
-            return Err("基础人形没有完整绑骨".into());
+        if let Some(skin) = node.skin() {
+            use feathrise_scene_content::{humanoid as joints_api, sockets};
+            let mut names = std::collections::HashMap::new();
+            for joint in skin.joints() {
+                let name = joint.name().ok_or("内置人形缺少关节名")?;
+                joints_api::validate(name)?;
+                names.insert(name, joint.index());
+            }
+            if joints != 65 || names.len() != joints || !names.contains_key("Hips") || !names.contains_key("Spine") {
+                return Err("内置人形应有 65 个名称唯一且不带前缀的关节".into());
+            }
+            // 从本次落盘的实际节点读取语义。未制作显式挂点时，新旧手骨配置均应落到同一个蒙皮节点。
+            let mut body = joints_api::Bindings::default();
+            for n in glb.nodes() {
+                let role = n.extras().as_ref().map(|raw| joints_api::parse_extras(raw.get())).transpose()?.flatten();
+                body.insert(n.index(), n.name().unwrap_or_default(), role.as_deref());
+            }
+            for (hand, socket) in [("LeftHand", sockets::LEFT_HAND), ("RightHand", sockets::RIGHT_HAND)] {
+                let index = *names.get(hand).ok_or("内置人形缺少手骨")?;
+                for target in [hand, socket, &format!("mixamorig:{hand}")] {
+                    if sockets::resolve(target, &body) != Some((index, false)) {
+                        return Err(format!("挂点 {target} 没有解析到关节 {index}"));
+                    }
+                }
+                proof["hands"][hand] = json!(index);
+            }
         }
         proof[path] = json!({"vertices":vertices.len(),"joints":joints,"tip":tip,"pose":"A","height":top,"leg":inseam,"waist":girth});
     }

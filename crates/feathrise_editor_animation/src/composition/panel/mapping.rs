@@ -1,6 +1,6 @@
 //! 角色自身的人形定义和跨文件映射共用选骨、分页和结构历史。前者只编辑当前模型一列。
 use super::{view::{button, wrap}, *};
-use crate::retarget::{self, Plan};
+use crate::retarget::Plan;
 use bevy::tasks::{AsyncComputeTaskPool, Task, futures::check_ready};
 use feathrise_editor_core::retirement::AuthoringRetirement;
 use feathrise_editor_ui::localization::EditorLocale;
@@ -164,7 +164,8 @@ pub(super) fn input(action: Action, panel: &mut State, state: &mut AnimationEdit
             state.stop_rig_preview();
             state.queue_structure_edit_if_changed(target.source_path(), target, move |draft| {
                 if let Some(source) = source {
-                    retarget::mapped(&source, &frozen, &plan)?;
+                    // 应用时只核对骨架。已确认留空的可选轨随方案保存，在每个实际片段上独立检查。
+                    plan.mapping()?;
                     draft.set_humanoid_profile(&plan.key, &plan.profile(&source, &frozen))
                 } else {
                     draft.set_joint_definition(&plan.choices[1], &plan.joint_definition(&frozen)?)
@@ -219,9 +220,9 @@ pub(super) fn labels(panel: Res<State>, selection: Res<GlbTreeSelection>, locale
                 if plan.saved { "Saved" } else { "Auto match" }),
             (None, None) if defining => format!("{} · 人形定义  {page}/{pages}\n先选部位再指定目标骨。* 为必需项，可选项留空时按骨名匹配。应用后保存 GLB。",
                 if plan.saved { "已加载定义" } else { "自动匹配" }),
-            (None, None) if english => format!("{} · Motion → Character  {page}/{pages}\nIn-place rotation preserves bone length. Applying skips unpaired ends. Save the GLB to reuse.",
+            (None, None) if english => format!("{} · Motion → Character  {page}/{pages}\nIn-place rotation preserves bone length. Review blank optional targets before applying. Save the GLB to reuse.",
                 if plan.saved { "Saved map" } else { "Auto match" }),
-            (None, None) => format!("{} · 动作 → 角色  {page}/{pages}\n原地旋转，保留角色骨长。应用时忽略未配对的末端骨，保存 GLB 后复用。",
+            (None, None) => format!("{} · 动作 → 角色  {page}/{pages}\n原地旋转，保留角色骨长。请核对留空的可选目标骨，应用并保存 GLB 后复用。",
                 if plan.saved { "已加载方案" } else { "自动匹配" }),
             (None, Some(side)) => {
                 let label = if english { ["Pick source", "Pick target"] } else { ["指定源骨", "指定目标骨"] };

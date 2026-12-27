@@ -30,6 +30,25 @@ pub fn install_binding_ready(app: &mut App) {
     app.add_observer(crate::binding::ready);
 }
 
+/// 源文件先存髋骨再存包装根，目标顺序相反。树选骨需使用正式映射，不能按显示名或同号猜测。
+pub fn reordered_hip_binding() -> (crate::data::AnimationDocument, crate::types::SkeletonMapping) {
+    use crate::{data::{Keyframe, tests::test_scene}, retarget};
+    let target = retarget::tests::test_rig(1., 0., 0.);
+    let mut raw = target.source_structure().json().clone();
+    raw["nodes"].as_array_mut().unwrap().swap(0, 1);
+    raw["nodes"][1]["children"][0] = 0.into();
+    raw["scenes"][0]["nodes"][0] = 1.into();
+    raw["skins"][0]["joints"][0] = 0.into();
+    let mut source = test_scene(&raw);
+    let mut clip = source.new_imported_clip("转身");
+    clip.push_transform_channel(0, &source.nodes[0].name, "rotation", vec![Keyframe {
+        time: 0., value: Quat::from_rotation_y(0.5).to_array().into(), in_tangent: vec![], out_tangent: vec![],
+    }]).unwrap();
+    source.clips.push(clip);
+    let mapping = retarget::mapping(&source, &target).unwrap();
+    (source, mapping)
+}
+
 pub fn spawn_bound_model(world: &mut World, bank: usize) -> Entity {
     world.spawn((crate::components::BoundModel(bank), Visibility::Inherited)).id()
 }

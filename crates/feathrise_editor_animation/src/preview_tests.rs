@@ -328,8 +328,8 @@ fn paused_seek_withdraws_the_old_candidate_before_publication() {
 
 #[test]
 fn pose_budget_counts_mapped_joints_and_publishes_the_complete_model() {
-    use crate::types::{ModelBank, SkeletonMapping};
-    use feathrise_editor_animation_model::retarget::{JointCorrection, RigRetarget};
+    use crate::{data::Keyframe, retarget::{mapping, tests::test_rig}, types::ModelBank};
+    use serde_json::json;
 
     fn tick(
         mut commands: Commands,
@@ -345,10 +345,10 @@ fn pose_budget_counts_mapped_joints_and_publishes_the_complete_model() {
         }
     }
 
-    // 复现 66 个源节点映射到 49 个关节的动作，末关节仍位于第 64 号源节点。
-    let sparse: Vec<_> = (0..15).chain(23..39).chain(47..65).collect();
+    // 保留完整人形父链，分别用稀疏关节编号和超出一次写入预算的连续编号检查双缓冲。
+    let sparse: Vec<usize> = (1..=15).chain(23..39).chain(47..65).collect();
     assert_eq!(sparse.len(), 49);
-    for mapped in [sparse, (0..65).collect()] {
+    for mapped in [sparse, (1..=65).collect()] {
         let mut app = App::new();
         let scene = app.world_mut().spawn(Visibility::Inherited).id();
         let banks: [ModelBank; 2] = std::array::from_fn(|_| {
@@ -360,27 +360,31 @@ fn pose_budget_counts_mapped_joints_and_publishes_the_complete_model() {
             ModelBank { root: Some(root), nodes, scanned: true, ..default() }
         });
         let target = banks[1].root.unwrap();
-        let last_joint = banks[1].nodes[&64];
-        let mut document = super::super::data::tests::test_document();
-        document.nodes.resize_with(66, || node(None));
-        let mut pose = prepare_pose(Arc::new(document), 0, 0.25);
-        let mut corrections = vec![None; pose.local.len()];
-        for &index in &mapped {
-            corrections[index] = Some(JointCorrection {
-                rest: Transform::from_xyz(1.0, 0.0, 0.0),
-                before: Quat::IDENTITY,
-                after: Quat::IDENTITY,
-            });
+        let last_joint = banks[1].nodes[mapped.last().unwrap()];
+        let mut json = test_rig(1., 0., 0.).source_structure().json().clone();
+        let nodes = json["nodes"].as_array_mut().unwrap();
+        let body = nodes.pop().unwrap();
+        for i in 16..=65 {
+            nodes.push(json!({"name": format!("附件{i}"), "translation": [1., 0., 0.]}));
         }
-        let rig = RigRetarget { corrections, clips: vec![true], bounds: pose.bounds, target: None };
-        pose.model_local = Some(rig.sample(&pose.local));
+        nodes.push(body);
+        json["nodes"][1]["children"].as_array_mut().unwrap().extend((16..=65).map(|i| json!(i)));
+        json["skins"][0]["joints"] = json!(mapped);
+        json["scenes"][0]["nodes"] = json!([0, 66]);
+        let mut document = crate::data::tests::test_scene(&json);
+        let mut clip = document.new_imported_clip("全身");
+        clip.push_transform_channel(1, &document.nodes[1].name, "rotation", vec![Keyframe {
+            time: 0., value: Quat::IDENTITY.to_array().into(), in_tangent: vec![], out_tangent: vec![],
+        }]).unwrap();
+        document.clips.push(clip);
+        let mapping = mapping(&document, &document).unwrap();
+        let document = Arc::new(document);
+        let mut pose = prepare_pose(document.clone(), 0, 0.25);
+        apply_retarget(&mut pose, mapping.retarget.as_ref().unwrap()).unwrap();
+        assert_eq!(pose.model_local.as_ref().unwrap().len(), mapped.len());
         app.insert_resource(PreviewRuntime { pose: Some(Arc::new(pose)), applying: true, ..default() })
             .insert_resource(BindingState {
-                mapping: Some(SkeletonMapping {
-                    names: mapped.iter().map(|&index| (format!("关节{index}"), index)).collect(),
-                    retarget: Some(Arc::new(rig)),
-                    embedded_nodes: Default::default(),
-                }),
+                mapping: Some(mapping),
                 banks,
                 ..default()
             })
@@ -414,8 +418,9 @@ fn pose_budget_counts_mapped_joints_and_publishes_the_complete_model() {
         assert_eq!(app.world().get::<Visibility>(target), Some(&Visibility::Inherited));
         let binding = app.world().resource::<BindingState>();
         assert!(binding.active);
-        for &entity in binding.banks[1].nodes.values() {
-            assert_eq!(app.world().get::<Transform>(entity).unwrap().translation, Vec3::X);
+        for (&node, &entity) in &binding.banks[1].nodes {
+            let rest = document.nodes[node].rest_transform();
+            assert_eq!(app.world().get::<Transform>(entity).unwrap().translation, rest.translation);
         }
     }
 }

@@ -115,13 +115,14 @@ impl RigPoseTargets<'_, '_> {
             return None;
         }
         let rig = binding.mapping.as_ref()?.retarget.as_ref()?;
-        rig.corrections.get(node)?.as_ref()?;
+        let joint = rig.mapping.pair(node)?;
         let (world, parent) = self.joints.get(binding.node(runtime.front, node)?).ok()?;
         let parent = parent.map_or(Some(Quat::IDENTITY), |p| {
             self.joints.get(p.parent()).ok().map(|(transform, _)| transform.rotation())
         })?;
         // 目标局部旋转 = before × 源局部旋转 × after。用目标父级 × before 共轭消除显示坐标差异。
-        Some((world.translation(), Mat4::from_quat((parent * rig.before(node, &pose.local)).normalize())))
+        let prefix = joint.prefix(|i| pose.local[i].rotation);
+        Some((world.translation(), Mat4::from_quat((parent * prefix).normalize())))
     }
 }
 
@@ -581,22 +582,30 @@ mod tests {
     #[test]
     fn rig_rotation_uses_visible_target_joint_and_converts_back_to_source_axes() {
         use bevy::ecs::system::RunSystemOnce;
-        use feathrise_editor_animation_model::{
-            request::{PreviewRigAnimation, RigPreviewRequest},
-            retarget::{JointCorrection, RigRetarget},
-        };
-        use std::sync::Arc;
+        use feathrise_editor_animation_model::request::{PreviewRigAnimation, RigPreviewRequest};
+        use crate::{data::Keyframe, retarget::{mapping, tests::test_rig}};
 
         let (mut app, source, _) = super::super::editor_tests::app_context();
         let root = app.world().resource::<AnimationHost>().asset_root().to_owned();
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
-        let mut document = (*state.document_snapshot().unwrap()).clone();
-        let channel = &mut document.clips[0].channels[0];
-        channel.path = "rotation".into();
-        for key in &mut channel.keys {
-            key.value = Quat::IDENTITY.to_array().to_vec();
-        }
-        let node = channel.node;
+        let mut document = test_rig(1., 0., 0.);
+        let node = 4;
+        let mut clip = document.new_imported_clip("转臂");
+        clip.push_transform_channel(node, &document.nodes[node].name, "rotation", vec![Keyframe {
+            time: 0., value: Quat::IDENTITY.to_array().into(), in_tangent: vec![], out_tangent: vec![],
+        }]).unwrap();
+        document.clips.push(clip);
+        // 辅助骨位于可见关节之前。手柄的父空间必须与公共映射按真实父链算出的校正一致。
+        let mut target = test_rig(1., 0., -0.3);
+        let mut helper = target.nodes[node].clone();
+        helper.name = "手柄辅助骨".into();
+        helper.rotation = Quat::from_rotation_x(-0.4).to_array();
+        target.nodes[node].parent = Some(target.nodes.len());
+        target.nodes.push(helper);
+        let mapping = mapping(&document, &target).unwrap();
+        let pair = mapping.retarget.as_ref().unwrap().mapping.pair(node).unwrap();
+        let (before, after) = (pair.before, pair.after);
+        assert!(!before.abs_diff_eq(Quat::IDENTITY, 1e-5));
         *state.current_mut().unwrap() = Session::new(document);
         let revision = state.source_revision();
         state.rig_preview = Some(RigPreviewRequest {
@@ -612,26 +621,15 @@ mod tests {
         runtime.in_place_hidden_scene = Some(Entity::PLACEHOLDER);
         let request = state.model_binding_revision;
         let parent_rotation = Quat::from_rotation_y(0.6);
-        let before = Quat::from_rotation_x(0.4);
-        let after = Quat::from_rotation_z(-0.3);
         let parent = app.world_mut().spawn(GlobalTransform::from(Transform::from_rotation(parent_rotation))).id();
         let origin = Vec3::new(1.0, 2.0, 3.0);
         let joint = app.world_mut().spawn((GlobalTransform::from_translation(origin), ChildOf(parent))).id();
-        let mut corrections = vec![None; node + 1];
-        corrections[node] = Some(JointCorrection { rest: Transform::IDENTITY, before, after });
         let mut binding = BindingState {
             active: true,
             identity: Some(BindingIdentity {
                 source, revision, request, model: "rig.glb".into(), retarget: true, target: None, embedded_generation: None,
             }),
-            mapping: Some(SkeletonMapping {
-                names: default(), embedded_nodes: default(),
-                retarget: Some(Arc::new(RigRetarget {
-                    corrections, clips: vec![true],
-                    target: None,
-                    bounds: AssetPreviewModelBounds { minimum: Vec3::ZERO, maximum: Vec3::ONE },
-                })),
-            }),
+            mapping: Some(mapping),
             ..default()
         };
         binding.banks[0].scanned = true;

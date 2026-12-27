@@ -277,9 +277,10 @@ pub(crate) fn mixamo_skin(doc: &Value) -> Option<(&Value, HashSet<String>)> {
         .iter()
         .filter_map(|skin| Some((skin, joint_set(doc, skin)?)))
         .filter(|(_, names)| {
-            BODY_JOINTS
-                .iter()
-                .all(|bone| names.contains(&format!("mixamorig:{bone}")))
+            // 原生与 Blender 均按这 22 个标准部位拟合。新旧拼写同时占用一个部位时拒绝猜测。
+            BODY_JOINTS.iter().all(|&bone| {
+                names.contains(bone) != names.contains(&format!("mixamorig:{bone}"))
+            })
         });
     let (skin, names) = rigs.next()?;
     // 同一骨架可被多个 primitive 引用；同一文件内互不相同的两套骨架不作为自动参照。

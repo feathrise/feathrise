@@ -16,7 +16,7 @@ use bevy::{
     gltf::GltfAssetLabel,
     mesh::skinning::SkinnedMesh,
     prelude::*,
-    tasks::{IoTaskPool, futures::check_ready},
+    tasks::{AsyncComputeTaskPool, IoTaskPool, futures::check_ready},
     world_serialization::{WorldAsset, WorldAssetRoot, WorldInstanceReady},
 };
 use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER;
@@ -114,6 +114,11 @@ fn compatible(
         let target_index = *target_names
             .get(n.name.as_str())
             .ok_or_else(|| format!("模型缺少骨骼 {}", n.name))?;
+        if source.source_structure().json()["nodes"][i]["name"].as_str().is_none_or(|s| s.trim().is_empty())
+            || target.source_structure().json()["nodes"][target_index]["name"].as_str().is_none_or(|s| s.trim().is_empty())
+        {
+            return Err("无名骨骼不能按序号跨文件绑定，请明确人形定义或骨架映射".into());
+        }
         let other = &target.nodes[target_index];
         if names.insert(n.name.clone(), i).is_some() {
             return Err(format!("动画有重名骨骼 {}", n.name));
@@ -390,7 +395,10 @@ fn drive(
                             Some(_) => return Ok(None),
                             None => Arc::new(AnimationDocument::load(&path)?),
                         };
-                        super::retarget::mapping(&source, &target)?
+                        // 路径和文件读取完成后让计算池核对全骨架与片段，仍占用原单个绑定任务槽。
+                        AsyncComputeTaskPool::get().spawn(async move {
+                            super::retarget::mapping(&source, &target)
+                        }).await?
                     } else {
                         let target = AnimationDocument::load(&path)?;
                         compatible(&source, &target)?
@@ -452,7 +460,13 @@ fn drive(
     }
     let binding = &mut *binding;
     let mapping = binding.mapping.as_ref().unwrap();
-    let expected_nodes = if embedded { mapping.embedded_nodes.len() } else { mapping.names.len() };
+    let expected_nodes = if embedded {
+        mapping.embedded_nodes.len()
+    } else if let Some(rig) = &mapping.retarget {
+        rig.mapping.pairs().len()
+    } else {
+        mapping.names.len()
+    };
     for bank in &mut binding.banks {
         if !bank.ready || bank.scanned {
             continue;
@@ -491,6 +505,9 @@ fn drive(
                 }
                 let source = if embedded {
                     indices.get(*entity).ok().map(|index| index.0).filter(|index| mapping.embedded_nodes.contains(index))
+                } else if let Some(rig) = &mapping.retarget {
+                    // 目标 GLB 的实际节点号由加载器登记。仅兼容预览继续沿用原来的同名绑定。
+                    indices.get(*entity).ok().and_then(|index| rig.mapping.source_for_target(index.0))
                 } else {
                     names.get(*entity).ok().and_then(|name| mapping.names.get(name.as_str()).copied())
                 };
@@ -521,7 +538,8 @@ fn drive(
         let status = match &mapping.retarget {
             Some(rig) if rig.supports(editor.active_clip()) && editor.editing_animation() => "当前角色预览 · 正在编辑源动画",
             Some(rig) if rig.supports(editor.active_clip()) => "动作已重定向 · 原地播放 · 预览只读",
-            Some(_) => "该动作片段没有可重定向的骨骼旋转",
+            Some(rig) => rig.clips.get(editor.active_clip()).and_then(|clip| clip.as_ref().err())
+                .map_or("所选动作片段已改变", String::as_str),
             None if embedded => "正在预览当前模型的内嵌动作",
             None => "角色已绑定 · 同骨架蒙皮预览",
         };
