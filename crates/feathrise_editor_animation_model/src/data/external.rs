@@ -3,19 +3,11 @@
 use super::{reader::{array, decode_buffer_uri, read_chunk_ranges, JSON_CHUNK}, types::AnimationDocument};
 use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, TaskPool};
 use sha2::{Digest, Sha256};
-use std::{collections::BTreeSet, io::{self, Read}, path::{Component, Path, PathBuf}, sync::Arc};
+use std::{collections::BTreeSet, io, path::{Component, Path, PathBuf}, sync::Arc};
 
 /// 在后台按块复核已冻结字节；路径归属和目标身份由对应文件的调用方校验。
 pub fn file_matches_bytes(path: &Path, expected: &[u8]) -> io::Result<bool> {
-    let mut file = std::fs::File::open(path)?;
-    let mut remaining = expected;
-    let mut buffer = [0_u8; 64 * 1024];
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 { return Ok(remaining.is_empty()); }
-        if remaining.get(..read) != Some(&buffer[..read]) { return Ok(false); }
-        remaining = &remaining[read..];
-    }
+    feathrise_editor_assets::files::reader_matches_bytes(std::fs::File::open(path)?, expected)
 }
 
 struct ExternalInput {

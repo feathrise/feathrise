@@ -12,6 +12,18 @@ use feathrise_scene_content::{
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0); // 只用于临时文件唯一后缀。
 
+/// 外链整文件和 GLB 目录都按块复核冻结字节。调用方限定读取范围，按需包裹 CancelRead。
+pub fn reader_matches_bytes(mut reader: impl Read, expected: &[u8]) -> io::Result<bool> {
+    let mut remaining = expected;
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = reader.read(&mut buffer)?;
+        if read == 0 { return Ok(remaining.is_empty()); }
+        if remaining.get(..read) != Some(&buffer[..read]) { return Ok(false); }
+        remaining = &remaining[read..];
+    }
+}
+
 /// GLB 目录、贴图文件和内存解码共用。放在 BufReader 内侧，按读取批次响应取消。
 pub struct CancelRead<'a, R> {
     pub inner: R,

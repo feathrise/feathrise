@@ -117,6 +117,7 @@ enum Stage {
     VerifyStandaloneGlbTree,
     CollapseDirectory,
     OpenGlbFileInfo,
+    ReadGlbStatistics,
     CloseGlbFileInfo,
     OpenGlbMore,
     CaptureGlbMore,
@@ -154,6 +155,8 @@ enum Stage {
     AwaitReplacement,
     ChooseModel,
     ReplacementCapture,
+    SelectReplacement,
+    ReadReplacementStatistics,
     ReturnProjectRoot,
     VerifyProjectRoot,
     OpenFrameSettings,
@@ -712,10 +715,28 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                 return Ok(None);
             }
             run.inspector_view = Some(world.resource::<AssetPreviewNavigation>().view);
+            Stage::ReadGlbStatistics
+        }
+        Stage::ReadGlbStatistics => {
+            glb_inspector_keeps_view(world, run)?;
+            if visible(world, |group: &GlbInspectorGroup| *group == GlbInspectorGroup::FileInfo).is_none()
+                || !capture_statistics(world, run, window, HERO, "hero-statistics.png")? {
+                return Ok(None);
+            }
             Stage::CloseGlbFileInfo
         }
         Stage::CloseGlbFileInfo => {
             glb_inspector_keeps_view(world, run)?;
+            // 末行截图可能已经滚走标题，先用同一栏的滚轮回到顶部再点击折叠。
+            if let Some(group) = visible(world, |group: &GlbInspectorGroup| *group == GlbInspectorGroup::FileInfo)
+                && let Some(panel) = inspector_scroll(world, group)
+                && let Some(layout) = world.get::<ComputedNode>(panel)
+                && layout.scroll_position.y > 0.5
+            {
+                let distance = layout.scroll_position.y + 1.0;
+                scroll_inspector(world, window, panel, distance);
+                return Ok(None);
+            }
             if visible(world, |group: &GlbInspectorGroup| *group == GlbInspectorGroup::FileInfo).is_none()
                 || !click(world, run, window, |toggle: &GlbInspectorToggle| *toggle == GlbInspectorToggle::FileInfo)
             {
@@ -1054,10 +1075,11 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             Stage::VerifyOrdinaryMotion
         }
         Stage::VerifyOrdinaryMotion => {
+            let Some(text) = validation_details_text(world) else { return Ok(None); };
             if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(MOTIONS)
                 || world.resource::<SceneEditorSidebarState>().right != EditorRightSidebarTab::Assets
                 || active_hero(world) != run.tab
-                || !validation_details_text(world).is_some_and(|text| text.contains("网格 0") && text.contains("动画 2"))
+                || !text.contains("网格 0") || !text.contains("动画 2")
             {
                 return Ok(None);
             }
@@ -1065,7 +1087,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                 return Err("普通文件卡点击时打开了片段菜单".into());
             }
             run.steps.insert("ordinary_motion_properties".into(), json!({
-                "path":MOTIONS,"model_tab":run.tab,"asset_type":"Animation",
+                "path":MOTIONS,"model_tab":run.tab,"asset_type":"Animation","statistics":text,
             }));
             Stage::Replace
         }
@@ -1111,6 +1133,21 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             run.steps.insert("replacement_thumbnail".into(), json!({
                 "asset":MOTIONS,"source_bytes":size,"texture_size":texture.to_array(),
             }));
+            Stage::SelectReplacement
+        }
+        Stage::SelectReplacement => {
+            // 重新分类可能移除旧选区。只在需要时从当前文件行重新选取，中央仍应是原角色。
+            if world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(MOTIONS)
+                || world.resource::<SceneEditorSidebarState>().right != EditorRightSidebarTab::Assets
+                || run.click.is_some()
+            {
+                let row = asset_row(world, MOTIONS);
+                if !click_entity(world, run, window, row) { return Ok(None); }
+            }
+            Stage::ReadReplacementStatistics
+        }
+        Stage::ReadReplacementStatistics => {
+            if !capture_statistics(world, run, window, MOTIONS, "shared-statistics.png")? { return Ok(None); }
             Stage::ReturnProjectRoot
         }
         Stage::ReturnProjectRoot => {
@@ -1684,6 +1721,61 @@ fn narrow_menu(world: &mut World, window: Entity) -> Option<Value> {
             "filter":format!("{filter:?}"),"min":rect.min.to_array(),"max":rect.max.to_array()
         })).collect::<Vec<_>>(),
     }))
+}
+
+fn inspector_scroll(world: &mut World, label: Entity) -> Option<Entity> {
+    world.query::<&ChildOf>().query(world).iter_ancestors(label)
+        .find(|&e| world.get::<crate::components::SceneEditorRightPanelScroll>(e).is_some())
+}
+
+fn scroll_inspector(world: &mut World, window: Entity, panel: Entity, y: f32) {
+    use bevy::input::{mouse::{MouseScrollUnit, MouseWheel}, touch::TouchPhase};
+    if !world.get::<bevy::ui::RelativeCursorPosition>(panel).is_some_and(|cursor| cursor.cursor_over()) {
+        let center = world.get::<UiGlobalTransform>(panel).unwrap().translation.as_dvec2();
+        move_cursor(world, window, center);
+        return;
+    }
+    let y = y * world.get::<ComputedNode>(panel).unwrap().inverse_scale_factor();
+    window_event(world, MouseWheel { window, unit: MouseScrollUnit::Pixel, x: 0., y, phase: TouchPhase::Moved });
+}
+
+fn capture_statistics(world: &mut World, run: &mut Run, window: Entity, path: &str, name: &str) -> Result<bool, String> {
+    if active_hero(world) != run.tab || world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(path)
+        || world.resource::<SceneEditorSidebarState>().right != EditorRightSidebarTab::Assets {
+        return Ok(false);
+    }
+    let Some(text) = validation_details_text(world) else { return Ok(false); };
+    if !text.contains("磁盘版本") { return Ok(false); }
+    let Some(label) = visible(world, |label: &Text| label.0 == text) else { return Ok(false); };
+    let Some(panel) = inspector_scroll(world, label) else { return Ok(false); };
+    let (Some(layout), Some(clip)) = (
+        world.get::<TextLayoutInfo>(label), world.get::<bevy::ui::CalculatedClip>(label),
+    ) else { return Ok(false); };
+    // 与 UI 字形绘制使用同一内容原点。按实际换行取末四行的物理边界，避免只检查 Text 外壳。
+    let Some(last) = layout.glyphs.last() else { return Ok(false); };
+    if last.line_index as usize + 1 < text.lines().count() { return Ok(false); }
+    let Some(tail) = crate::ui::list_layout::glyph_bounds_from(world, label, last.line_index.saturating_sub(3))
+        else { return Ok(false); };
+    let panel_rect = crate::ui::list_layout::physical_rect(world.get::<ComputedNode>(panel).unwrap(),
+        world.get::<UiGlobalTransform>(panel).unwrap());
+    let Some(view) = feathrise_editor_ui::clipped_ui_bounds(clip, panel_rect) else { return Ok(false); };
+    let delta = crate::ui::list_layout::visible_delta(view, tail);
+    if delta != 0.0 {
+        scroll_inspector(world, window, panel, -delta - delta.signum() * 4.);
+        return Ok(false);
+    }
+    if !clip.contains_point(tail.min) || !clip.contains_point(tail.max) {
+        return Err(format!("文件统计末行横向越界 {tail:?} / {view:?}"));
+    }
+    // 上三行只参与布局核对。像素证据单独取末行，避免前几行的亮字掩盖末行漏绘。
+    let Some(line) = crate::ui::list_layout::glyph_bounds_from(world, label, last.line_index)
+        else { return Ok(false); };
+    let region = URect::from_corners(line.min.ceil().as_uvec2(), line.max.floor().as_uvec2());
+    if !capture_region(world, run, name, Some(evidence::Region::Statistics(region)))? { return Ok(false); }
+    run.steps.insert(name.into(), json!({"path":path, "text":text, "model_tab":run.tab,
+        "last_line_px":[region.min.to_array(), region.max.to_array()],
+        "tail_px":[tail.min.to_array(), tail.max.to_array()], "clip_px":[view.min.to_array(), view.max.to_array()]}));
+    Ok(true)
 }
 
 fn capture(world: &mut World, run: &mut Run, filename: &str) -> Result<bool, String> {

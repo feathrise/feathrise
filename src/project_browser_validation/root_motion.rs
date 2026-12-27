@@ -2,7 +2,7 @@
 use super::*;
 use bevy::{
     gltf::gltf::Gltf,
-    prelude::{Mat4, Quat, Vec3},
+    prelude::{Mat4, Quat},
 };
 use feathrise_editor_animation_model::data::{
     AnimationDocument, Clip, sampled_local, world_matrices_under,
@@ -15,12 +15,6 @@ const EPS: f32 = 2e-4;
 fn sample(doc: &AnimationDocument, clip: &Clip, hips: usize, time: f32) -> Mat4 {
     let local = sampled_local(&doc.nodes, &clip.channels, time);
     world_matrices_under(&doc.nodes, &local, Mat4::IDENTITY)[hips]
-}
-
-fn vector(value: &Value) -> Result<Vec3, String> {
-    serde_json::from_value(value.clone())
-        .map(Vec3::from_array)
-        .map_err(|e| e.to_string())
 }
 
 /// 来源绕 Y 轴 90°，静置腿长为目标的 0.8 倍。直接给定夹具换算后的终点，避免用待验算法算期望。

@@ -4,6 +4,7 @@ pub(crate) mod fixture;
 mod root_motion;
 mod cleanup;
 
+use bevy::prelude::Vec3;
 use crate::{build_process::{self, BuildControl}, project::Project};
 use feathrise_editor_animation::workflow_validation::contact::{self, Case};
 use serde_json::{Value, json};
@@ -21,6 +22,12 @@ const OWNER: &str = ".project-browser-owner.json";
 const PURPOSE: &str = "owned-project-browser-validation";
 const RIG_CONTROLS: &str = "FEATHRISE_RIG_CONTROLS_VALIDATION";
 const CHARACTER: &str = "FEATHRISE_CHARACTER_AUTHOR_VALIDATION";
+
+fn vector(value: &Value) -> Result<Vec3, String> {
+    serde_json::from_value(value.clone())
+        .map(Vec3::from_array)
+        .map_err(|e| e.to_string())
+}
 
 pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     if !report.is_absolute() || report.exists() {
@@ -56,7 +63,12 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         return Err("正式空工程路径或资产根与本轮夹具不一致".into());
     }
     let assets = root.join("assets");
-    let mut original = fixture::prepare(&assets)?;
+    // 只有工程目录路径会把动作原子替换为共享网格。角色专项继续使用自己的静态模型基线。
+    let mut original = if std::env::var_os(CHARACTER).is_some() {
+        fixture::prepare(&assets)?
+    } else {
+        fixture::prepare_browser(&assets)?
+    };
     original.insert(fixture::AUTHOR.into(), fixture::prepare_author(&assets)?);
     original.insert(fixture::QUADS.into(), fixture::prepare_quads(&assets)?);
     original.insert(fixture::SKIN_AUTHOR.into(), fixture::prepare_skin_author(&assets)?);
@@ -154,6 +166,40 @@ fn verify_browser(
         || steps["glb_more_keeps_view"] != true
     {
         return Err("紧凑 GLB 属性、文件信息折叠或更多菜单没有实际窗口证据".into());
+    }
+    // 独立按夹具的三角形和引用关系核对实际 UI 文本，不调用生产统计器计算期望值。
+    let hero = &steps["hero-statistics.png"];
+    let shared = &steps["shared-statistics.png"];
+    let motion = &steps["ordinary_motion_properties"];
+    for name in ["hero-statistics.png", "shared-statistics.png"] {
+        let read = |field: &str| serde_json::from_value::<[[f32; 2]; 2]>(steps[name][field].clone())
+            .map_err(|_| format!("{name} 缺少 {field} 实际像素范围"));
+        let (tail, clip, last) = (read("tail_px")?, read("clip_px")?, read("last_line_px")?);
+        let capture = &proof["window"]["screenshots"][name];
+        // 末行像素只能来自末四行内、截图有效范围内的单行字形框，不能拿前几行代替。
+        let size = [capture["width"].as_u64().unwrap_or(0), capture["height"].as_u64().unwrap_or(0)];
+        if (0..2).any(|i| tail[0][i] < clip[0][i] || tail[1][i] > clip[1][i]
+            || last[0][i] < tail[0][i] || last[0][i] >= last[1][i] || last[1][i] > tail[1][i]
+            || last[0][i] < 0. || last[1][i] > size[i] as f32)
+            || capture["last_line_px"] != steps[name]["last_line_px"]
+            || capture["statistics_text_pixels"].as_u64().is_none_or(|n| n < 32) {
+            return Err(format!("{name} 统计末行被裁切或没有实际文字像素"));
+        }
+    }
+    let bytes = fs::metadata(assets.join(fixture::MOTIONS)).map_err(|e| e.to_string())?.len();
+    let contains = |text: &Value, parts: &[&str]| text.as_str().is_some_and(|s| parts.iter().all(|part| s.contains(*part)));
+    if hero["path"] != fixture::HERO || shared["path"] != fixture::MOTIONS
+        || hero["model_tab"] != motion["model_tab"] || shared["model_tab"] != motion["model_tab"]
+        || !contains(&hero["text"], &["场景 2 · 节点 51 · 网格 1", "蒙皮 1 · 动画 0", "关节 49 · 蒙皮节点 1",
+            "图元定义 1 · 有索引 0 · 无索引 1", "按定义 · 顶点 12 · 索引 0 · 三角形 ≈4"])
+        || !contains(&motion["statistics"], &["网格 0", "动画 2", "图元定义 0"])
+        || !contains(&shared["text"], &[&format!("文件大小 · {bytes} B"), "场景 2 · 节点 2 · 网格 1",
+            "蒙皮 0 · 动画 0", "网格节点 2 · 共享网格 1", "图元定义 2 · 有索引 1 · 无索引 1",
+            "按定义 · 顶点 7 · 索引 6 · 三角形 ≈3", "按节点 · 图元 4 · 顶点 14 · 索引 12",
+            "估算 · 三角形 6 · 线段 0 · 点 0", "材质 1 · 引用 2 次 · 涉及 1 · 多次引用 1",
+            "纹理 2 · 引用 3 次 · 涉及 2 · 多次引用 1", "图像 1 · 引用 2 次 · 涉及 1 · 多次引用 1"])
+    {
+        return Err("独立 GLB、普通动作或同路径换模后的统计与夹具不一致".into());
     }
     if steps["right_sidebar_animation_picker"]["keeps_model_properties"] != true
         || steps["animation_picker_cancel_keeps_model"] != true
@@ -385,8 +431,12 @@ fn verify_browser(
         return Err("工程姿势库、关节轨迹或跨动作插帧落盘证据不完整".into());
     }
     let clipboard = &steps["standalone_glb_pose_clipboard"];
+    // 手部世界坐标由多级 f32 姿态重新求得，与窗口粘贴、撤销检查使用相同的距离容差。
+    let matches_hand = |action: &str, expected: &str| -> Result<bool, String> {
+        Ok(vector(&clipboard[action])?.distance(vector(&library[expected])?) <= 1e-4)
+    };
     if clipboard["records"].as_u64() != poses["poses"][0][1].as_array().map(|a| a.len() as u64)
-        || clipboard["pasted"] != library["stored"] || clipboard["undo"] != library["before"] {
+        || !matches_hand("pasted", "stored")? || !matches_hand("undo", "before")? {
         return Err("姿势复制、跨动作粘贴或撤销后的手部位置不符".into());
     }
     let onion = &steps["standalone_glb_onion_skin"];
@@ -452,7 +502,8 @@ fn verify_browser(
     proof["after_sha256"] = json!(final_assets);
     for name in [
         "skeleton.png", "narrow-menu.png", "compact-browser.png", "asset-tools-help.png",
-        "glb-inspector-more.png", "animation-picker.png", "clip-menu.png", "animation-picker-confirm.png", "second-clip.png",
+        "hero-statistics.png", "shared-statistics.png", "glb-inspector-more.png", "animation-picker.png",
+        "clip-menu.png", "animation-picker-confirm.png", "second-clip.png",
         "project-motion-edit.png", "replaced.png", "standalone-glb-cuboid.png", "standalone-glb-morph-face.png",
         "standalone-glb-mesh-elements.png", "standalone-glb-mesh-drag.png",
         "standalone-glb-join-preview.png", "standalone-glb-join-reopened.png",

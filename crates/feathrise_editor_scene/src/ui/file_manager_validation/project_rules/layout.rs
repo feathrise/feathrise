@@ -4,7 +4,6 @@ use bevy::input::{
     mouse::{MouseScrollUnit, MouseWheel},
     touch::TouchPhase,
 };
-use bevy::text::TextLayoutInfo;
 
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Sample {
@@ -44,22 +43,7 @@ pub(super) fn bounds(world: &World, entity: Entity) -> Option<Rect> {
 
 /// 沿用 GPU UI 文本渲染的内容框原点、图集矩形和全局变换，得到窗口物理像素中的字形范围。
 pub(super) fn glyph_bounds(world: &World, entity: Entity) -> Option<Rect> {
-    let node = world.get::<ComputedNode>(entity)?;
-    let transform = world.get::<UiGlobalTransform>(entity)?.affine();
-    world
-        .get::<TextLayoutInfo>(entity)?
-        .glyphs
-        .iter()
-        .filter(|g| g.atlas_info.rect.size().min_element() > 0.)
-        .map(|g| {
-            let origin = node.content_box().min + g.position;
-            let half_size = g.atlas_info.rect.size() * 0.5;
-            Rect::from_corners(
-                transform.transform_point2(origin - half_size),
-                transform.transform_point2(origin + half_size),
-            )
-        })
-        .reduce(|a, b| a.union(b))
+    crate::ui::list_layout::glyph_bounds_from(world, entity, 0)
 }
 
 fn rect(world: &mut World, name: &str) -> Result<Rect, String> {
