@@ -580,7 +580,9 @@ impl AssetTreeView<'_> {
 
     pub fn multi_selection(&self) -> Option<Arc<Vec<usize>>> {
         let state = self.state()?;
-        (state.pending_selection.is_none() && state.queued_toggles.is_empty() && state.selected_rows.len() > 1)
+        // 显式全选还包含折叠分支里的内容，不能仅按当前可见行数判定。
+        (state.pending_selection.is_none() && state.queued_toggles.is_empty()
+            && (state.selected_rows.len() > 1 || self.selection.as_deref().is_some_and(|pick| pick.explicit_all)))
             .then(|| Arc::clone(&state.selected_rows))
     }
 

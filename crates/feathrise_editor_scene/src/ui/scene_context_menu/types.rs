@@ -240,6 +240,14 @@ pub(super) enum TreeClickTarget {
     Cinematic { row: Entity, revision: u64, path: std::path::PathBuf },
 }
 
+/// 批量重命名使用原树选区。动画、贴图等没有可见性控制，也可以独立选择。
+#[derive(Clone)]
+pub(crate) struct AssetSelection {
+    pub(crate) rows: std::sync::Arc<Vec<usize>>,
+    pub(super) visibility: bool,
+    pub(crate) rename: Option<u64>,
+}
+
 #[derive(Clone)]
 pub(super) enum MenuTarget {
     Author { source: SceneMenuRow, branch: Option<BranchSubject> },
@@ -256,7 +264,7 @@ pub(super) enum MenuTarget {
         binding: (u64, usize),
         branch: bool,
         focus: bool,
-        selected: Option<std::sync::Arc<Vec<usize>>>,
+        selected: Option<AssetSelection>,
         file: Option<TreeItemBinding>,
         objects: Option<feathrise_editor_animation_model::request::GlbObjectCommand>,
         /// 当前右键节点编号，及是否为空挂点。文件根和材质分组没有节点。
@@ -291,6 +299,9 @@ impl MenuTarget {
             return !creation && self.branch().is_some_and(|branch|
                 !branch.is_root() || action != SceneMenuAction::CollapseOtherBranches);
         }
+        if action == SceneMenuAction::BatchRename {
+            return !creation && matches!(self, Self::Asset { selected: Some(s), .. } if s.rename.is_some());
+        }
         if matches!(self, Self::Author { source, .. } if matches!(source.object.key, SceneObjectKey::GlbMaterials { .. }))
             || matches!(self, Self::Asset { binding, file: Some(_), node: None, .. } if binding.1 != usize::MAX)
         {
@@ -313,7 +324,7 @@ impl MenuTarget {
                 SceneMenuAction::NewGlbContent | SceneMenuAction::EditInBlender =>
                     file.is_some() && binding.1 == usize::MAX && !creation,
                 action if action.is_asset_creation() => file.is_some() && binding.1 == usize::MAX && creation,
-                SceneMenuAction::BatchShow | SceneMenuAction::BatchHide => !creation && selected.is_some(),
+                SceneMenuAction::BatchShow | SceneMenuAction::BatchHide => !creation && selected.as_ref().is_some_and(|s| s.visibility),
                 _ => false,
             },
         }

@@ -447,7 +447,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             }
             run.steps.insert("skeleton_nested".into(), json!(paths));
             match run.character_mode.as_deref() {
-                Some("actions" | "humanoid" | "socket" | "footlock" | "quality" | "root-in-place" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
+                Some("actions" | "humanoid" | "socket" | "footlock" | "quality" | "root-in-place" | "rename" | "rename-en" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
                 Some("garment" | "cleanup" | "cleanup-reopen") => Stage::FilterAll,
                 _ if run.contact().is_some_and(Case::sword) => Stage::FilterAll,
                 _ => Stage::SelectHero,
@@ -1234,6 +1234,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                     Some("humanoid") => return Ok(Some(Stage::Character(character::Step::OpenDefinition))),
                     Some("garment") => return Ok(Some(Stage::Character(character::Step::OpenWeights))),
                     Some("socket") => return Ok(Some(Stage::Character(character::Step::Equipment(character::equipment::Step::Hand)))),
+                    Some("rename" | "rename-en") => return Ok(Some(Stage::Character(character::Step::OpenSettings))),
                     _ => {}
                 }
             }

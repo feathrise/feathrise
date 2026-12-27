@@ -201,7 +201,7 @@ pub(super) fn verify_quality(path: &Path, before: &feathrise_editor_animation_mo
     Ok(())
 }
 
-/// 人形定义与空挂点均为节点元数据编辑，不能重编码原动画、蒙皮或网格缓冲。
+/// 人形定义、空挂点和批量改名均为节点元数据编辑，不能重编码原动画、蒙皮或网格缓冲。
 fn metadata_edit(path: &Path) -> Result<(Value, feathrise_editor_animation_model::data::AnimationDocument), String> {
     use feathrise_editor_animation_model::data::AnimationDocument;
     let original = model(true, true);
@@ -211,6 +211,25 @@ fn metadata_edit(path: &Path) -> Result<(Value, feathrise_editor_animation_model
     let source = AnimationDocument::from_glb_bytes(path, original)?;
     let saved = AnimationDocument::load(path)?;
     Ok((source.source_structure().json().clone(), saved))
+}
+
+/// 只接受同一对原编号交换名称。两实例结构刻意不同，交换整条节点或错改动画目标都会失败。
+pub(super) fn verify_rename(path: &Path) -> Result<Value, String> {
+    let (mut expected, saved) = metadata_edit(path)?;
+    let nodes = &mut expected["nodes"];
+    if nodes[49]["name"] != "HeroMesh" || nodes[51]["name"] != "HeroTwin"
+        || [49, 51].into_iter().any(|i: usize| nodes[i]["mesh"] != 0 || nodes[i]["skin"] != 0)
+    {
+        return Err("重命名夹具缺少共享蒙皮网格的两个实例".into());
+    }
+    nodes[49]["name"] = json!("HeroTwin");
+    nodes[51]["name"] = json!("HeroMesh");
+    let actual = saved.source_structure().json();
+    if actual != &expected {
+        return Err("批量改名未完整交换名称，或改写了编号、蒙皮、几何、动作等其他数据".into());
+    }
+    Ok(json!({"nodes":[actual["nodes"][49],actual["nodes"][51]],
+        "joints":actual["skins"][0]["joints"],"channels":actual["animations"][0]["channels"]}))
 }
 
 /// 挂点必须是右手唯一新增的空子节点，原节点编号、动画目标和无关场景均不得改变。
@@ -438,6 +457,13 @@ pub(super) fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
         glb.document["meshes"][0]["primitives"][0]["targets"] = json!([{"POSITION":morph}]);
         glb.document["meshes"][0]["weights"] = json!([0.5]);
         let mode = std::env::var(super::CHARACTER);
+        if matches!(mode.as_deref(), Ok("rename" | "rename-en")) {
+            // 共用 mesh、skin 和材质。场景根先列两个网格，原骨架及 Scene1 的编号不动。
+            glb.document["nodes"].as_array_mut().unwrap().push(json!({
+                "name":"HeroTwin","mesh":0,"skin":0,"weights":[0.25],"extras":{"retain":"twin"}
+            }));
+            glb.document["scenes"][0]["nodes"] = json!([MODEL_JOINTS, MODEL_JOINTS + 2, 0]);
+        }
         if mode.as_deref() == Ok("quality") {
             // 单显左臂时手掌仍受第二组保护。头和脚不显示，仍应检查其接缝与滑步。
             glb.document["extras"]["feathriseBoneCollections"] = json!({"solo":0, "groups":[

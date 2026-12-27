@@ -97,6 +97,7 @@ pub struct GlbTreeSelection {
     file_edits: std::collections::VecDeque<FileEdit>,
     /// 可见行的真实身份已在目录任务中排序、去重。多选很大时输入帧只借用结果。
     visible: Option<(Arc<[ContentSpan]>, usize)>,
+    projected_revision: u64,
     pub projecting: bool,
     /// 文件级全选可包含折叠行。普通 Ctrl 继续编辑此稳定区间，Shift 回到可见行。
     pub explicit_all: bool,
@@ -203,6 +204,7 @@ impl GlbTreeSelection {
         self.visible = Some((spans, count));
         self.projecting = !self.file_edits.is_empty();
         self.revision = self.revision.wrapping_add(1);
+        self.projected_revision = self.revision;
     }
 
     pub fn visible_count(&self) -> Option<usize> { self.visible.as_ref().map(|(_, n)| *n) }
@@ -245,7 +247,9 @@ impl GlbTreeSelection {
 
     pub fn all_in_document(&mut self, doc: &Arc<AnimationDocument>, kind: ContentKind) {
         if self.unrepresented_rows || self.projecting && !self.explicit_all { return; }
-        if self.all_document.as_ref().is_some_and(|old| old.as_ptr() != Arc::as_ptr(doc)) {
+        // 换代后再按 Ctrl+A 也不能把旧投影中的其他类别带回新目录。排队中的增减选仍按顺序结算。
+        if self.all_document.as_ref().is_some_and(|old| old.as_ptr() != Arc::as_ptr(doc))
+            || !self.projecting && !self.projection_current() {
             self.clear();
             return;
         }
@@ -310,6 +314,18 @@ impl GlbTreeSelection {
             let count = rows.iter().map(|s| s.last - s.first + 1).sum();
             (spans.into(), count, true)
         })
+    }
+
+    fn projection_current(&self) -> bool {
+        self.visible.is_none() || self.projected_revision == self.revision
+    }
+
+    /// 目录换代只复核主项，不会为其余可见行重新授权。文件全选还须比对原草稿，
+    /// 历史或剪贴板持有旧文档时，弱引用仍可升级，不能据此认领同路径的新草稿。
+    pub fn projection_matches(&self, doc: &AnimationDocument) -> bool {
+        self.path.as_deref() == Some(doc.source_path()) && !self.projecting
+            && self.projection_current()
+            && self.all_document.as_ref().is_none_or(|old| std::ptr::eq(old.as_ptr(), doc))
     }
 
     /// 输入帧只冻结稳定身份。目录投影无论包含多少非连续行都只增加一次引用。

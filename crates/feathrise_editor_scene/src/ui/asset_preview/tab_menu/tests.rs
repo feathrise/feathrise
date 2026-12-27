@@ -475,6 +475,21 @@ fn outside_click_escape_and_secondary_buttons_only_dismiss_file_tab_menu() {
 }
 
 #[test]
+fn only_an_open_file_tab_menu_consumes_escape_outside_ime() {
+    for (opened, ime) in [(true, false), (false, false), (true, true)] {
+        let mut test = fixture();
+        if opened { open(&mut test); }
+        let app = &mut test.app;
+        app.world_mut().resource_mut::<EditorTextInputGuard>().block_shortcuts = ime;
+        app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+        // 直接观察后续系统可读的按键，step 会清空整帧输入。
+        app.update();
+        assert!(!app.world().resource::<AssetTabMenuState>().open);
+        assert_eq!(app.world().resource::<ButtonInput<KeyCode>>().just_pressed(KeyCode::Escape), !opened || ime);
+    }
+}
+
+#[test]
 fn hidden_unfocused_modal_and_ime_states_cancel_instead_of_replaying_close_all() {
     for blocked in 0..4 {
         let mut test = fixture();

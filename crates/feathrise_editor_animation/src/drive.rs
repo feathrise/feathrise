@@ -177,9 +177,11 @@ pub(super) fn drive(
         state.timeline_held = false;
     }
 
-    // Esc 和任何一次身份失配都不可逆地撤销本次跨文件请求，迟到的成功结果也不能进入历史。
+    // 单文档命令还要核对原树选区。任一次失配都不可逆地撤销许可，迟到结果不能进入历史。
     if let Some(transfer) = &state.transfer_work
         && (escape || state.composition_ticket.is_none() || !context.window_accepts_input()
+            || state.local_edit.is_some_and(|(_, revision)| tree.as_deref().is_none_or(|current|
+                current.projecting || current.revision != revision || current.path.as_ref() != Some(&transfer.target.path)))
             || !transfer.current(&state, host, &media, &preview))
     {
         transfer.cancel.store(true, std::sync::atomic::Ordering::Release);
@@ -218,6 +220,7 @@ pub(super) fn drive(
         let geometry_work = state.mesh_geometry_work.take();
         let composition_current = state.composition_ticket.take().is_some();
         let transfer = state.transfer_work.take();
+        let local = state.local_edit.take().map(|(origin, _)| origin);
         state.transfer_save = None;
         let bake = state.rig_bake.take();
         let cancelled_bake = bake.as_ref().filter(|b| b.cancel.load(std::sync::atomic::Ordering::Acquire));
@@ -235,7 +238,7 @@ pub(super) fn drive(
             && matches!(&preview.content, feathrise_editor_animation_model::media::AssetPreviewContent::Model { handle, .. } if handle == &ticket.scene)
             && runtime.as_deref().zip(binding.as_deref())
                 .is_some_and(|(runtime, binding)| ticket.current(&state, runtime, binding)));
-        let changes_view = !matches!(&completed, TaskResult::Released | TaskResult::RigLoad { .. } | TaskResult::Dependencies(_));
+        let changes_view = !matches!(&completed, TaskResult::Released | TaskResult::RigLoad { .. } | TaskResult::Dependencies(_) | TaskResult::RenamePreview { .. });
         let geometry_node = match &completed {
             TaskResult::Edit { action, .. } => state.sessions.get(&work.path).and_then(|session| session.mesh_geometry_node(action)),
             _ => None,
@@ -310,7 +313,7 @@ pub(super) fn drive(
         } else { false };
         let reserved_read = (moved_during_read || documents.reserves_file(&work.path))
             && matches!(&completed, TaskResult::Load(_) | TaskResult::RigLoad { .. } | TaskResult::Unchanged | TaskResult::DirtySourceChanged);
-        let completed =
+        let mut completed =
             if history_rejected.is_some() || expired_cleanup || reserved_read
                 || (stale_source && matches!(&completed, TaskResult::Unchanged | TaskResult::DirtySourceChanged | TaskResult::Load(_)))
                 || cancelled_bake.is_some() || ((batch || bake.is_some() || transfer.is_some())
@@ -332,6 +335,8 @@ pub(super) fn drive(
                     state.status = if let Some(bake) = cancelled_bake { bake.cancel_notice }
                         else if let Some(reason) = history_rejected.as_deref() { reason }
                         else if expired_cleanup { "清理预览已过期，请重新检查未使用资源" }
+                        else if local == Some(StructureOrigin::BatchRename) { "重命名已取消" }
+                        else if local == Some(StructureOrigin::ClipCopies) { "已取消创建动画副本，草稿已保留" }
                         else if transfer.is_some() { "复制已取消或文档已变化，目标草稿保留" }
                         else if !pose_current { "动作帧已变化，权重草稿仍保留" }
                         else if replaced_document { "GLB 草稿已变化，本次编辑未采用" }
@@ -345,6 +350,9 @@ pub(super) fn drive(
             } else {
                 Some(completed)
             };
+        if let Some(guard) = transfer.as_ref().filter(|_| local.is_some()) {
+            state.finish_local_document(guard, completed.as_mut());
+        }
         if let Some(completed) = completed {
             // 已就绪的 Scene0 映射包含全部节点。只有在途、失败或外部映射需要按新通道复验。
             let needs_binding = binding.as_deref().is_some_and(|binding| {
@@ -406,6 +414,7 @@ pub(super) fn drive(
                     }
                 },
                 TaskResult::Released => {}
+                TaskResult::RenamePreview { .. } => state.status.clear(),
                 TaskResult::StructureRejected(error) => {
                     if is_current {
                         state.status = error.clone();
@@ -539,7 +548,8 @@ pub(super) fn drive(
                                 }
                             }
                             let transfer_edit = matches!(applied_edit, Some(Edit::Structure {
-                                origin:StructureOrigin::ObjectImport | StructureOrigin::MaterialImport, ..
+                                origin: StructureOrigin::ObjectImport | StructureOrigin::MaterialImport
+                                    | StructureOrigin::BatchRename | StructureOrigin::ClipCopies, ..
                             } | Edit::AppendClips { cross_file:true, .. }));
                             let clip_metadata = matches!(applied_edit, Some(Edit::RenameClip { .. } | Edit::Event { .. }));
                             let events_changed = matches!(applied_edit, Some(Edit::Event { .. }));
@@ -698,6 +708,10 @@ pub(super) fn drive(
                                 "作者历史已更新；正在重新核对文件和网格来源"
                             } else if cleanup {
                                 "未使用资源已从草稿清理，可撤销。保存后写入 GLB"
+                            } else if local == Some(StructureOrigin::BatchRename) {
+                                "已批量重命名，可撤销或保存"
+                            } else if local == Some(StructureOrigin::ClipCopies) {
+                                "已为所选动画创建副本，可撤销或保存"
                             } else if transfer.is_some() {
                                 "已复制到目标 GLB，可撤销或保存"
                             } else if structure {
