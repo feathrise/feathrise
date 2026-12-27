@@ -194,7 +194,7 @@ pub(super) fn drive(
             && matches!(&preview.content, feathrise_editor_animation_model::media::AssetPreviewContent::Model { handle, .. } if handle == &ticket.scene)
             && runtime.as_deref().zip(binding.as_deref())
                 .is_some_and(|(runtime, binding)| ticket.current(&state, runtime, binding)));
-        let changes_view = !matches!(&completed, TaskResult::Released | TaskResult::RigLoad { .. });
+        let changes_view = !matches!(&completed, TaskResult::Released | TaskResult::RigLoad { .. } | TaskResult::Dependencies(_));
         let geometry_node = match &completed {
             TaskResult::Edit { action, .. } => state.sessions.get(&work.path).and_then(|session| session.mesh_geometry_node(action)),
             _ => None,
@@ -291,6 +291,15 @@ pub(super) fn drive(
         if let Some(completed) = completed {
             match completed {
                 TaskResult::ModelEdit { .. } => unreachable!("模型任务已经拆开并验证画布身份"),
+                TaskResult::Dependencies(result) => {
+                    // 依赖针对内容树当前 GLB。外部动作预览时作者时间轴可能属于另一份文件。
+                    if state.active.as_ref() == Some(&work.path) && !stale_source && !moved_during_read
+                        && !documents.reserves_file(&work.path) {
+                        state.ready_dependencies = Some(result);
+                    } else {
+                        state.retired = Some(Retired::Result(TaskResult::Dependencies(result)));
+                    }
+                }
                 TaskResult::Quality(result) => super::quality::publish(&mut state, result),
                 TaskResult::MixPreview { snapshot, duration, events } => super::mix::publish(&mut state, snapshot, duration, events),
                 TaskResult::Exported(result) => {

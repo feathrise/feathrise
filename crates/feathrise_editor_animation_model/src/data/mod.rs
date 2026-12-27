@@ -27,6 +27,10 @@ mod scene_recipe_guard;
 mod skeleton_mirror;
 pub use skeleton_mirror::{SkeletonMirror, opposite_name, skeleton_mirror};
 mod structure;
+pub use structure::{
+    GlbDependencies, GlbDependency, GlbDependencyIssue, GlbResourceId, GlbResourceUse, visit_material_textures,
+    visit_texture_images,
+};
 pub use structure::{EditFace, MeshEditingData};
 pub use structure::{MeshModifierEdit, MeshModifiers};
 mod types;

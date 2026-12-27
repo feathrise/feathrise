@@ -53,7 +53,9 @@ pub(crate) fn scene() -> impl Scene {
             ~{wrap()} Children [@button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
                 @button(Button::Map(mapping::Action::Toggle), "骨架映射")--
                 @button(Button::Map(mapping::Action::Definition), "人形定义")--
-                @button(Button::CopyGarment, "复制为服装")-- @button(Button::Export, "所选另存为…")]--
+                @button(Button::CopyGarment, "复制为服装")-- @button(Button::Export, "所选另存为…")--
+                @button(Button::Dependency(dependencies::Action::Open), "检查依赖")]--
+            @dependencies::scene()--
             @mapping::scene()--
             ClipboardInfo Text("") Pickable::IGNORE Node { display: Display::None, width: percent(100), min_width: px(0) }
                 TextColor(colors::TEXT_PRIMARY) TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }--
@@ -176,6 +178,7 @@ pub(super) fn sync(
             Button::CopyGarment => (can_export && selection.single_item().is_some_and(|i|
                 i.kind == ContentKind::Node && current.is_some_and(|d| d.material_slot_count(i.id) > 0)), false),
             Button::Export => (can_export, false),
+            Button::Dependency(action) => (dependencies::visible(&panel, action, &selection), false),
             Button::Paste | Button::Adapt => (can_paste && !panel.mapping.open(), false),
             Button::Map(action) => panel.mapping.button(action, can_paste, can_define),
             Button::Overwrite => (confirming, false),
@@ -229,7 +232,7 @@ pub(super) fn feedback(
         }
     }
     for (mut text, mut node) in &mut lines {
-        let visible = panel.show_feedback && !state.status.is_empty();
+        let visible = panel.dependency_busy || panel.show_feedback && !state.status.is_empty();
         let display = if visible {
             Display::Flex
         } else {
@@ -239,7 +242,7 @@ pub(super) fn feedback(
             node.display = display;
         }
         if visible {
-            let message = locale.editor_notice(&state.status);
+            let message = locale.editor_notice(if panel.dependency_busy { "请等待当前动画任务完成" } else { &state.status });
             if text.as_str() != message.as_ref() { **text = message.into_owned(); }
         }
     }

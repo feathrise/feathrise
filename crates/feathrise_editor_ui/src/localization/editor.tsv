@@ -654,6 +654,19 @@ animation.content.garment_marked	服装部件标记已更新，请保存 GLB	Gar
 animation.content.garment_cancelled	服装操作已取消，模型未改变	Garment editing was cancelled. The model is unchanged.
 animation.content.garment_source	已设为来源，可切到另一个图元或 GLB 传递权重	Source set. Switch to another primitive or GLB to transfer weights.
 animation.content.export	所选另存为…	Save Selection As…
+animation.deps.open	检查依赖	Check Dependencies
+animation.deps.previous_user	上一使用者	Previous User
+animation.deps.next_user	下一使用者	Next User
+animation.deps.running	正在检查所选资源…	Checking selected resources…
+animation.deps.summary	主动选择 {selected} · 依赖 {included} · 问题 {issues}	Selected {selected} · Dependencies {included} · Issues {issues}
+animation.deps.selected	主动选择	Selected
+animation.deps.required	自动带入	Dependency
+animation.deps.user	使用者	Used by
+animation.deps.no_user	文件内没有直接使用者	No direct users in this file
+animation.deps.unknown_users	未找到直接使用者，请核对检查问题	No known direct users. Review the reported issues.
+animation.deps.select	请选择要检查的 GLB 内容	Select GLB content to inspect.
+animation.deps.busy	请等待当前动画任务完成	Wait for the current animation task to finish.
+animation.deps.cancelled	GLB 资源操作已取消	GLB resource operation canceled.
 animation.content.confirm	保存副本	Save Copy
 animation.content.overwrite	确认覆盖副本	Confirm Overwrite
 animation.clip.delete	删除动画	Delete Animation

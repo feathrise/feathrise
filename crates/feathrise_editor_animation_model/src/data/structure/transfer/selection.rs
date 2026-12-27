@@ -1,184 +1,138 @@
-//! 所选资源另存时求依赖闭包。祖先与动作目标仅携带骨架变换，选择对象才携带几何和蒙皮。
+//! 所选另存和依赖检查共享选择范围。祖先与普通动作目标只保留变换，形态键和材质轨道需要完整网格。
 
 use super::*;
-use crate::data::{AnimationDocument, ContentItem, ContentKind};
-use std::collections::BTreeMap;
-use std::path::Path;
+
+#[derive(Default)]
+pub(super) struct Selection {
+    pub selected: BTreeSet<GlbResourceId>,
+    pub full_nodes: HashSet<usize>,
+    pub nodes: BTreeSet<usize>,
+    pub skins: BTreeSet<usize>,
+    pub animations: BTreeSet<usize>,
+}
+
+impl Selection {
+    pub fn read(document: &AnimationDocument, glb: &GlbStructure, items: &[ContentItem], cancel: &AtomicBool)
+        -> Result<Self, String> {
+        active(cancel)?;
+        if items.is_empty() { return Err("请在独立 GLB 中选择要检查的内容".into()); }
+        let mut plan = Self::default();
+        let mut roots = Vec::new();
+        let json = &glb.json;
+        // 草稿可能重排过展示行或删除过片段，稳定编号只能在编码采用的文件顺序里解析。
+        let mut ordered = None;
+        for &item in items {
+            active(cancel)?;
+            let kind = item.kind.key();
+            let index = if item.kind == ContentKind::Animation {
+                ordered.get_or_insert_with(|| document.clips_in_file_order())
+                    .binary_search_by_key(&item.id, |clip| clip.source_index).map_err(|_| "所选动画已改变")?
+            } else { item.id };
+            if !plan.selected.insert(GlbResourceId { kind, index }) { continue; }
+            let value = object_at(json, kind, index)?;
+            match item.kind {
+                ContentKind::Node => roots.push(index),
+                ContentKind::Skin => { plan.skins.insert(index); }
+                ContentKind::Animation => {
+                    plan.animations.insert(index);
+                    let clip = ordered.as_ref().and_then(|clips| clips.get(index)).ok_or("所选动画已改变")?;
+                    plan.full_nodes.extend(clip.channels.iter().filter(|c| c.is_material() && !c.keys.is_empty()).map(|c| c.node));
+                    for (i, channel) in list(value, "channels")?.iter().enumerate() {
+                        active(cancel)?;
+                        if let Some(id) = animation_pointer(channel).map_err(|e| format!("animations[{index}]/channels/{i} {e}"))? {
+                            return Err(format!("animations[{index}]/channels/{i} 无法安全重映射指向 {}[{}] 的 KHR_animation_pointer", id.kind, id.index));
+                        }
+                        let target = index_field(&channel["target"], "node")
+                            .map_err(|e| format!("animations[{index}]/channels/{i}/target/node {e}"))?;
+                        plan.nodes.insert(target);
+                        if channel["target"]["path"] == "weights" { plan.full_nodes.insert(target); }
+                    }
+                }
+                _ => {}
+            }
+        }
+        plan.full_nodes.extend(nodes::collect_subtrees(json, &roots, cancel)?);
+        for &node in &plan.full_nodes {
+            active(cancel)?;
+            plan.nodes.insert(node);
+            if let Some(skin) = object_at(json, "nodes", node)?.get("skin") {
+                plan.skins.insert(index_value(skin).map_err(|e| format!("nodes[{node}]/skin {e}"))?);
+            }
+        }
+        for &index in &plan.skins {
+            active(cancel)?;
+            let skin = object_at(json, "skins", index)?;
+            plan.nodes.extend(indices(skin, "joints").map_err(|e| format!("skins[{index}]/joints {e}"))?);
+            if let Some(root) = skin.get("skeleton") {
+                plan.nodes.insert(index_value(root).map_err(|e| format!("skins[{index}]/skeleton {e}"))?);
+            }
+        }
+        for node in plan.nodes.clone() {
+            let mut parent = document.nodes.get(node).ok_or_else(|| format!("所选内容引用了不存在的 nodes[{node}]"))?.parent;
+            while let Some(id) = parent {
+                active(cancel)?;
+                if !plan.nodes.insert(id) { break; }
+                parent = document.nodes.get(id).ok_or_else(|| format!("父节点 nodes[{id}] 不存在"))?.parent;
+            }
+        }
+        Ok(plan)
+    }
+}
 
 impl AnimationDocument {
-    /// 输出从当前草稿编码，同一份文件的未保存片段和曲线随所选资源一起导出。
     pub fn encode_selection(&self, selection: &[ContentItem]) -> Result<Vec<u8>, String> {
         self.encode_selection_in(selection, None)
     }
 
-    pub fn encode_selection_in(
-        &self,
-        selection: &[ContentItem],
-        root: Option<&Path>,
-    ) -> Result<Vec<u8>, String> {
-        if self.read_only || selection.is_empty() {
-            return Err("请在独立 GLB 中选择要另存的内容".into());
-        }
-        let current = self.from_frozen_bytes(self.encode()?)?;
-        let glb = GlbStructure::from_document(&current)?;
-        if glb
-            .chunks
-            .iter()
-            .any(|chunk| !matches!(chunk.kind, JSON_CHUNK | BIN_CHUNK))
-        {
-            return Err("该 GLB 含有未支持的私有数据块，无法安全裁剪所选资源".into());
-        }
-        let mut full_nodes = HashSet::new();
-        let mut nodes = BTreeSet::new();
-        let mut skins = BTreeSet::new();
-        let mut animations = BTreeSet::new();
-        let mut assets = BTreeSet::new();
-        let file_clips = self.clips_in_file_order();
-        for item in selection {
-            match item.kind {
-                ContentKind::Node => full_nodes.extend(subtree_indices(&glb.json, item.id)?),
-                ContentKind::Skin => {
-                    skins.insert(item.id);
-                }
-                ContentKind::Animation => {
-                    let pos = file_clips
-                        .binary_search_by_key(&item.id, |c| c.source_index)
-                        .map_err(|_| "所选动画已改变")?;
-                    animations.insert(pos);
-                    // 材质键和形态键一样依赖网格，空行不添加任何导出依赖。
-                    full_nodes.extend(file_clips[pos].channels.iter()
-                        .filter(|c| c.is_material() && !c.keys.is_empty()).map(|c| c.node));
-                    for channel in list(object_at(&glb.json, "animations", pos)?, "channels")? {
-                        let target = index_field(&channel["target"], "node")?;
-                        nodes.insert(target);
-                        // 形态键的播放依赖原网格及 morph targets，不能只输出一副空骨架。
-                        if channel["target"]["path"] == "weights" {
-                            full_nodes.insert(target);
-                        }
-                    }
-                }
-                kind => {
-                    assets.insert((kind.key(), item.id));
-                }
-            }
-        }
-        for &node in &full_nodes {
-            nodes.insert(node);
-            if let Some(skin) = object_at(&glb.json, "nodes", node)?.get("skin") {
-                skins.insert(index_value(skin)?);
-            }
-        }
-        for &index in &skins {
-            let skin = object_at(&glb.json, "skins", index)?;
-            nodes.extend(indices(skin, "joints")?);
-            if let Some(root) = skin.get("skeleton") {
-                nodes.insert(index_value(root)?);
-            }
-        }
-        // 汇集所有必要祖先，每个节点最多加入一次；同名节点依然按源索引区分。
-        for node in nodes.clone() {
-            let mut parent = self
-                .nodes
-                .get(node)
-                .ok_or("所选内容引用了不存在的节点")?
-                .parent;
-            while let Some(index) = parent {
-                if !nodes.insert(index) {
-                    break;
-                }
-                parent = self.nodes[index].parent;
-            }
-        }
-        let mapped: HashMap<_, _> = nodes
-            .iter()
-            .copied()
-            .enumerate()
-            .map(|(to, from)| (from, to))
-            .collect();
+    pub fn encode_selection_in(&self, selection: &[ContentItem], root: Option<&Path>) -> Result<Vec<u8>, String> {
+        self.encode_selection_in_cancellable(selection, root, &AtomicBool::new(false))
+    }
+
+    pub fn encode_selection_in_cancellable(&self, selection: &[ContentItem], root: Option<&Path>, cancel: &AtomicBool)
+        -> Result<Vec<u8>, String> {
+        active(cancel)?;
+        if self.read_only || selection.is_empty() { return Err("请在独立 GLB 中选择要另存的内容".into()); }
+        // 直接借用已合入草稿的版本。延迟几何通过 buffer_range 按所用视图读取，无需先整包编码再解析。
+        let glb = self.structure_snapshot()?;
+        glb.check_transfer_chunks()?;
+        references::asset(&glb.json)?;
+        let plan = Selection::read(self, &glb, selection, cancel)?;
         let mut json = json!({ "asset": glb.json["asset"] });
         let mut binary = Vec::new();
-        let buffers = glb.read_buffers()?;
-        let mut copier = Copier {
-            source: &glb.json,
-            buffers: &buffers,
-            draft: &mut json,
-            output: &mut binary,
-            indices: HashMap::new(),
-            extensions: BTreeSet::new(),
-            external: &glb.external,
-            external_root: root,
-        };
-        for (kind, id) in assets {
-            copier.copy(kind, id)?;
+        let root = root.or_else(|| self.source_path().parent());
+        let mut copier = Copier::new(&glb, &mut json, &mut binary, root, cancel);
+        for item in &plan.selected {
+            if !matches!(item.kind, "nodes" | "skins" | "animations") { copier.copy(item.kind, item.index)?; }
         }
-        let mut skin_map = BTreeMap::new();
-        for (to, from) in skins.into_iter().enumerate() {
-            let mut skin = object_at(&glb.json, "skins", from)?.clone();
-            copier.check_extensions(&skin, &[])?;
-            skin["joints"] = json!(
-                indices(&skin, "joints")?
-                    .into_iter()
-                    .map(|i| mapped[&i])
-                    .collect::<Vec<_>>()
-            );
-            if let Some(root) = skin.get_mut("skeleton") {
-                *root = json!(mapped[&index_value(root)?]);
-            }
-            copier.remap_field(&mut skin, "inverseBindMatrices", "accessors")?;
+        let skins = plan.skins.iter().enumerate().map(|(to, &from)| (from, to)).collect();
+        let mapped = copier.copy_nodes(&plan.nodes, &plan.full_nodes, &skins, &HashMap::new())?;
+        for index in plan.skins {
+            active(cancel)?;
+            let mut skin = object_at(&glb.json, "skins", index)?.clone();
+            references::plain(&skin).map_err(|e| format!("skins[{index}] {e}"))?;
+            skin["joints"] = json!(indices(&skin, "joints")?.into_iter().map(|i| mapped[&i]).collect::<Vec<_>>());
+            if let Some(root) = skin.get_mut("skeleton") { *root = json!(mapped[&index_value(root)?]); }
+            copier.remap_field(&mut skin, "inverseBindMatrices", "accessors")
+                .map_err(|e| format!("skins[{index}]/inverseBindMatrices {e}"))?;
             push(copier.draft, "skins", skin);
-            skin_map.insert(from, to);
         }
-        let mut roots = Vec::new();
-        for from in nodes {
-            let mut node = object_at(&glb.json, "nodes", from)?.clone();
-            // 动作目标和必要祖先也依赖原变换，未知节点扩展不能在裁剪属性时静默丢掉。
-            copier.check_extensions(&node, &[])?;
-            if full_nodes.contains(&from) {
-                copier.remap_field(&mut node, "mesh", "meshes")?;
-                copier.remap_field(&mut node, "camera", "cameras")?;
-                if let Some(skin) = node.get_mut("skin") {
-                    *skin = json!(skin_map[&index_value(skin)?]);
-                }
-            } else {
-                node.as_object_mut().ok_or("节点无效")?.retain(|key, _| {
-                    matches!(
-                        key.as_str(),
-                        "name" | "translation" | "rotation" | "scale" | "matrix" | "children"
-                    )
-                });
-            }
-            let children: Vec<_> = indices(&node, "children")?
-                .iter()
-                .filter_map(|id| mapped.get(id))
-                .collect();
-            if children.is_empty() {
-                node.as_object_mut().unwrap().remove("children");
-            } else {
-                node["children"] = json!(children);
-            }
-            if self.nodes[from].parent.is_none() {
-                roots.push(mapped[&from]);
-            }
-            push(copier.draft, "nodes", node);
-        }
+        let roots: Vec<_> = plan.nodes.iter().filter(|&&id| self.nodes[id].parent.is_none()).map(|id| mapped[id]).collect();
         if !roots.is_empty() {
             copier.draft["scenes"] = json!([{"nodes": roots}]);
             copier.draft["scene"] = json!(0);
         }
-        for pos in animations {
+        for pos in plan.animations {
             let animation = object_at(&glb.json, "animations", pos)?;
-            copier.copy_animations(std::slice::from_ref(animation), &mapped, usize::MAX, None)?;
+            copier.copy_animation(animation, &mapped, &HashMap::new(), true, false)
+                .map_err(|e| format!("animations[{pos}] {e}"))?;
         }
         copier.publish_extensions()?;
-        current.source.bone_collections.project(&mapped, &mut json, None)?;
-        if !binary.is_empty() {
-            json["buffers"] = json!([{"byteLength": binary.len()}]);
-        }
-        // 新文件仅包含已重新编号的标准块，旧的私有二进制块不能带入新的编号空间。
-        let chunks = [Chunk {
-            kind: JSON_CHUNK,
-            bytes: Arc::default(),
-        }];
-        encode_chunks(&chunks, &json, &binary)
+        self.source.bone_collections.project(&mapped, &mut json, None)?;
+        if !binary.is_empty() { json["buffers"] = json!([{"byteLength": binary.len()}]); }
+        let chunks = [Chunk { kind: JSON_CHUNK, bytes: Arc::default() }];
+        active(cancel)?;
+        let bytes = encode_chunks(&chunks, &json, &binary)?;
+        active(cancel)?;
+        Ok(bytes)
     }
 }

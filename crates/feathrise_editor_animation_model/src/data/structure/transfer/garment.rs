@@ -31,14 +31,9 @@ impl GlbStructure {
         let name = self.new_mesh_name(parent, &source.node(node)?.name)?;
         let mut draft = self.json.clone();
         let mut output = AppendBuffer::from_structure(self, &draft, Some(cancel))?;
-        let buffers = source.read_buffers()?;
-        let mut copier = Copier {
-            source: &source.json, buffers: &buffers, draft: &mut draft, output: &mut output.bytes,
-            indices: HashMap::new(), extensions: BTreeSet::new(), external: &source.external, external_root: Some(root),
-        };
-        copier.check_extensions(original, &[])?;
-        copier.check_extensions(&mesh, &[])?;
-        copier.copy_mesh(&mut mesh)?;
+        let mut copier = Copier::new(source, &mut draft, &mut output.bytes, Some(root), cancel);
+        references::portable_node(original)?;
+        copier.remap_asset("meshes", &mut mesh)?;
         copier.publish_extensions()?;
         // 最后一项可能是奇数字节的图片或索引。后续 FLOAT 权重与 MAT4 都要求四字节对齐。
         output.bytes.resize(output.bytes.len().next_multiple_of(4), 0);

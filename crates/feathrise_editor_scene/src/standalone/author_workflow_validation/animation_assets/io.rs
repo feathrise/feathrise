@@ -27,7 +27,11 @@ pub(super) fn prepare(paths: &Paths) -> Result<IoResult, String> {
     }
     let model = read_asset(paths, MODEL)?;
     let texture = read_asset(paths, TEXTURE)?;
-    let unanimated_model_sha256 = if super::super::animation_edit_only() {
+    let unanimated_model_sha256 = if super::composition_reopen() {
+        // 沿用首窗保存过的自有工程，核对新建及复制的两段动作，不能把它重置成初次验收的空模型。
+        if model_clip_count(&model)? != 2 { return Err("重开验收缺少首窗保存的两个动画片段".into()); }
+        None
+    } else if super::super::animation_edit_only() {
         if model_clip_count(&model)? != 0 {
             return Err("新建动画验收必须从磁盘中零动画的自有 GLB 开始".into());
         }

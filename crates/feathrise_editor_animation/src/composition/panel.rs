@@ -27,6 +27,7 @@ use std::{
     path::{Path, PathBuf},
     sync::Arc,
 };
+mod dependencies;
 mod drag;
 mod mapping;
 mod material;
@@ -53,6 +54,7 @@ enum Button {
     CopyGarment,
     Paste,
     Adapt,
+    Dependency(dependencies::Action),
     Map(mapping::Action),
     Export,
     Confirm,
@@ -94,6 +96,8 @@ pub(super) struct State {
     show_feedback: bool,
     copied: Option<Copied>,
     copied_info: Option<CopyInfo>,
+    inspection: Option<dependencies::Inspection>,
+    dependency_busy: bool,
     mapping: mapping::Editor,
     drag: Option<Copied>,
     pending_drop: Option<(PathBuf, Copied)>,
@@ -117,7 +121,7 @@ pub(crate) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            (mapping::poll, sync, mapping::labels, material::sync, view::feedback)
+            (mapping::poll, dependencies::poll, sync, dependencies::labels, mapping::labels, material::sync, view::feedback)
                 .chain()
                 .in_set(AnimationSystems::Presentation)
                 .in_set(SceneEditorSystemSet::Presentation),
@@ -128,6 +132,11 @@ pub(crate) fn install(app: &mut App) {
 
 #[cfg(feature = "validation")]
 pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity> {
+    if action == "dependency-caption" {
+        return world.query_filtered::<(Entity, &ComputedNode, &InheritedVisibility), With<dependencies::Caption>>()
+            .iter(world).find_map(|(entity, node, visible)|
+                (visible.get() && !node.is_empty()).then_some(entity));
+    }
     if action == "open-clip" {
         return world.query_filtered::<(Entity, &ComputedNode, &InheritedVisibility),
             With<feathrise_editor_animation_model::request::OpenTreeClip>>()
@@ -150,6 +159,9 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
         row if row.starts_with("mapping-row-") => Button::Map(mapping::Action::Row(row.strip_prefix("mapping-row-")?.parse().ok()?)),
         "mapping-apply" => Button::Map(mapping::Action::Apply),
         "adapt" => Button::Adapt,
+        "dependencies" => Button::Dependency(dependencies::Action::Open),
+        "dependency-next" => Button::Dependency(dependencies::Action::Next),
+        "dependency-close" => Button::Dependency(dependencies::Action::Close),
         "export" => Button::Export,
         "confirm" => Button::Confirm,
         "slots" => Button::Slots,
@@ -263,7 +275,20 @@ fn input(
             c.text_input_focused(),
         )
     };
-    if !available || state.busy() {
+    if !available {
+        return;
+    }
+    if state.busy() {
+        for (button, click) in &buttons {
+            if !click.is_clicked() { continue; }
+            match button {
+                Button::Dependency(dependencies::Action::Close) => dependencies::close(&mut panel, retirement.as_deref_mut()),
+                Button::Dependency(dependencies::Action::Open) => panel.dependency_busy = true,
+                _ => continue,
+            }
+            state.mouse_owned = true;
+            break;
+        }
         return;
     }
     let Some(path) = state.active.clone() else {
@@ -347,6 +372,16 @@ fn input(
         panel.show_feedback = true;
     }
     match action {
+        Button::Dependency(action) => {
+            if updated { return; }
+            let context = contexts.p0();
+            if let Err(error) = dependencies::input(action, &mut panel, &mut state, &selection, &context.host,
+                &preview, &media, retirement.as_deref_mut()) {
+                panel.show_feedback = true;
+                state.status = error;
+            }
+            return;
+        }
         Button::CopyGarment => {
             let Some(item) = selection.single_item().filter(|item| tree_bound && !updated
                 && item.kind == ContentKind::Node && doc.material_slot_count(item.id) > 0) else { return };

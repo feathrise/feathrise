@@ -143,7 +143,9 @@ impl GlbTreeSelection {
         let count = doc.content_count(kind);
         if count == 0 { return; }
         let (first, last) = if kind == ContentKind::Animation {
-            (doc.clips[0].source_index, doc.clips[count - 1].source_index)
+            let a = doc.clips[0].source_index;
+            let b = doc.clips[count - 1].source_index;
+            (a.min(b), a.max(b))
         } else { (0, count - 1) };
         self.spans.retain(|s| s.kind != kind);
         self.spans.push(ContentSpan { kind, first, last });
@@ -158,8 +160,10 @@ impl GlbTreeSelection {
             if s.kind != ContentKind::Animation {
                 return (s.last < doc.content_count(s.kind)).then_some(*s);
             }
-            let first = doc.clips.partition_point(|c| c.source_index < s.first);
-            let end = doc.clips.partition_point(|c| c.source_index <= s.last);
+            // 树可以倒序显示，区间按作者稳定编号保存；升降序都只查端点，不在输入帧展开整份选区。
+            let descending = doc.clips.first().zip(doc.clips.last()).is_some_and(|(a, b)| a.source_index > b.source_index);
+            let first = doc.clips.partition_point(|c| if descending { c.source_index > s.last } else { c.source_index < s.first });
+            let end = doc.clips.partition_point(|c| if descending { c.source_index >= s.first } else { c.source_index <= s.last });
             (first < end).then(|| ContentSpan { first, last: end - 1, ..*s })
         }).collect()
     }
