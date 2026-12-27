@@ -74,6 +74,7 @@ pub(super) fn cancel_notice(target: &BakeTarget) -> &'static str {
         BakeTarget::Rig => "已取消约束烘焙",
         BakeTarget::AutoFootLock { .. } => "已取消自动锁脚",
         BakeTarget::PreviewMix(_) | BakeTarget::ConfirmMix(_) => "已取消动作组合",
+        BakeTarget::PreviewRootMotion { .. } | BakeTarget::ConfirmRootMotion { .. } => "已取消根运动处理",
         BakeTarget::InspectQuality(_) => "已取消动作检查",
         BakeTarget::RepairScale { .. } => "已取消缩放修复",
     }
@@ -81,16 +82,20 @@ pub(super) fn cancel_notice(target: &BakeTarget) -> &'static str {
 
 /// 后台工作真正退出前仍占用原单飞槽。即使完成与取消在同一帧到达，也不能采用过期片段。
 pub(super) fn poll_bake(state: &mut AnimationEditorState, escape: bool) {
-    // 点击检查或确认时，输入已排队但后台还没有票据。Esc 必须先于本帧启动生效。
+    // 检查、修复或根运动请求刚排队时还没有票据。Esc 先撤销请求，不再启动注定丢弃的任务。
     if escape && let Some(PendingAction::Command(Command::Bake { target, .. })) = &state.pending
-        && matches!(target, BakeTarget::InspectQuality(_) | BakeTarget::RepairScale { .. })
+        && matches!(target, BakeTarget::InspectQuality(_) | BakeTarget::RepairScale { .. }
+            | BakeTarget::PreviewRootMotion { .. } | BakeTarget::ConfirmRootMotion { .. })
     {
         state.status = cancel_notice(target).into();
         state.pending = None;
         state.changed();
     }
     let Some(ticket) = &state.rig_bake else { return; };
-    if escape || state.composition_ticket.is_none() || !state.visible || !state.editable()
+    let permitted = if ticket.root_motion {
+        state.trial_draft().is_some_and(|draft| draft.motion.is_some())
+    } else { state.editable() };
+    if escape || state.composition_ticket.is_none() || !state.visible || !permitted
         || state.current().is_none_or(|s| !ticket.version.matches(s) || ticket.clip != s.clip || s.source_changed)
     {
         ticket.cancel.store(true, Ordering::Release);

@@ -17,11 +17,11 @@ pub(super) enum Step {
     Quality(quality::Phase),
     OpenDefinition, MissingHip, PickTarget, PickHip, MappedHip, ApplyDefinition,
     FootPrepare, FootBefore, FootApply, FootAfter,
-    Save, Saved, Reopen,
+    Save, Saved, Reopen, OpenBaked(usize), SeekBaked, ShowBaked,
 }
 
 /// 属性、修权和组合工具栏可以超过当前视口。复用真实滚轮定位，等到控件中心可见再按下。
-fn click_control(world: &mut World, run: &mut Run, window: Entity, entity: Option<Entity>) -> bool {
+pub(super) fn click_control(world: &mut World, run: &mut Run, window: Entity, entity: Option<Entity>) -> bool {
     if run.click.is_none() && let Some(button) = entity
         && !crate::ui::file_manager_validation::reveal_rules_control(world, window, button, &mut None)
     {
@@ -39,7 +39,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
     use Step::*;
     let waiting = "character-waiting.png";
     if run.stage_started.elapsed() > Duration::from_secs(4) && !run.screenshots.contains_key(waiting)
-        && !matches!(step, RotationImage | EventImage | MixImage | Bound | MissingHip | MappedHip | Reopen | FootBefore | FootAfter
+        && !matches!(step, RotationImage | EventImage | MixImage | Bound | MissingHip | MappedHip | Reopen | ShowBaked | FootBefore | FootAfter
             | Quality(_)
             | Equipment(equipment::Step::Marked | equipment::Step::Moved | equipment::Step::Create))
         && !capture(world, run, waiting)? {
@@ -55,6 +55,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         Some("socket") => "socket",
         Some("footlock") => "footlock",
         Some("quality") => "quality",
+        Some("root-motion" | "root-in-place") => "root",
         _ => "event",
     };
     let has_hip = |s: &Session| s.document.source_structure().json()["nodes"][0]["extras"]["feathriseJoint"] == "Hips";
@@ -64,6 +65,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         "socket" => equipment::socket_at(s, 0.125),
         "footlock" => s.cursor == 1,
         "quality" => s.document.clips.len() == 3,
+        "root" => s.document.clips.len() == 2 && s.document.bone_locked(0),
         _ => s.document.clips[0].events.len() == 1,
     };
     let click_mix = |world: &mut World, run: &mut Run, action| {
@@ -152,10 +154,16 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         Quality(phase) => return quality::advance(world, run, window, phase),
         Edit => {
             if !state.visible() || state.busy() || state.source() != Some(&source) { return Ok(None); }
+            // 追加后选中新片段，时间轴仍为只读。通过原「编辑动画」按钮取得当前 GLB 的历史权限。
+            if history == "root" && (state.mix.is_some() || !state.can_edit_selected()
+                || current.is_none_or(|s| s.cursor != 1 || !s.dirty() || !edited(s) || s.clip != 1)) {
+                return Ok(None);
+            }
             let checking = history == "quality" || current.is_some_and(quality::is_fixture);
             if !state.editable() && !click_animation(world, run, window, AnimationCommand::ToggleEditing) {
                 return Ok(None);
             }
+            if history == "root" { return Ok(Some(Stage::Character(Undo))); }
             if checking { return Ok(Some(Stage::Character(Quality(quality::Phase::Manage)))); }
             if history == "footlock" || run.character_mode.as_deref() == Some("reopen") { FootPrepare } else { Channel }
         }
@@ -231,12 +239,12 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 let Some(s) = current.filter(|s| !state.busy() && s.dirty() && edited(s))
                     else { return Ok(None); };
                 run.steps.insert(format!("{history}_redo"), json!(s.cursor));
-                if history == "quality" {
-                    if quality::probe(s)? != run.steps["quality_after"] {
-                        return Err("重做未恢复修复副本".into());
-                    }
-                    if !skin::source_unchanged(run, "保存前动作检查改写了源文件")? { return Ok(None); }
-                    run.steps.insert("quality_source_unchanged".into(), json!(true));
+                if history == "quality" && quality::probe(s)? != run.steps["quality_after"] {
+                    return Err("重做未恢复修复副本".into());
+                }
+                if matches!(history, "quality" | "root") {
+                    if !skin::source_unchanged(run, "动作副本在显式保存前改写了源文件")? { return Ok(None); }
+                    run.steps.insert(format!("{history}_source_unchanged"), json!(true));
                 }
                 if history == "footlock" && bridge::foot_lock_probe(&s.document)? != run.steps["footlock_after"] {
                     return Err("重做未恢复锁脚后的支撑姿势".into());
@@ -258,6 +266,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             Undo
         }
         Undo => {
+            if history == "root" && !state.editable() { return Ok(None); }
             let Some(s) = current.filter(|s| !state.busy() && s.dirty() && edited(s))
                 else { return Ok(None); };
             let cursor = s.cursor;
@@ -272,6 +281,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 "garment" => s.dirty() && s.document.nodes.len() == 52
                     && matches!(s.document.source_structure().garment(51), Ok(None)),
                 "socket" => s.dirty() && equipment::socket_at(s, 0.),
+                "root" => !s.dirty() && s.document.clips.len() == 1 && s.document.bone_locked(0),
                 _ => !s.dirty() && !edited(s),
             }) else { return Ok(None); };
             if history == "quality" && quality::probe(s)? != run.steps["quality_before"] {
@@ -340,6 +350,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         }
         Reopen => {
             let Some(s) = current.filter(|s| !state.busy() && !s.dirty()) else { return Ok(None); };
+            if matches!(s.document.clips.as_slice(), [_, added] if matches!(added.name.as_str(), "冲刺转身-根运动" | "冲刺转身-原地")) {
+                return Ok(Some(Stage::RootMotion(root_motion::Step::Select)));
+            }
             if has_hip(s) { return Ok(Some(Stage::Character(OpenDefinition))); }
             if equipment::marked(s) { return Ok(Some(Stage::Character(OpenWeights))); }
             if equipment::socket_at(s, 0.125) {
@@ -349,12 +362,35 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             if quality::is_fixture(s) || matches!(doc.clips.as_slice(), [walk] if walk.name == "Walk") {
                 return Ok(Some(Stage::SkinAuthor(skin::Stage::Clip)));
             }
-            let ok = match doc.clips.as_slice() {
-                [base, _, baked] => base.events.len() == 1 && baked.events == base.events,
-                _ => false,
+            let id = match doc.clips.as_slice() {
+                [base, _, baked] if base.events.len() == 1 && baked.events == base.events => baked.source_index,
+                _ => return Err("新进程打开的片段、事件或衣物数量不符".into()),
             };
-            if !ok { return Err("新进程打开的片段、事件或衣物数量不符".into()); }
-            let evidence = json!({"clips":doc.clips.len(),"nodes":doc.nodes.len(),"events":doc.clips[0].events.len()});
+            // 文档先于渲染容器就绪。打开新增的组合并定位末帧，避免把载入中的空画布当成重开证据。
+            if !skin::select_clip(world, run, window, skin::PATH, id) { return Ok(None); }
+            OpenBaked(id)
+        }
+        OpenBaked(id) => {
+            if !skin::open_clip(world, run, window, id) { return Ok(None); }
+            SeekBaked
+        }
+        SeekBaked => {
+            if state.busy() || current.is_none_or(|s| s.clip != 2)
+                || !click_animation(world, run, window, AnimationCommand::LastFrame) { return Ok(None); }
+            ShowBaked
+        }
+        ShowBaked => {
+            let Some(s) = current.filter(|s| s.clip == 2 && !s.dirty() && !state.playing && !state.busy())
+                else { return Ok(None); };
+            let Some((time, arm, morph, _)) = skin::bound_surface(world, run) else { return Ok(None); };
+            if time != 1. || s.position != time { return Ok(None); }
+            let expected = Quat::from_xyzw(0., 0., 0.2, 0.9797959);
+            if 1. - arm.dot(expected).abs() > 1e-5 || (morph - 0.9).abs() > 1e-4 {
+                return Err("重开组合动作的末帧手臂姿势或形态权重不符".into());
+            }
+            let doc = &s.document;
+            let evidence = json!({"clips":doc.clips.len(),"nodes":doc.nodes.len(),"events":doc.clips[0].events.len(),
+                "name":doc.clips[s.clip].name,"time":time,"arm":arm.to_array(),"morph":morph});
             if !capture(world, run, "reopen.png")? { return Ok(None); }
             run.steps.insert("reopen".into(), evidence);
             return Ok(Some(Stage::Complete));

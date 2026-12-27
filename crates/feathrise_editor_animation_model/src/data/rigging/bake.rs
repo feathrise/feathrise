@@ -71,8 +71,8 @@ impl AnimationDocument {
 }
 
 impl ClipSnapshot {
-    /// 约束和分层组合都输出标准轨道，预览和重开时不能再次解算文件级约束。
-    pub(super) fn mark_baked(mut self) -> Result<Self, String> {
+    /// 约束、分层与根运动都输出标准轨道，预览和重开时不能再次解算文件级约束。
+    pub fn mark_baked(mut self) -> Result<Self, String> {
         let dest = &self.clip;
         // 还未保存的新动作没有源 JSON。用空通道基线，让现有写入器追加全部标准轨道。
         let retained = self.retained.get_or_insert_with(|| Arc::new(RetainedClip {

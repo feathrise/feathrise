@@ -622,6 +622,43 @@ animation.content.source_changed	动作源已更新，请先处理当前草稿	T
 animation.content.source_invalid	动画来源已改变，请重新选择	The animation source changed. Select the clip again.
 animation.content.paste	粘贴动作	Paste Clips
 animation.content.adapt	按预览适配粘贴	Paste Retargeted
+animation.root.extract	提取所选根运动	Extract Root Motion
+animation.root.adapt	适配已复制根运动	Retarget Copied Root Motion
+animation.root.moving	带运动	With Motion
+animation.root.stationary	原地	In Place
+animation.root.bake	烘焙为新动作	Bake as New Clip
+animation.root.close	关闭试播	Close Preview
+animation.root.processing	正在处理根运动，按 Esc 取消	Processing root motion. Press Esc to cancel.
+animation.root.cancelled	已取消根运动处理	Root motion cancelled
+animation.root.preview	正在试播「{name}」，确认后追加为新动作	Previewing “{name}”. Bake it to add a new clip.
+animation.root.closed	已关闭根运动试播，原动作保留	Root motion preview closed. The original clip is unchanged.
+animation.root.writable	请打开可写入新动作的角色 GLB	Open a character GLB that can accept new clips.
+animation.root.busy	请先打开可写的目标模型并结束当前试播或编辑任务	Open a writable target model and finish the current preview or edit first.
+animation.root.wait	请等待当前动画任务完成	Wait for the current animation task to finish.
+animation.root.end_trial	请先结束当前动作试播或组合	Finish the current clip preview or mix first.
+animation.root.map	请先应用或关闭骨架映射	Apply or close Skeleton Mapping first.
+animation.root.select	请在当前模型选择一个动画片段	Select one clip in the current model.
+animation.root.copy	请先复制一个要适配根运动的片段	Copy one clip with root motion first.
+animation.root.missing	未打开目标模型	Open the target model first.
+animation.root.target_busy	请先在目标模型中完成外部变更核对并解除其他角色绑定	Resolve external changes on the target model and unbind any other character first.
+animation.root.changed	根运动来源片段已改变	The source clip for root motion has changed.
+animation.root.retry	动作来源或片段已改变，请重新选择	The source or clip has changed. Select it again.
+animation.root.finish	请先完成根运动试播	Preview the root motion first.
+animation.root.expired	试播已失效	The preview is out of date.
+animation.root.no_trial	当前没有根运动候选	No root motion preview is available.
+animation.root.replay	来源或目标已变更，请重新试播	The source or target has changed. Preview again.
+animation.root.target	根运动目标已改变，请重新试播	The root motion target has changed. Preview again.
+animation.root.input	根运动的来源或目标已改变，请重新试播	The root motion source or target has changed. Preview again.
+animation.root.reload_source	来源动作已在磁盘上变化，请重新载入后再试播	The source clip changed on disk. Reload it before previewing.
+animation.root.reload_target	目标模型已在磁盘上变化，请重新载入后再试播	The target model changed on disk. Reload it before previewing.
+animation.root.no_keys	当前动作的根到髋骨链上没有位移或旋转关键帧	This clip has no translation or rotation keys between the root and the hips.
+animation.root.read_only	根运动目标「{name}」使用只读矩阵	Root motion target “{name}” uses a read-only matrix.
+animation.root.hips	髋部映射已失效	The hip mapping is out of date.
+animation.root.no_start	根运动缺少首帧	The first root motion frame is missing.
+animation.root.no_end	根运动缺少结束帧	The final root motion frame is missing.
+animation.root.duplicate	根运动节点「{name}」有重复的 {path} 轨道	Root motion node “{name}” has duplicate {path} tracks.
+animation.root.vertical	髋部在 {time} 秒的前向垂直，无法确定水平朝向	The hips face vertically at {time} s. The horizontal heading is undefined.
+animation.root.range	根运动在 {time} 秒超出可表示范围	Root motion is out of range at {time} s.
 animation.content.map	骨架映射	Skeleton Mapping
 animation.content.humanoid	人形定义	Humanoid Definition
 animation.content.humanoid_loading	正在读取当前模型的人形定义	Reading this model’s humanoid definition…

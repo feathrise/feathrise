@@ -152,9 +152,12 @@ pub(super) fn drive(
     }
     // 形态工具暂时接管输入，保留原动作绑定，退回时沿用已加载的双容器。
     state.visible = state.source().is_some() && context.view_available(&preview, &media);
+    // 检查与修复仍按时间轴归属判断，根运动仅在同一动画目标中保留票据。
     if state.composition_ticket.is_some() && (!host.open || host.closing || host.switching_scene
         || host.weights_own_viewport
-        || !media.active(host.tab) && state.rig_bake.as_ref().is_none_or(|b| b.requires_asset_tab)
+        || !media.active(host.tab) && state.rig_bake.as_ref().is_none_or(|b| b.requires_asset_tab
+            && !(b.root_motion && media.animation_target(host.tab).is_some_and(|(tab, path)|
+                preview.selected_tab == Some(tab) && state.active.as_ref().is_some_and(|p| *p == documents.asset_root().join(path)))))
         || state.composition_output.is_none() && state.rig_bake.is_none()
             && keyboard.as_deref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape))) {
         state.composition_ticket = None;
@@ -289,10 +292,20 @@ pub(super) fn drive(
                 Some(completed)
             };
         if let Some(completed) = completed {
+            // 已就绪的 Scene0 映射包含全部节点。只有在途、失败或外部映射需要按新通道复验。
+            let needs_binding = binding.as_deref().is_some_and(|binding| {
+                binding.identity.as_ref().is_some_and(|identity| identity.source == work.path
+                    && (identity.embedded_generation.is_none() || binding.mapping.is_none() || binding.failed))
+            });
             match completed {
                 TaskResult::ModelEdit { .. } => unreachable!("模型任务已经拆开并验证画布身份"),
                 TaskResult::Quality(result) => super::quality::publish(&mut state, result),
-                TaskResult::MixPreview { snapshot, duration, events } => super::mix::publish(&mut state, snapshot, duration, events),
+                TaskResult::MixPreview { snapshot, duration, events, motion } => {
+                    if motion.is_some() && needs_binding {
+                        state.model_binding_revision = state.model_binding_revision.wrapping_add(1);
+                    }
+                    super::mix::publish(&mut state, snapshot, duration, events, motion);
+                }
                 TaskResult::Exported(result) => {
                     if is_current {
                         state.selection_written = matches!(result, Ok(SelectionOutput::Written(_)));
@@ -321,6 +334,10 @@ pub(super) fn drive(
                     }
                     Err(error) => {
                         if is_current {
+                            if bake.as_ref().is_some_and(|ticket| ticket.root_motion) {
+                                // 输出或磁盘核验失败后不再允许选用这份过期的试播。
+                                super::mix::dismiss(&mut state);
+                            }
                             state.status = error;
                         }
                     }
@@ -580,11 +597,7 @@ pub(super) fn drive(
                                     session.timeline_open = true;
                                 }
                             }
-                            if (clips_changed || channels_changed) && !stale_source && binding.as_ref().is_some_and(|binding| {
-                                binding.identity.as_ref().is_some_and(|identity| identity.source == work.path
-                                    && (identity.embedded_generation.is_none() || binding.mapping.is_none() || binding.failed))
-                            }) {
-                                // 同源 Scene0 的已就绪映射包含全部节点。失败/在途映射及外部绑定按新通道复验。
+                            if (clips_changed || channels_changed) && !stale_source && needs_binding {
                                 state.model_binding_revision = state.model_binding_revision.wrapping_add(1);
                             }
                             state.status = if state.sessions.get(&work.path).is_some_and(|session| session.source_changed)
@@ -685,7 +698,10 @@ pub(super) fn drive(
     }
     // 先采用本帧的集合与历史，再核对报告和临时姿势，过期结果沿用释放槽。
     super::quality::poll(&mut state, escape);
-    if state.mix.is_some() && state.mix_draft().is_none() && !state.busy() {
+    if !state.busy() && let Some(draft) = &state.mix
+        && (state.trial_draft().is_none() || draft.motion.is_some() && draft.preview.is_none())
+    {
+        // 根运动没有可继续编辑的分层表单，取消或失败后归还原播放区和工作槽。
         super::mix::dismiss(&mut state);
     }
     super::request::advance_directory_pick(&mut state, &context, &media, documents.asset_root());
@@ -864,7 +880,19 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
     };
     if model.is_some() && (session.document.read_only
         || session.source_changed && !session.conflicted_mesh_history(&action) || session.pose.is_some()) { return; }
-    if model.is_none() && !state.editable() && !material && !structure && !save_draft && !matches!(&action,
+    use super::types::{BakeTarget, Command};
+    let root_motion = matches!(&action, PendingAction::Command(Command::Bake {
+        target: BakeTarget::PreviewRootMotion { .. } | BakeTarget::ConfirmRootMotion { .. }, ..
+    }));
+    let motion_files = if root_motion {
+        let Some(input) = state.trial_draft().and_then(|draft| draft.motion.as_ref()) else {
+            state.status = "根运动的来源或目标已改变，请重新试播".into();
+            return;
+        };
+        Some((input.source.clone(), state.sessions[&input.source].document.clone(),
+            path.clone(), session.document.clone()))
+    } else { None };
+    if model.is_none() && !root_motion && !state.editable() && !material && !structure && !save_draft && !matches!(&action,
         PendingAction::Reload
             | PendingAction::Command(super::editing::Command::Copy { .. } | super::editing::Command::CreateClip
                 | super::editing::Command::ImportClips { .. } | super::editing::Command::GenerateMotions { .. })
@@ -882,7 +910,6 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
         .map(|(_, generation)| *generation);
     if let PendingAction::Command(command) = action {
         state.playing = false;
-        use super::types::{BakeTarget, Command};
         let preview_mix = matches!(&command, Command::Bake { target: BakeTarget::PreviewMix(_), .. });
         if let Command::Bake { expected, clip, cancel, target, .. } = &command {
             if let BakeTarget::InspectQuality(report) = target
@@ -896,6 +923,7 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                 return;
             }
             state.rig_bake = Some(RigBake {
+                root_motion,
                 version: AnimationDocumentVersion::capture(session), clip: *clip, cancel: cancel.clone(),
                 requires_asset_tab: !matches!(target, BakeTarget::InspectQuality(_) | BakeTarget::RepairScale { .. }),
                 cancel_notice: super::rig::cancel_notice(target),
@@ -904,10 +932,7 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
         } else if matches!(command, super::editing::Command::GenerateMotions { .. }) {
             state.composition_ticket = Some(Arc::new(()));
         }
-        state.work = Some(Work {
-            path,
-            generation,
-            task: AsyncComputeTaskPool::get().spawn(async move {
+        let task = AsyncComputeTaskPool::get().spawn(async move {
                 // 检查借用共享文档，只产出定位数据。不可落入下方克隆文档、应用历史的写入分支。
                 if let Command::Bake { target: BakeTarget::InspectQuality(report), cancel, .. } = command {
                     return super::quality::inspect(&snapshot, report, &cancel);
@@ -925,13 +950,18 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                 if snapshot.read_only {
                     return TaskResult::Copied(Err("该动画为只读".into()));
                 }
+                if let Command::Bake {
+                    target: BakeTarget::PreviewRootMotion { source, position, moving }, fps, cancel, ..
+                } = &command {
+                    return super::root_motion::slot::prepare(source, &snapshot, *position, *moving, *fps, cancel);
+                }
                 // 按合并后的键恢复选区，原区间直接平移会把沿途未移动的键也选中。
                 let mut selected = super::types::KeySelection::default();
                 let mut feedback = None;
                 match super::editing::build_with_selection(&snapshot, command, &mut selected, &mut feedback) {
                     // 试播只向视口交付完整的候选，不复制或替换作者文档，也不产生历史。
                     Ok(Edit::ClipSlot { snapshot, .. }) if preview_mix =>
-                        TaskResult::MixPreview { duration: snapshot.clip.duration(), events: EventSlot::ordered(&snapshot.clip.events), snapshot },
+                        super::mix::candidate(snapshot, None),
                     Ok(edit) => {
                         let mut document = (*snapshot).clone();
                         let result = edit.apply(&mut document, true).map(|_| {
@@ -957,8 +987,20 @@ fn launch(state: &mut AnimationEditorState, action: PendingAction, preview: &Ass
                     }
                     Err(error) => TaskResult::Copied(Err(error)),
                 }
-            }),
         });
+        // 停放的来源可能没有资产热更新通知。沿用同一个 Work，在发布试播或历史前复核两份磁盘基线。
+        let task = if let Some((source, input, path, target)) = motion_files {
+            IoTaskPool::get().spawn(async move {
+                let result = task.await;
+                if matches!(&result, TaskResult::MixPreview { .. } | TaskResult::Edit { document: Ok(_), .. })
+                    && let Err(error) = super::root_motion::slot::verify_files(&source, &input, &path, &target)
+                {
+                    return TaskResult::Copied(Err(error));
+                }
+                result
+            })
+        } else { task };
+        state.work = Some(Work { path, generation, task });
         return;
     }
     if matches!(action, PendingAction::Reload) {

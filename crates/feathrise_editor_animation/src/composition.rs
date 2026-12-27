@@ -4,7 +4,7 @@ use super::{
     data::{AnimationDocument, Channel, Clip, ContentKind, ContentSpan},
     resources::Edit,
 };
-use feathrise_editor_animation_model::retarget::{Plan, sdk::Mapping};
+use feathrise_editor_animation_model::retarget::{Plan, sdk::{Mapping, RootChain}};
 use std::collections::{HashMap, HashSet};
 
 mod panel;
@@ -52,7 +52,7 @@ pub(super) fn import_batch(
         active(ticket)?;
         let source_clip = source.selected_clip(item.id)?;
         let mut clip = if let Some(rig) = mapping.as_ref() {
-            adapted_clip(target, source, source_clip, rig, ticket)?
+            adapted_clip(target, source_clip, source.clip_duration(source_clip), rig, None, || active(ticket))?
         } else {
             direct.as_mut().ok_or("来源动作的骨架映射不可用")?.copy(source_clip)?
         };
@@ -77,30 +77,36 @@ pub(super) fn append_clips(target: &AnimationDocument, mut clips: Vec<Clip>, gen
     Edit::AppendClips { position: target.clips.len(), clips: clips.into(), generated }
 }
 
-fn adapted_clip(
+/// 普通粘贴要求有旋转贡献。根运动已从原始髋链取样，仍须验证其余旋转的映射与留空许可。
+pub(super) fn adapted_clip(
     target: &AnimationDocument,
-    source: &AnimationDocument,
     clip: &Clip,
+    duration: f32,
     mapping: &Mapping,
-    ticket: &std::sync::Weak<()>,
+    extracted: Option<&RootChain>,
+    check: impl Fn() -> Result<(), String>,
 ) -> Result<Clip, String> {
-    clip.check_rotation_coverage(mapping)?;
+    if let Some(root) = extracted {
+        let consumed: HashSet<_> = root.chain.iter().copied().collect();
+        mapping.coverage(clip.rotation_channels().map(|c| c.node).filter(|i| !consumed.contains(i)))?;
+    } else {
+        clip.check_rotation_coverage(mapping)?;
+    }
     let mut result = target.new_imported_clip(&clip.name);
     result.events = clip.events.clone();
-    let duration = source.clip_duration(clip);
     let mut channels = HashMap::new();
     for channel in clip.rotation_channels() {
-        active(ticket)?;
+        check()?;
         channels.insert(channel.node, channel.rotation_track()?);
     }
     for pair in mapping.pairs() {
-        active(ticket)?;
+        check()?;
         let name = &target.nodes[pair.target].name;
         if !target.can_animate_node(pair.target) {
             return Err(format!("适配目标「{name}」使用只读矩阵"));
         }
         // 固定校正、辅助链动态折叠和切线转换由 SDK 按试播顺序完成。这里仅绑定目标 GLB 和片尾停顿。
-        let track = pair.bake(mapping.source.local(), &channels, duration, || active(ticket))?;
+        let track = pair.bake(mapping.source.local(), &channels, duration, &check)?;
         let mut channel = Channel::from_rotation_track(track);
         channel.node = pair.target;
         channel.node_name.clone_from(name);

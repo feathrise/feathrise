@@ -6,6 +6,7 @@ mod skin;
 mod skin_pick;
 mod kinematics;
 mod character;
+mod root_motion;
 
 pub(crate) use author::offset_x_field;
 pub(crate) use skin::{embedded_frame, visible_modeling_positions};
@@ -163,6 +164,7 @@ enum Stage {
     SkinAuthor(skin::Stage),
     Kinematics(kinematics::Step),
     Character(character::Step),
+    RootMotion(root_motion::Step),
     Complete,
 }
 
@@ -412,7 +414,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             }
             run.steps.insert("skeleton_nested".into(), json!(paths));
             match run.character_mode.as_deref() {
-                Some("actions" | "humanoid" | "socket" | "footlock" | "quality" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
+                Some("actions" | "humanoid" | "socket" | "footlock" | "quality" | "root-in-place" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
                 Some("garment") => Stage::FilterAll,
                 _ => Stage::SelectHero,
             }
@@ -430,6 +432,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if !world.get_resource::<AssetPreviewState>().is_some_and(|preview| {
                 matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. })
             }) { return Ok(None); }
+            if run.character_mode.as_deref() == Some("root-motion") {
+                return Ok(Some(Stage::RootMotion(root_motion::Step::Select)));
+            }
             if [GlbInspectorToggle::More, GlbInspectorToggle::FileInfo].into_iter()
                 .any(|target| visible(world, |control: &GlbInspectorToggle| *control == target).is_none())
                 || visible(world, |action: &RigAction| *action == RigAction::ChooseProjectMotion).is_none()
@@ -1153,6 +1158,9 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                     _ => {}
                 }
             }
+            if next == skin::Stage::OpenClip && matches!(run.character_mode.as_deref(), Some("root-motion" | "root-in-place")) {
+                return Ok(Some(Stage::RootMotion(root_motion::Step::Begin)));
+            }
             if next == skin::Stage::Select && matches!(run.character_mode.as_deref(), Some("actions" | "footlock" | "quality" | "reopen")) {
                 return Ok(Some(Stage::Character(character::Step::Edit)));
             }
@@ -1166,6 +1174,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if next == kinematics::Step::Complete { Stage::Complete } else { Stage::Kinematics(next) }
         }
         Stage::Character(step) => return character::advance(world, run, window, step),
+        Stage::RootMotion(step) => return root_motion::advance(world, run, window, step),
         Stage::Complete => return Ok(None),
     };
     Ok(Some(next))

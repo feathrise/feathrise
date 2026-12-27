@@ -61,6 +61,11 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
                 BakeTarget::PreviewMix(layers) => document.bake_mix(layers, *fps as f32, cancel)?,
                 BakeTarget::ConfirmMix(snapshot) => snapshot.clone(),
                 BakeTarget::InspectQuality(_) => return Err("动作检查不能生成编辑记录".into()),
+                BakeTarget::PreviewRootMotion { .. } => return Err("根运动试播不能作为文档编辑提交".into()),
+                BakeTarget::ConfirmRootMotion { clips, moving } => {
+                    check_bake_cancel(cancel)?;
+                    return super::root_motion::append(clips, document, *moving);
+                }
             };
             return Ok(Edit::ClipSlot { position: document.clips.len(), snapshot, insert_forward: true });
         }

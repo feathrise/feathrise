@@ -111,7 +111,7 @@ pub(super) fn enabled(action: Action, state: &AnimationEditorState, session: &Se
         Action::PreviousKey | Action::NextKey | Action::Copy if state.mix_preview().is_some() => false,
         Action::Undo => author && (session.cursor > 0 || session.pose.is_some()),
         Action::Redo => author && session.cursor < session.history.len(),
-        _ if session.document.clips.get(session.clip).is_none() => false,
+        _ if session.document.clips.get(session.clip).is_none() && state.mix_preview().is_none() => false,
         Action::PreviousKey | Action::NextKey => session.pose.is_none()
             && session.keying_tracks.iter().any(|row| !session.document.clips[session.clip].channels[row].keys.is_empty()),
         Action::InsertKey => author && session.channel.is_some() && session.pose.is_none(),
@@ -187,7 +187,7 @@ pub(super) fn prepare(
     let session = state.current().filter(|s| state.visible() && !state.weight_rest_active()
         // 中央时间轴收起后撤销其输入身份，不能继续占用建模快捷键或鼠标。
         && (media.animation_target(host.tab).is_none() || state.timeline_shown())
-        && s.clip < s.document.clips.len() && context.view_present(&preview, &media)
+        && (s.clip < s.document.clips.len() || state.mix_preview().is_some()) && context.view_present(&preview, &media)
         && context.source_matches(&state, &preview, &media, host.asset_root()));
     let Some(session) = session else {
         panel.identity = None;
@@ -207,7 +207,7 @@ pub(super) fn prepare(
         binding.rows_at = None;
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
-    let mixing = state.mix_draft().filter(|d| d.preview.is_some());
+    let mixing = state.trial_draft().filter(|d| d.preview.is_some());
     let rows_at = (state.revision, session.page, session.page_size, locale);
     if binding.rows_at != Some(rows_at) {
         panel.rows = project_rows(session, locale, mixing);
@@ -361,7 +361,7 @@ impl panel::TimelineDocument for GlbTimeline<'_> {
 }
 
 pub(super) fn toggle_playback(state: &mut AnimationEditorState) {
-    if state.current().is_some_and(|s| s.clip < s.metadata.durations.len()) {
+    if state.mix_preview().is_some() || state.current().is_some_and(|s| s.clip < s.metadata.durations.len()) {
         panel::toggle_playback(&mut GlbTimeline { state, tree: None });
     }
 }

@@ -51,10 +51,11 @@ pub(super) struct SkeletonPresentation<'w, 's> {
 
 impl SkeletonPresentation<'_, '_> {
     pub(super) fn motion_path(&mut self, commands: &mut Commands, state: &super::resources::AnimationEditorState,
-        runtime: &super::preview::PreviewRuntime, view: Option<SkeletonView>, root: Mat4)
-    {
+        runtime: &super::preview::PreviewRuntime, view: Option<SkeletonView>, root: Mat4,
+        motion: Option<&crate::root_motion::PreparedMotion>,
+    ) {
         if let Some(assets) = self.assets.as_deref_mut() {
-            self.display.path.update(commands, assets, state, runtime, view, root);
+            self.display.path.update(commands, assets, state, runtime, view, root, motion);
         }
     }
 
@@ -275,22 +276,23 @@ pub(super) fn pick(pose: &Pose, view: SkeletonView, at: Vec2) -> Option<usize> {
 }
 
 #[cfg(any(test, feature = "validation"))]
-fn visible_lines(world: &World) -> impl Iterator<Item = &GizmoAsset> {
+pub(super) fn visible_lines<T: Component>(world: &World) -> impl Iterator<Item = (&T, &GizmoAsset)> {
     let assets = world.get_resource::<Assets<GizmoAsset>>();
     let camera = world.get_resource::<AnimationHost>().and_then(|host| host.scene_view.map(|v| v.entity))
         .or_else(|| world.get_resource::<AssetPreviewState>()?.camera);
     let layers = camera.and_then(|camera| world.get::<RenderLayers>(camera));
     world.iter_entities().filter_map(move |entity| {
-        if !entity.contains::<AnimationSkeleton>() || !layers?.intersects(entity.get::<RenderLayers>()?) {
+        let marker = entity.get::<T>()?;
+        if !layers?.intersects(entity.get::<RenderLayers>()?) {
             return None;
         }
-        assets?.get(&entity.get::<Gizmo>()?.handle)
+        Some((marker, assets?.get(&entity.get::<Gizmo>()?.handle)?))
     })
 }
 
 #[cfg(any(test, feature = "validation"))]
 pub(super) fn submitted(world: &World) -> bool {
-    visible_lines(world).any(has_lines)
+    visible_lines::<AnimationSkeleton>(world).any(|(_, lines)| has_lines(lines))
 }
 
 #[cfg(any(test, feature = "validation"))]
@@ -298,7 +300,7 @@ pub(super) fn onion_skin(world: &World) -> Option<[usize; 2]> {
     // 只数已切到相机当前渲染层的真实顶点，跳过线带分隔符、隐藏层和独立运动轨迹。
     let colors = ONION_COLORS.map(LinearRgba::from);
     let mut counts = [0; 2];
-    for lines in visible_lines(world) {
+    for (_, lines) in visible_lines::<AnimationSkeleton>(world) {
         let data = lines.buffer().buffer();
         for (point, color) in data.strip_positions.iter().zip(data.strip_colors) {
             if point.is_finite() && let Some(side) = colors.iter().position(|c| c == color) {

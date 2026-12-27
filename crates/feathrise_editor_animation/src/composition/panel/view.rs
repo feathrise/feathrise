@@ -51,6 +51,10 @@ pub(crate) fn scene() -> impl Scene {
                 flex_direction: FlexDirection::Column, row_gap: px(2) }
         Children [
             ~{wrap()} Children [@button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
+                @button(Button::RootFromSelection, "提取所选根运动")--
+                @button(Button::RootFromClipboard, "适配已复制根运动")--
+                @button(Button::RootVersion(true), "带运动")-- @button(Button::RootVersion(false), "原地")--
+                @button(Button::RootBake, "烘焙为新动作")-- @button(Button::RootClose, "关闭试播")--
                 @button(Button::Map(mapping::Action::Toggle), "骨架映射")--
                 @button(Button::Map(mapping::Action::Definition), "人形定义")--
                 @button(Button::CopyGarment, "复制为服装")-- @button(Button::Export, "所选另存为…")]--
@@ -153,6 +157,11 @@ pub(super) fn sync(
     let controls = state.current().filter(|_| panel.slots_open && writable).map_or((false,false,false), |s|
         (s.material_action(&PendingAction::Undo),s.material_action(&PendingAction::Redo),s.dirty()));
     if panel.slot_controls != controls { panel.slot_controls = controls; }
+    let motion = state.trial_draft().and_then(|d| d.preview.as_ref()).and_then(|preview| {
+        let clips = preview.motion.as_ref()?;
+        Some(Arc::ptr_eq(&preview.snapshot.clip, &clips.moving))
+    });
+    if panel.motion != motion { panel.motion = motion; }
     if !panel.is_changed() && !refreshed && !selection.is_changed() {
         return;
     }
@@ -164,13 +173,20 @@ pub(super) fn sync(
     let can_define = writable && current.is_some_and(|doc| !doc.read_only && doc.content_count(ContentKind::Skin) > 0);
     let can_export = bound && selection.has_items() && current.is_some_and(|doc| !doc.read_only);
     for mut n in &mut body {
-        n.display = display(current.is_some() && (can_define || item.is_some() || panel.copied.is_some() || panel.exporting || panel.show_feedback));
+        n.display = display(current.is_some() && (motion.is_some() || can_define || item.is_some() || panel.copied.is_some() || panel.exporting || panel.show_feedback));
     }
     for mut n in &mut out {
         n.display = display(panel.export);
     }
     for (button, mut node, mut color, mut click) in &mut buttons {
         let (show, active) = match *button {
+            Button::RootVersion(moving) => (motion.is_some(), motion == Some(moving)),
+            Button::RootBake | Button::RootClose => (motion.is_some(), false),
+            _ if motion.is_some() => (false, false),
+            Button::RootFromSelection => (bound && selection.single_item().is_some_and(|i| i.kind == ContentKind::Animation)
+                && !panel.mapping.open() && state.can_create_clip(), false),
+            Button::RootFromClipboard => (can_paste && !panel.mapping.open()
+                && panel.copied_info.as_ref().is_some_and(|info| info.count == 1), false),
             Button::OpenClip => (item.is_some_and(|i| i.kind == ContentKind::Animation), false),
             Button::Copy => (can_export && selection.only_animations(), false),
             Button::CopyGarment => (can_export && selection.single_item().is_some_and(|i|
