@@ -397,6 +397,11 @@ impl Index {
             let item = item?;
             match item.kind {
                 ContentKind::Node => index.node_row(item.id),
+                // 草稿可逆序显示。沿用定位文件资源时已按稳定编号排好的行号，不在显示序列上做升序二分。
+                ContentKind::Animation if !index.clip_order.is_empty() => {
+                    let pos = index.clip_order.binary_search_by_key(&item.id, |&raw| index.rows[raw].index).ok()?;
+                    Some(index.clip_order[pos])
+                }
                 ContentKind::Animation => index.rows[..index.details.clips.len()]
                     .binary_search_by_key(&item.id, |row| row.index).ok(),
                 _ => None,
@@ -569,6 +574,8 @@ impl std::ops::Deref for Tree {
 }
 
 impl Tree {
+    pub(crate) fn shared_index(&self) -> Arc<Index> { self.index.clone() }
+
     pub fn new(index: Arc<Index>, cancel: &AtomicBool) -> Result<Self, String> {
         let len = index.len();
         let size = len.max(1).next_power_of_two();
@@ -1501,6 +1508,22 @@ mod tests {
         assert_eq!(draft.reloaded_row(&disk, None, clip(1)), Some(0));
         let material = Some(ContentItem { kind: ContentKind::Material, id: 0 });
         assert_eq!(draft.reloaded_row(&disk, Some(3), material), Some(2));
+    }
+
+    #[test]
+    fn reloading_a_reversed_draft_finds_same_named_clips_by_stable_id() {
+        let cancel = AtomicBool::new(false);
+        let mut document = feathrise_editor_animation_model::data::tests::test_document();
+        let clip = document.clips[0].clone();
+        document.clips = vec![clip.clone(), clip];
+        document.clips[0].source_index = 3;
+        document.clips[1].source_index = 9;
+        let before = decode_with_draft(b"{}", Some(&document), &cancel).unwrap();
+        document.clips.reverse();
+        let after = decode_with_draft(b"{}", Some(&document), &cancel).unwrap();
+        let item = Some(ContentItem { kind: ContentKind::Animation, id: 9 });
+        assert_eq!(after.reloaded_row(&before, Some(1), item), Some(0));
+        assert_eq!(before.reloaded_row(&after, None, item), Some(1));
     }
 
     #[test]

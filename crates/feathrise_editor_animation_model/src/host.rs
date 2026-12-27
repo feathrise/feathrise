@@ -4,6 +4,10 @@ use bevy::prelude::*;
 use feathrise_editor_core::PresetWorkspaceTab;
 use std::path::{Path, PathBuf};
 
+/// 指针采样先于实际松手判定，悬停切签仍先于原标签命令。
+#[derive(SystemSet, Clone, Debug, PartialEq, Eq, Hash)]
+pub struct GlbDragInput;
+
 /// 冻结保存启动时的工程代次和资产根；同一路径重新打开工程也不能认领旧发布。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AnimationProjectIdentity {
@@ -60,6 +64,8 @@ pub struct AnimationHost {
     pub weights_own_viewport: bool,
     /// 形态工具需要原生网格及其顶点对应，暂时接管动画预览与输入。
     pub geometry_owns_viewport: bool,
+    /// 独立 GLB 的文件根或当前文档画布。浮层及其他面板不构成模型落点。
+    pub glb_drop_hover: Option<u64>,
     pub shading_hovered: bool,
     pub layout_dragging: bool,
     pub scene_dragging: bool,

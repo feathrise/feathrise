@@ -82,6 +82,7 @@ fn project(frame: AssetTreeFrame<'_>, commands: &mut Commands) {
     if state.result().is_some() && (state.pending_selection.is_some() || !state.queued_toggles.is_empty()) {
         state.advance_selection();
     }
+    if let Some(pick) = selection { state.poll_rows(pick); }
     if state.work.is_some() || state.result().is_some() { return; }
     let Some((source, index)) = state.selected.clone().zip(loaded) else { return; };
     let request = index.map(Arc::clone).map_err(str::to_owned);

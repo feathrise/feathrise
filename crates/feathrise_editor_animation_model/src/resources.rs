@@ -15,6 +15,8 @@ pub use feathrise_editor_core::animation_timeline::{ChannelTree, ChannelTreeRow}
 use feathrise_editor_core::animation_timeline::{KeyingTracks, PlaybackMode, TreeState};
 
 mod quality;
+mod transfer;
+pub use transfer::{TransferFile, TransferWork};
 pub use quality::{QualityFinding, QualityKind, QualityReport};
 
 #[derive(Resource, Default)]
@@ -99,7 +101,7 @@ pub struct MeshGeometryTarget {
 
 /// 结构历史属于同一文档。权重延续问题帧身份，清理需在跨越原编号时复查场景。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StructureOrigin { General, Weights, Cleanup(CleanupScope) }
+pub enum StructureOrigin { General, Weights, ObjectImport, MaterialImport, Cleanup(CleanupScope) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CleanupScope {
@@ -114,7 +116,7 @@ pub enum Edit {
     /// 本会话新建的片段仍有独立稳定身份。
     AppendClip(Arc<Clip>),
     /// 导入或生成的一组动作共用一次历史。生成后和手工新建一样打开时间轴。
-    AppendClips { position: usize, clips: Arc<[Clip]>, generated: bool },
+    AppendClips { position: usize, clips: Arc<[Clip]>, generated: bool, cross_file: bool },
     MaterialSlot(super::data::MaterialChange),
     /// 关节限制随节点保存，不改变已存在的键或当前动画选区。
     JointLimit {
@@ -455,6 +457,10 @@ pub struct Session {
     cleanup_steps: Vec<CleanupScope>,
     pub cursor: usize,
     pub saved_cursor: Option<usize>,
+    /// 每次实际导入只记一个版本号。普通编辑不改动这组标记，撤销和重做无需回扫整份历史。
+    transfer_versions: Vec<u64>,
+    transfer_depth: usize,
+    saved_transfer: Option<u64>,
     /// 只有原 GLB 保存事务采用了回读文档，才为本文件记录请求和确切版本。
     disk_save: Option<(u64, AnimationDocumentVersion)>,
     pub source_changed: bool,
@@ -504,8 +510,40 @@ impl Session {
     }
 
     pub fn material_action(&self, action: &PendingAction) -> bool {
-        matches!(self.action_edit(action), Some(Edit::MaterialSlot(_)))
+        matches!(self.action_edit(action), Some(Edit::MaterialSlot(_)
+            | Edit::Structure { origin: StructureOrigin::MaterialImport, .. }))
             || matches!(action, PendingAction::Save) && self.document.has_material_draft() && self.dirty()
+    }
+
+    /// 仅相邻的跨文件导入属于文件级动作历史。普通曲线、生成动作和文件内复制仍归时间轴。
+    pub fn import_action(&self, action: &PendingAction) -> bool {
+        matches!(self.action_edit(action), Some(Edit::AppendClips { cross_file:true, .. }))
+    }
+
+    /// 只在实际采用跨文件编辑时推进。剪断重做分支后，即使游标相同，新的导入也有独立身份。
+    pub fn record_transfer(&mut self, action: &PendingAction) {
+        match action {
+            PendingAction::Edit(_) => {
+                self.transfer_versions.truncate(self.transfer_depth);
+                self.transfer_versions.push(next_animation_revision());
+                self.transfer_depth += 1;
+            }
+            PendingAction::Undo => self.transfer_depth -= 1,
+            PendingAction::Redo => self.transfer_depth += 1,
+            _ => unreachable!(),
+        }
+    }
+
+    fn active_transfer(&self) -> Option<u64> {
+        self.transfer_depth.checked_sub(1).map(|i| self.transfer_versions[i])
+    }
+
+    pub fn transfer_dirty(&self) -> bool {
+        self.saved_transfer != self.active_transfer()
+    }
+
+    pub fn mark_transfers_saved(&mut self) {
+        self.saved_transfer = self.active_transfer();
     }
 
     pub fn structure_action(&self, action: &PendingAction) -> bool {
@@ -683,6 +721,9 @@ impl Session {
             cleanup_steps: Vec::new(),
             cursor: 0,
             saved_cursor: Some(0),
+            transfer_versions: Vec::new(),
+            transfer_depth: 0,
+            saved_transfer: None,
             disk_save: None,
             source_changed: false,
             external_change_confirmed: false,
@@ -1339,6 +1380,12 @@ pub struct AnimationEditorState {
     pub composition_ticket: Option<Arc<()>>,
     /// 单槽任务完成后交给选区面板复核版本；未通过复核的回执不能显示。
     pub ready_dependencies: Option<Result<InspectionReport, String>>,
+    /// 结构复制比动画粘贴额外核对目标标签与实时来源，直到原任务槽归还。
+    pub transfer_work: Option<Arc<TransferWork>>,
+    /// 仅列出预览、目标、实时拖源及发布路径中的冲突，不在每帧重扫所有独立会话。
+    pub transfer_blocked: Vec<PathBuf>,
+    /// 保存任务仅持弱许可。工程或草稿换代后，下一次原子替换尝试必须停止。
+    pub transfer_save: Option<(super::host::AnimationProjectIdentity, Arc<()>)>,
     pub rig_bake: Option<RigBake>,
     pub mix: Option<MixDraft>,
     /// 报告与单键校正预览不属于草稿。只有明确确认的修复副本进入文档历史。
@@ -1409,6 +1456,9 @@ impl Default for AnimationEditorState {
             export_overwrite: None,
             composition_ticket: None,
             ready_dependencies: None,
+            transfer_work: None,
+            transfer_blocked: Vec::new(),
+            transfer_save: None,
             rig_bake: None,
             mix: None,
             quality: None,
@@ -1493,6 +1543,8 @@ impl AnimationEditorState {
     pub fn has_source_work(&self, matches: impl Fn(&Path) -> bool) -> bool {
         self.work.as_ref().is_some_and(|work| matches(&work.path))
             || self.cleanup_gate.as_ref().is_some_and(|gate| matches(&gate.path))
+            || self.transfer_work.as_ref().is_some_and(|t|
+                matches(&t.target.path) || t.live_source.as_ref().is_some_and(|s| matches(&s.path)))
             || self.composition_output.as_deref().is_some_and(&matches)
             || self.pending_model.as_ref().is_some_and(|pending| matches(&pending.source))
             || self.mesh_geometry_work.as_ref().is_some_and(|work| matches(&work.source))
@@ -1853,7 +1905,7 @@ impl AnimationEditorState {
         source: &Path,
         edit: impl FnOnce(&mut GlbStructure) -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
-        self.queue_structure_edit_checked(source, None, None, move |structure| { edit(structure)?; Ok(true) })
+        self.queue_structure_edit_checked(source, None, None, StructureOrigin::General, move |structure| { edit(structure)?; Ok(true) })
     }
 
     /// 拾取和蒙皮处理使用冻结的文档版本，不能把迟到结果套在另一份同路径草稿上。
@@ -1863,7 +1915,7 @@ impl AnimationEditorState {
         expected: &Arc<AnimationDocument>,
         edit: impl FnOnce(&mut GlbStructure) -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
-        self.queue_structure_edit_checked(source, Some(expected), None, move |structure| { edit(structure)?; Ok(true) })
+        self.queue_structure_edit_checked(source, Some(expected), None, StructureOrigin::General, move |structure| { edit(structure)?; Ok(true) })
     }
 
     /// 仅当操作实际改变数据时才创建草稿和历史。
@@ -1871,7 +1923,7 @@ impl AnimationEditorState {
         &mut self, source: &Path, expected: &Arc<AnimationDocument>,
         edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
     ) -> Result<(), String> {
-        self.queue_structure_edit_checked(source, Some(expected), None, edit)
+        self.queue_structure_edit_checked(source, Some(expected), None, StructureOrigin::General, edit)
     }
 
     /// 清理确认只移交已展示的候选。与网格提交共用结构历史及文档工作槽。
@@ -1939,7 +1991,7 @@ impl AnimationEditorState {
         &mut self, source: &Path, expected: &Arc<AnimationDocument>, owner: ModelEditOwner,
         edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
     ) -> Result<(), String> {
-        self.queue_structure_edit_checked(source, Some(expected), Some(owner), edit)
+        self.queue_structure_edit_checked(source, Some(expected), Some(owner), StructureOrigin::General, edit)
     }
 
     /// 权重和其他结构编辑共用原单槽与历史，来源标记只用于安全识别自己的撤销重做。
@@ -1984,9 +2036,10 @@ impl AnimationEditorState {
         source: &Path,
         expected: Option<&Arc<AnimationDocument>>,
         owner: Option<ModelEditOwner>,
+        origin: StructureOrigin,
         edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String> + Send + 'static,
     ) -> Result<(), String> {
-        self.queue_document_edit_checked(source, expected, owner, None, StructureOrigin::General, None,
+        self.queue_document_edit_checked(source, expected, owner, None, origin, None,
             move |before| Ok(before.edit_structure_if_changed(edit)?.map(Arc::new)))
     }
 

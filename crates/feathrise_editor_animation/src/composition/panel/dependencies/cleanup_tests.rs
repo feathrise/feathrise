@@ -322,3 +322,100 @@ fn cleanup_undo_after_save_rechecks_a_new_binding_to_the_current_first_mesh() {
     deny_scene_change(&mut app, PendingAction::Undo, "场景摆放 current-mesh 仍引用 meshes[0]");
     assert_eq!(std::fs::read(path).unwrap(), saved);
 }
+
+/// 复制引入共享网格，再清理原来的孤立网格。此时原件保存同时需要跨文件许可和场景引用确认。
+fn copied_then_cleaned() -> (App, TemporaryDirectory, PathBuf) {
+    let (mut app, dir, path) = panel(true);
+    let source = dir.0.join("武器.glb");
+    std::fs::write(&source, crate::data::tests::copied_objects::weapons()).unwrap();
+    let doc = Arc::new(AnimationDocument::load(&source).unwrap());
+    let mut selection = GlbTreeSelection::default();
+    selection.select(source.clone(), None, false, false, false);
+    selection.all_in_document(&doc, ContentKind::Node);
+    let copied = State {
+        root: dir.0.clone(), tab: Some(2), path: Some(source), shown: Some(doc), ..default()
+    }.freeze(&selection).unwrap();
+    app.world_mut().resource_scope(|world, mut state: Mut<AnimationEditorState>| {
+        world.resource::<State>().paste(&mut state, copied, false, false).unwrap();
+    });
+    run_until_idle(&mut app);
+    let state = app.world().resource::<AnimationEditorState>();
+    assert!(state.current().unwrap().transfer_dirty(), "{}", state.status);
+    start(&mut app);
+    command(&mut app, Action::ConfirmCleanup);
+    run_until_idle(&mut app);
+    assert!(review(&app).applied);
+    command(&mut app, Action::Close);
+    (app, dir, path)
+}
+
+#[test]
+fn transfer_save_across_cleanup_wait_keeps_one_permit_and_never_downgrades_to_an_ordinary_save() {
+    for cause in ["成功", "许可丢失", "场景拒绝", "阻塞", "Esc", "工程切换"] {
+        let (mut app, _dir, path) = copied_then_cleaned();
+        let project = app.world().resource::<AnimationHost>().project_identity.clone();
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        crate::drive::launch_save(&mut state, &path, project.as_ref()).unwrap();
+        let permit = Arc::downgrade(&state.transfer_save.as_ref().unwrap().1);
+        assert!(state.busy() && state.work.is_none() && state.cleanup_gate.is_some());
+        assert_eq!(state.saving_source(), Some(path.as_path()));
+        if cause == "许可丢失" {
+            state.transfer_save = None;
+        } else if cause != "成功" {
+            // 只注入等待和失败。成功分支仍由原单机保存流程真实写入、验证并回执。
+            app.init_resource::<CleanupReferences>();
+            if cause == "阻塞" {
+                app.world_mut().resource_mut::<AssetPreviewState>().selected_path = None;
+            }
+            app.update();
+            app.update();
+            let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+            assert!(state.cleanup_gate.as_ref().unwrap().submitted && state.work.is_none());
+            assert_eq!(state.saving_source(), Some(path.as_path()));
+            assert!(crate::drive::launch_save(&mut state, &path, project.as_ref()).is_err());
+            assert_eq!(permit.strong_count(), 1);
+            assert_eq!(std::fs::read(&path).unwrap(), source(true));
+            match cause {
+                "阻塞" => app.world_mut().resource_mut::<AnimationEditorState>().transfer_blocked.push(path.clone()),
+                "场景拒绝" => app.world_mut().resource_mut::<CleanupReferences>().result = Some(Err("旧编号仍在使用".into())),
+                "Esc" => app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape),
+                "工程切换" => app.world_mut().resource_mut::<AnimationHost>().project_identity.as_mut().unwrap().context = Some(2),
+                _ => unreachable!(),
+            }
+        }
+        run_until_idle(&mut app);
+        let state = app.world().resource::<AnimationEditorState>();
+        assert!(state.transfer_save.is_none() && state.cleanup_gate.is_none() && state.saving_source().is_none());
+        assert_eq!(permit.strong_count(), 0);
+        let session = &state.sessions[&path];
+        assert_eq!((session.cursor, session.history.len()), (2, 2));
+        let saved = cause == "成功";
+        assert_eq!(state.glb_publication.is_some(), saved);
+        assert_eq!(session.dirty(), !saved, "{cause} {}", state.status);
+        assert_eq!(session.transfer_dirty(), !saved);
+        assert_eq!(session.cleanup_gate(&path, None, None).is_some(), !saved);
+        if cause == "工程切换" {
+            assert!(state.project_save_receipt.is_none());
+        } else {
+            let (target, result) = state.project_save_receipt.as_ref().unwrap();
+            assert_eq!(target, &path);
+            assert_eq!(result.is_ok(), saved, "{cause} {result:?}");
+            if cause == "场景拒绝" { assert!(result.as_ref().unwrap_err().contains("旧编号仍在使用")); }
+        }
+        if saved {
+            let reopened = AnimationDocument::load(&path).unwrap();
+            assert_eq!(reopened.source_structure().json()["meshes"].as_array().unwrap().len(), 1);
+            assert_eq!(reopened.clips[0].name, "拔剑");
+        } else {
+            assert_eq!(std::fs::read(&path).unwrap(), source(true), "{cause}");
+        }
+        if cause == "许可丢失" {
+            // 重做清理也要核查场景，但不需要保存许可。
+            for (action, cursor) in [(PendingAction::Undo, 1), (PendingAction::Redo, 2)] {
+                queue(&mut app, action);
+                let session = &app.world().resource::<AnimationEditorState>().sessions[&path];
+                assert!(session.cursor == cursor && session.transfer_dirty());
+            }
+        }
+    }
+}

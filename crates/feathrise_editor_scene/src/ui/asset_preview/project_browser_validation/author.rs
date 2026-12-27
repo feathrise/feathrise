@@ -984,7 +984,7 @@ pub(super) fn modeling_document_ready(world: &World,
         && world.resource::<super::AssetPreviewState>().modeling_base_document(&session.document).is_some()
 }
 
-fn panel_pixels(world: &World, entity: Entity) -> Option<[[f32; 2]; 2]> {
+pub(super) fn panel_pixels(world: &World, entity: Entity) -> Option<[[f32; 2]; 2]> {
     let center = world.get::<UiGlobalTransform>(entity)?.translation;
     let half = world.get::<ComputedNode>(entity)?.size() * 0.5;
     Some([(center - half).to_array(), (center + half).to_array()])

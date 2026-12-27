@@ -37,6 +37,12 @@ fn check(gate: &mut CleanupGate, state: &AnimationEditorState, host: &AnimationH
     {
         return Some(Err("清理预览已过期，请重新检查未使用资源".into()));
     }
+    // 普通保存无需许可。组合保存一旦失去许可，应在等待期间拒绝，不能退回普通保存。
+    if state.pending_saved_document.is_some() && state.transfer_save.is_none()
+        && state.sessions[&gate.path].transfer_dirty()
+    {
+        return Some(Err(TRANSFER_SAVE_CANCELLED.into()));
+    }
     let Some(references) = references else {
         return Some(if gate.submitted { Err("场景文档未就绪，请重新检查引用".into()) } else { Ok(()) });
     };

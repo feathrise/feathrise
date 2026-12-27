@@ -49,7 +49,7 @@ pub(super) fn import_batch(
         .is_none()
         .then(|| target.direct_clip_mapping(source));
     let mut clips = Vec::new();
-    for item in source.resolve_content(rows)? {
+    for item in source.resolve_content_checked(rows, || ticket.strong_count() == 0)? {
         active(ticket)?;
         let source_clip = source.selected_clip(item.id)?;
         let mut clip = if let Some(rig) = mapping.as_ref() {
@@ -75,7 +75,7 @@ pub(super) fn append_clips(target: &AnimationDocument, mut clips: Vec<Clip>, gen
         }
         clip.source_index += offset;
     }
-    Edit::AppendClips { position: target.clips.len(), clips: clips.into(), generated }
+    Edit::AppendClips { position: target.clips.len(), clips: clips.into(), generated, cross_file:false }
 }
 
 /// 普通粘贴要求有旋转贡献。根运动已从原始髋链取样，仍须验证其余旋转的映射与留空许可。

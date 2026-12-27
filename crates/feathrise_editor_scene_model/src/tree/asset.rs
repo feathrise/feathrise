@@ -4,7 +4,7 @@ use super::{TreeItemBinding, content as data};
 use crate::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use bevy::{ecs::system::SystemParam, prelude::*, tasks::Task};
 use feathrise_editor_animation_model::{
-    data::ContentItem,
+    data::{ContentItem, ContentKind, ContentSpan},
     media::{AssetPreviewState, AssetPreviewWorkspace, central_glb},
     request::{GlbTreeRow, GlbTreeSelection},
     resources::{AnimationEditorState, BindingState as WeightBinding},
@@ -86,6 +86,33 @@ pub struct PendingSelection {
     pub rows: Vec<usize>,
 }
 
+/// 行号只属于这一版显示目录。后台只读完整选区和不可变索引，不访问折叠状态或活动标签。
+type FrozenRows = (Arc<[ContentSpan]>, usize, bool);
+
+fn project_rows(index: &data::Index, rows: &[usize], nodes_only: bool) -> FrozenRows {
+    let mut items: Vec<_> = rows.iter().filter_map(|&raw| {
+        if nodes_only {
+            Some(ContentItem { kind: ContentKind::Node, id: index.owner_node(raw)? })
+        } else {
+            index.get(raw)?.content_item()
+        }
+    }).collect();
+    let all_represented = items.len() == rows.len();
+    items.sort_unstable();
+    items.dedup();
+    let mut spans = Vec::<ContentSpan>::new();
+    for item in &items {
+        if let Some(last) = spans.last_mut()
+            && last.kind == item.kind && last.last.checked_add(1) == Some(item.id)
+        {
+            last.last = item.id;
+        } else {
+            spans.push(ContentSpan { kind: item.kind, first:item.id, last:item.id });
+        }
+    }
+    (spans.into(), items.len(), all_represented)
+}
+
 #[derive(Resource, Default)]
 pub struct TreeState {
     pub last_central_glb: Option<u64>,
@@ -99,6 +126,8 @@ pub struct TreeState {
     pub selection_anchor: Option<usize>,
     pub pending_selection: Option<PendingSelection>,
     pub queued_toggles: VecDeque<usize>,
+    pub content_request: Option<(u64, u64, bool)>,
+    pub content_task: Option<(u64, u64, Arc<Vec<usize>>, Task<FrozenRows>)>,
     pub pose_pick: Option<u64>, // 仅左树主动点击触发姿势选中，后台工作完成后仍须核对同一次文件选区。
     pub root_collapsed: bool,
     pub branch_edit: Option<(data::BranchEdit, bool)>,
@@ -117,6 +146,19 @@ impl TreeState {
         self.branch_edit = None;
         self.root_collapsed = false;
         self.revision = self.revision.wrapping_add(1);
+        // 视口跟随只展开祖先，框选和增减选已绑定原行。仅延续这次投影，
+        // 目录换代、选区换代和行快照替换仍由 poll_rows 拒收；Shift 依赖可见序号。
+        if let Some((requested, selection, true)) = &mut self.content_request
+            && *requested == revision
+        {
+            *requested = self.revision;
+            if let Some((tree, pick, _, _)) = &mut self.content_task
+                && *tree == revision && *pick == *selection
+            { *tree = self.revision; }
+            if let Some(pending) = &mut self.pending_selection
+                && pending.revision == revision && !matches!(pending.edit, SelectionEdit::Range { .. })
+            { pending.revision = self.revision; }
+        }
         Some(visible)
     }
 
@@ -200,8 +242,74 @@ impl TreeState {
         self.selected_rows = Arc::new(work.rows);
     }
 
+    /// Shift 与框选复用现有分帧行选择。未收齐时撤下旧选区，避免将最后点击的一行误作整组。
+    pub fn project_rows(&mut self, pick: &mut GlbTreeSelection, nodes_only: bool) {
+        pick.begin_visible();
+        self.content_request = Some((self.revision, pick.revision, nodes_only));
+        self.poll_rows(pick);
+    }
+
+    pub fn poll_rows(&mut self, pick: &mut GlbTreeSelection) {
+        let mut ready = None;
+        if let Some((tree_rev, revision, frozen, work)) = &mut self.content_task {
+            let Some(rows) = bevy::tasks::futures::check_ready(work) else { return; };
+            if *tree_rev == self.revision && *revision == pick.revision
+                && (pick.explicit_all || Arc::ptr_eq(frozen, &self.selected_rows))
+            {
+                ready = Some(rows);
+            }
+            self.content_task = None;
+        }
+        if pick.explicit_all && pick.projecting {
+            self.content_request = None;
+            if self.selected.as_ref().map(|s| &s.absolute) != pick.path.as_ref() {
+                pick.clear();
+                return;
+            }
+            if let Some((spans, count, valid)) = ready {
+                let pending_pose = self.pose_pick == Some(pick.revision);
+                pick.finish_visible(spans, count, valid);
+                if pending_pose { self.pose_pick = Some(pick.revision); }
+            }
+            if let Some(edit) = pick.file_edit() {
+                self.content_task = Some((self.revision, pick.revision, self.selected_rows.clone(),
+                    bevy::tasks::AsyncComputeTaskPool::get().spawn(async move { edit() })));
+            }
+            return;
+        }
+        let Some((tree_rev, revision, nodes_only)) = self.content_request else { return; };
+        if !pick.projecting {
+            self.content_request = None;
+            return;
+        }
+        // 换代时主项属性会先刷新并递增修订。未完成的旧组连同视口行一起撤下，不能把主项当作整组。
+        if pick.revision != revision || tree_rev != self.revision || self.selected.as_ref().map(|s| &s.absolute) != pick.path.as_ref() {
+            self.content_request = None;
+            self.clear_selection();
+            pick.clear();
+            return;
+        }
+        if self.pending_selection.is_some() || !self.queued_toggles.is_empty() { return; }
+        let Some(Ok(tree)) = self.result() else { return; };
+        let (spans, count, all_represented) = if let Some(rows) = ready { rows }
+        else if self.selected_rows.len() <= super::MAX_GLTF_ENTRY_ROWS_PER_FRAME {
+            project_rows(tree, &self.selected_rows, nodes_only)
+        } else {
+            let index = tree.shared_index();
+            let rows = self.selected_rows.clone();
+            self.content_task = Some((self.revision, revision, rows.clone(), bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
+                project_rows(&index, &rows, nodes_only)
+            })));
+            return;
+        };
+        self.content_request = None;
+        pick.finish_visible(spans, count, all_represented);
+        if self.pose_pick == Some(revision) { self.pose_pick = Some(pick.revision); }
+    }
+
     pub fn row_selected(&self, raw: usize, row: &data::Row, pick: &GlbTreeSelection, path: &Path) -> bool {
         // 全选/组合使用文件资源身份，跨种类的区域选区还覆盖未分配资源身份的真实树行。
+        if let Some(item) = row.content_item() && pick.explicit_all { return pick.contains(path, item); }
         row.content_item().is_some_and(|item| pick.contains(path, item))
             || pick.properties.is_some() && self.selected_rows.binary_search(&raw).is_ok()
     }
@@ -586,3 +694,61 @@ pub struct AssetTreeFrame<'a> {
 
 #[derive(Resource)]
 pub struct ProjectAssetTree(pub fn(AssetTreeFrame<'_>, &mut Commands));
+
+#[test]
+fn viewport_projection_survives_reveal_but_rejects_a_replaced_directory() {
+    bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+    let count = super::MAX_GLTF_ENTRY_ROWS_PER_FRAME + 1;
+    let cancel = AtomicBool::new(false);
+    let directory = |generation| {
+        let json = serde_json::json!({
+            "scenes": [{"nodes": (0..count).collect::<Vec<_>>()}], "nodes": vec![serde_json::json!({}); count],
+        });
+        let index = Arc::new(data::from_json(&json, None, &cancel).unwrap());
+        let source = Source::new(Path::new("project"), "model.glb", generation, Some(&index));
+        (source, data::Tree::new(index, &cancel).unwrap())
+    };
+    for (replace, refresh) in [(false, false), (true, false), (true, true)] {
+        let (source, tree) = directory(1);
+        let mut pick = GlbTreeSelection::default();
+        let item = ContentItem { kind: ContentKind::Node, id: count - 1 };
+        pick.select(source.absolute.clone(), Some(item), false, false, false);
+        pick.properties = tree.properties(count);
+        let mut state = TreeState {
+            selected: Some(source.clone()), complete: Some((source, Ok(tree))),
+            selected_row: Some(count), selected_rows: Arc::new((1..=count).collect()), ..default()
+        };
+        state.project_rows(&mut pick, true);
+        assert!(pick.projecting && state.content_task.is_some());
+        // 先跟随最后选中的可见节点，再取回后台投影。任务即便已计算完，也尚未采用。
+        assert!(state.reveal_raw(state.revision, count).is_some());
+        if replace {
+            let (next, tree) = directory(2);
+            if refresh {
+                // 与 scene_tree::asset::project 顺序一致，先在新目录复核主项并刷新属性，再换代和轮询。
+                let retained = tree.reloaded_row(state.search_index().unwrap(), state.selected_row, pick.item);
+                assert_eq!(retained, Some(count));
+                tree.refresh_properties(retained, &mut pick);
+                assert!(pick.properties.is_some() && pick.projecting);
+            }
+            state.selected = Some(next.clone());
+            state.complete = Some((next, Ok(tree)));
+            state.revision += 1;
+            if refresh {
+                state.clear_selection();
+                state.select_rows(count, 0, default());
+            }
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while state.content_task.is_some() {
+            state.poll_rows(&mut pick);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(!pick.projecting);
+        assert!(state.content_request.is_none());
+        if replace { assert!(state.viewport_rows().is_empty() && pick.item.is_none()); }
+        assert_eq!(pick.visible_count(), (!replace).then_some(count));
+        assert_eq!(pick.only_kind(ContentKind::Node), !replace);
+    }
+}

@@ -38,8 +38,7 @@ pub(super) fn build(document: &AnimationDocument, command: Command) -> Result<Ed
 pub(super) fn build_with_selection(document: &AnimationDocument, command: Command, selected: &mut KeySelection,
     feedback: &mut Option<String>) -> Result<Edit, String> {
     use key_edit::Change;
-    let clip_position = |id| document.clips.binary_search_by_key(&id, |clip| clip.source_index)
-        .map_err(|_| "动画片段已改变，请重新选择".to_owned());
+    let clip_position = |id| document.clip_position(id).ok_or_else(|| "动画片段已改变，请重新选择".to_owned());
     let clip = match &command {
         Command::Bake { expected, clip, fps, cancel, target } => {
             use super::types::BakeTarget;
@@ -69,8 +68,10 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
             };
             return Ok(Edit::ClipSlot { position: document.clips.len(), snapshot, insert_forward: true });
         }
-        Command::ImportClips { source, rows, adapt, ticket } =>
-            return super::composition::import_batch(document, source, rows, *adapt, ticket),
+        Command::ImportClips { source, rows, adapt, ticket } => {
+            let rows = source.tree_rows_checked(rows, || ticket.strong_count() == 0)?;
+            return super::composition::import_batch(document, source, &rows, *adapt, ticket);
+        }
         Command::GenerateMotions { expected, request } => {
             if !std::ptr::eq(expected.as_ref(), document) { return Err("模型已换代，请重新打开动作生成面板".into()); }
             return super::motion::generate(document, *request);

@@ -89,22 +89,56 @@ fn named_children(
 
 impl AnimationDocument {
     pub fn resolve_content(&self, spans: &[ContentSpan]) -> Result<Vec<ContentItem>, String> {
-        let mut result = std::collections::BTreeSet::new();
+        self.resolve_content_checked(spans, || false)
+    }
+
+    pub fn resolve_content_cancellable(
+        &self, spans: &[ContentSpan], cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<Vec<ContentItem>, String> {
+        self.resolve_content_checked(spans, || cancel.load(std::sync::atomic::Ordering::Acquire))
+    }
+
+    /// 多次 Ctrl+Shift 可反复覆盖同一段。先校验所有端点，再按种类和起点跳过已经展开的行。
+    /// 原调用按 ContentItem 排序，逆序显示的片段仍须按稳定编号交付。
+    pub fn resolve_content_checked(
+        &self, spans: &[ContentSpan], cancelled: impl Fn() -> bool,
+    ) -> Result<Vec<ContentItem>, String> {
+        let check = || if cancelled() { Err("已取消所选内容处理".to_owned()) } else { Ok(()) };
+        check()?;
+        let mut ranges = std::collections::BTreeMap::new();
         for &ContentSpan { kind, first, last } in spans {
+            check()?;
             if first > last || last >= self.content_count(kind) {
                 return Err("来源内容已改变，请重新选择".into());
             }
-            result.extend((first..=last).map(|row| ContentItem {
-                kind,
-                id: if kind == ContentKind::Animation {
-                    self.clips[row].source_index
-                } else {
-                    row
-                },
-            }));
+            let end = ranges.entry((kind, first)).or_insert(last);
+            *end = (*end).max(last);
         }
-        Ok(result.into_iter().collect())
+        let mut result = std::collections::BTreeSet::new();
+        let mut previous = None;
+        for ((kind, first), last) in ranges {
+            check()?;
+            let start = match previous {
+                Some((old, end)) if old == kind => first.max(end),
+                _ => first,
+            };
+            if start > last { continue; }
+            previous = Some((kind, last + 1));
+            for row in start..=last {
+                check()?;
+                let id = if kind == ContentKind::Animation { self.clips[row].source_index } else { row };
+                result.insert(ContentItem { kind, id });
+            }
+        }
+        let mut selected = Vec::with_capacity(result.len());
+        for item in result {
+            check()?;
+            selected.push(item);
+        }
+        check()?;
+        Ok(selected)
     }
+
     pub fn content_count(&self, kind: ContentKind) -> usize {
         if kind == ContentKind::Animation {
             self.clips.len()

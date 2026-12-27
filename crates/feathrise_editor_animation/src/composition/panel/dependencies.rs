@@ -213,7 +213,9 @@ fn inspect(doc: &AnimationDocument, spans: Option<&[ContentSpan]>, root: &Path, 
         }
         return Ok(DependencyReport { data, rows: Vec::new(), selected: 0 });
     };
-    let items = doc.resolve_content(spans)?;
+    // 稳定动画编号只在文档工作槽内转换。依赖检查与复制、另存使用同一份完整选区。
+    let rows = doc.tree_rows_checked(spans, || cancel.load(Ordering::Acquire))?;
+    let items = doc.resolve_content_cancellable(&rows, cancel)?;
     let data = doc.selection_dependencies_in(&items, Some(root), cancel)?;
     let mut rows: Vec<_> = data.resources.iter().enumerate().filter_map(|(i, r)| r.selected.then_some(i)).collect();
     let selected = rows.len();
@@ -271,7 +273,7 @@ pub(super) fn input(action: Action, panel: &mut State, state: &mut AnimationEdit
         }
         Some(preview.selected_path.clone().ok_or("请先选择 GLB 内容")?)
     } else { None };
-    let spans: Option<Arc<[ContentSpan]>> = (action == Action::Open).then(|| selection.document_spans(&path, &doc).into());
+    let spans = (action == Action::Open).then(|| selection.frozen_spans(&path));
     if spans.as_ref().is_some_and(|spans| spans.is_empty()) || selection.revision != panel.selection_revision.unwrap_or_default() {
         return Err("请选择要检查的 GLB 内容".into());
     }
@@ -303,11 +305,11 @@ pub(super) fn close(panel: &mut State, retirement: Option<&mut AuthoringRetireme
 
 /// 任务归还前不释放文档信用。发起后换选区、重开同路径、热重载或取消时，整份结果随旧版本退役。
 pub(super) fn poll(mut panel: ResMut<State>, mut state: ResMut<AnimationEditorState>,
-    host: Res<AnimationHost>, preview: Res<AssetPreviewState>, selection: Res<GlbTreeSelection>,
+    context: AnimationContext, preview: Res<AssetPreviewState>, selection: Res<GlbTreeSelection>,
     media: Res<AssetPreviewWorkspace>,
     mut references: Option<ResMut<CleanupReferences>>,
     keys: Option<Res<ButtonInput<KeyCode>>>, mut retirement: Option<ResMut<AuthoringRetirement>>) {
-    let escape = keys.as_deref().is_some_and(|keys| keys.just_pressed(KeyCode::Escape));
+    let escape = context.cancel_requested(keys.as_deref());
     if panel.dependency_busy && !state.busy() { panel.dependency_busy = false; }
     if panel.inspection.as_ref().is_some_and(|v| v.request == Action::ConfirmCleanup)
         && state.composition_ticket.is_none()
@@ -315,7 +317,7 @@ pub(super) fn poll(mut panel: ResMut<State>, mut state: ResMut<AnimationEditorSt
         cleanup::receipt(panel.inspection.as_mut().unwrap(), &state, &selection);
         if let Some(refs) = references.as_deref_mut() { *refs = CleanupReferences::default(); }
     }
-    if let Some(view) = &panel.inspection && (escape || !view.current(&state, &host, &preview, &selection, &media)
+    if let Some(view) = &panel.inspection && (escape || !view.current(&state, &context.host, &preview, &selection, &media)
         || view.request == Action::ConfirmCleanup && state.composition_ticket.is_none()
         || view.report.is_none() && state.ready_dependencies.is_none() && state.work.is_none()) {
         close(&mut panel, retirement.as_deref_mut());
@@ -387,6 +389,7 @@ mod tests {
         app.world_mut().resource_mut::<AnimationHost>().project_identity =
             Some(AnimationProjectIdentity { asset_root: dir.0.clone(), context: Some(1) });
         app.add_systems(Update, poll.after(drive::drive).before(sync));
+        app.update(); // 先由面板绑定新工程，下一帧才接收该工程的首个选区。
         (app, dir, path)
     }
 
@@ -399,6 +402,54 @@ mod tests {
                 queue.apply(world);
             });
         });
+    }
+
+    #[test]
+    fn mixed_dependencies_resolve_the_frozen_reverse_selection_in_the_worker() {
+        let dir = crate::data::tests::TemporaryDirectory::new();
+        let path = dir.0.join("反选.glb");
+        crate::data::tests::write_directory_clip_fixture(&path, "出鞘");
+        let mut doc = AnimationDocument::load(&path).unwrap();
+        doc.clips.reverse();
+        let doc = Arc::new(doc);
+        let mut selection = GlbTreeSelection::default();
+        let clip = Some(ContentItem { kind:ContentKind::Animation, id:0 });
+        selection.select(path.clone(), clip, false, false, false);
+        selection.all_in_document(&doc, ContentKind::Animation);
+        selection.select(path.clone(), clip, true, false, false);
+        selection.select(path.clone(), Some(ContentItem { kind:ContentKind::Node, id:1 }), true, false, false);
+        let spans = selection.frozen_spans(&path);
+        assert!(!selection.only_animations() && Arc::ptr_eq(&spans, &selection.frozen_spans(&path)));
+        selection.clear();
+        let panel = State { path: Some(path.clone()), shown: Some(doc.clone()), ..default() };
+        let row = GlbTreeRow { path, item: clip.unwrap() };
+        assert!(panel.freeze_row(&selection, &row).is_some(), "倒序目录未选中单行的拖入仍按稳定编号查找");
+        let report = inspect(&doc, Some(&spans), &dir.0, &AtomicBool::new(false)).unwrap();
+        assert_eq!(report.selected, 2);
+        assert!(report.data.get("nodes", 1).unwrap().selected);
+        assert_eq!(report.data.get("animations", 1).unwrap().name, "出鞘");
+        assert!(report.data.get("animations", 1).unwrap().selected);
+        assert!(!report.data.get("animations", 0).unwrap().selected);
+        assert!(inspect(&doc, Some(&spans), &dir.0, &AtomicBool::new(true)).is_err());
+    }
+
+    #[test]
+    fn paste_while_busy_and_ime_escape_keep_the_current_health_check() {
+        use bevy::ecs::system::RunSystemOnce;
+        let (mut app, _dir, _) = inspect_material();
+        command(&mut app, Action::Health);
+        let world = app.world_mut();
+        world.insert_resource(feathrise_editor_core::EditorTextInputGuard { block_shortcuts: true });
+        world.resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+        world.spawn((Button::PasteObjects, EditorButtonClick::triggered()));
+        // 在驱动系统取回结果前检查忙碌提示，避免依赖后台计算的耗时。
+        world.run_system_once(super::super::input).unwrap();
+        assert!(world.resource::<State>().dependency_busy);
+        run_until_idle(&mut app);
+        let panel = app.world().resource::<State>();
+        assert!(!panel.dependency_busy);
+        assert!(panel.inspection.as_ref().is_some_and(|v| v.request == Action::Health && v.report.is_some()));
+        assert!(app.world().resource::<AnimationEditorState>().current().unwrap().history.is_empty());
     }
 
     #[test]

@@ -3,6 +3,7 @@
 pub(crate) mod fixture;
 mod root_motion;
 mod cleanup;
+mod object_copy;
 
 use bevy::prelude::Vec3;
 use crate::{build_process::{self, BuildControl}, project::Project};
@@ -48,6 +49,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
 
 fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
     let purpose = match std::env::var(CHARACTER).as_deref() {
+        Ok("object-copy") => "模型复制验收",
         Ok("root-motion") => "跨比例根运动验收",
         Ok("cleanup") => "GLB主动清理验收",
         Ok("root-in-place") => "原地动作验收",
@@ -92,6 +94,10 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
             command.env(CHARACTER, &mode);
             run_window(&command, work, proof)?;
             return cleanup::verify(command, work, &assets, original, proof);
+        } else if mode == "object-copy" {
+            proof["project_name"] = json!(name);
+            command.env(CHARACTER, &mode);
+            return object_copy::exercise(command, work, &project, &assets, original, proof);
         }
         let contact = Case::read(&mode);
         if contact.is_none() && !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock" | "quality" | "root-motion" | "root-in-place") {
@@ -143,6 +149,20 @@ fn run_window(command: &Command, work: &Path, proof: &mut Value) -> Result<(), S
     proof["window"] = window;
     if child.exit_code != 0 || proof["window"]["passed"] != true {
         return Err(format!("真实编辑器退出码 {}：{}", child.exit_code, proof["window"]["error"]));
+    }
+    Ok(())
+}
+
+/// 工程名来自本轮创建记录。重开验收须在同一工程的两个独立进程中取证。
+fn verify_window_pair(proof: &Value) -> Result<(), String> {
+    let name = proof["project_name"].as_str().filter(|n| !n.is_empty()).ok_or("缺少工程名")?;
+    let first = &proof["window"];
+    let again = &proof["reopen"]["window"];
+    if [first, again].iter().any(|w| {
+        w["pid"].as_u64().is_none_or(|id| id == 0)
+            || w["window_title"].as_str().is_none_or(|title| !title.contains(name))
+    }) || first["pid"] == again["pid"] {
+        return Err("未在同一自建工程的两个独立编辑器进程中验收".into());
     }
     Ok(())
 }
@@ -742,7 +762,7 @@ fn verify_clothing(assets: &Path, saved: &Path) -> Result<Value, String> {
 
 pub(crate) fn preflight(project: &Project) -> Result<Option<PathBuf>, String> {
     let Some(work) = std::env::var_os(ENV).map(PathBuf::from) else { return Ok(None); };
-    let output = if matches!(std::env::var(CHARACTER).as_deref(), Ok("reopen" | "cleanup-reopen")) {
+    let output = if matches!(std::env::var(CHARACTER).as_deref(), Ok("reopen" | "cleanup-reopen" | "object-copy-reopen")) {
         if read_json(&work.join("window.json"))?["passed"] != true {
             return Err("缺少同工程编辑进程的验收回执".into());
         }

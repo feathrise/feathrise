@@ -11,9 +11,27 @@ use super::{media::{AssetPreviewState, AssetPreviewWorkspace, AssetPreviewModelT
 mod tree_selection;
 pub use tree_selection::{GlbNodeTransform, GlbTreeAction, GlbTreeProperties, GlbTreeRow, GlbTreeSelection, OpenTreeClip};
 
-/// 内容树片段可以拖到已打开的目标文件标签；只取原标签实际保存的工程相对路径。
+/// 右键菜单只交接按下行和面板身份。实际冻结、粘贴、版本复核共用面板命令。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GlbObjectContext {
+    pub tab: u64,
+    pub path: PathBuf,
+    pub project: super::host::AnimationProjectIdentity,
+    pub version: super::resources::AnimationDocumentVersion,
+    pub selection: u64,
+    pub clipboard: Option<super::resources::AnimationDocumentVersion>,
+}
+
+#[derive(Resource, Default)]
+pub struct GlbObjectMenu(pub Option<GlbObjectContext>);
+
+/// Some(row) 复制实际命中的节点，None 粘贴到独立标签的文件根。
+#[derive(Message, Clone)]
+pub struct GlbObjectCommand(pub GlbObjectContext, pub Option<GlbTreeRow>);
+
+/// 路径随文件改名同步，标签 ID 用于拒绝关页后同名重开的迟到拖入。
 #[derive(Component)]
-pub struct GlbContentDropTarget(pub String);
+pub struct GlbContentDropTarget(pub String, pub u64);
 
 /// 依赖与体检只提交来源身份。场景树使用同一份已发布目录查找、展开和选中，不按显示名猜测。
 #[derive(Event, Clone)]

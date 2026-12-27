@@ -19,7 +19,7 @@ use std::{
 pub(super) type CaptureTask = Mutex<mpsc::Receiver<Result<Option<Value>, String>>>;
 
 #[derive(Clone, Copy)]
-pub(super) enum Region { Help(URect), Statistics(URect), Uv(URect), NodePreview(URect) }
+pub(super) enum Region { Help(URect), Statistics(URect), Uv(URect), NodePreview(URect), Weapons(URect) }
 
 pub(super) fn capture(
     world: &mut World,
@@ -56,6 +56,7 @@ pub(super) fn capture(
                         Region::Statistics(rect) => (rect, "statistics_text_pixels", 70),
                         Region::Uv(rect) => (rect, "uv_selected_pixels", 100),
                         Region::NodePreview(rect) => (rect, "node_gold_pixels", 100),
+                        Region::Weapons(rect) => (rect, "weapon_cyan_pixels", 0),
                     };
                     let max = region.max.min(UVec2::new(width, height));
                     if region.min.cmpge(max).any() { return Ok(None); }
@@ -71,11 +72,13 @@ pub(super) fn capture(
                                 Region::Help(_) | Region::Statistics(_) => dimmest > 100 && brightest - dimmest < 32,
                                 Region::Uv(_) => r > 160 && g > 100 && r.saturating_sub(g) > 20 && g.saturating_sub(b) > 20,
                                 Region::NodePreview(_) => r > 160 && r > g && g > b && b > 35,
+                                // 夹具的青钢贴图在中性网格上呈青色，排除角落的深蓝坐标轴。
+                                Region::Weapons(_) => g > 120 && b > g && g.saturating_sub(r) > 55 && b - g < 45,
                             });
                             dark += u32::from(brightest < background);
                         }
                     }
-                    if light < 32 || dark * 2 < (max.x - region.min.x) * (max.y - region.min.y) {
+                    if light < 32 || background != 0 && dark * 2 < (max.x - region.min.x) * (max.y - region.min.y) {
                         return Ok(None); // UI 重挂的首个回读允许尚未绘制正文，下一帧再取。
                     }
                     Some((key, light))

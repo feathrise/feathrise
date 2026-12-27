@@ -4,8 +4,8 @@ use super::*;
 use crate::data::ContentItem;
 use std::{path::Path, sync::Arc};
 
-const ACTION: &[u8] = include_bytes!("../../tests/fixtures/animation_preview/animated_rig.glb");
-const MODEL: &[u8] = include_bytes!("../../tests/fixtures/animation_preview/skinned_rig.glb");
+pub(super) const ACTION: &[u8] = include_bytes!("../../tests/fixtures/animation_preview/animated_rig.glb");
+pub(super) const MODEL: &[u8] = include_bytes!("../../tests/fixtures/animation_preview/skinned_rig.glb");
 
 #[test]
 fn composition_imports_two_files_reopens_independently_and_exports_selected_dependencies() {

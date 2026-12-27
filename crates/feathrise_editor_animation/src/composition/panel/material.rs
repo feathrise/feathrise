@@ -145,7 +145,7 @@ pub(super) fn sync(
             .map_or_else(
                 || locale.editor_label("先选择含网格的对象").to_owned(),
                 |(_, name)| {
-                    let tip = if let Some((_, material)) = &panel.slot_drag {
+                    let tip = if let Some(source) = panel.drag.as_ref().filter(|c| c.kind() == ContentKind::Material) {
                         match panel.slot_hover {
                             Some(row)
                                 if panel
@@ -157,7 +157,7 @@ pub(super) fn sync(
                                         })
                                     })
                                     .flatten()
-                                    == Some(*material) =>
+                                    == Some(source.spans[0].first) && Arc::ptr_eq(doc, &source.document) =>
                             {
                                 "该图元已经使用所选材质"
                             }

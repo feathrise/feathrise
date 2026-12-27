@@ -220,10 +220,12 @@ pub enum SceneMenuAction {
     CleanUnusedMaterials,
     NewSocket,
     DeleteSocket,
+    CopyGlbObjects,
+    PasteGlbObjects,
 }
 
 impl SceneMenuAction {
-    pub const ALL: [Self; 47] = [
+    pub const ALL: [Self; 49] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -257,6 +259,8 @@ impl SceneMenuAction {
         Self::RenameSourceNode,
         Self::FillVegetation,
         Self::Copy,
+        Self::CopyGlbObjects,
+        Self::PasteGlbObjects,
         Self::RemoveGlb,
         Self::DeleteGlbFile,
         Self::Delete,
@@ -362,6 +366,8 @@ impl SceneMenuAction {
             Self::Rename | Self::RenameSourceNode => "重命名",
             Self::Copy if target.is_none_or(|target| !matches!(target.key, SceneObjectKey::Placement { .. })) => "复制副本",
             Self::Copy => "复制",
+            Self::CopyGlbObjects => "复制模型",
+            Self::PasteGlbObjects => "粘贴模型",
             Self::FillVegetation => "填充植被层",
             Self::CleanLoosePlacements => "清理未引用的摆放节点",
             Self::CleanUnusedMaterials => "清理未使用材质",
@@ -430,7 +436,8 @@ impl SceneObjectTarget {
         }
         if action.is_branch() || action.is_batch() || matches!(action, SceneMenuAction::OpenCinematic
             | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions | SceneMenuAction::CleanUnusedMaterials
-            | SceneMenuAction::NewSocket | SceneMenuAction::DeleteSocket) { return false; }
+            | SceneMenuAction::NewSocket | SceneMenuAction::DeleteSocket
+            | SceneMenuAction::CopyGlbObjects | SceneMenuAction::PasteGlbObjects) { return false; }
         if action == SceneMenuAction::CleanLoosePlacements || self.key == SceneObjectKey::LooseNodes {
             return action == SceneMenuAction::CleanLoosePlacements && self.key == SceneObjectKey::LooseNodes;
         }
@@ -559,7 +566,8 @@ impl SceneObjectTarget {
                 | SceneMenuAction::BatchShow | SceneMenuAction::BatchHide | SceneMenuAction::BatchLock
                 | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder | SceneMenuAction::OpenCinematic
                 | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions
-                | SceneMenuAction::NewSocket | SceneMenuAction::DeleteSocket => false,
+                | SceneMenuAction::NewSocket | SceneMenuAction::DeleteSocket
+                | SceneMenuAction::CopyGlbObjects | SceneMenuAction::PasteGlbObjects => false,
                 SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock | SceneMenuAction::FillVegetation
                 | SceneMenuAction::RevealGlb | SceneMenuAction::NewSceneAnimation | SceneMenuAction::NewCinematic | SceneMenuAction::NewPlacementFolder
                 | SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb | SceneMenuAction::NewGlbContent => {

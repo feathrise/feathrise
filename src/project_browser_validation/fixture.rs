@@ -570,6 +570,46 @@ fn motions(aliases: bool) -> Vec<u8> {
     glb.finish()
 }
 
+/// 两个独立根共用网格、材质、采样器和内嵌 PNG，一个动作同时驱动两个根。
+pub(super) fn weapon_pair() -> Vec<u8> {
+    let mut glb = Glb::default();
+    let pos = glb.floats([
+        -0.04,0.,0., 0.04,0.,0., 0.04,1.,0., -0.04,0.,0., 0.04,1.,0., -0.04,1.,0.,
+    ], 6, "VEC3");
+    glb.accessors[pos]["min"] = json!([-0.04,0.,0.]);
+    glb.accessors[pos]["max"] = json!([0.04,1.,0.]);
+    let uv = glb.floats([0.,0., 1.,0., 1.,1., 0.,0., 1.,1., 0.,1.], 6, "VEC2");
+    let time = glb.floats([0.,1.], 2, "SCALAR");
+    glb.accessors[time]["min"] = json!([0.]);
+    glb.accessors[time]["max"] = json!([1.]);
+    let sword = glb.floats([0.45,0.2,0., 0.45,0.9,0.], 2, "VEC3");
+    let sheath = glb.floats([0.61,0.2,0., 0.61,0.1,0.], 2, "VEC3");
+    let image = include_bytes!("../../tests/fixtures/scene/albedo.png");
+    let view = glb.views.len();
+    glb.views.push(json!({"buffer":0,"byteOffset":glb.binary.len(),"byteLength":image.len()}));
+    glb.binary.extend_from_slice(image);
+    glb.binary.resize(glb.binary.len().next_multiple_of(4), 0);
+    glb.document = json!({
+        "scene":0,"scenes":[{"nodes":[0,1]}],
+        "nodes":[{"name":"长剑","mesh":0,"translation":[0.45,0.2,0],"children":[2]},
+            {"name":"剑鞘","mesh":0,"translation":[0.61,0.2,0],"scale":[1.2,0.9,1]},
+            {"name":"剑穗","translation":[0,1,0]}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":pos,"TEXCOORD_0":uv},"material":0}]}],
+        "materials":[{"name":"青钢","doubleSided":true,"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}}],
+        "samplers":[{"wrapS":33071,"wrapT":33648}],"textures":[{"source":0,"sampler":0}],
+        "images":[{"mimeType":"image/png","bufferView":view}],
+        "animations":[{"name":"拔剑","samplers":[{"input":time,"output":sword},{"input":time,"output":sheath}],
+            "channels":[{"sampler":0,"target":{"node":0,"path":"translation"}},
+                        {"sampler":1,"target":{"node":1,"path":"translation"}}],
+            "extras":{"feathriseEvents":[{"name":"出鞘","start":0.5,"params":{"hand":"right"}}]}}]
+    });
+    glb.finish()
+}
+
+pub(super) fn blank_scene() -> Vec<u8> {
+    Glb { document: json!({"scene":0,"scenes":[{"nodes":[]}]}), ..Default::default() }.finish()
+}
+
 #[derive(Default)]
 struct Glb {
     document: Value,
@@ -595,16 +635,20 @@ impl Glb {
 
     fn finish(mut self) -> Vec<u8> {
         self.document["asset"] = json!({"version":"2.0","generator":"Feathrise 工程目录验收"});
-        self.document["buffers"] = json!([{"byteLength":self.binary.len()}]);
-        self.document["bufferViews"] = json!(self.views);
-        self.document["accessors"] = json!(self.accessors);
+        if !self.binary.is_empty() {
+            self.document["buffers"] = json!([{"byteLength":self.binary.len()}]);
+            self.document["bufferViews"] = json!(self.views);
+            self.document["accessors"] = json!(self.accessors);
+        }
         let mut header = self.document.to_string().into_bytes();
         header.resize(header.len().next_multiple_of(4), b' ');
         let mut bytes = b"glTF".to_vec();
         bytes.extend(2_u32.to_le_bytes());
-        bytes.extend(((28 + header.len() + self.binary.len()) as u32).to_le_bytes());
+        let size = 20 + header.len() + if self.binary.is_empty() { 0 } else { 8 + self.binary.len() };
+        bytes.extend((size as u32).to_le_bytes());
         // GLB chunk 先写字节长度，再写四字节类型。
         for (kind, body) in [(b"JSON", &header), (b"BIN\0", &self.binary)] {
+            if body.is_empty() { continue; }
             bytes.extend((body.len() as u32).to_le_bytes());
             bytes.extend(kind);
             bytes.extend(body);
