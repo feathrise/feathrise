@@ -16,7 +16,7 @@ use feathrise_editor_core::animation_timeline::{KeyingTracks, PlaybackMode, Tree
 
 mod quality;
 mod transfer;
-pub use transfer::{TransferFile, TransferWork};
+pub use transfer::{LocalDocumentOutcome, TransferFile, TransferWork};
 pub use quality::{QualityFinding, QualityKind, QualityReport};
 
 #[derive(Resource, Default)]
@@ -101,7 +101,7 @@ pub struct MeshGeometryTarget {
 
 /// 结构历史属于同一文档。权重延续问题帧身份，清理需在跨越原编号时复查场景。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StructureOrigin { General, Weights, ObjectImport, MaterialImport, Cleanup(CleanupScope) }
+pub enum StructureOrigin { General, Weights, ObjectImport, MaterialImport, BatchRename, ClipCopies, Cleanup(CleanupScope) }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CleanupScope {
@@ -457,7 +457,7 @@ pub struct Session {
     cleanup_steps: Vec<CleanupScope>,
     pub cursor: usize,
     pub saved_cursor: Option<usize>,
-    /// 每次实际导入只记一个版本号。普通编辑不改动这组标记，撤销和重做无需回扫整份历史。
+    /// 需要复核发布许可的文档操作每次只记一个版本号。普通编辑不改动这组标记，撤销和重做无需回扫整份历史。
     transfer_versions: Vec<u64>,
     transfer_depth: usize,
     saved_transfer: Option<u64>,
@@ -520,7 +520,7 @@ impl Session {
         matches!(self.action_edit(action), Some(Edit::AppendClips { cross_file:true, .. }))
     }
 
-    /// 只在实际采用跨文件编辑时推进。剪断重做分支后，即使游标相同，新的导入也有独立身份。
+    /// 采用导入或批量修改时才推进。剪断重做分支后，即使游标相同，新编辑也有独立身份。
     pub fn record_transfer(&mut self, action: &PendingAction) {
         match action {
             PendingAction::Edit(_) => {
@@ -951,6 +951,8 @@ impl Session {
 
 pub enum TaskResult {
     Dependencies(Result<InspectionReport, String>),
+    /// 预检只产生待作者确认的名称列表，不能写入历史或推进草稿游标。
+    RenamePreview { rows: Vec<ContentRename>, changed: bool, first_conflict: Option<usize> },
     Quality(Result<QualityReport, String>),
     MixPreview { snapshot: ClipSnapshot, duration: f32, events: Arc<[EventSlot]>, motion: Option<Arc<RootMotionClips>> },
     ModelEdit { owner: ModelEditOwner, expected: Arc<AnimationDocument>, origin: StructureOrigin,
@@ -1106,6 +1108,7 @@ impl DocumentSaveWait {
 
 /// 单份待释放所有权；不在采用帧析构旧曲线、旧历史或迟到读取的大文件二进制。
 pub enum Retired {
+    RenameRows(Vec<ContentRename>),
     Mix(MixDraft),
     Clipboard(Arc<super::types::Clipboard>),
     Session(Session),
@@ -1124,6 +1127,7 @@ impl Retired {
     /// 只由唯一计算任务调用；显式消费各类所有权，最后一个 Arc 也在后台归还。
     pub fn release(self) {
         match self {
+            Self::RenameRows(rows) => drop(rows),
             Self::Mix(draft) => drop(draft),
             Self::Clipboard(value) => drop(value),
             Self::Session(session) => drop(session),
@@ -1384,6 +1388,9 @@ pub struct AnimationEditorState {
     pub transfer_work: Option<Arc<TransferWork>>,
     /// 仅列出预览、目标、实时拖源及发布路径中的冲突，不在每帧重扫所有独立会话。
     pub transfer_blocked: Vec<PathBuf>,
+    /// 本文件命令另有明确选区。回执按本轮任务身份认领，不能根据状态栏文字推断成功。
+    pub local_edit: Option<(StructureOrigin, u64)>,
+    pub local_receipt: Option<(std::sync::Weak<TransferWork>, LocalDocumentOutcome)>,
     /// 保存任务仅持弱许可。工程或草稿换代后，下一次原子替换尝试必须停止。
     pub transfer_save: Option<(super::host::AnimationProjectIdentity, Arc<()>)>,
     pub rig_bake: Option<RigBake>,
@@ -1458,6 +1465,8 @@ impl Default for AnimationEditorState {
             ready_dependencies: None,
             transfer_work: None,
             transfer_blocked: Vec::new(),
+            local_edit: None,
+            local_receipt: None,
             transfer_save: None,
             rig_bake: None,
             mix: None,
@@ -2053,11 +2062,69 @@ impl AnimationEditorState {
         pose: Option<super::preview::WeightPoseTicket>,
         edit: impl FnOnce(&AnimationDocument) -> Result<Option<Arc<AnimationDocument>>, String> + Send + 'static,
     ) -> Result<(), String> {
+        let geometry_node = mesh.and_then(|(node, kind)| (kind == MeshCommitKind::Geometry).then_some(node));
+        let cleanup_path = matches!(origin, StructureOrigin::Cleanup(_)).then(|| source.to_owned());
+        self.queue_document_job(source, expected, owner, mesh.is_some(), move |before| async move {
+            let expected = before.clone();
+            let candidate = edit(&before);
+            let result = match candidate {
+                Ok(Some(after)) => {
+                    if let Some(node) = geometry_node {
+                        let verified = before.structure_snapshot().and_then(|old| {
+                            let new = after.structure_snapshot()?;
+                            old.verify_mesh_geometry_change(&new, node)
+                        });
+                        if let Err(error) = verified {
+                            let result = TaskResult::StructureRejected(error);
+                            return if let Some(owner) = owner {
+                                TaskResult::ModelEdit { owner, expected, origin, pose, result: Box::new(result) }
+                            } else { result };
+                        }
+                    }
+                    let history = if let Some(node) = geometry_node {
+                        Edit::MeshGeometry { before, after: after.clone(), node }
+                    } else { Edit::Structure { before, after: after.clone(), origin } };
+                    let document = ((*after).clone(), Some(Metadata::new(&after)));
+                    // 确认可能晚于预览很久。最后一步转交 IO 池复核原件和冻结外链，不在输入帧读盘。
+                    let document = if let Some(path) = cleanup_path {
+                        let baseline = expected.clone();
+                        match bevy::tasks::IoTaskPool::get().spawn(async move {
+                            baseline.disk_unchanged(&path)
+                        }).await {
+                            Ok(true) => Ok(document),
+                            Ok(false) => Err("GLB 或外链已变化，未应用清理".into()),
+                            Err(error) => Err(error),
+                        }
+                    } else { Ok(document) };
+                    TaskResult::Edit {
+                        document,
+                        action: PendingAction::Edit(history),
+                        key: None, target: (0, 0), selection: None, feedback: None,
+                    }
+                }
+                Ok(None) => TaskResult::StructureUnchanged,
+                Err(error) => TaskResult::StructureRejected(error),
+            };
+            if let Some(owner) = owner {
+                TaskResult::ModelEdit { owner, expected, origin, pose, result: Box::new(result) }
+            } else {
+                result
+            }
+        })?;
+        self.status = "正在准备 GLB 结构草稿".into();
+        Ok(())
+    }
+
+    /// 只读预检和正式结构修改共用同一个可写性检查、会话快照与工作槽。
+    fn queue_document_job<Fut: std::future::Future<Output = TaskResult> + Send + 'static>(
+        &mut self, source: &Path, expected: Option<&Arc<AnimationDocument>>, owner: Option<ModelEditOwner>,
+        mesh: bool, job: impl FnOnce(Arc<AnimationDocument>) -> Fut + Send + 'static,
+    ) -> Result<(), String> {
         if let Some(reason) = self.source_write_blocker(source) { return Err(reason.into()); }
         let current_source = if let Some(owner) = owner {
             self.active.as_deref() == Some(source)
                 && self.model_generation.as_ref().is_some_and(|(path, generation)| path == source && *generation == owner.generation)
-        } else if mesh.is_some() {
+        } else if mesh {
             // 唯一入口已冻结文档与目标。即使作者切到另一标签，仍需核对下方实际会话的 Arc。
             expected.is_some_and(|document| document.source_path() == source)
         } else {
@@ -2075,60 +2142,11 @@ impl AnimationEditorState {
         }
         let before = session.document.clone();
         let generation = self.model_generation.as_ref().filter(|(path, _)| path == source).map(|(_, id)| *id);
-        let geometry_node = mesh.and_then(|(node, kind)| (kind == MeshCommitKind::Geometry).then_some(node));
-        let cleanup_path = matches!(origin, StructureOrigin::Cleanup(_)).then(|| source.to_owned());
         self.playing = false;
         self.work = Some(Work {
             path: source.to_owned(), generation,
-            task: bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
-                let expected = before.clone();
-                let candidate = edit(&before);
-                let result = match candidate {
-                    Ok(Some(after)) => {
-                        if let Some(node) = geometry_node {
-                            let verified = before.structure_snapshot().and_then(|old| {
-                                let new = after.structure_snapshot()?;
-                                old.verify_mesh_geometry_change(&new, node)
-                            });
-                            if let Err(error) = verified {
-                                let result = TaskResult::StructureRejected(error);
-                                return if let Some(owner) = owner {
-                                    TaskResult::ModelEdit { owner, expected, origin, pose, result: Box::new(result) }
-                                } else { result };
-                            }
-                        }
-                        let history = if let Some(node) = geometry_node {
-                            Edit::MeshGeometry { before, after: after.clone(), node }
-                        } else { Edit::Structure { before, after: after.clone(), origin } };
-                        let document = ((*after).clone(), Some(Metadata::new(&after)));
-                        // 确认可能晚于预览很久。最后一步转交 IO 池复核原件和冻结外链，不在输入帧读盘。
-                        let document = if let Some(path) = cleanup_path {
-                            let baseline = expected.clone();
-                            match bevy::tasks::IoTaskPool::get().spawn(async move {
-                                baseline.disk_unchanged(&path)
-                            }).await {
-                                Ok(true) => Ok(document),
-                                Ok(false) => Err("GLB 或外链已变化，未应用清理".into()),
-                                Err(error) => Err(error),
-                            }
-                        } else { Ok(document) };
-                        TaskResult::Edit {
-                            document,
-                            action: PendingAction::Edit(history),
-                            key: None, target: (0, 0), selection: None, feedback: None,
-                        }
-                    }
-                    Ok(None) => TaskResult::StructureUnchanged,
-                    Err(error) => TaskResult::StructureRejected(error),
-                };
-                if let Some(owner) = owner {
-                    TaskResult::ModelEdit { owner, expected, origin, pose, result: Box::new(result) }
-                } else {
-                    result
-                }
-            }),
+            task: bevy::tasks::AsyncComputeTaskPool::get().spawn(job(before)),
         });
-        self.status = "正在准备 GLB 结构草稿".into();
         Ok(())
     }
     pub fn changed(&mut self) {

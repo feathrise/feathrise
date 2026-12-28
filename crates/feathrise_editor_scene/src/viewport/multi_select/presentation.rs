@@ -22,12 +22,13 @@ pub(crate) fn sync_multi_selection_ui(
         selection.gesture.as_ref().filter(|gesture| gesture.dragging && Some(gesture.source.host()) == host)
             .map(|gesture| (gesture.start, gesture.current))
     } else if host.is_some() && mesh.viewport_host() == host { mesh.box_region() } else { None };
-    let count = match host.filter(|_| !mesh.active()) {
-        Some(ViewportHost::Scene) => selection.members.len(),
-        Some(ViewportHost::Asset) => model.as_ref().map_or(0, |model| model.selected_rows().len()),
-        None => 0,
+    // 文件全选包含折叠行和非对象资源，只有原始行选区能使用树的批量显隐。
+    let (count, eligible) = match host.filter(|_| !mesh.active()) {
+        Some(ViewportHost::Scene) => (selection.members.len(), selection.viewport_eligible()),
+        Some(ViewportHost::Asset) => model.as_ref().map_or((0, false), |m| (m.selection_count(), m.selected_rows().len() > 1)),
+        None => (0, false),
     };
-    target.set_if_neq(SelectionPresentation { host, region, count, eligible: selection.viewport_eligible() });
+    target.set_if_neq(SelectionPresentation { host, region, count, eligible });
 }
 
 pub(crate) fn draw_multi_selection(
@@ -43,23 +44,22 @@ pub(crate) fn draw_multi_selection(
 ) {
     if !editor.open || mesh.is_some_and(|state| state.active()) { return; }
     let Some(host) = pointer.document_host() else { return; };
-    let rows = model.as_ref().filter(|_| host == ViewportHost::Asset)
-        .map_or(&[][..], DisplayedModel::selected_rows);
     let count = match host {
         ViewportHost::Scene if selection.viewport_eligible() && editor.selected_scene_id == selection.scene_id =>
             selection.members.len(),
-        ViewportHost::Asset => rows.len(),
+        ViewportHost::Asset => model.as_ref().map_or(0, DisplayedModel::selection_count),
         _ => 0,
     };
     if count < 2 { return; }
     let Some(view) = pointer.current_frame(host) else { return; };
     let color = Color::from(selection_color(settings.as_deref()));
+    let mut rows = model.as_ref().into_iter().flat_map(DisplayedModel::marker_rows);
     // 共用实时原点标记的绘制预算。完整 GLB 选集仍由树持有，计数与批量显隐不截断。
     for i in (0..count).rev().take(super::MAX_SELECTED) {
         let position = match host {
             ViewportHost::Scene => movement.group_position(selection.members[i].position),
             ViewportHost::Asset => {
-                let Some(point) = model.as_ref().and_then(|model| model.row_position(rows[i], &nodes))
+                let Some(point) = rows.next().flatten().and_then(|raw| model.as_ref()?.row_position(raw, &nodes))
                     else { continue; };
                 point
             }

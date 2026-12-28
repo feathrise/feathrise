@@ -67,9 +67,12 @@ fn document_selection_click_cube_without_follow_selects_the_object_and_outlines_
         serde_json::json!({"mesh":0,"name":"Other"}), serde_json::json!({"mesh":0,"name":"Hidden"})];
     nodes.resize(130, serde_json::json!({}));
     let document = serde_json::json!({
+        "asset":{"version":"2.0"},
         "scenes":[{"nodes":(0..nodes.len()).collect::<Vec<_>>()}], "nodes":nodes,
         "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}]
     });
+    use feathrise_editor_animation_model::data::{AnimationDocument, ContentKind, tests::test_scene};
+    let doc = Arc::new(AnimationDocument::from_glb_bytes(&source.absolute, test_scene(&document).encode().unwrap()).unwrap());
     let index = data::decode(&serde_json::to_vec(&document).unwrap(), &cancel).unwrap();
     let mut rows = data::Tree::new(Arc::new(index), &cancel).unwrap();
     rows.set_compact(true);
@@ -77,7 +80,7 @@ fn document_selection_click_cube_without_follow_selects_the_object_and_outlines_
     let world = app.world_mut();
     world.insert_resource(docs);
     world.insert_resource(TreeState { last_central_glb: Some(4), selected: Some(source.clone()),
-        complete: Some((source, Ok(rows))), root_collapsed: true, ..default() });
+        complete: Some((source, Ok(rows))), root_collapsed: true, selection_document: Some(Arc::downgrade(&doc)), ..default() });
     world.insert_resource(AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
         id: 4, path: path.into(), return_tab: PresetWorkspaceTab::Scene,
         view: default(), image: default(), framed: true, target: default(), audio_position: 0.0,
@@ -176,6 +179,49 @@ fn document_selection_click_cube_without_follow_selects_the_object_and_outlines_
     assert_eq!(app.world().resource::<GlbTreeSelection>().properties.as_ref().unwrap().name, "Other");
     gesture(&mut app, Vec2::splat(-0.1), Vec2::splat(0.1), true);
     assert_eq!(rows(&app).as_slice(), &[1, other_row]);
+    // 文件选择以隐藏节点起手。Ctrl+A 后减去 Other，行号快照却仍有 Other、没有 Cube。
+    use bevy::ecs::system::RunSystemOnce;
+    let click_tree = |app: &mut App, id, toggle| {
+        app.world_mut().run_system_once(move |mut tree: TreeInput, mut editor: ResMut<SceneEditorState>,
+            mut sidebar: ResMut<SceneEditorSidebarState>| {
+            let state = tree.state.as_deref().unwrap();
+            let revision = state.revision;
+            let raw = state.search_index().unwrap().node_row(id).unwrap();
+            assert!(tree.select_row(revision, raw, 0, &mut editor, &mut sidebar, TreeModifiers { toggle, range: false }));
+        }).unwrap();
+    };
+    let check = |app: &mut App, first, outlined| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.world().resource::<GlbTreeSelection>().projecting {
+            app.world_mut().resource_scope(|world, mut tree: Mut<TreeState>| {
+                tree.poll_rows(&mut world.resource_mut::<GlbTreeSelection>());
+            });
+            assert!(std::time::Instant::now() < until);
+            std::thread::yield_now();
+        }
+        let pick = app.world().resource::<GlbTreeSelection>();
+        let items = doc.resolve_content(&pick.document_spans(doc.source_path(), &doc)).unwrap();
+        let expected = (0..130).filter(|&id| id != 1 && (id != 0 || first))
+            .map(|id| ContentItem { kind: ContentKind::Node, id }).collect::<Vec<_>>();
+        assert_eq!(items, expected, "不能带回 Other 或丢弃隐藏、未挂网格的原选择");
+        assert_eq!(pick.visible_count(), Some(items.len()));
+        let (count, markers, outline) = app.world_mut().run_system_once(|model: super::super::DisplayedModel|
+            (model.selection_count(), model.marker_rows().flatten().collect::<Vec<_>>(), model.selected())).unwrap();
+        assert_eq!(count, items.len());
+        assert!(!markers.contains(&other_row) && markers.contains(&1) == first);
+        assert_eq!(outline.map(|active| active.entity), outlined, "减选时撤下轮廓，框回后恢复命中对象的轮廓");
+    };
+    bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+    click_tree(&mut app, 2, false);
+    app.world_mut().resource_mut::<GlbTreeSelection>().all_in_document(&doc, ContentKind::Node);
+    click_tree(&mut app, 1, true);
+    check(&mut app, true, None);
+    gesture(&mut app, Vec2::ZERO, Vec2::ZERO, true);
+    check(&mut app, false, None);
+    for _ in 0..2 {
+        gesture(&mut app, Vec2::splat(-0.1), Vec2::splat(0.1), true);
+        check(&mut app, true, Some(node));
+    }
     gesture(&mut app, blank, blank, false);
     assert!(rows(&app).is_empty());
     gesture(&mut app, Vec2::ZERO, Vec2::ZERO, false);

@@ -50,6 +50,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
 fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
     let purpose = match std::env::var(CHARACTER).as_deref() {
         Ok("object-copy") => "模型复制验收",
+        Ok("rename") => "批量重命名验收",
+        Ok("rename-en") => "批量重命名英文验收",
         Ok("root-motion") => "跨比例根运动验收",
         Ok("cleanup") => "GLB主动清理验收",
         Ok("root-in-place") => "原地动作验收",
@@ -100,10 +102,12 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
             return object_copy::exercise(command, work, &project, &assets, original, proof);
         }
         let contact = Case::read(&mode);
-        if contact.is_none() && !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock" | "quality" | "root-motion" | "root-in-place") {
+        let rename = matches!(mode.as_str(), "rename" | "rename-en");
+        if !rename && contact.is_none() && !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock" | "quality" | "root-motion" | "root-in-place") {
             return Err(format!("未知角色制作验收模式 {mode}"));
         }
-        if contact.is_some() || matches!(mode.as_str(), "root-motion" | "root-in-place") { proof["project_name"] = json!(name); }
+        if rename { command.env_remove(RIG_CONTROLS); }
+        if rename || contact.is_some() || matches!(mode.as_str(), "root-motion" | "root-in-place") { proof["project_name"] = json!(name); }
         command.env(CHARACTER, &mode);
         let source = assets.join(fixture::SKIN_AUTHOR);
         let baseline = (mode == "quality").then(||
@@ -639,6 +643,24 @@ fn verify_character(
             verify_capture(work, proof, "socket.png")?;
             proof["socket"] = fixture::verify_socket(&source)?;
         }
+        "rename" | "rename-en" => {
+            for name in ["rename-menu.png", "rename-conflict.png", "rename-preview.png", "rename-result.png"] {
+                verify_capture(work, proof, name)?;
+            }
+            let expected = if mode == "rename-en" { "Batch Rename…" } else { "批量重命名…" };
+            let conflict = if mode == "rename-en" { "Name already used by nodes[51]" } else { "与 nodes[51] 重名" };
+            if steps["rename_menu"] != expected { return Err(format!("批量重命名菜单没有显示 {expected}")); }
+            if steps["adopted_save"]["request"].as_u64().is_none() || steps["adopted_save"]["sha256"] != saved
+                || steps["adopted_save"]["publication"].as_u64().is_none_or(|n| n == 0)
+                || steps[mode]["save"] != json!({"Ok":null}) || steps["rename_cancel"] != 0
+                || steps["rename_edit"] != 1 || steps["rename_undo"] != 0 || steps["rename_redo"] != 1
+                || steps["rename_source_unchanged"] != true || steps["rename_conflict"] != conflict
+                || steps["rename_preview"] != json!([[49,"HeroMesh","HeroTwin"],[51,"HeroTwin","HeroMesh"]])
+                || steps["rename_result"] != json!([[49,"HeroTwin"],[51,"HeroMesh"]]) {
+                return Err("缺少批量重命名冲突、取消、整批交换、单笔历史或保存回执".into());
+            }
+            proof["rename"] = fixture::verify_rename(&source)?;
+        }
         "humanoid" => {
             for name in ["humanoid-before.png", "humanoid-mapped.png"] { verify_capture(work, proof, name)?; }
             if steps["humanoid"]["save"] != json!({"Ok":null}) || steps["humanoid_edit"] != 1
@@ -697,6 +719,13 @@ fn verify_character(
             root_motion::verify_reopen(proof)?;
         }
         let reopened = &proof["reopen"]["window"]["steps"];
+        if matches!(mode, "rename" | "rename-en") {
+            verify_window_pair(proof)?;
+            if reopened["rename_reopened_history"] != json!([0, 0])
+                || reopened["rename_reopened"] != proof["window"]["steps"]["rename_result"] {
+                return Err("新进程重开的改名历史未清空，或节点编号、名称与保存前不符".into());
+            }
+        }
         if mode == "quality" && (reopened["quality_report"]["issues"] != 7
             || reopened["quality_reopened"] != proof["window"]["steps"]["quality_after"]) {
             return Err("新进程中的动作报告或修复副本与保存前不符".into());

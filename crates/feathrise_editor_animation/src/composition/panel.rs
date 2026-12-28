@@ -382,9 +382,11 @@ fn input(
         }
         return;
     }
-    let tree_bound = selection.path.as_deref() == Some(path.as_path());
+    let tree_bound = selection.matches_document(&path, &doc);
     let item = selection.item.filter(|_| tree_bound);
-    let updated = panel.selection_revision != Some(selection.revision);
+    // 同路径新草稿可能早于目录发布。等目录复核原主项后再消费双击或更新槽位。
+    let updated = panel.selection_revision != Some(selection.revision)
+        && (tree_bound || selection.path.as_ref() != Some(&path));
     // 打开是一次性请求。编辑事件后属性刷新也会推进选区修订，不能据此再次打开只读时间轴。
     let open = updated && tree_bound && std::mem::take(&mut selection.open);
     if updated {
@@ -567,7 +569,7 @@ fn input(
             }
         }
         Button::Export => {
-            if selection.frozen_spans(&path).is_empty() {
+            if selection.frozen_spans_in(&path, &doc).is_empty() {
                 state.status = "请先选择要另存的 GLB 内容".into();
             } else if let Ok((entity, mut edit)) = fields.single_mut() {
                 let relative = path.strip_prefix(&panel.root).unwrap_or(path.as_path());
@@ -601,7 +603,12 @@ fn input(
                 Ok(path) => path,
                 Err(error) => { state.status = error; state.changed(); return; }
             };
-            let spans = selection.frozen_spans(&path);
+            let spans = selection.frozen_spans_in(&path, &doc);
+            if spans.is_empty() {
+                state.status = "请先选择要另存的 GLB 内容".into();
+                state.changed();
+                return;
+            }
             let overwrite = state
                 .export_overwrite
                 .take()

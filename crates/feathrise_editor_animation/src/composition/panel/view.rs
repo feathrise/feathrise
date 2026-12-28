@@ -200,7 +200,8 @@ pub(super) fn sync(
     }
     menu.0 = panel.object_context(selection.revision);
     let display = |show| if show { Display::Flex } else { Display::None };
-    let bound = selection.path == panel.path;
+    let bound = panel.path.as_deref().zip(current)
+        .is_some_and(|(path, doc)| selection.matches_document(path, doc));
     let item = selection.item.filter(|_| bound);
     let can_paste = clip_context(&selection, panel.path.as_deref())
         && panel.copied.as_ref().is_some_and(|c| c.kind() == ContentKind::Animation) && state.can_create_clip();

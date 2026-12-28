@@ -25,6 +25,8 @@ mod morph;
 mod weights;
 mod skeleton;
 mod sockets;
+mod rename;
+pub use rename::ContentRename;
 mod retarget;
 mod garment;
 pub use skeleton::{JointEdit, is_manual_joint};
@@ -516,24 +518,22 @@ impl GlbStructure {
 
     pub fn rename_node(&mut self, index: usize, name: &str) -> Result<(), String> {
         self.ensure_bone_unlocked(index)?;
-        self.write_node_name(index, name)
-    }
-
-    fn write_node_name(&mut self, index: usize, name: &str) -> Result<(), String> {
         let name = checked_name(name)?;
-        object_at(&self.json, "nodes", index)?;
         // 旧模型的普通骨骼或网格也可能叫 Socket_*。只有新名称要成为挂点时才检查挂点约定。
         if name.starts_with(feathrise_scene_content::sockets::PREFIX) {
             self.check_socket_name(name, Some(index))?;
         }
-        self.json["nodes"][index]["name"] = json!(name);
-        Ok(())
+        self.write_display_name("nodes", index, name)
     }
 
     pub fn rename_mesh(&mut self, index: usize, name: &str) -> Result<(), String> {
         let name = checked_name(name).map_err(|_| "请输入网格名称")?;
-        object_at(&self.json, "meshes", index)?;
-        self.json["meshes"][index]["name"] = json!(name);
+        self.write_display_name("meshes", index, name)
+    }
+
+    fn write_display_name(&mut self, key: &str, index: usize, name: &str) -> Result<(), String> {
+        object_at(&self.json, key, index)?;
+        self.json[key][index]["name"] = Value::String(name.into());
         Ok(())
     }
 

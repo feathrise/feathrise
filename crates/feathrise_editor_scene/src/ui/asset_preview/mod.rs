@@ -36,6 +36,7 @@ pub(crate) mod documents; // 文本、源码、配置与Markdown连续排版，�
 pub(crate) mod gltf_tree; // 中央 GLB 标签的左栏结构，数据只读并在后台解析。
 pub(in crate::ui) mod humanoid;
 pub(crate) mod structure_edits; // 独立 GLB 按现有文档历史提交结构编辑。
+pub(crate) mod batch_rename_ui; // 原多选预检与确认共用同一个重命名表。
 mod model {
     pub(super) use feathrise_editor_scene_model::preview::model::*;
     #[cfg(test)]
@@ -139,6 +140,7 @@ pub(crate) fn install(app: &mut App) {
     gltf_tree::install(app);
     mesh_assembly::install(app);
     structure_edits::install(app);
+    batch_rename_ui::install(app);
     humanoid::install(app);
     surface_projection::install(app);
     draft_projection::install(app);

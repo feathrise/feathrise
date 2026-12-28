@@ -195,7 +195,12 @@ pub(super) fn valid_target<F: QueryFilter>(
         MenuTarget::Cinematic { row, revision, path, stamp } => context.cinematic_enabled(editor)
             && rows.get(*row).is_ok_and(|(_, _, _, node, _)| node.display != Display::None)
             && context.cinematic_row(*row, editor) == Some((*revision, path.as_path(), *stamp)),
-        MenuTarget::Asset { row, binding, branch, focus, file, node, objects, .. } => context.asset_enabled(editor)
+        MenuTarget::Asset { row, binding, branch, focus, file, node, objects, selected } => context.asset_enabled(editor)
+            && selected.as_ref().is_none_or(|s| context.asset.state().is_some_and(|tree|
+                tree.pending_selection.is_none() && tree.queued_toggles.is_empty()
+                && std::sync::Arc::ptr_eq(&tree.selected_rows, &s.rows))
+                && s.rename.is_none_or(|revision| context.asset.selection.as_deref()
+                    .is_some_and(|pick| !pick.projecting && pick.revision == revision)))
             && objects.as_ref().is_none_or(|cmd|
                 context.object_menu.as_deref().and_then(|menu| menu.0.as_ref()) == Some(&cmd.0)
                 && cmd.1.as_ref().is_none_or(|item| context.object_rows.get(*row).ok() == Some(item)))
@@ -424,9 +429,25 @@ pub(super) fn control_menu(
         if node.display == Display::None { return None; }
         if is_asset {
             let binding = slot.and_then(AssetSlot::identity).filter(|binding| context.asset.menu_row(*binding))?;
-            let selected = context.asset.multi_selection().filter(|selected| {
-                selected.binary_search(&binding.1).is_ok() && asset_eyes.as_deref().zip(preview.as_deref())
-                    .is_some_and(|(eyes, preview)| eyes.selection_available(&context.asset, preview, selected))
+            let selected = context.asset.state().and_then(|tree| {
+                let rows = context.asset.multi_selection()?;
+                let pick = context.asset.selection.as_deref();
+                let all = pick.is_some_and(|pick| pick.explicit_all);
+                // 视口按所属节点高亮，精简树可能已隐藏命中的网格行。显隐命令仍只认原始行。
+                let raw = !all && rows.binary_search(&binding.1).is_ok();
+                if !raw {
+                    let row = tree.search_index()?.get(binding.1)?;
+                    if row.content_item().is_none() || !tree.row_selected(binding.1, row, pick?, &tree.selected.as_ref()?.absolute) {
+                        return None;
+                    }
+                }
+                let visibility = raw && asset_eyes.as_deref().zip(preview.as_deref())
+                    .is_some_and(|(eyes, preview)| eyes.selection_available(&context.asset, preview, &rows));
+                let rename = pick.filter(|pick| (all || pick.visible_count().is_some())
+                    && context.asset.path().is_some() && context.asset.freeze_file().is_some()
+                    && context.asset.animation.as_deref().and_then(|state| state.current())
+                        .is_some_and(|session| pick.projection_matches(&session.document))).map(|pick| pick.revision);
+                (visibility || rename.is_some()).then_some(AssetSelection { rows, visibility, rename })
             });
             let branch = context.asset.menu_branch(binding);
             let node = context.browser.as_deref().filter(|_| selected.is_none())

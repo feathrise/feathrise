@@ -61,6 +61,31 @@ fn fixture() -> (TemporaryDirectory, App, State, Copied) {
 }
 
 #[test]
+fn copy_and_drag_refuse_rebinding_a_live_selection_to_another_draft() {
+    let path = PathBuf::from("武器.glb");
+    let doc = Arc::new(AnimationDocument::from_glb_bytes(&path, weapons()).unwrap());
+    let row = GlbTreeRow { path: path.clone(), item: ContentItem { kind: ContentKind::Node, id: 0 } };
+    for mode in ["单选", "多选", "全选"] {
+        let mut selection = GlbTreeSelection::default();
+        selection.select(path.clone(), Some(row.item), false, false, false);
+        match mode {
+            "单选" => selection.bind_primary(Some(Arc::downgrade(&doc))),
+            "全选" => selection.all_in_document(&doc, ContentKind::Node),
+            _ => {
+                selection.begin_visible_in(Some(Arc::downgrade(&doc)));
+                selection.finish_visible(Arc::from([ContentSpan { kind: ContentKind::Node, first: 0, last: 2 }]), 3, true);
+            }
+        }
+        let mut panel = State { tab: Some(1), path: Some(path.clone()), shown: Some(doc.clone()), ..default() };
+        let clipboard = panel.freeze(&selection).unwrap();
+        panel.shown = Some(Arc::new((*doc).clone()));
+        assert!(panel.freeze(&selection).is_none());
+        assert!(panel.freeze_row(&selection, &row).is_none());
+        assert!(Arc::ptr_eq(&clipboard.document, &doc), "已复制的快照应继续引用原草稿");
+    }
+}
+
+#[test]
 fn copy_survives_closed_source_and_round_trips_through_one_real_history_entry() {
     let (_temp, mut app, target, copied) = fixture();
     let source = copied.origin.clone();

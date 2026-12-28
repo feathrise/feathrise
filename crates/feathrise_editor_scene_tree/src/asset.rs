@@ -27,13 +27,15 @@ fn project(frame: AssetTreeFrame<'_>, commands: &mut Commands) {
                 .filter(|s| s.root == root && s.path == path)
             && let Some(pick) = selection.as_mut().filter(|s| s.path.as_ref() == Some(&old.absolute) && s.properties.is_some())
         {
-            // 从磁盘切入编辑草稿，刚刚点击的动画、骨骼或材质仍归同一源项。只从新目录取本项属性。
+            // 在途任务留在原槽等轮询回收，旧请求和旧组不能越过目录交接。
+            state.content_request = None;
+            let pending = state.pose_pick == Some(pick.revision);
             retained_row = old.index.as_ref().and_then(Weak::upgrade)
                 .and_then(|previous| index.reloaded_row(&previous, state.selected_row, pick.item))
-                .filter(|&raw| index.tree_depth(raw).is_some());
-            let pending = state.pose_pick == Some(pick.revision);
+                .filter(|&raw| index.tree_depth(raw).is_some())
+                .filter(|_| pick.retain_verified_primary(state.selection_document.clone()));
             index.refresh_properties(retained_row, pick);
-            if pending { state.pose_pick = Some(pick.revision); }
+            if pending { state.pose_pick = retained_row.map(|_| pick.revision); }
         }
         state.selected = key.map(|(root, path, generation)| Source::new(root, path, generation, index));
         state.revision = state.revision.wrapping_add(1);

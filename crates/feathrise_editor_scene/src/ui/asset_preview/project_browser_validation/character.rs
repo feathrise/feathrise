@@ -2,10 +2,12 @@
 use super::*;
 use feathrise_editor_animation::{self as animation, AnimationAction, AnimationButton, MixAction};
 use feathrise_editor_animation_model::{preview::PreviewRuntime, resources::Session};
+use feathrise_editor_core::EditorLocalePreference;
 use feathrise_editor_weights_model::{WeightEditor, components::Action as Weight};
 use workflow_validation as bridge;
 pub(super) mod equipment;
 mod quality;
+pub(super) mod rename;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
@@ -15,6 +17,7 @@ pub(super) enum Step {
     OpenClothing(bool), SelectClothing, Copy, OpenWeights, EditWeights, Bind, Bound,
     Equipment(equipment::Step),
     Quality(quality::Phase),
+    OpenSettings, ChooseLocale, CloseSettings, BeginBatch, Rename(rename::Phase),
     OpenDefinition, MissingHip, PickTarget, PickHip, MappedHip, ApplyDefinition,
     FootPrepare, FootBefore, FootApply, FootAfter,
     Save, Saved, Reopen, OpenBaked(usize), SeekBaked, ShowBaked,
@@ -40,7 +43,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
     let waiting = "character-waiting.png";
     if run.stage_started.elapsed() > Duration::from_secs(4) && !run.screenshots.contains_key(waiting)
         && !matches!(step, RotationImage | EventImage | MixImage | Bound | MissingHip | MappedHip | Reopen | ShowBaked | FootBefore | FootAfter
-            | Quality(_)
+            | Quality(_) | Rename(_)
             | Equipment(equipment::Step::Marked | equipment::Step::Moved | equipment::Step::Create))
         && !capture(world, run, waiting)? {
         return Ok(None);
@@ -59,8 +62,15 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         Some("footlock") => "footlock",
         Some("quality") => "quality",
         Some("root-motion" | "root-in-place") => "root",
+        Some("rename" | "rename-en") => "rename",
         _ => "event",
     };
+    // 名称表和画布分开发布。等整份草稿接管显示后再按顶栏，避免按下与松开跨越模型换代。
+    if history == "rename" && matches!(step, Undo | Redo | Save) && run.click.is_none()
+        && current.is_none_or(|s| world.resource::<AssetPreviewState>().displayed_model_document(&s.document).is_none())
+    {
+        return Ok(None);
+    }
     let has_hip = |s: &Session| s.document.source_structure().json()["nodes"][0]["extras"]["feathriseJoint"] == "Hips";
     let edited = |s: &Session| match history {
         "humanoid" => has_hip(s),
@@ -69,6 +79,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         "footlock" => s.cursor == 1,
         "quality" => s.document.clips.len() == 3,
         "root" => s.document.clips.len() == 2 && s.document.bone_locked(0),
+        "rename" => rename::matches_names(s, true),
         _ => s.document.clips[0].events.len() == 1,
     };
     let click_mix = |world: &mut World, run: &mut Run, action| {
@@ -160,6 +171,33 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         }
         Equipment(step) => return equipment::advance(world, run, window, step),
         Quality(phase) => return quality::advance(world, run, window, phase),
+        // 宿主已为两个进程隔离作者偏好。走正式设置面板切换本轮语言，避免依赖系统区域。
+        OpenSettings => {
+            if !click(world, run, window, |b: &SceneEditorSettingsButton| b.0 == EditorSettingsAction::Open) {
+                return Ok(None);
+            }
+            ChooseLocale
+        }
+        ChooseLocale | CloseSettings => {
+            if !world.resource::<SceneEditorSettingsState>().open { return Ok(None); }
+            let english = run.character_mode.as_deref().is_some_and(|m| m.ends_with("-en"));
+            let preference = if english { EditorLocalePreference::English } else { EditorLocalePreference::Chinese };
+            if step == ChooseLocale {
+                let button = visible(world, |b: &SceneEditorSettingsButton| b.0 == EditorSettingsAction::SetLocale(preference));
+                if !click_control(world, run, window, button) { return Ok(None); }
+                CloseSettings
+            } else {
+                if world.resource::<EditorSettings>().ui_locale != preference
+                    || (*world.resource::<EditorLocale>() == EditorLocale::English) != english { return Ok(None); }
+                key(world, window, KeyCode::Escape, Key::Escape, None);
+                BeginBatch
+            }
+        }
+        BeginBatch => {
+            if world.resource::<SceneEditorSettingsState>().open { return Ok(None); }
+            Rename(rename::Phase::First)
+        }
+        Rename(phase) => return rename::advance(world, run, window, phase),
         Edit => {
             if !state.visible() || state.busy() || state.source() != Some(&source) { return Ok(None); }
             // 追加后选中新片段，时间轴仍为只读。通过原「编辑动画」按钮取得当前 GLB 的历史权限。
@@ -250,8 +288,8 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 if history == "quality" && quality::probe(s)? != run.steps["quality_after"] {
                     return Err("重做未恢复修复副本".into());
                 }
-                if matches!(history, "quality" | "root") {
-                    if !skin::source_unchanged(run, "动作副本在显式保存前改写了源文件")? { return Ok(None); }
+                if matches!(history, "quality" | "root" | "rename") {
+                    if !skin::source_unchanged(run, "编辑在显式保存前改写了源文件")? { return Ok(None); }
                     run.steps.insert(format!("{history}_source_unchanged"), json!(true));
                 }
                 if history == "footlock" && bridge::foot_lock_probe(&s.document)? != run.steps["footlock_after"] {
@@ -290,6 +328,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                     && matches!(s.document.source_structure().garment(51), Ok(None)),
                 "socket" => s.dirty() && equipment::socket_at(s, 0.),
                 "root" => !s.dirty() && s.document.clips.len() == 1 && s.document.bone_locked(0),
+                "rename" => !s.dirty() && rename::matches_names(s, false),
                 _ => !s.dirty() && !edited(s),
             }) else { return Ok(None); };
             if history == "quality" && quality::probe(s)? != run.steps["quality_before"] {
@@ -344,6 +383,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             Save
         }
         Save => {
+            if history == "rename" && state.glb_publication_sequence != 0 {
+                return Err("批量重命名在显式保存前已发布 GLB".into());
+            }
             if !action(world, run, EditorAction::Save) { return Ok(None); }
             Saved
         }
@@ -352,8 +394,18 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 else { return Ok(None); };
             receipt.as_ref().map_err(Clone::clone)?;
             if state.busy() || current.is_none_or(|s| s.dirty()) { return Ok(None); }
-            let mode = run.character_mode.as_deref().ok_or("缺少角色验收模式")?;
-            run.steps.insert(mode.into(), json!({"save":receipt}));
+            let mode = run.character_mode.clone().ok_or("缺少角色验收模式")?;
+            if history == "rename" {
+                let Some(s) = object_copy::active(world, run, skin::PATH) else { return Ok(None); };
+                // 资产刷新会消费发布消息。用单调序号和活动会话实际采用的版本核对同一次保存。
+                let publication = state.glb_publication_sequence;
+                if publication == 0 || s.transfer_dirty() || s.cursor != 1 || !rename::matches_names(s, true) {
+                    return Err("保存未发布或未采用本次批量重命名".into());
+                }
+                let Some((request, digest)) = object_copy::adopted_digest(run, s)? else { return Ok(None); };
+                run.steps.insert("adopted_save".into(), json!({"request":request,"sha256":digest,"publication":publication}));
+            }
+            run.steps.insert(mode, json!({"save":receipt}));
             return Ok(Some(Stage::Complete));
         }
         Reopen => {
@@ -366,6 +418,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             if equipment::marked(s) { return Ok(Some(Stage::Character(OpenWeights))); }
             if equipment::socket_at(s, 0.125) {
                 return Ok(Some(Stage::Character(Equipment(equipment::Step::SelectSocket))));
+            }
+            if rename::matches_names(s, true) {
+                return Ok(Some(Stage::Character(Rename(rename::Phase::Result))));
             }
             let doc = &s.document;
             if quality::is_fixture(s) || matches!(doc.clips.as_slice(), [walk] if walk.name == "Walk") {

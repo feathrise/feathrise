@@ -7,7 +7,7 @@ use super::{
 };
 use feathrise_editor_core::PresetWorkspaceState;
 use bevy::{ecs::system::SystemParam, prelude::*};
-use feathrise_editor_animation_model::{media::AssetPreviewSceneNode, surface::SurfaceIdentity};
+use feathrise_editor_animation_model::{data::{ContentItem, ContentKind}, media::AssetPreviewSceneNode, surface::SurfaceIdentity};
 
 pub(crate) use feathrise_editor_scene_model::selection::multi::ModelSelectionSource;
 
@@ -66,6 +66,10 @@ impl DisplayedModel<'_> {
                 let gltf_tree::FocusTarget::Node(index) = self.tree.focus_target(
                     self.documents.asset_root(), path, model.generation, self.media.expanded.as_ref()?.id,
                 )? else { return None; };
+                // 全选减项后主行可继续指向刚点的节点，轮廓只能交给仍在文件选区中的对象。
+                if let Some(pick) = self.selection.as_ref().filter(|pick| pick.explicit_all)
+                    && !pick.contains(&self.tree.selected.as_ref()?.absolute, ContentItem { kind: ContentKind::Node, id: index })
+                { return None; }
                 Some(AssetPreviewSceneNode {
                     entity: self.node(model, path, index)?,
                     local_bounds: model.scene_nodes.get(&index)?.local_bounds,
@@ -142,7 +146,20 @@ impl DisplayedModel<'_> {
     }
 
     pub(crate) fn selected_rows(&self) -> &[usize] {
-        if self.current().is_none() { return &[]; }
+        // 文件全选后，行号只为主项定位。Shift 框选由文件区间整组保留旧项，不能从行表补回减选项。
+        if self.current().is_none() || self.selection.as_ref().is_some_and(|pick| pick.explicit_all) { return &[]; }
         self.tree.viewport_rows()
+    }
+
+    pub(crate) fn selection_count(&self) -> usize {
+        if self.current().is_none() { return 0; }
+        self.selection.as_ref().filter(|pick| pick.explicit_all)
+            .map_or_else(|| self.tree.viewport_rows().len(), |pick| pick.visible_count().unwrap_or_default())
+    }
+
+    pub(crate) fn marker_rows(&self) -> impl Iterator<Item = Option<usize>> + '_ {
+        let nodes = self.selection.as_ref().into_iter().flat_map(|pick| pick.file_nodes().rev());
+        self.selected_rows().iter().rev().copied().map(Some)
+            .chain(nodes.map(|id| self.tree.viewport_mesh_row(MeshTarget::SceneNode(id))))
     }
 }

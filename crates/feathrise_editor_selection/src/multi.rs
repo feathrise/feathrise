@@ -2,7 +2,7 @@
 use bevy::{picking::Pickable, prelude::*};
 use feathrise_editor_core::{EditorSettings, SceneEditorSystemSet};
 use feathrise_editor_scene_model::{viewport::ViewportHost, selection::{multi::*,projection::selection_color}};
-use feathrise_editor_ui::DocumentCanvas;
+use feathrise_editor_ui::{DocumentCanvas, localization::EditorLocale};
 
 pub(super) fn install(app: &mut App) {
     app.add_systems(Update, (setup_multi_selection_ui,present)
@@ -58,7 +58,8 @@ pub fn setup_multi_selection_ui(
 pub fn present(
     presentation: Res<SelectionPresentation>,
     settings: Option<Res<EditorSettings>>,
-    mut last_badge: Local<(Option<ViewportHost>, usize, bool)>,
+    locale: Option<Res<EditorLocale>>,
+    mut last_badge: Local<(Option<ViewportHost>, usize, bool, EditorLocale)>,
     mut rectangles: Query<(&mut Node, &mut BorderColor, &mut BackgroundColor),
         (With<MultiSelectionRectangle>, Without<MultiSelectionBadge>)>,
     mut badges: Query<(&mut Node, &mut Text), With<MultiSelectionBadge>>,
@@ -78,18 +79,36 @@ pub fn present(
             node.height = percent((max.y - min.y) * 100.0);
         }
     }
-    let badge = (host, count, eligible);
+    let locale = locale.as_deref().copied().unwrap_or_default();
+    let badge = (host, count, eligible, locale);
     for (mut node, mut text) in &mut badges {
         if count > 1 && (node.display == Display::None || badge != *last_badge) {
-            let actions = match host {
-                Some(ViewportHost::Scene) if eligible =>
-                    "W/E/R 整组变换 · Ctrl+C/V 跨场景复制粘贴 · Ctrl+D 复制 · Delete 删除",
-                Some(ViewportHost::Asset) => "可在树中批量显示或隐藏",
-                _ => "可在场景树中批量管理",
+            let key = match host {
+                Some(ViewportHost::Asset) if eligible => "selection.asset.rows",
+                Some(ViewportHost::Asset) => "selection.asset.items",
+                Some(ViewportHost::Scene) if eligible => "selection.scene.actions",
+                _ => "selection.scene.items",
             };
-            **text = format!("已选 {count} 个对象 · {actions}");
+            **text = locale.format(key, &[("count", count.to_string())]);
         }
         node.display = if count > 1 { Display::Flex } else { Display::None };
     }
     *last_badge = badge;
+}
+
+#[test]
+fn glb_tree_badge_refreshes_actions_and_language_at_the_same_count() {
+    let mut app = App::new();
+    app.insert_resource(SelectionPresentation {
+        host: Some(ViewportHost::Asset), count: 2, ..default()
+    }).add_systems(Update, present);
+    let badge = app.world_mut().spawn((MultiSelectionBadge, Text::default(), Node::default())).id();
+    app.update();
+    assert_eq!(app.world().get::<Text>(badge).unwrap().0, "已选 2 项");
+    app.insert_resource(EditorLocale::English);
+    app.update();
+    assert_eq!(app.world().get::<Text>(badge).unwrap().0, "2 items selected");
+    app.world_mut().resource_mut::<SelectionPresentation>().eligible = true;
+    app.update();
+    assert!(app.world().get::<Text>(badge).unwrap().contains("Show or hide"));
 }

@@ -2,7 +2,7 @@
 
 use super::{
     components::SubmenuItem,
-    types::{FillVegetationPreset, MenuArgument, MenuTarget, SceneMenuAction, SceneObjectKey,
+    types::{AssetSelection, FillVegetationPreset, MenuArgument, MenuTarget, SceneMenuAction, SceneObjectKey,
         SceneObjectRequest, SceneObjectTarget, TreeClickTarget},
 };
 use crate::ui::asset_preview::gltf_tree::TreeItemBinding;
@@ -28,7 +28,7 @@ pub struct SceneContextMenuState {
     pub(crate) socket_ready: Option<(TreeItemBinding, usize, SceneMenuAction, String)>,
     pub(super) asset_focus_ready: Option<(u64, usize)>,
     pub(super) batch_ready: Option<(super::batch::BatchTarget, SceneMenuAction, String)>,
-    pub(crate) asset_batch_ready: Option<((u64, usize), std::sync::Arc<Vec<usize>>, SceneMenuAction)>,
+    pub(crate) asset_batch_ready: Option<((u64, usize), AssetSelection, SceneMenuAction)>,
 }
 
 impl SceneContextMenuState {

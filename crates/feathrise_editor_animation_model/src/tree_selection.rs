@@ -42,10 +42,12 @@ pub struct GlbTreeProperties {
 }
 
 /// 文件级选择复用目录投影的后台槽。Ctrl 增减只能作用于上一次完整结果。
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum FileEdit {
     All(ContentSpan),
     Toggle(ContentItem),
+    /// 追加框选只冻结原行与目录，在原工作槽把它们转换成节点区间。
+    Append(Arc<dyn Fn() -> Option<Arc<[ContentSpan]>> + Send + Sync>),
 }
 
 fn remove_item(spans: &mut Vec<ContentSpan>, item: ContentItem, document: Option<&AnimationDocument>) -> bool {
@@ -93,10 +95,12 @@ pub struct GlbTreeSelection {
     anchor: Option<ContentItem>,
     /// 端点保存源身份；删除片段后它的下一个片段不会继承已删除片段的选中态。
     spans: Arc<[ContentSpan]>,
-    all_document: Option<std::sync::Weak<AnimationDocument>>,
+    /// 目录单选、可见多选与 Ctrl+A 共享原草稿身份。新草稿可能先于目录到达。
+    projection_document: Option<std::sync::Weak<AnimationDocument>>,
     file_edits: std::collections::VecDeque<FileEdit>,
     /// 可见行的真实身份已在目录任务中排序、去重。多选很大时输入帧只借用结果。
     visible: Option<(Arc<[ContentSpan]>, usize)>,
+    projected_revision: u64,
     pub projecting: bool,
     /// 文件级全选可包含折叠行。普通 Ctrl 继续编辑此稳定区间，Shift 回到可见行。
     pub explicit_all: bool,
@@ -112,6 +116,7 @@ impl GlbTreeSelection {
             self.pending_rig_node = Some((rig.ticket, rig.request.clip_index, node));
         } else {
             self.select(path.to_owned(), Some(ContentItem { kind: ContentKind::Node, id: node }), false, false, false);
+            self.projection_document = animation.current().map(|s| Arc::downgrade(&s.document));
         }
     }
 
@@ -132,7 +137,7 @@ impl GlbTreeSelection {
     pub fn select(&mut self, path: PathBuf, item: Option<ContentItem>, ctrl: bool, shift: bool, open: bool) {
         self.pending_rig_node = None;
         if self.explicit_all && ctrl && !shift && self.path.as_ref() == Some(&path)
-            && self.all_document.is_some() && let Some(item) = item
+            && self.projection_document.is_some() && let Some(item) = item
         {
             self.item = Some(item);
             self.anchor = Some(item);
@@ -145,7 +150,8 @@ impl GlbTreeSelection {
         self.visible = None;
         self.projecting = false;
         self.unrepresented_rows = false;
-        if !ctrl || shift || self.path.as_ref() != Some(&path) || item.is_none() { self.explicit_all = false; self.all_document = None; }
+        self.projection_document = None;
+        if !ctrl || shift || self.path.as_ref() != Some(&path) || item.is_none() { self.explicit_all = false; }
         if self.path.as_ref() != Some(&path) || item.is_none() {
             self.spans = Arc::default();
             self.anchor = None;
@@ -185,8 +191,32 @@ impl GlbTreeSelection {
         self.matches_file(root, relative).then_some(self.properties.as_ref()).flatten()
     }
 
+    /// 独立目录按实际点击时的草稿授权。Ctrl+A 的增减仍由原投影持有版本。
+    pub fn bind_primary(&mut self, document: Option<std::sync::Weak<AnimationDocument>>) {
+        if self.projection_document.is_none() && self.item.is_some() {
+            self.projection_document = document;
+        }
+    }
+
+    /// 新目录只复核过主行。重建单选并撤回旧投影和文件队列，绝不换绑旧区间。
+    pub fn retain_verified_primary(&mut self, document: Option<std::sync::Weak<AnimationDocument>>) -> bool {
+        if self.projecting || self.unrepresented_rows || self.item.is_some_and(|item| !self.contains_item(item)) {
+            // 未完整交付的组和刚被 Ctrl 剔除的行都不能变成可提交的单选。
+            self.clear();
+            return false;
+        }
+        let Some(path) = self.path.clone() else { return false; };
+        self.select(path, self.item, false, false, self.open);
+        self.bind_primary(document);
+        true
+    }
+
     pub fn begin_visible(&mut self) {
-        self.all_document = None;
+        self.begin_visible_in(None);
+    }
+
+    pub fn begin_visible_in(&mut self, document: Option<std::sync::Weak<AnimationDocument>>) {
+        self.projection_document = document;
         self.file_edits.clear();
         self.spans = Arc::default();
         self.visible = None;
@@ -203,9 +233,18 @@ impl GlbTreeSelection {
         self.visible = Some((spans, count));
         self.projecting = !self.file_edits.is_empty();
         self.revision = self.revision.wrapping_add(1);
+        self.projected_revision = self.revision;
     }
 
     pub fn visible_count(&self) -> Option<usize> { self.visible.as_ref().map(|(_, n)| *n) }
+
+    /// 画布标记按绘制预算从末端取节点。二分跳过其他类别，无须展开全选或扫描全部区间。
+    pub fn file_nodes(&self) -> impl DoubleEndedIterator<Item = usize> + '_ {
+        let spans = if self.explicit_all { self.selected() } else { &[] };
+        let start = spans.partition_point(|s| s.kind < ContentKind::Node);
+        let end = spans.partition_point(|s| s.kind <= ContentKind::Node);
+        spans[start..end].iter().flat_map(|s| s.first..=s.last)
+    }
 
     fn selected(&self) -> &[ContentSpan] {
         self.visible.as_ref().map_or(self.spans.as_ref(), |(spans, _)| spans.as_ref())
@@ -245,15 +284,16 @@ impl GlbTreeSelection {
 
     pub fn all_in_document(&mut self, doc: &Arc<AnimationDocument>, kind: ContentKind) {
         if self.unrepresented_rows || self.projecting && !self.explicit_all { return; }
-        if self.all_document.as_ref().is_some_and(|old| old.as_ptr() != Arc::as_ptr(doc)) {
+        // 换代后再按 Ctrl+A 也不能把旧投影中的其他类别带回新目录。排队中的增减选仍按顺序结算。
+        if !self.same_draft(doc) || !self.projecting && !self.projection_current() {
             self.clear();
             return;
         }
         if self.only_kind(kind) || !self.projecting && self.selected().is_empty() {
             self.all_of_kind(doc, kind);
-            self.all_document = Some(Arc::downgrade(doc));
+            self.projection_document = Some(Arc::downgrade(doc));
         } else if let Some(span) = full_span(doc, kind) {
-            self.all_document = Some(Arc::downgrade(doc));
+            self.projection_document = Some(Arc::downgrade(doc));
             self.open = false;
             self.queue_file_edit(FileEdit::All(span));
         }
@@ -264,11 +304,18 @@ impl GlbTreeSelection {
         let Some(span) = full_span(doc, kind) else { return; };
         self.begin_visible();
         self.spans = Arc::from([span]);
-        self.projecting = false;
-        self.unrepresented_rows = false;
         self.explicit_all = true;
-        self.revision = self.revision.wrapping_add(1);
+        self.finish_visible(self.spans.clone(), doc.content_count(kind), true);
         self.open = false;
+    }
+
+    pub fn append_viewport_nodes(&mut self, node: usize,
+        project: impl Fn() -> Option<Arc<[ContentSpan]>> + Send + Sync + 'static) {
+        self.pending_rig_node = None;
+        self.item = Some(ContentItem { kind: ContentKind::Node, id: node });
+        self.anchor = self.item;
+        self.open = false;
+        self.queue_file_edit(FileEdit::Append(Arc::new(project)));
     }
 
     fn queue_file_edit(&mut self, edit: FileEdit) {
@@ -277,7 +324,8 @@ impl GlbTreeSelection {
         self.file_edits.push_back(edit);
         self.revision = self.revision.wrapping_add(1);
         // 一个区间最多拆成两段。多区间不在输入帧复制、筛选或排序。
-        if self.selected().len() <= 1 && self.file_edits.len() == 1 {
+        if self.selected().len() <= 1 && self.file_edits.len() == 1
+            && !matches!(self.file_edits.front(), Some(FileEdit::Append(_))) {
             let (spans, count, valid) = self.file_edit().unwrap()();
             self.finish_visible(spans, count, valid);
         }
@@ -285,8 +333,8 @@ impl GlbTreeSelection {
 
     /// 保留队首直到原版本被采用。连续 Ctrl 的结果即使迟到，也不能越过前一次增减。
     pub fn file_edit(&self) -> Option<impl FnOnce() -> (Arc<[ContentSpan]>, usize, bool) + Send + 'static + use<>> {
-        let edit = *self.file_edits.front()?;
-        let source = self.all_document.clone()?;
+        let edit = self.file_edits.front()?.clone();
+        let source = self.projection_document.clone()?;
         let prior = self.visible.as_ref().map_or_else(|| self.spans.clone(), |(rows, _)| rows.clone());
         Some(move || {
             let invalid = || (Arc::default(), 0, false);
@@ -304,24 +352,59 @@ impl GlbTreeSelection {
                         spans.push(ContentSpan { kind:item.kind, first:item.id, last:item.id });
                     }
                 }
+                FileEdit::Append(project) => {
+                    let Some(added) = project() else { return invalid(); };
+                    spans.extend_from_slice(&added);
+                }
             }
             spans.sort_unstable_by_key(|s| (s.kind, s.first));
+            // 框内可含原已选节点。合并重叠才能保持区间末端有序并避免重复计数。
+            spans.dedup_by(|next, prev| {
+                if next.kind != prev.kind || next.first > prev.last { return false; }
+                prev.last = prev.last.max(next.last);
+                true
+            });
             let Ok(rows) = doc.tree_rows_checked(&spans, || false) else { return invalid(); };
             let count = rows.iter().map(|s| s.last - s.first + 1).sum();
             (spans.into(), count, true)
         })
     }
 
+    fn projection_current(&self) -> bool {
+        self.visible.is_none() || self.projected_revision == self.revision
+    }
+
+    fn same_draft(&self, doc: &AnimationDocument) -> bool {
+        self.projection_document.as_ref().is_none_or(|old| std::ptr::eq(old.as_ptr(), doc))
+    }
+
+    /// 属性按钮会单独推进修订。打开主项只核对文件和草稿，批量操作还须复核整组投影。
+    pub fn matches_document(&self, path: &Path, doc: &AnimationDocument) -> bool {
+        self.path.as_deref() == Some(path) && self.same_draft(doc)
+    }
+
+    /// 目录换代只复核主项，不会为其余可见行重新授权。
+    pub fn projection_matches(&self, doc: &AnimationDocument) -> bool {
+        self.matches_document(doc.source_path(), doc) && !self.projecting && self.projection_current()
+    }
+
+    /// 交互命令按会话路径与本次文档一起冻结。历史或剪贴板保活旧草稿不能赋予新草稿操作权。
+    pub fn frozen_spans_in(&self, path: &Path, doc: &AnimationDocument) -> Arc<[ContentSpan]> {
+        if !self.same_draft(doc) { return Arc::default(); }
+        self.frozen_spans(path)
+    }
+
     /// 输入帧只冻结稳定身份。目录投影无论包含多少非连续行都只增加一次引用。
     pub fn frozen_spans(&self, path: &Path) -> Arc<[ContentSpan]> {
         if self.path.as_deref() != Some(path) || self.projecting || self.unrepresented_rows
-            || self.all_document.as_ref().is_some_and(|doc| doc.strong_count() == 0) { return Arc::default(); }
+            || !self.projection_current()
+            || self.projection_document.as_ref().is_some_and(|doc| doc.strong_count() == 0) { return Arc::default(); }
         self.visible.as_ref().map_or_else(|| self.spans.clone(), |(rows, _)| rows.clone())
     }
 
     /// 同步消费者兼容入口。交互命令应冻结选区后在工作槽调用 tree_rows_checked。
     pub fn document_spans(&self, path: &Path, doc: &AnimationDocument) -> Arc<[ContentSpan]> {
-        doc.tree_rows_checked(&self.frozen_spans(path), || false).unwrap_or_default().into()
+        doc.tree_rows_checked(&self.frozen_spans_in(path, doc), || false).unwrap_or_default().into()
     }
 }
 

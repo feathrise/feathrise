@@ -195,7 +195,9 @@ fn generation(state: &AnimationEditorState) -> Option<u64> {
 pub(super) fn visible(panel: &State, action: Action, selection: &GlbTreeSelection) -> bool {
     if action == Action::Cleanup { return !panel.load_failed && panel.inspection.is_none() && panel.cleanable; }
     if matches!(action, Action::Open | Action::Health) {
-        return !panel.load_failed && panel.inspection.is_none() && (action == Action::Health || selection.path == panel.path && selection.has_items())
+        return !panel.load_failed && panel.inspection.is_none() && (action == Action::Health
+            || selection.has_items() && panel.path.as_deref().zip(panel.shown.as_deref())
+                .is_some_and(|(path, doc)| selection.matches_document(path, doc)))
             && panel.path.as_ref().and_then(|p| p.extension()).is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
     }
     panel.inspection.as_ref().is_some_and(|inspection| inspection.can(action))
@@ -273,7 +275,7 @@ pub(super) fn input(action: Action, panel: &mut State, state: &mut AnimationEdit
         }
         Some(preview.selected_path.clone().ok_or("请先选择 GLB 内容")?)
     } else { None };
-    let spans = (action == Action::Open).then(|| selection.frozen_spans(&path));
+    let spans = (action == Action::Open).then(|| selection.frozen_spans_in(&path, &doc));
     if spans.as_ref().is_some_and(|spans| spans.is_empty()) || selection.revision != panel.selection_revision.unwrap_or_default() {
         return Err("请选择要检查的 GLB 内容".into());
     }

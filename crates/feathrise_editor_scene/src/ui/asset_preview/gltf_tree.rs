@@ -195,13 +195,15 @@ fn update(
                 && state.selected_row.and_then(|raw| rows.as_ref().ok()?.get(raw)?.content_item()) == pick.item)));
     directory.request_standalone_file(file, &preview);
     // 草稿重排资源后同名旧行可能已指向另一项。可保留完整旧树展示，只给当前文档的目录交互权。
-    let loaded = wanted.and_then(|(root, path, _)| {
-        let draft = animation.as_ref().and_then(|a| a.sessions.get(&root.join(path))).map(|s| &s.document);
+    let draft = wanted.and_then(|(root, path, _)| animation.as_ref()?.sessions.get(&root.join(path))).map(|s| &s.document);
+    let loaded = wanted.and_then(|(_, path, _)| {
         match directory.file_index(path)? {
             Ok(_) => directory.ready_index(path, draft).map(Ok),
             error => Some(error),
         }
     });
+    // 纯磁盘目录中的动画号不是草稿稳定编号。尚未绑定草稿的旧组选区不能自动转交给迟到的会话。
+    state.selection_document = loaded.and_then(Result::ok).map(|_| draft.map_or_else(std::sync::Weak::new, Arc::downgrade));
     (project.0)(AssetTreeFrame {
         state: &mut state, selection: selection.as_deref_mut(), wanted, loaded,
         same_display, compact: sidebar.scene_tree.compact,
@@ -408,7 +410,7 @@ impl TreeView<'_> {
 
 pub(crate) enum ViewportRows {
     Click { hit: Option<usize>, additive: bool },
-    Box(Vec<usize>),
+    Box { rows: Vec<usize>, additive: bool },
 }
 
 /// 公共树的点击仅在当前资产与模型代次一致时转交给 GLB 业务。
@@ -477,7 +479,17 @@ impl TreeInput<'_> {
         if !self.allowed(editor) || !self.current() { return; }
         let Some(state) = self.state.as_deref_mut().filter(|s| s.viewport_revision() == Some(revision)) else { return; };
         let multiple = !matches!(&rows, ViewportRows::Click { additive:false, .. });
+        let file = self.selection.as_ref().is_some_and(|pick| pick.explicit_all)
+            && matches!(&rows, ViewportRows::Click { additive:true, .. } | ViewportRows::Box { additive:true, .. });
+        let mut modifiers = TreeModifiers::default();
         let primary = match rows {
+            ViewportRows::Click { hit: Some(raw), .. } if file => {
+                // 全选后 Ctrl 减项不再对应行号快照。视口与树共用文件增减，网格命中先还原成所属节点。
+                let Some(node) = state.search_index().and_then(|index| index.node_row(index.owner_node(raw)?)) else { return; };
+                modifiers.toggle = true;
+                state.select_rows(node, 0, default());
+                Some(node)
+            }
             ViewportRows::Click { hit: Some(raw), additive } => {
                 let remove = additive && state.selected_rows.binary_search(&raw).is_ok();
                 let primary = if remove {
@@ -488,7 +500,12 @@ impl TreeInput<'_> {
             }
             ViewportRows::Click { hit: None, additive: true } => return,
             ViewportRows::Click { hit: None, .. } => None,
-            ViewportRows::Box(rows) => {
+            ViewportRows::Box { rows, .. } if file => {
+                editor.status.clear(); // 框内命中数不等于文件选区总数，由完成后的计数显示。
+                let Some(raw) = self.selection.as_deref_mut().and_then(|pick| state.append_viewport_rows(pick, rows)) else { return; };
+                Some(raw)
+            }
+            ViewportRows::Box { rows, .. } => {
                 // 公共框选按目录序递增收集，直接接管完整结果，避免在发布帧重扫层级或重排大选集。
                 state.clear_selection();
                 state.selected_row = rows.last().copied();
@@ -501,8 +518,8 @@ impl TreeInput<'_> {
             self.inspect_root(editor, sidebar);
             return;
         };
-        self.inspect_row(raw, editor, sidebar, false, default());
-        if multiple && let Some((state, pick)) = self.state.as_mut().zip(self.selection.as_mut()) {
+        self.inspect_row(raw, editor, sidebar, file && !modifiers.toggle, modifiers);
+        if multiple && !file && let Some((state, pick)) = self.state.as_mut().zip(self.selection.as_mut()) {
             state.project_rows(pick, true);
         }
         if sidebar.scene_tree.follow_selection && sidebar.scene_tree_visible()
@@ -556,6 +573,7 @@ impl TreeInput<'_> {
         };
         if already_selected { state.select_rows(index, 0, Default::default()); }
         if let Some((source, item, properties)) = item {
+            let document = state.selection_document.clone();
             if already_selected {
                 if let (Some(selection), Some(properties)) = (self.selection.as_mut(), properties) {
                     selection.properties = Some(properties);
@@ -564,6 +582,7 @@ impl TreeInput<'_> {
             } else {
                 self.inspect_tree_row(source, item, properties, modifiers);
             }
+            if let Some(selection) = self.selection.as_mut() { selection.bind_primary(document); }
             sidebar.reveal_asset_properties();
         }
     }
@@ -588,6 +607,7 @@ impl TreeInput<'_> {
             || !state.selected.as_ref().is_some_and(|s| s.absolute == bound.path) { return false; }
         let Some(selection) = self.selection.as_mut() else { return false; };
         selection.select(bound.path.clone(), Some(bound.item), false, false, true);
+        selection.bind_primary(state.selection_document.clone());
         selection.properties = tree.properties(raw);
         true
     }
@@ -662,6 +682,13 @@ fn inspect_picked_node(
         index.0
     } else {
         let Some(node) = selection.pending_node(&source.absolute) else { return; };
+        // 轨道先选骨、目录后到达时，旧请求没有已发布的主行可供换代复核。
+        if animation.as_ref().and_then(|a| a.sessions.get(&source.absolute))
+            .is_some_and(|s| !selection.matches_document(&source.absolute, &s.document))
+        {
+            tree.selection.as_mut().unwrap().clear();
+            return;
+        }
         node
     };
     let Some(raw) = state.result().and_then(|tree| tree.as_ref().ok()).and_then(|tree| tree.node_row(node)) else { return; };
@@ -1124,6 +1151,9 @@ mod selection_tests {
         state.project_rows(&mut pick,false);
         assert!(pick.contains(&path,node) && !pick.has_items());
         assert!(pick.frozen_spans(&path).is_empty() && !pick.only_kind(node.kind));
+        assert!(!pick.retain_verified_primary(None), "刷新目录不能让无法交付的混选退化成末行节点");
+        assert!(pick.path.is_none() && pick.frozen_spans(&path).is_empty());
+        pick.select(path.clone(),Some(node),false,false,false);
         state.selected_rows = Arc::new(vec![4,6]);
         state.project_rows(&mut pick,false);
         assert_eq!(pick.visible_count(), Some(1));
@@ -1279,6 +1309,10 @@ mod selection_tests {
         click(&mut app, 5, 4);
         assert_eq!(app.world().resource::<SceneEditorSidebarState>().right, EditorRightSidebarTab::Assets);
         assert_eq!(app.world().resource::<AnimationEditorState>().current().unwrap().selected_node, Some(1));
+        let pick = app.world().resource::<GlbTreeSelection>();
+        assert_eq!(pick.frozen_spans_in(&root.join(path), &draft).len(), 1);
+        assert!(pick.frozen_spans_in(&root.join(path), &(*draft).clone()).is_empty(),
+            "新草稿先于目录到达时，同路径同编号也不能认领旧树单选");
         assert_eq!(weight_joint(&mut app), Some(1), "修权直接使用当前角色树的骨骼编号");
 
         let draft = {

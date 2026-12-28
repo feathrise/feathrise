@@ -15,7 +15,10 @@ use feathrise_editor_animation_model::data::GlbStructure;
 use feathrise_editor_weights_model::host::WeightStage;
 use std::sync::Arc;
 
+pub(crate) mod batch_rename;
+
 pub(super) fn install(app: &mut App) {
+    batch_rename::install(app);
     app.add_systems(Update, edit_file.after(SceneMenuDispatch).in_set(SceneEditorSystemSet::Input))
         // 服装和权重在 PostUpdate 才核对结构历史。先让原会话读到失败或无变化的原因，再转交状态栏。
         .add_systems(PostUpdate, forward_feedback.after(WeightStage::Poll));

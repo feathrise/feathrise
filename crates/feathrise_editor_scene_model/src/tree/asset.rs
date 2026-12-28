@@ -4,7 +4,7 @@ use super::{TreeItemBinding, content as data};
 use crate::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState};
 use bevy::{ecs::system::SystemParam, prelude::*, tasks::Task};
 use feathrise_editor_animation_model::{
-    data::{ContentItem, ContentKind, ContentSpan},
+    data::{AnimationDocument, ContentItem, ContentKind, ContentSpan},
     media::{AssetPreviewState, AssetPreviewWorkspace, central_glb},
     request::{GlbTreeRow, GlbTreeSelection},
     resources::{AnimationEditorState, BindingState as WeightBinding},
@@ -123,6 +123,8 @@ pub struct TreeState {
     pub scroll_revision: u64,
     pub selected_row: Option<usize>,
     pub selected_rows: Arc<Vec<usize>>,
+    /// 与已就绪目录配套的草稿。投影启动时冻结，避免后台完成时才认领新草稿。
+    pub selection_document: Option<Weak<AnimationDocument>>,
     pub selection_anchor: Option<usize>,
     pub pending_selection: Option<PendingSelection>,
     pub queued_toggles: VecDeque<usize>,
@@ -244,9 +246,24 @@ impl TreeState {
 
     /// Shift 与框选复用现有分帧行选择。未收齐时撤下旧选区，避免将最后点击的一行误作整组。
     pub fn project_rows(&mut self, pick: &mut GlbTreeSelection, nodes_only: bool) {
-        pick.begin_visible();
+        pick.begin_visible_in(self.selection_document.clone());
         self.content_request = Some((self.revision, pick.revision, nodes_only));
         self.poll_rows(pick);
+    }
+
+    /// 文件全选还包括画布以外的资源。Shift 框选追加新命中，原区间和新目录行都留到同一个工作槽处理。
+    pub fn append_viewport_rows(&self, pick: &mut GlbTreeSelection, rows: Vec<usize>) -> Option<usize> {
+        // 未发布的选区没有完整基线，也不让后续大框选积压多份原始行。
+        let doc = self.selection_document.as_ref()?.upgrade()?;
+        if !pick.projection_matches(&doc) { return None; }
+        let index = self.result()?.as_ref().ok()?.shared_index();
+        let node = index.owner_node(*rows.last()?)?;
+        let raw = index.node_row(node)?;
+        pick.append_viewport_nodes(node, move || {
+            let (spans, _, complete) = project_rows(&index, &rows, true);
+            complete.then_some(spans)
+        });
+        Some(raw)
     }
 
     pub fn poll_rows(&mut self, pick: &mut GlbTreeSelection) {
@@ -580,7 +597,9 @@ impl AssetTreeView<'_> {
 
     pub fn multi_selection(&self) -> Option<Arc<Vec<usize>>> {
         let state = self.state()?;
-        (state.pending_selection.is_none() && state.queued_toggles.is_empty() && state.selected_rows.len() > 1)
+        // 显式全选还包含折叠分支里的内容，不能仅按当前可见行数判定。
+        (state.pending_selection.is_none() && state.queued_toggles.is_empty()
+            && (state.selected_rows.len() > 1 || self.selection.as_deref().is_some_and(|pick| pick.explicit_all)))
             .then(|| Arc::clone(&state.selected_rows))
     }
 
@@ -696,6 +715,124 @@ pub struct AssetTreeFrame<'a> {
 pub struct ProjectAssetTree(pub fn(AssetTreeFrame<'_>, &mut Commands));
 
 #[test]
+fn mixed_rows_cannot_follow_a_replaced_clip_before_or_after_directory_refresh() {
+    let cancel = AtomicBool::new(false);
+    let mut doc = feathrise_editor_animation_model::data::tests::test_document();
+    doc.clips.reverse();
+    let doc = Arc::new(doc);
+    let path = doc.source_path();
+    let directory = |doc: &AnimationDocument| {
+        Arc::new(data::from_json(doc.source_structure().json(), Some(doc), &cancel).unwrap())
+    };
+    let index = directory(&doc);
+    let source = Source::new(Path::new(""), path.to_str().unwrap(), 1, Some(&index));
+    let raw = index.node_row(0).unwrap();
+    let node = ContentItem { kind: ContentKind::Node, id: 0 };
+    let clip = ContentItem { kind: ContentKind::Animation, id: 1 };
+    let mut state = TreeState {
+        selected: Some(source.clone()), complete: Some((source, Ok(data::Tree::new(index.clone(), &cancel).unwrap()))),
+        selected_row: Some(raw), selected_rows: Arc::new(vec![0, raw]), selection_document: Some(Arc::downgrade(&doc)),
+        ..default()
+    };
+    let mut pick = GlbTreeSelection::default();
+    pick.select(path.to_owned(), Some(node), false, false, false);
+    state.project_rows(&mut pick, false);
+    let frozen = pick.frozen_spans_in(path, &doc);
+    assert!(Arc::ptr_eq(&frozen, &pick.frozen_spans_in(path, &doc)));
+    assert_eq!(doc.resolve_content(&doc.tree_rows_checked(&frozen, || false).unwrap()).unwrap(), [clip, node]);
+
+    // 草稿先换代。原草稿仍存活、路径与条目数未变，此时目录还没发布，选区修订也未动。
+    let mut next = (*doc).clone();
+    next.clips[0].name = "替换动作".into();
+    let next = Arc::new(next);
+    assert!(!pick.projection_matches(&next));
+    assert!(pick.frozen_spans_in(path, &next).is_empty());
+    // 新目录只能证明主节点。单选可沿用，不能把先前另选的动作连同主节点交给新草稿。
+    let refreshed = directory(&next);
+    let retained = refreshed.reloaded_row(&index, state.selected_row, pick.item);
+    assert_eq!(retained, Some(raw));
+    assert!(pick.retain_verified_primary(Some(Arc::downgrade(&next))));
+    refreshed.refresh_properties(retained, &mut pick);
+    assert!(pick.properties.is_some() && !pick.contains(path, clip));
+    assert!(pick.frozen_spans_in(path, &doc).is_empty());
+    assert_eq!(next.resolve_content(&pick.document_spans(path, &next)).unwrap(), [node]);
+    pick.all_in_document(&next, ContentKind::Node);
+    assert!(pick.explicit_all && pick.only_kind(ContentKind::Node));
+    assert_eq!(next.resolve_content(&pick.document_spans(path, &next)).unwrap().len(), 2);
+}
+
+#[test]
+fn reloaded_all_restores_only_the_verified_row_and_accepts_new_ctrl_edits() {
+    let cancel = AtomicBool::new(false);
+    let original = Arc::new(feathrise_editor_animation_model::data::tests::test_document());
+    let next = Arc::new((*original).clone());
+    let path = next.source_path();
+    let index = Arc::new(data::from_json(next.source_structure().json(), Some(&next), &cancel).unwrap());
+    let node = ContentItem { kind: ContentKind::Node, id: 0 };
+    let other = ContentItem { id: 1, ..node };
+    let raw = index.node_row(0).unwrap();
+    let second = index.node_row(1).unwrap();
+    let mut pick = GlbTreeSelection::default();
+    pick.select(path.to_owned(), Some(node), false, false, false);
+    pick.all_in_document(&original, ContentKind::Node);
+    drop(original);
+    assert!(pick.contains(path, other) && pick.frozen_spans_in(path, &next).is_empty());
+
+    let source = Source::new(Path::new(""), path.to_str().unwrap(), 2, Some(&index));
+    let mut state = TreeState {
+        selected: Some(source.clone()), complete: Some((source, Ok(data::Tree::new(index.clone(), &cancel).unwrap()))),
+        selection_document: Some(Arc::downgrade(&next)), ..default()
+    };
+    assert!(pick.retain_verified_primary(state.selection_document.clone()));
+    index.refresh_properties(Some(raw), &mut pick);
+    state.select_rows(raw, 0, default());
+    assert!(!pick.explicit_all && pick.single_item() == Some(node));
+    assert!(!state.row_selected(second, index.get(second).unwrap(), &pick, path));
+    for expected in [vec![node, other], vec![node]] {
+        state.select_rows(second, 0, TreeModifiers { toggle: true, range: false });
+        pick.select(path.to_owned(), Some(other), true, false, false);
+        state.project_rows(&mut pick, false);
+        assert_eq!(next.resolve_content(&pick.document_spans(path, &next)).unwrap(), expected);
+    }
+    // 末次点击是减选。即使 reloaded_row 能按旧编号找到该项，也不可再选中。
+    assert!(!pick.retain_verified_primary(state.selection_document.clone()));
+    assert!(pick.path.is_none());
+}
+
+#[test]
+fn directory_change_withdraws_queued_file_edits_before_a_late_result() {
+    bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
+    let doc = Arc::new(feathrise_editor_animation_model::data::tests::test_document());
+    let next = Arc::new((*doc).clone());
+    let path = doc.source_path();
+    let node = ContentItem { kind: ContentKind::Node, id: 0 };
+    let mut pick = GlbTreeSelection::default();
+    pick.select(path.to_owned(), Some(node), false, false, false);
+    pick.all_in_document(&doc, ContentKind::Node);
+    pick.all_in_document(&doc, ContentKind::Animation);
+    pick.select(path.to_owned(), Some(node), true, false, false);
+    let mut state = TreeState {
+        selected: Some(Source::new(Path::new(""), path.to_str().unwrap(), 1, None)), ..default()
+    };
+    state.poll_rows(&mut pick);
+    assert!(pick.projecting && state.content_task.is_some());
+    pick.select(path.to_owned(), Some(node), true, false, false);
+    assert!(!pick.retain_verified_primary(Some(Arc::downgrade(&next))));
+    assert!(!pick.projecting && !pick.explicit_all && pick.file_edit().is_none());
+    state.revision += 1;
+    pick.select(path.to_owned(), Some(node), false, false, true);
+    assert!(pick.retain_verified_primary(Some(Arc::downgrade(&next))));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while state.content_task.is_some() {
+        state.poll_rows(&mut pick);
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::yield_now();
+    }
+    assert!(pick.open && pick.single_item() == Some(node));
+    assert_eq!(next.resolve_content(&pick.document_spans(path, &next)).unwrap(), [node]);
+}
+
+#[test]
 fn viewport_projection_survives_reveal_but_rejects_a_replaced_directory() {
     bevy::tasks::AsyncComputeTaskPool::get_or_init(bevy::tasks::TaskPool::new);
     let count = super::MAX_GLTF_ENTRY_ROWS_PER_FRAME + 1;
@@ -728,16 +865,14 @@ fn viewport_projection_survives_reveal_but_rejects_a_replaced_directory() {
                 // 与 scene_tree::asset::project 顺序一致，先在新目录复核主项并刷新属性，再换代和轮询。
                 let retained = tree.reloaded_row(state.search_index().unwrap(), state.selected_row, pick.item);
                 assert_eq!(retained, Some(count));
-                tree.refresh_properties(retained, &mut pick);
-                assert!(pick.properties.is_some() && pick.projecting);
+                assert!(!pick.retain_verified_primary(None));
+                assert!(pick.properties.is_none() && !pick.projecting);
+                state.content_request = None;
             }
             state.selected = Some(next.clone());
             state.complete = Some((next, Ok(tree)));
             state.revision += 1;
-            if refresh {
-                state.clear_selection();
-                state.select_rows(count, 0, default());
-            }
+            if refresh { state.clear_selection(); }
         }
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while state.content_task.is_some() {

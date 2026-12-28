@@ -39,6 +39,24 @@ fn shortcut(app: &mut App, key: KeyCode) {
 }
 
 #[test]
+fn open_tree_clip_waits_for_the_matching_draft_and_consumes_only_once() {
+    let clip = |id| ContentItem { kind: ContentKind::Animation, id };
+    let (mut app, _directory, path) = panel(clip(0));
+    let current = app.world().resource::<AnimationEditorState>().document_snapshot().unwrap();
+    let old = Arc::new((*current).clone());
+    let mut pick = app.world_mut().resource_mut::<GlbTreeSelection>();
+    pick.select(path, Some(clip(1)), false, false, true);
+    pick.bind_primary(Some(Arc::downgrade(&old)));
+    app.update();
+    assert_eq!(app.world().resource::<AnimationEditorState>().active_clip(), 0);
+    let mut pick = app.world_mut().resource_mut::<GlbTreeSelection>();
+    assert!(pick.open && pick.retain_verified_primary(Some(Arc::downgrade(&current))));
+    run_until_idle(&mut app);
+    assert_eq!(app.world().resource::<AnimationEditorState>().active_clip(), 1);
+    assert!(!app.world().resource::<GlbTreeSelection>().open);
+}
+
+#[test]
 fn opening_another_clip_keeps_the_page_until_a_key_edit_or_undo() {
     use crate::{
         clip_management::quality_tests::{click, press},

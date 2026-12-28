@@ -222,10 +222,11 @@ pub enum SceneMenuAction {
     DeleteSocket,
     CopyGlbObjects,
     PasteGlbObjects,
+    BatchRename,
 }
 
 impl SceneMenuAction {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 50] = [
         Self::Focus,
         Self::OpenCinematic,
         Self::ExpandDescendants,
@@ -270,6 +271,7 @@ impl SceneMenuAction {
         Self::CleanUnusedMaterials,
         Self::Visibility,
         Self::Lock,
+        Self::BatchRename,
         Self::BatchShow,
         Self::BatchHide,
         Self::BatchLock,
@@ -358,6 +360,7 @@ impl SceneMenuAction {
             Self::ExpandDescendants => "全部展开",
             Self::CollapseDescendants => "全部折叠",
             Self::CollapseOtherBranches => "收起其他分支",
+            Self::BatchRename => "批量重命名…",
             Self::BatchShow => "显示所选",
             Self::BatchHide => "隐藏所选",
             Self::BatchLock => "锁定所选",
@@ -437,7 +440,7 @@ impl SceneObjectTarget {
         if action.is_branch() || action.is_batch() || matches!(action, SceneMenuAction::OpenCinematic
             | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions | SceneMenuAction::CleanUnusedMaterials
             | SceneMenuAction::NewSocket | SceneMenuAction::DeleteSocket
-            | SceneMenuAction::CopyGlbObjects | SceneMenuAction::PasteGlbObjects) { return false; }
+            | SceneMenuAction::CopyGlbObjects | SceneMenuAction::PasteGlbObjects | SceneMenuAction::BatchRename) { return false; }
         if action == SceneMenuAction::CleanLoosePlacements || self.key == SceneObjectKey::LooseNodes {
             return action == SceneMenuAction::CleanLoosePlacements && self.key == SceneObjectKey::LooseNodes;
         }
@@ -567,7 +570,7 @@ impl SceneObjectTarget {
                 | SceneMenuAction::BatchUnlock | SceneMenuAction::BatchMoveFolder | SceneMenuAction::OpenCinematic
                 | SceneMenuAction::NewHumanoid | SceneMenuAction::NewMotions
                 | SceneMenuAction::NewSocket | SceneMenuAction::DeleteSocket
-                | SceneMenuAction::CopyGlbObjects | SceneMenuAction::PasteGlbObjects => false,
+                | SceneMenuAction::CopyGlbObjects | SceneMenuAction::PasteGlbObjects | SceneMenuAction::BatchRename => false,
                 SceneMenuAction::Focus | SceneMenuAction::Visibility | SceneMenuAction::Lock | SceneMenuAction::FillVegetation
                 | SceneMenuAction::RevealGlb | SceneMenuAction::NewSceneAnimation | SceneMenuAction::NewCinematic | SceneMenuAction::NewPlacementFolder
                 | SceneMenuAction::NewEmptyGlb | SceneMenuAction::ChooseExistingGlb | SceneMenuAction::NewGlbContent => {

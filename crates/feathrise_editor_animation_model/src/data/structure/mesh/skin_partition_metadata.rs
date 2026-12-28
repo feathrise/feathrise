@@ -143,6 +143,26 @@ impl GlbStructure {
         ))).collect()
     }
 
+    /// 派生节点不能带 name，原蒙皮和各片蒙皮的完整描述参与来源摘要。
+    /// 预检只读取已有分片表，不为改名重新读取顶点或计算整份网格的摘要。
+    pub(in crate::data::structure) fn partition_name_locks(
+        &self, cancel: &AtomicBool,
+    ) -> Result<(BTreeSet<usize>, BTreeSet<usize>), String> {
+        let (mut generated, mut skins) = (BTreeSet::new(), BTreeSet::new());
+        for entry in entries(&self.json)? {
+            active(cancel)?;
+            let root = index_field(entry, "node")?;
+            skins.insert(index_field(entry, "skin")?);
+            for part in list(entry, "parts")? {
+                active(cancel)?;
+                let node = index_field(part, "node")?;
+                if node != root { generated.insert(node); }
+                skins.insert(index_field(part, "skin")?);
+            }
+        }
+        Ok((generated, skins))
+    }
+
     /// 从冻结的数据校验所有分片。普通 glTF 加载器无需理解这些作者数据。
     pub fn author_skin_parts(&self, cancel: &AtomicBool) -> Result<GlbSkinParts<'_>, String> {
         let result = recovery::evaluate(self, cancel)?;

@@ -140,7 +140,8 @@ pub(crate) fn advance_multi_selection(
             let (mut tree, sidebar, mut reveal) = ui.p2();
             let Some(mut sidebar) = sidebar else { return; };
             editor.status = format!("已选择{}个对象", scan.rows.len());
-            tree.select_viewport(source.revision, ViewportRows::Box(scan.rows), &mut editor, &mut sidebar, reveal.as_deref_mut());
+            tree.select_viewport(source.revision, ViewportRows::Box { rows: scan.rows, additive: scan.gesture.additive },
+                &mut editor, &mut sidebar, reveal.as_deref_mut());
         } else {
             let (mut browser, mut candidates) = ui.p1();
             if scan.gesture.additive && !selection.members.is_empty() && !selection.ready_for(&session) {

@@ -56,9 +56,9 @@ pub(super) fn install(app: &mut App) {
 
 fn batch(menu: Res<SceneContextMenuState>, view: TreeView, preview: Res<AssetPreviewState>, mut eyes: ResMut<AssetTreeEyes>) {
     use crate::ui::scene_context_menu::SceneMenuAction;
-    let Some(((revision, _), raw, action)) = menu.asset_batch_ready.as_ref() else { return; };
-    if view.revision() == *revision {
-        eyes.set_selection(&view, &preview, raw, *action == SceneMenuAction::BatchShow);
+    let Some(((revision, _), selected, action)) = menu.asset_batch_ready.as_ref() else { return; };
+    if view.revision() == *revision && matches!(action, SceneMenuAction::BatchShow | SceneMenuAction::BatchHide) {
+        eyes.set_selection(&view, &preview, &selected.rows, *action == SceneMenuAction::BatchShow);
     }
 }
 

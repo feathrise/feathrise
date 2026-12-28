@@ -1,6 +1,5 @@
 //! 验收只产生原文件打开消息及窗口指针、键盘事件，观察真实标签、草稿、视口与文件回执。
 use super::*;
-use super::super::types::AssetPreviewCanvas;
 use crate::{standalone::{glb_tree_validation, validation_fixture::ui_visible}, ui::file_manager::OpenManagedFile};
 use bevy::camera::visibility::ViewVisibility;
 use feathrise_editor_animation_model::{
@@ -84,14 +83,6 @@ fn shown(world:&mut World, run:&Run, file:&str, after_save:bool) -> Result<bool,
         || !matches!(session.history.as_slice(), [Edit::Structure {origin:StructureOrigin::ObjectImport,..}])
     { return Err("多选模型没有合成一笔完整结构历史".into()); }
     Ok(true)
-}
-
-/// 目录与实体可能先于首帧材质就绪。沿用公共截图回读，在实际画布出现青钢贴图后才接受证据。
-fn capture_weapons(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String> {
-    let Some([min, max]) = visible(world, |_: &AssetPreviewCanvas| true)
-        .and_then(|canvas| author::panel_pixels(world, canvas)) else { return Ok(false); };
-    let rect = URect::from_corners(Vec2::from(min).as_uvec2(), Vec2::from(max).as_uvec2());
-    capture_region(world, run, name, Some(evidence::Region::Weapons(rect)))
 }
 
 /// 只取原动画双缓冲当前显示的一侧。时间从已发布姿态读取，不能把领先一帧的播放头当作画面。
@@ -229,16 +220,16 @@ pub(super) fn advance(world:&mut World, run:&mut Run, window:Entity, step:Step) 
             let cursor = session.cursor;
             if step==CheckReopen {
                 run.steps.insert("objects_reopened".into(),json!(session.document.clips.iter().map(|c|&c.name).collect::<Vec<_>>()));
-                if !capture_weapons(world,run,"objects-reopened.png")? {return Ok(None);}
+                if !capture_canvas(world,run,"objects-reopened.png", evidence::Region::Weapons)? {return Ok(None);}
                 return Ok(Some(Stage::ObjectCopy(Pick(0))));
             }
             if step==Pasted { Undo } else if step==Dragged {
                 run.steps.insert("objects_drag".into(),json!(cursor));
-                if !capture_weapons(world,run,"objects-empty.png")? {return Ok(None);}
+                if !capture_canvas(world,run,"objects-empty.png", evidence::Region::Weapons)? {return Ok(None);}
                 EmptyUndo
             } else {
                 run.steps.insert("objects_redo".into(),json!(cursor));
-                if !capture_weapons(world,run,"objects-actor.png")? {return Ok(None);}
+                if !capture_canvas(world,run,"objects-actor.png", evidence::Region::Weapons)? {return Ok(None);}
                 Pick(0)
             }
         }
@@ -338,7 +329,7 @@ pub(super) fn advance(world:&mut World, run:&mut Run, window:Entity, step:Step) 
             let state = world.resource::<AnimationEditorState>();
             if state.playing || time != 1. || state.current().is_none_or(|s| s.position != time) { return Ok(None); }
             run.steps.insert("objects_end".into(), json!({"time":time,"sword":sword.to_array(),"sheath":sheath.to_array()}));
-            if !capture_weapons(world, run, "objects-drawn.png")? { return Ok(None); }
+            if !capture_canvas(world, run, "objects-drawn.png", evidence::Region::Weapons)? { return Ok(None); }
             if run.character_mode.as_deref() == Some("object-copy-reopen") {
                 return Ok(Some(Stage::Complete));
             }

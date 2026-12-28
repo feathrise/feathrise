@@ -1,9 +1,9 @@
 //! 普通 GLB 动作片段的稳定身份、元数据及可撤销复制和删除。
 
-use super::{reader::array, types::*};
+use super::{ContentItem, ContentKind, reader::array, types::*};
 use serde_json::Value;
 use std::{
-    sync::{Arc, atomic::{AtomicU64, Ordering}},
+    sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -105,18 +105,11 @@ impl AnimationDocument {
     }
 
     pub fn renamed_clip_name(&self, id: usize, name: &str) -> Result<String, String> {
-        if self.read_only {
-            return Err("文件不是可写 GLB 或外部资源未完整冻结，仅可查看".into());
-        }
-        let existing = self.clips.iter().find(|clip| clip.source_index == id).ok_or("动画片段已改变")?;
-        let name = name.trim();
-        if name.is_empty() || name.chars().any(char::is_control) {
-            return Err("请输入可显示的动画名称".into());
-        }
-        if existing.name != name && self.clips.iter().any(|clip| clip.name == name) {
-            return Err("已有同名动画，请使用不同的名称".into());
-        }
-        Ok(name.to_owned())
+        let item = ContentItem { kind: ContentKind::Animation, id };
+        let row = self.preview_content_renames(&[item], |_, _| name.into(), &AtomicBool::new(false))?
+            .pop().ok_or("动画片段已改变")?;
+        if let Some(error) = row.conflict { return Err(error); }
+        Ok(row.new_name)
     }
 
     pub fn snapshot_clip(&self, position: usize) -> Result<ClipSnapshot, String> {

@@ -1,4 +1,59 @@
 # 稳定键	简体中文	English
+glb.rename.action	批量重命名…	Batch Rename…
+glb.rename.title	批量重命名	Batch Rename
+selection.asset.items	已选 {count} 项	{count} items selected
+selection.asset.rows	已选 {count} 个对象 · 可在树中批量显示或隐藏	{count} objects selected · Show or hide them together in the tree
+selection.scene.items	已选 {count} 个对象 · 可在场景树中批量管理	{count} objects selected · Manage them together in the scene tree
+selection.scene.actions	已选 {count} 个对象 · W/E/R 整组变换 · Ctrl+C/V 跨场景复制粘贴 · Ctrl+D 复制 · Delete 删除	{count} objects selected · W/E/R transform group · Ctrl+C/V copy and paste across scenes · Ctrl+D duplicate · Delete remove
+glb.rename.summary	已选 {count} 项 · {status}	{count} selected · {status}
+glb.rename.affix	按原名生成并预检	Preview from Original Names
+glb.rename.external	改名后请复核按名称查找骨骼或挂点的外部引用。	After renaming, check external references that look up joints or sockets by name.
+glb.rename.identity	原始编号	Original ID
+glb.rename.old	原名称	Original Name
+glb.rename.new	新名称	New Name
+glb.rename.conflict	冲突原因	Conflict
+glb.rename.empty	未命名	Unnamed
+glb.rename.check	预检	Check Names
+glb.rename.apply	确认改名	Confirm Rename
+glb.rename.preparing	正在读取所选名称	Reading selected names…
+glb.rename.checking	正在预检重命名	Checking names…
+glb.rename.applying	正在批量重命名	Renaming selected items…
+glb.rename.ready	预检通过，可确认改名	Names checked. Confirm to apply.
+glb.rename.editing	修改新名称后请预检	After editing, click Check Names.
+glb.rename.unchanged	所选名称没有变化	The selected names are unchanged.
+glb.rename.fix	请先解决冲突	Resolve the conflicts first.
+glb.rename.cancelled	重命名已取消	Rename cancelled.
+glb.rename.invalidated	GLB 或所选内容已变化，请重新选择	The GLB or selection changed. Select the items again.
+glb.rename.busy	请等待当前 GLB 操作完成	Wait for the current GLB operation to finish.
+glb.rename.unavailable	不支持的 GLB 本文件操作	This operation is unavailable for the current GLB.
+glb.rename.outside	GLB 来源不属于当前工程	The source GLB is outside the current project.
+glb.rename.operation_cancelled	已取消 GLB 操作	GLB operation cancelled.
+glb.rename.unsupported	此行不支持重命名	This row cannot be renamed
+glb.rename.applied	已批量重命名，可撤销或保存	Names updated. You can undo or save.
+glb.rename.stopped	批量重命名已取消	Batch rename cancelled.
+glb.rename.repeated_id	批量重命名中存在重复的内容身份	The same item appears twice in the rename list.
+glb.rename.pick	请先选择要改名的内容	Select the items to rename first.
+glb.rename.duplicate	所选内容的新名称重复	Two selected items have the same new name.
+glb.rename.split	分片蒙皮的关联项不支持单独改名	Items linked to a partitioned skin cannot be renamed individually.
+glb.rename.stale	内容原名已改变，请重新预览	The original name changed. Preview the names again.
+glb.rename.same	所选内容的名称没有变化	No names have changed.
+glb.rename.invalid	名称不能为空或包含控制字符	Enter a name without control characters.
+glb.rename.name_taken	与 {key}[{id}] 重名	Name already used by {key}[{id}]
+glb.rename.locked	骨骼集合已锁定，请先解锁再编辑	Unlock the joint collection before editing.
+glb.rename.clip_name	已有同名动画，请使用不同的名称	An animation already has this name. Choose another.
+glb.rename.malformed	动画片段格式无效，无法改名	This animation cannot be renamed because its data is invalid.
+glb.rename.invalid_name	名称无效 · {key}[{id}]	Invalid name in {key}[{id}]
+glb.rename.readonly	文件不是可写 GLB 或外部资源未完整冻结，仅可查看	View only. A writable GLB with a complete snapshot of its external resources is required.
+animation.content.transfer_external	「{path}」或关联资源已在外部修改，请重新加载	“{path}” or a linked resource changed outside the editor. Reload the file.
+animation.content.transfer_closed	原 GLB 草稿已关闭	The original GLB draft was closed.
+animation.content.transfer_check_path	无法校验动画文件路径：{error}	Could not verify the animation file path. {error}
+animation.content.transfer_check	无法校验动画文件：{error}	Could not verify the animation file. {error}
+animation.content.transfer_clip_missing	原动画片段不存在	The original clip no longer exists.
+animation.content.transfer_clip_changed	动画片段已改变，请重新选择	The clip changed. Select it again.
+animation.content.transfer_selection_changed	来源内容已改变，请重新选择	The source content changed. Select the items again.
+animation.content.transfer_selection_cancelled	已取消所选内容处理	Processing the selected items was cancelled.
+animation.content.transfer_mapping_cancelled	已取消选区解析	Selection processing cancelled.
+animation.content.transfer_stale_clips	所选动画已变化，请重新选择	The selected clips changed. Select them again.
 scene.copy.action	复制为新场景…	Duplicate as New Scene…
 scene.copy.title	复制为新场景	Duplicate as New Scene
 scene.copy.save_first	保存并复制	Save and Duplicate

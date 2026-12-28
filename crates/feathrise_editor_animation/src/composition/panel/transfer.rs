@@ -56,7 +56,7 @@ impl State {
 
     pub(super) fn freeze(&self, selection: &GlbTreeSelection) -> Option<Copied> {
         if !selection.only_animations() && !selection.only_kind(ContentKind::Node) { return None; }
-        let spans = selection.frozen_spans(self.path.as_deref()?);
+        let spans = selection.frozen_spans_in(self.path.as_deref()?, self.shown.as_deref()?);
         self.snapshot(spans)
     }
 

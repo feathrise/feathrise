@@ -1,5 +1,6 @@
 //! 原节点地址和同级顺序保持稳定；插骨、溶解只在已核实的父链上替换一条边。
 use super::*;
+use crate::data::{ContentItem, ContentKind};
 use feathrise_scene_content::humanoid;
 
 fn bone_parent(tree: &Hierarchy, joints: &HashSet<usize>, node: usize) -> Result<usize, String> {
@@ -25,23 +26,19 @@ impl GlbStructure {
     }
 
     pub(super) fn rename_joints(&mut self, names: Vec<(usize, String)>) -> Result<(), String> {
-        let targets: HashSet<_> = names.iter().map(|&(node, _)| node).collect();
-        self.ensure_bones_unlocked(targets.iter().copied())?;
-        // 先释放本次改名覆盖的所有旧名，避免 A→AA、AA→AAA 被中间状态误判为重复。
-        let mut occupied: HashSet<_> = list(&self.json, "nodes")?.iter().enumerate()
-            .filter(|(index, _)| !targets.contains(index))
-            .filter_map(|(_, node)| node["name"].as_str().map(|s| s.trim().to_lowercase())).collect();
-        let mut changed = false;
-        for (index, name) in names {
-            let name = checked_name(&name)?;
-            if !occupied.insert(name.to_lowercase()) { return Err(format!("骨骼名称重复：{name}")); }
-            if self.json["nodes"][index]["name"] != name {
-                self.write_node_name(index, name)?;
-                changed = true;
-            }
+        self.ensure_bones_unlocked(names.iter().map(|&(node, _)| node))?;
+        let rows = names.into_iter().map(|(id, name)| ContentRename {
+            item: ContentItem { kind: ContentKind::Node, id },
+            old_name: self.json["nodes"][id]["name"].as_str().unwrap_or_default().into(),
+            new_name: name.trim().into(),
+            conflict: None,
+        }).collect::<Vec<_>>();
+        let cancel = AtomicBool::new(false);
+        if let Some(error) = self.name_conflicts(&rows, &[], &cancel)?.into_iter().flatten().next() {
+            return Err(error);
         }
-        if !changed { return Err("骨骼名称没有变化".into()); }
-        Ok(())
+        if rows.iter().all(|row| row.old_name == row.new_name) { return Err("骨骼名称没有变化".into()); }
+        self.write_content_names(&rows, &cancel)
     }
 
     pub(super) fn insert_joint(&mut self, node: usize, factor: f32, joints: &HashSet<usize>,

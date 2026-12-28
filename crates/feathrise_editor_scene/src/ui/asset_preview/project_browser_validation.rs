@@ -447,7 +447,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             }
             run.steps.insert("skeleton_nested".into(), json!(paths));
             match run.character_mode.as_deref() {
-                Some("actions" | "humanoid" | "socket" | "footlock" | "quality" | "root-in-place" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
+                Some("actions" | "humanoid" | "socket" | "footlock" | "quality" | "root-in-place" | "rename" | "rename-en" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
                 Some("garment" | "cleanup" | "cleanup-reopen") => Stage::FilterAll,
                 _ if run.contact().is_some_and(Case::sword) => Stage::FilterAll,
                 _ => Stage::SelectHero,
@@ -1234,6 +1234,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                     Some("humanoid") => return Ok(Some(Stage::Character(character::Step::OpenDefinition))),
                     Some("garment") => return Ok(Some(Stage::Character(character::Step::OpenWeights))),
                     Some("socket") => return Ok(Some(Stage::Character(character::Step::Equipment(character::equipment::Step::Hand)))),
+                    Some("rename" | "rename-en") => return Ok(Some(Stage::Character(character::Step::OpenSettings))),
                     _ => {}
                 }
             }
@@ -1788,6 +1789,14 @@ fn capture_statistics(world: &mut World, run: &mut Run, window: Entity, path: &s
         "last_line_px":[region.min.to_array(), region.max.to_array()],
         "tail_px":[tail.min.to_array(), tail.max.to_array()], "clip_px":[view.min.to_array(), view.max.to_array()]}));
     Ok(true)
+}
+
+/// 目录与实体可能先于首帧材质就绪。沿用公共截图回读，在实际画布出现夹具材质后才接受证据。
+fn capture_canvas(world: &mut World, run: &mut Run, name: &str, region: fn(URect) -> evidence::Region) -> Result<bool, String> {
+    let Some([min, max]) = visible(world, |_: &super::types::AssetPreviewCanvas| true)
+        .and_then(|canvas| author::panel_pixels(world, canvas)) else { return Ok(false); };
+    let rect = URect::from_corners(Vec2::from(min).as_uvec2(), Vec2::from(max).as_uvec2());
+    capture_region(world, run, name, Some(region(rect)))
 }
 
 fn capture(world: &mut World, run: &mut Run, filename: &str) -> Result<bool, String> {

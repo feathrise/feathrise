@@ -59,7 +59,7 @@ impl MenuContext<'_, '_> {
 pub(super) fn control_menu(
     context: MenuContext,
     mouse: Res<ButtonInput<MouseButton>>,
-    keyboard: Res<ButtonInput<KeyCode>>,
+    mut keyboard: ResMut<ButtonInput<KeyCode>>,
     tabs: Query<&RelativeCursorPosition, Or<(With<DocumentTabRoot>, With<AssetPreviewTabRoot>)>>,
     file_targets: Query<(
         &RelativeCursorPosition,
@@ -193,6 +193,8 @@ pub(super) fn control_menu(
             || mouse.just_pressed(MouseButton::Right)
             || mouse.just_pressed(MouseButton::Middle)
         {
+            // 输入法与模态已在上方优先处理。关闭标签菜单的 Esc 不能再撤销改名预览或后台任务。
+            keyboard.clear_just_pressed(KeyCode::Escape);
             menu.open = false;
         } else if let Some((_, unmodified, save, action, copy)) = buttons
             .iter()
