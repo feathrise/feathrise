@@ -113,13 +113,13 @@ pub(super) fn attach_visual(app: &mut App, root: Entity, record: &ScenePlacement
     if matches!(record.asset_target, ScenePlacementAssetTarget::Cuboid { .. }) {
         // 交接时 SDK 会核对原配方、包围盒和碰撞，只挂一个 Mesh3d 不能充当已就绪的立方体。
         let mut commands = app.world_mut().commands();
-        assert!(feathrise_scene::spawn_builtin_placement_visual(&mut commands, root, record.asset_target.clone()));
+        assert!(feathrise_scene_facade::spawn_builtin_placement_visual(&mut commands, root, record.asset_target.clone()));
         app.world_mut().flush();
         assert!(feathrise_scene::builtin_placement_visual_ready(app.world(), root));
         return;
     }
     let geometry = record.asset_target.editable_geometry().unwrap();
-    let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(feathrise_scene::editable_mesh_mesh(geometry));
+    let handle = app.world_mut().resource_mut::<Assets<Mesh>>().add(feathrise_scene_facade::editable_mesh_mesh(geometry));
     let material = app.world_mut().resource_mut::<Assets<StandardMaterial>>().add(StandardMaterial::default());
     app.world_mut().spawn((ChildOf(root), feathrise_scene::ScenePlacementPrimitiveVisual,
         Mesh3d(handle), MeshMaterial3d(material), Transform::IDENTITY, Visibility::Inherited));

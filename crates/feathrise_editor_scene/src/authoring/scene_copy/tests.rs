@@ -333,7 +333,7 @@ fn directory_claimed_by_another_writer_is_left_intact() {
 
 #[test]
 fn copy_reopens_private_animation_controller_dependencies_in_both_placement_formats() {
-    use feathrise_scene::character_animation::{ClipRef, ControllerDefinition, Layer, LayerKind, Mask, State};
+    use feathrise_scene_facade::character_animation::{ClipRef, ControllerDefinition, Layer, LayerKind, Mask, State};
 
     const RIG: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"),
         "/../feathrise_editor_animation/tests/fixtures/animation_preview/skinned_animated_rig.glb"));

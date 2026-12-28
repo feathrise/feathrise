@@ -9,7 +9,8 @@ use crate::{
 use avian3d::prelude::{Collider, ColliderDisabled, RigidBody, RigidBodyDisabled};
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord};
-use feathrise_scene::{ScenePlacementInstance, spawn_builtin_placement_visual};
+use feathrise_scene::ScenePlacementInstance;
+use feathrise_scene_facade::spawn_builtin_placement_visual;
 use std::sync::Arc;
 
 fn fixture() -> (App, Entity, [Entity; 2], [Entity; 2]) {

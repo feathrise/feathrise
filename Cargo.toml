@@ -68,7 +68,7 @@ feathrise_settings = { version = "0.2.0" }
 feathrise_editor_protocol = { version = "0.2.0" }
 feathrise_author_tools = { version = "0.2.0" }
 feathrise_scene_content = { version = "0.2.0" }
-feathrise_scene = { version = "0.2.0" }
+feathrise_scene = { version = "0.2.0", features = ["test_panel"] } # 主程序显式装配调试入口，读侧只连接世界。
 feathrise_portal = { version = "0.2.0" }
 feathrise_scene_core = { version = "0.2.0" } # 场景基础契约统一按模块消费。
 feathrise_fps_display = { version = "0.2.0" }
@@ -216,7 +216,9 @@ toml = "1.1.4"
 
 feathrise_fps_display = { version = "0.2.0" } # FPS 显示组件
 feathrise_grounding = { version = "0.2.0" } # 统一按 Avian 真实地形高度吸附所有地面实体
-feathrise_scene = { version = "0.2.0" } # 工程数据驱动场景、渲染与资源生命周期。
+# 读取世界的组件库沿用原导入名。只有根宿主和需要真实插件的开发测试连接完整场景入口。
+feathrise_scene = { package = "feathrise_scene_world", version = "0.2.0" }
+feathrise_scene_facade = { package = "feathrise_scene", version = "0.2.0" }
 feathrise_environment = { version = "0.2.0" } # 统一聚合GPU叶片植被、树木及灌木岩石固定景观，消费者通过feature按需启用。
 feathrise_editor_core = { path = "crates/feathrise_editor_core" } # 编辑器跨功能标签、输入和预览契约。
 feathrise_editor_ui = { path = "crates/feathrise_editor_ui" } # 编辑器 UI 库：独立暖墨主题与作者控件。
@@ -249,7 +251,8 @@ codegen-units = 512
 codegen-units = 512
 
 # Windows实测scene缓存静态库存在anon.*缺失定义；沿用已有局部规避，保留原256分片及优化等级。
-[profile.dev.package.feathrise_scene]
+# 缺符号规避随场景实现迁移。轻量装配入口沿用工作区当前默认设置。
+[profile.dev.package.feathrise_scene_world]
 incremental = false
 codegen-units = 256
 

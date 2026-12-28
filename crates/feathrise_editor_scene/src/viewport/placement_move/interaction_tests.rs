@@ -176,7 +176,7 @@ fn app_with_record(record: ScenePlacementRecord) -> (App, Entity, Entity) {
     let mut draft = test_clipmap_draft(Arc::new(vec![2; 121]), 2);
     draft.placements.placements.push(record.clone());
     let map = draft.scene_id.clone();
-    let mut app = App::new();
+    let mut app = crate::authoring::test_support::placement_app();
     app.add_plugins((MinimalPlugins, AssetPlugin::default(), feathrise_editor_viewport::ViewportPlugin))
         .init_resource::<crate::resources::SceneCursorHit>()
         .insert_resource(SceneEditorState {
@@ -392,7 +392,7 @@ fn local_light_without_geometry_moves_using_the_viewport_handle_and_commits_one_
     let (mut app, root, viewport) = app_with_record(lamp.clone());
     let target = lamp.asset_target.clone();
     app.world_mut().run_system_once(move |mut commands: Commands| {
-        assert!(feathrise_scene::spawn_builtin_placement_visual(&mut commands, root, target.clone()));
+        assert!(feathrise_scene_facade::spawn_builtin_placement_visual(&mut commands, root, target.clone()));
     }).unwrap();
     begin(&mut app, viewport, MoveAxis::X);
     let cursor = point_on_axis(&app, MoveAxis::X, 1.5);

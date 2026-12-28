@@ -414,7 +414,7 @@ fn authoring_wire_metadata_keeps_twelve_real_edges_and_hides_quad_diagonals() {
             let surface = if source == "ghost" {
                 // 与编辑手势幽灵使用同一显示生成器和标记；没有第二份边实体或独立的显隐通路。
                 let mesh = app.world_mut().resource_mut::<Assets<Mesh>>()
-                    .add(feathrise_scene::editable_mesh_mesh(geometry.clone()));
+                    .add(feathrise_scene_facade::editable_mesh_mesh(geometry.clone()));
                 let material = app.world_mut().resource_mut::<Assets<StandardMaterial>>()
                     .add(StandardMaterial { base_color: Color::srgb(0.95, 0.035, 0.015), ..default() });
                 app.world_mut().spawn((
@@ -436,7 +436,7 @@ fn authoring_wire_metadata_keeps_twelve_real_edges_and_hides_quad_diagonals() {
                     Transform::IDENTITY, Visibility::Inherited, ChildOf(container),
                 )).id();
                 app.world_mut().run_system_once(move |mut commands: Commands| {
-                    assert!(feathrise_scene::spawn_builtin_placement_visual(&mut commands, root, target.clone()));
+                    assert!(feathrise_scene_facade::spawn_builtin_placement_visual(&mut commands, root, target.clone()));
                 }).unwrap();
                 app.world().get::<Children>(root).unwrap().iter()
                     .find(|child| app.world().get::<Mesh3d>(*child).is_some()).unwrap()

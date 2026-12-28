@@ -954,7 +954,7 @@ mod tests {
         app.init_asset::<Shader>()
             .init_asset::<Image>()
             .init_asset::<Mesh>(); // 场景内置材质注册需要这些宿主资产。
-        app.add_plugins(feathrise_scene::GameScenePlugin);
+        app.add_plugins(feathrise_scene_facade::GameScenePlugin);
         install_workbench_plugins(&mut app);
         for label in [First.intern(), Update.intern(), PostUpdate.intern()] {
             // 同时覆盖光标采用和贴地覆盖显示。

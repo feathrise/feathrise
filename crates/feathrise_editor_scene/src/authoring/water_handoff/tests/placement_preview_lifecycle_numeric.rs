@@ -39,7 +39,7 @@ pub(super) fn fixture(phase: ScenePlacementRuntimePhase) -> (App, Entity, Entity
     draft.scene_id = map.clone();
     draft.placements.scene_id = map.clone();
     draft.placements.placements.push(record.clone());
-    let mut app = App::new();
+    let mut app = crate::authoring::test_support::placement_app();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<bevy::world_serialization::WorldAsset>()
         .add_message::<TerrainWaterRebuildRequest>()

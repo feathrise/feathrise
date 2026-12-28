@@ -145,7 +145,7 @@ fn fixture(empty: bool, with_preview: bool) -> App {
     let map = draft.scene_id.clone();
     let mut mode = ViewportModeState::default();
     mode.mode = ViewportMode::Edit;
-    let mut app = App::new();
+    let mut app = crate::authoring::test_support::placement_app();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_resource::<feathrise_editor_scene_model::placement::BasicShapePreview>()
         .init_asset::<SceneManifestAsset>()

@@ -8,6 +8,14 @@ use feathrise_scene_content::{
 use feathrise_terrain::{TerrainMeshInput, build_terrain_editing_index};
 use std::sync::Arc;
 
+/// 只装作者系统的裸 App 不经过 GameScenePlugin，仍用同一生成器处理初次预览及之后的重建。
+#[cfg(test)]
+pub(crate) fn placement_app() -> bevy::prelude::App {
+    let mut app = bevy::prelude::App::new();
+    app.insert_resource(feathrise_scene::BuiltinMeshBuilder(feathrise_scene_facade::editable_mesh_mesh));
+    app
+}
+
 /// 画布停放及编译回执回归共用同一张四乘四的地形植被作者图。
 #[cfg(test)]
 pub(crate) fn vegetation_fixture(

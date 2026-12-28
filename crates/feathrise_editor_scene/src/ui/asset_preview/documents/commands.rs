@@ -666,7 +666,7 @@ mod tests {
         use feathrise_editor_animation_controller::testing::{self, settled, wait};
         use feathrise_editor_document_session::testing::{drive_tasks, json};
         use feathrise_editor_documents_model::session::DocumentStage;
-        use feathrise_scene::character_animation::ControllerDefinition;
+        use feathrise_scene_facade::character_animation::ControllerDefinition;
 
         let fixture = super::super::tests::Fixture::new();
         let path = "角色.animation_controller.json";

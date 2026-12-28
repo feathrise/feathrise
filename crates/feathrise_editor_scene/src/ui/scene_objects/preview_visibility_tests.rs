@@ -48,7 +48,7 @@ fn fixture(hidden: bool, builtin: bool) -> (App, Entity, Entity) {
         Transform::IDENTITY, Visibility::Inherited, ChildOf(batch))).id();
     if builtin {
         app.world_mut().run_system_once(move |mut commands: Commands| {
-            feathrise_scene::spawn_builtin_placement_visual(&mut commands, root, ScenePlacementAssetTarget::DEFAULT_CUBOID);
+            feathrise_scene_facade::spawn_builtin_placement_visual(&mut commands, root, ScenePlacementAssetTarget::DEFAULT_CUBOID);
         }).unwrap();
     }
     (app, root, batch)

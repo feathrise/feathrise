@@ -30,7 +30,7 @@ use bevy::{
 };
 use feathrise_editor_animation_model::data::GlbStructure;
 use feathrise_runtime::game_plugins::WorldInteractionPlugin;
-use feathrise_scene::character_animation::{
+use feathrise_scene_facade::character_animation::{
     ActionWindow, AnimationControllerPlugin, ControllerAction, ControllerAsset, ControllerBinding,
     ControllerDefinition, controller_playback_stopped, stop_controller_playback,
 };

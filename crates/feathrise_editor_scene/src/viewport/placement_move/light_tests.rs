@@ -14,7 +14,7 @@ fn fixture(shape: Shape) -> (App, Entity, Entity) {
     lamp.asset_target = local_lights::target(Parameters { color: [0.2, 0.6, 1.0], intensity: 670.0, range: Some(7.0), shape }).unwrap();
     let (mut app, root, node) = app_with_record(lamp.clone());
     app.world_mut().run_system_once(move |mut commands: Commands| {
-        assert!(feathrise_scene::spawn_builtin_placement_visual(&mut commands, root, lamp.asset_target.clone()));
+        assert!(feathrise_scene_facade::spawn_builtin_placement_visual(&mut commands, root, lamp.asset_target.clone()));
     }).unwrap();
     app.world_mut().resource_mut::<ViewportModeState>().mode = ViewportMode::Select;
     app.world_mut().resource_mut::<SceneEditorState>().placement_transform_enabled = false;

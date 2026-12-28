@@ -33,6 +33,7 @@ feathrise_project_rules = { path = "../feathrise_runtime/crates/feathrise_projec
 feathrise_raytracing = { path = "../feathrise_runtime/crates/feathrise_raytracing" }
 feathrise_runtime = { path = "../feathrise_runtime" }
 feathrise_runtime_manifest = { path = "../feathrise_runtime/crates/feathrise_runtime_manifest" }
+feathrise_scene_world = { path = "../feathrise_runtime/crates/feathrise_scene_world" }
 feathrise_scene = { path = "../feathrise_runtime/crates/feathrise_scene" }
 feathrise_scene_core = { path = "../feathrise_runtime/crates/feathrise_scene_core" }
 feathrise_settings = { path = "../feathrise_runtime/crates/feathrise_settings" }

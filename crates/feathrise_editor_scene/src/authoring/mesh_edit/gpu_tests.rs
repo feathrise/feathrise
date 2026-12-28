@@ -285,7 +285,7 @@ fn mesh_element_vertex_edge_face_gpu_snapshots() {
     let mesh = app
         .world_mut()
         .resource_mut::<Assets<Mesh>>()
-        .add(feathrise_scene::editable_cuboid_mesh(
+        .add(feathrise_scene_facade::editable_cuboid_mesh(
             asset_target.editable_vertices_half_mm().unwrap(),
         ));
     let material = app

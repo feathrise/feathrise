@@ -41,7 +41,7 @@ fn fixture_with_visibility(record: &ScenePlacementRecord, propagate_visibility: 
     draft.manifest.id = map.clone();
     draft.placements.scene_id = map.clone();
     draft.placements.placements = vec![record.clone()];
-    let mut app = App::new();
+    let mut app = crate::authoring::test_support::placement_app();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
     if propagate_visibility {
         // VisibilityPlugin 注册 Mesh3d 的必需组件，必须早于夹具创建第一个网格实体。
@@ -79,7 +79,7 @@ fn formal_builtin(app: &mut App, map: &SceneId, record: &ScenePlacementRecord, p
     app.world_mut().entity_mut(root).insert(ScenePlacementInstance::new(map, record));
     let target = record.asset_target.clone();
     app.world_mut().run_system_once(move |mut commands: Commands| {
-        assert!(feathrise_scene::spawn_builtin_placement_visual(&mut commands, root, target.clone()));
+        assert!(feathrise_scene_facade::spawn_builtin_placement_visual(&mut commands, root, target.clone()));
     }).unwrap();
     app.world_mut().flush();
     let visual = app.world().get::<Children>(root).unwrap()[0];

@@ -27,11 +27,11 @@ pub const TRANSFORMS: TransformOperations = TransformOperations {
     bake: apply_transform::bake,
 };
 
-/// 直接读取运行时的摆放根，投影不缓存第二份实例或另行实现几何生成。
+/// 摆放根从场景世界读取，整份几何由显示网格库生成，投影不再依赖场景插件装配。
 pub const BUILTIN_PROJECTION: BuiltinProjection = BuiltinProjection {
     asset_target: |world, root| world.get::<feathrise_scene::ScenePlacementInstance>(root)
         .map(feathrise_scene::ScenePlacementInstance::asset_target),
-    generate: feathrise_scene::editable_mesh_mesh,
+    generate: feathrise_mesh::editable_mesh_mesh,
 };
 
 pub struct PlacementPlugin;

@@ -304,7 +304,7 @@ fn terrain_patch_delete_builtin_formal_root_disables_collision_without_rebuildin
             transform, Visibility::Inherited, ChildOf(parent))).id();
         let asset_target = record.asset_target.clone();
         assert!(app.world_mut().run_system_once(move |mut commands: Commands| {
-            feathrise_scene::spawn_builtin_placement_visual(&mut commands, formal, asset_target.clone())
+            feathrise_scene_facade::spawn_builtin_placement_visual(&mut commands, formal, asset_target.clone())
         }).unwrap());
         let visual = app.world().get::<Children>(formal).unwrap()[0];
         assert!(app.world().get::<Collider>(visual).is_some());

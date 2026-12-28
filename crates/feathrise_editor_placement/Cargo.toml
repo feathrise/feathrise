@@ -13,6 +13,7 @@ feathrise_editor_animation_model = { workspace = true }
 feathrise_editor_mesh_projection_model = { workspace = true }
 feathrise_editor_scene_model = { workspace = true }
 feathrise_editor_scene_queries = { workspace = true }
+feathrise_mesh = { workspace = true }
 feathrise_scene_core = { workspace = true }
 feathrise_scene_content = { workspace = true }
 feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
