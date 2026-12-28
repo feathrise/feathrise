@@ -955,8 +955,9 @@ pub struct CleanupReferences {
     pub result: Option<Result<(), String>>,
 }
 
-/// 清理确认后仍可切换场景。对将再次改变磁盘编号的历史或保存，仅按本次影响发起新核查。
+/// 组合保存和清理历史共用版本、回执及取消许可。未重排资源时只查同源场景草稿。
 pub struct CleanupGate {
+    pub source_only: bool,
     pub path: PathBuf,
     pub origin: Option<super::host::GlbSaveOrigin>,
     pub version: AnimationDocumentVersion,
@@ -989,12 +990,15 @@ impl Session {
         let scope = match history {
             Some(step) => self.cleanup_push(step).or_else(|| self.cleanup_steps.iter().rev().nth(1).copied()),
             None => self.cleanup_steps.last().copied(),
-        }?;
+        };
+        // 撤销抵消了清理时无需检查。组合稿写回原件前仍须核对停放场景。
+        if scope.is_none() && (history.is_some() || !self.transfer_dirty()) { return None; }
         Some(CleanupGate {
+            source_only: scope.is_none(),
             path: path.to_owned(), origin: origin.cloned(), version: AnimationDocumentVersion::capture(self),
             impact: Arc::new(CleanupImpact {
                 source: origin.map_or_else(String::new, |o| o.relative.clone()),
-                first_mesh: scope.mesh, first_material: scope.material,
+                first_mesh: scope.and_then(|step| step.mesh), first_material: scope.and_then(|step| step.material),
             }),
             submitted: false, rejection: None,
         })

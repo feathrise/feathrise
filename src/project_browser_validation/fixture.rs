@@ -205,10 +205,29 @@ fn metadata_edit(path: &Path) -> Result<(Value, feathrise_editor_animation_model
     let original = model(true, true);
     let before = bevy::gltf::gltf::Gltf::from_slice(&original).map_err(|e| e.to_string())?;
     let after = bevy::gltf::gltf::Gltf::open(path).map_err(|e| e.to_string())?;
-    if before.blob != after.blob { return Err("节点属性编辑不应改写 GLB 二进制数据".into()); }
+    if before.blob != after.blob { return Err("本次编辑不应改写 GLB 二进制数据".into()); }
     let source = AnimationDocument::from_glb_bytes(path, original)?;
     let saved = AnimationDocument::load(path)?;
     Ok((source.source_structure().json().clone(), saved))
+}
+
+/// 以原始 JSON 片段为准。只准追加两段和替换新名称，不能重采样、重排或改写任何原资源。
+pub(super) fn verify_copies(path: &Path) -> Result<Value, String> {
+    let (mut expected, saved) = metadata_edit(path)?;
+    let clips = expected["animations"].as_array_mut().ok_or("缺少动画副本夹具")?;
+    if clips.len() != 3 || clips[2]["name"] != "夹具动作 副本" {
+        return Err("未选片段应占用首个副本名".into());
+    }
+    for (i, name) in [(0, "夹具动作 副本 2"), (1, "右臂 副本")] {
+        let mut copy = clips[i].clone();
+        copy["name"] = json!(name);
+        clips.push(copy);
+    }
+    let actual = saved.source_structure().json();
+    if actual != &expected {
+        return Err("保存的副本、共享采样器、事件、未选动画或原模型与夹具不符".into());
+    }
+    Ok(json!({"copies":[actual["animations"][3],actual["animations"][4]],"binary_unchanged":true}))
 }
 
 /// 只接受同一对原编号交换名称。两实例结构刻意不同，交换整条节点或错改动画目标都会失败。
@@ -479,10 +498,23 @@ pub(super) fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
             "channels":[{"sampler":0,"target":{"node":3,"path":"rotation"}},
                 {"sampler":1,"target":{"node":MODEL_JOINTS,"path":"weights"}}]}]);
         // 组合验收让两段动作分别驱动左右臂。只复制第一段或丢失形态键都能从磁盘采样查出。
-        if std::env::var(super::CHARACTER).as_deref() == Ok("actions") {
+        if matches!(mode.as_deref(), Ok("actions" | "copies" | "copies-en")) {
             glb.document["animations"].as_array_mut().unwrap().push(json!({"name":"右臂",
                 "samplers":[{"input":time,"output":rotation,"interpolation":"LINEAR"}],
                 "channels":[{"sampler":0,"target":{"node":6,"path":"rotation"}}]}));
+        }
+        if matches!(mode.as_deref(), Ok("copies" | "copies-en")) {
+            let clips = glb.document["animations"].as_array_mut().unwrap();
+            // 同一 sampler 驱动两处旋转，另有形态键。点事件与区间事件同一时刻起始，顺序也应保留。
+            clips[0]["channels"].as_array_mut().unwrap().push(json!({"sampler":0,"target":{"node":4,"path":"rotation"}}));
+            clips[0]["extras"] = json!({"retain":{"opaque":7},"feathriseEvents":[
+                {"name":"挥臂","start":0.25,"end":0.75,"params":{"side":"left"}},
+                {"name":"音效","start":0.25,"params":[1,2]}
+            ]});
+            let mut occupied = clips[1].clone();
+            occupied["name"] = json!("夹具动作 副本");
+            occupied["extras"] = json!({"retain":"unselected"});
+            clips.push(occupied);
         }
     }
     if skinned && reverse_first_triangle && contact.is_some() {

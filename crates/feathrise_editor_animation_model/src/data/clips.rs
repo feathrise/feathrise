@@ -1,6 +1,6 @@
 //! 普通 GLB 动作片段的稳定身份、元数据及可撤销复制和删除。
 
-use super::{ContentItem, ContentKind, reader::array, types::*};
+use super::{ContentItem, ContentKind, ContentSpan, reader::array, types::*};
 use serde_json::Value;
 use std::{
     borrow::Cow,
@@ -8,6 +8,20 @@ use std::{
     sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+const COPY_SUFFIX: &str = " 副本";
+
+#[cfg(test)]
+mod tests;
+
+/// 本文件副本沿用空格编号，跨文件导入用下划线。每个前缀保留下一序号，避免重名时反复从头扫描。
+fn available_name(base: &str, separator: char, next: &mut usize, mut accept: impl FnMut(&str) -> bool) -> String {
+    loop {
+        let name = if *next == 1 { base.to_owned() } else { format!("{base}{separator}{next}") };
+        *next += 1;
+        if accept(&name) { return name; }
+    }
+}
 
 impl ClipSnapshot {
     /// 尚未保存的动作没有原 JSON。烘焙和整段替换都从空槽追加标准通道，不继承旧动作的时长或事件。
@@ -92,11 +106,7 @@ impl AnimationDocument {
     }
 
     pub(super) fn unique_clip_name(&self, base: &str) -> String {
-        let in_use = |name: &str| self.clips.iter().any(|clip| clip.name == name);
-        if !in_use(base) {
-            return base.to_owned();
-        }
-        (2..).map(|index| format!("{base} {index}")).find(|name| !in_use(name)).unwrap()
+        available_name(base, ' ', &mut 1, |name| self.clips.iter().all(|clip| clip.name != name))
     }
 
     /// 动作粘贴和连同骨架复制共用本批名称。多个同名片段从上一次后缀继续找，保留既有片段。
@@ -106,11 +116,7 @@ impl AnimationDocument {
         move |base| {
             if used.insert(base.to_owned()) { return base.to_owned(); }
             let suffix = next.entry(base.to_owned()).or_insert(2usize);
-            loop {
-                let name = format!("{base}_{suffix}");
-                *suffix += 1;
-                if used.insert(name.clone()) { return name; }
-            }
+            available_name(base, '_', suffix, |name| used.insert(name.to_owned()))
         }
     }
 
@@ -182,10 +188,15 @@ impl AnimationDocument {
         Ok(row.new_name)
     }
 
-    pub fn snapshot_clip(&self, position: usize) -> Result<ClipSnapshot, String> {
+    fn check_clip_writable(&self) -> Result<(), String> {
         if self.read_only {
             return Err("文件不是可写 GLB 或外部资源未完整冻结，仅可查看".into());
         }
+        Ok(())
+    }
+
+    pub fn snapshot_clip(&self, position: usize) -> Result<ClipSnapshot, String> {
+        self.check_clip_writable()?;
         let clip = self.clips.get(position).ok_or("动画片段已改变")?;
         let retained = if let Some(index) = self.disk_clip_index(clip.source_index) {
             let animation = array(&self.source.json, "animations").get(index).ok_or("原动画片段不存在")?;
@@ -202,13 +213,65 @@ impl AnimationDocument {
     }
 
     pub fn duplicate_clip(&self, position: usize) -> Result<ClipSnapshot, String> {
-        self.copy_clip(position, " 副本")
+        self.copy_clip(position, COPY_SUFFIX)
     }
 
     pub(super) fn copy_clip(&self, position: usize, suffix: &str) -> Result<ClipSnapshot, String> {
+        self.copy_with_name(position, suffix, |base| self.unique_clip_name(base))
+    }
+
+    /// 在工作槽的私有候选里顺序追加。源区间先统一解析，新增副本永远不会成为本次的输入。
+    pub fn duplicate_selected_clips(
+        &self, frozen: &[ContentSpan], expected: Option<usize>, cancel: &AtomicBool,
+    ) -> Result<Arc<Self>, String> {
+        let check = || if cancel.load(Ordering::Acquire) { Err("已取消创建动画副本，草稿已保留") } else { Ok(()) };
+        check()?;
+        self.check_clip_writable()?;
+        let rows = self.tree_rows_checked(frozen, || cancel.load(Ordering::Acquire))?;
+        let selected = self.resolve_content_cancellable(&rows, cancel)?;
+        // 已投影的连续行在当前草稿中若少了一条也要拒绝。显式全选允许删除留下的空号。
+        if selected.is_empty() || expected.is_some_and(|count| count != selected.len())
+            || selected.iter().any(|item| item.kind != ContentKind::Animation) {
+            return Err("请在当前 GLB 中重新选择要创建副本的动画".into());
+        }
+        check()?;
+        // 已有名称借用原稿。新名称都以固定“ 副本”或“ 副本 N”结尾，同一前缀的递增序号已避免批内重名。
+        let mut names = HashSet::with_capacity(self.clips.len());
+        for clip in &self.clips {
+            check()?;
+            names.insert(clip.name.as_str());
+        }
+        let mut counters = HashMap::new();
+        check()?;
+        let mut draft = self.clone();
+        // 逆序展示的行已经解析为稳定身份。只在候选里恢复文件顺序，再沿用单项的尾部分配和插入检查。
+        if draft.clips.first().zip(draft.clips.last()).is_some_and(|(a, b)| a.source_index > b.source_index) {
+            draft.clips.reverse();
+        }
+        for item in selected {
+            check()?;
+            let position = draft.clip_position(item.id).ok_or("动画片段已改变")?;
+            let copy = draft.copy_with_name(position, COPY_SUFFIX, |base| {
+                let next = counters.entry(base.to_owned()).or_insert(1);
+                // 连续重名也要能中止查找。退出后先复核取消票据，再允许插入候选。
+                available_name(base, ' ', next, |name| cancel.load(Ordering::Acquire) || !names.contains(name))
+            })?;
+            check()?;
+            // 保留快照里的原始通道、时长、事件和场景标记，不能按导入动作的规则重新绑定或重采样。
+            draft.insert_clip(draft.clips.len(), &copy.clip, Some(&copy))?;
+        }
+        check()?;
+        Ok(Arc::new(draft))
+    }
+
+    fn copy_with_name(&self, position: usize, suffix: &str, name: impl FnOnce(&str) -> String) -> Result<ClipSnapshot, String> {
         let mut copy = self.snapshot_clip(position)?;
+        // 读取器会为异常槽位保留只读占位。保存器要写入名称，不能把 null 补成对象或给数字加字段。
+        if copy.retained.as_ref().is_some_and(|source| !source.animation.is_object()) {
+            return Err(format!("「{}」的动画数据不是有效对象，无法创建副本", copy.clip.name));
+        }
         let clip = Arc::make_mut(&mut copy.clip);
-        clip.name = self.unique_clip_name(&format!("{}{suffix}", clip.name));
+        clip.name = name(&format!("{}{suffix}", clip.name));
         clip.source_index = self.next_clip_index();
         if let Some(retained) = &mut copy.retained
             && retained.animation["extras"]["feathrise_scene_animation"] == true

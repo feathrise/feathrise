@@ -18,7 +18,7 @@ use bevy::{
 use feathrise_editor_animation_model::{
     assembly::AnimationSystems,
     host::AnimationProjectIdentity,
-    resources::TransferFile,
+    resources::{LocalDocumentOutcome, TransferFile, TransferWork},
     media::{AssetPreviewState, AssetPreviewWorkspace},
     request::{GarmentClipboard, GarmentCopy, GlbObjectCommand, GlbObjectContext, GlbObjectMenu, GlbTreeRow, GlbTreeSelection},
 };
@@ -31,6 +31,7 @@ use std::{
     sync::Arc,
 };
 mod dependencies;
+mod copies;
 mod drag;
 mod import;
 mod mapping;
@@ -57,6 +58,9 @@ struct OutputName;
 enum Button {
     OpenClip,
     Copy,
+    Duplicate,
+    CancelDuplicate,
+    RetryDuplicate,
     CopyObjects,
     PasteObjects,
     CopyGarment,
@@ -122,6 +126,12 @@ pub(crate) struct State {
     output_name: Option<PathBuf>,
     confirming: bool,
     show_feedback: bool,
+    /// 本文件副本只持有原任务的票据。重试重新冻结当前选择，不延长旧文档及其大数组的寿命。
+    copies: Option<Arc<TransferWork>>,
+    retry_copies: bool,
+    duplicate_action: Option<Button>,
+    /// 单击和多选都只授权首次展示该选区的草稿。弱引用不延长旧文档寿命。
+    copy_selection_version: Option<AnimationDocumentVersion>,
     copied: Option<Copied>,
     copied_info: Option<CopyInfo>,
     inspection: Option<dependencies::Inspection>,
@@ -153,6 +163,8 @@ pub(crate) fn install(app: &mut App) {
         .add_systems(
             Update,
             input
+                // 先由时间轴归还上帧鼠标，再认领属性区本帧的真实点击。
+                .after(crate::control::input)
                 .in_set(AnimationSystems::Input)
                 .in_set(SceneEditorSystemSet::Input),
         )
@@ -189,6 +201,9 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
         "export-cancel" => Button::Cancel,
         key if key.starts_with("p3-") => Button::Import(import::validation_action(world, key)?),
         "copy" => Button::Copy,
+        "duplicate-selected" => Button::Duplicate,
+        "cancel-duplicate" => Button::CancelDuplicate,
+        "retry-duplicate" => Button::RetryDuplicate,
         "copy-objects" => Button::CopyObjects,
         "paste-objects" => Button::PasteObjects,
         "copy-garment" => Button::CopyGarment,
@@ -343,6 +358,20 @@ fn input(
             c.text_input_focused() || c.text.as_deref().is_some_and(|guard| guard.block_shortcuts),
         )
     };
+    // 失焦、切标签和忙碌也要领取本次回执。请求取消不会丢弃 work，实际退出仍由 drive 负责。
+    if let Some(work) = panel.copies.clone() {
+        if let Some(result) = state.bypass_change_detection().take_local_receipt(&work) {
+            panel.copies = None;
+            panel.retry_copies = matches!(result, LocalDocumentOutcome::Rejected(_) | LocalDocumentOutcome::Cancelled)
+                && panel.selection_revision == Some(selection.revision)
+                && work.current(&state, &contexts.p0().host, &media, &preview);
+            return;
+        } else if state.transfer_work.as_ref().is_none_or(|active| !Arc::ptr_eq(active, &work)) {
+            // 工程切换可能连同任务和回执一起替换动画状态，旧票不能永久占住新面板。
+            panel.copies = None;
+            return;
+        }
+    }
     // 同帧取消优先于清理确认和导入。输入法独占的 Esc 不会撤销面板或后台任务。
     let escape = contexts.p0().cancel_requested(keys.as_deref());
     if state.ready_import.is_some() || panel.review.is_some() {
@@ -364,9 +393,19 @@ fn input(
         if panel.review.is_none() && let Some(mut focus) = contexts.p1() { focus.clear(); }
         return;
     }
-    if !available || escape {
-        return;
+    if !available { return; }
+    // 取消按钮和 Esc 共用同一票据。后台核对磁盘尚未退出时也要显示取消中，Esc 不占用鼠标。
+    if let Some(work) = &panel.copies {
+        let clicked = buttons.iter().any(|(button, click)| *button == Button::CancelDuplicate && click.is_clicked());
+        if escape || clicked {
+            work.cancel.store(true, std::sync::atomic::Ordering::Release);
+            state.status = "正在取消创建动画副本…".into();
+            state.mouse_owned |= clicked;
+            state.changed();
+            return;
+        }
     }
+    if escape { return; }
     // 已经核过摘要的旧路径不能被编辑框中的新名字继承。即使改回旧名也重新询问。
     if state.export_overwrite.is_some() && panel.export && let Ok((_, edit)) = fields.single()
         && output::destination(&panel.root, &edit.value().to_string()).ok().as_ref() != panel.output_name.as_ref()
@@ -386,8 +425,10 @@ fn input(
         && (body.iter().any(|b| b.cursor_over()) || tree_rows.iter().any(|(row,c,v)|
             state.active.as_ref() == Some(&row.path) && c.cursor_over() && v.get())));
     if state.busy() {
+        // 副本正在显示具体进度，拒绝其他命令时要保留创建或取消状态。
+        let generic_notice = panel.copies.is_none();
         if command.is_some() || shortcuts.is_some_and(|k| k.any_just_pressed([KeyCode::KeyC, KeyCode::KeyV])) {
-            panel.dependency_busy = true;
+            panel.dependency_busy = generic_notice;
         }
         for (button, click) in &buttons {
             if !click.is_clicked() { continue; }
@@ -395,7 +436,7 @@ fn input(
                 Button::Cancel if cancel_output(&mut panel, &mut state) => {}
                 Button::Dependency(dependencies::Action::Close) => dependencies::close(&mut panel, retirement.as_deref_mut()),
                 Button::Dependency(_) | Button::Copy | Button::CopyObjects | Button::Paste
-                    | Button::PasteObjects | Button::Adapt => panel.dependency_busy = true,
+                    | Button::PasteObjects | Button::Adapt => panel.dependency_busy = generic_notice,
                 _ => continue,
             }
             state.mouse_owned = true;
@@ -445,6 +486,7 @@ fn input(
     let open = updated && tree_bound && std::mem::take(&mut selection.open);
     if updated {
         panel.selection_revision = Some(selection.revision);
+        panel.retry_copies = false;
         panel.show_feedback = false;
         if let Some(item) = item.filter(|i| i.kind == ContentKind::Node) {
             panel.slot_node = (doc.material_slot_count(item.id) > 0).then_some(item.id);
@@ -510,7 +552,16 @@ fn input(
             }
             return;
         }
-        Button::Import(_) => return,
+        Button::Duplicate | Button::RetryDuplicate => {
+            if updated || panel.duplicate_action != Some(action) { return; }
+            panel.show_feedback = true;
+            let context = contexts.p0();
+            if let Err(error) = panel.queue_copies(&mut state, &selection, &context.host, &media, &preview) {
+                state.status = error;
+                panel.retry_copies = true;
+            }
+        }
+        Button::CancelDuplicate | Button::Import(_) => return,
         Button::CopyGarment => {
             let Some(item) = selection.single_item().filter(|item| tree_bound && !updated
                 && item.kind == ContentKind::Node && doc.material_slot_count(item.id) > 0) else { return };

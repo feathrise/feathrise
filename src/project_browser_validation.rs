@@ -54,6 +54,8 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         Ok("object-copy") => "模型复制验收",
         Ok("rename") => "批量重命名验收",
         Ok("rename-en") => "批量重命名英文验收",
+        Ok("copies") => "动画批量副本验收",
+        Ok("copies-en") => "动画批量副本英文验收",
         Ok("root-motion") => "跨比例根运动验收",
         Ok("cleanup") => "GLB主动清理验收",
         Ok("root-in-place") => "原地动作验收",
@@ -107,12 +109,12 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
             return object_copy::exercise(command, work, &project, &assets, original, proof);
         }
         let contact = Case::read(&mode);
-        let rename = matches!(mode.as_str(), "rename" | "rename-en");
-        if !rename && contact.is_none() && !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock" | "quality" | "root-motion" | "root-in-place") {
+        let batch = matches!(mode.as_str(), "rename" | "rename-en" | "copies" | "copies-en");
+        if !batch && contact.is_none() && !matches!(mode.as_str(), "actions" | "retarget" | "garment" | "socket" | "humanoid" | "footlock" | "quality" | "root-motion" | "root-in-place") {
             return Err(format!("未知角色制作验收模式 {mode}"));
         }
-        if rename { command.env_remove(RIG_CONTROLS); }
-        if rename || contact.is_some() || matches!(mode.as_str(), "root-motion" | "root-in-place") { proof["project_name"] = json!(name); }
+        if batch { command.env_remove(RIG_CONTROLS); }
+        if batch || contact.is_some() || matches!(mode.as_str(), "root-motion" | "root-in-place") { proof["project_name"] = json!(name); }
         command.env(CHARACTER, &mode);
         let source = assets.join(fixture::SKIN_AUTHOR);
         let baseline = (mode == "quality").then(||
@@ -595,6 +597,17 @@ fn verify_character(
     let digest = |path: &Path| fs::read(path).map(|b| sha256(&b)).map_err(|e| e.to_string());
     let saved = digest(&source)?;
     let steps = &proof["window"]["steps"];
+    // 两种批量操作都核对同一份发布回执、实际历史游标和磁盘版本。语言仅改变界面文字。
+    let batch = mode.strip_suffix("-en").unwrap_or(mode);
+    if matches!(batch, "rename" | "copies") && (
+        steps["adopted_save"]["request"].as_u64().is_none() || steps["adopted_save"]["sha256"] != saved
+        || steps["adopted_save"]["publication"].as_u64().is_none_or(|n| n == 0)
+        || steps[mode]["save"] != json!({"Ok":null}) || steps[format!("{batch}_cancel")] != 0
+        || steps[format!("{batch}_edit")] != 1 || steps[format!("{batch}_undo")] != 0
+        || steps[format!("{batch}_redo")] != 1 || steps[format!("{batch}_source_unchanged")] != true
+    ) {
+        return Err(format!("{mode} 缺少取消、整批撤销重做、原件保护或保存回执"));
+    }
     // 绑定后标记和新建后移位都应是两次独立编辑。撤销后草稿仍有第一笔修改。
     if matches!(mode, "garment" | "socket") && (steps[mode]["save"] != json!({"Ok":null})
         || steps[format!("{mode}_edit")] != 2 || steps[format!("{mode}_undo")] != 1
@@ -648,6 +661,32 @@ fn verify_character(
             verify_capture(work, proof, "socket.png")?;
             proof["socket"] = fixture::verify_socket(&source)?;
         }
+        "copies" | "copies-en" => {
+            let english = mode == "copies-en";
+            for (name, zh, en) in [
+                ("copies-start.png", "为所选动画创建副本", "Duplicate Selected Clips"),
+                ("copies-busy.png", "取消创建副本", "Cancel Duplication"),
+                ("copies-retry.png", "重试创建副本", "Retry Duplication"),
+            ] {
+                verify_capture(work, proof, name)?;
+                if steps[name]["text"] != (if english { en } else { zh })
+                    || !steps[name]["bounds_px"].is_array()
+                    || steps[name]["bounds_px"] != proof["window"]["screenshots"][name]["bounds_px"]
+                    || !steps[name]["interior_px"].is_array()
+                    || steps[name]["interior_px"] != proof["window"]["screenshots"][name]["interior_px"]
+                    || proof["window"]["screenshots"][name]["button_text_pixels"].as_u64().is_none_or(|n| n < 32) {
+                    return Err(format!("{name} 未显示正确语言的窄栏操作文字"));
+                }
+            }
+            verify_capture(work, proof, "copies-result.png")?;
+            if steps["copies_mixed_rejected"] != true || steps["copies_finished_before_cancel"] != true
+                || steps["copies_applied"] != "已为所选动画创建副本，可撤销或保存"
+                || steps["copies_result"] != json!([[0,"夹具动作",2],[1,"右臂",0],[2,"夹具动作 副本",0],
+                    [3,"夹具动作 副本 2",2],[4,"右臂 副本",0]]) {
+                return Err("动画副本未通过混选拦截、迟到取消、重试、单笔历史或保存核对".into());
+            }
+            proof["copies"] = fixture::verify_copies(&source)?;
+        }
         "rename" | "rename-en" => {
             for name in ["rename-menu.png", "rename-conflict.png", "rename-preview.png", "rename-result.png"] {
                 verify_capture(work, proof, name)?;
@@ -655,11 +694,7 @@ fn verify_character(
             let expected = if mode == "rename-en" { "Batch Rename…" } else { "批量重命名…" };
             let conflict = if mode == "rename-en" { "Name already used by nodes[51]" } else { "与 nodes[51] 重名" };
             if steps["rename_menu"] != expected { return Err(format!("批量重命名菜单没有显示 {expected}")); }
-            if steps["adopted_save"]["request"].as_u64().is_none() || steps["adopted_save"]["sha256"] != saved
-                || steps["adopted_save"]["publication"].as_u64().is_none_or(|n| n == 0)
-                || steps[mode]["save"] != json!({"Ok":null}) || steps["rename_cancel"] != 0
-                || steps["rename_edit"] != 1 || steps["rename_undo"] != 0 || steps["rename_redo"] != 1
-                || steps["rename_source_unchanged"] != true || steps["rename_conflict"] != conflict
+            if steps["rename_conflict"] != conflict
                 || steps["rename_preview"] != json!([[49,"HeroMesh","HeroTwin"],[51,"HeroTwin","HeroMesh"]])
                 || steps["rename_result"] != json!([[49,"HeroTwin"],[51,"HeroMesh"]]) {
                 return Err("缺少批量重命名冲突、取消、整批交换、单笔历史或保存回执".into());
@@ -724,11 +759,11 @@ fn verify_character(
             root_motion::verify_reopen(proof)?;
         }
         let reopened = &proof["reopen"]["window"]["steps"];
-        if matches!(mode, "rename" | "rename-en") {
+        if matches!(batch, "rename" | "copies") {
             verify_window_pair(proof)?;
-            if reopened["rename_reopened_history"] != json!([0, 0])
-                || reopened["rename_reopened"] != proof["window"]["steps"]["rename_result"] {
-                return Err("新进程重开的改名历史未清空，或节点编号、名称与保存前不符".into());
+            if reopened[format!("{batch}_reopened_history")] != json!([0, 0])
+                || reopened[format!("{batch}_reopened")] != proof["window"]["steps"][format!("{batch}_result")] {
+                return Err(format!("{mode} 新进程历史未清空，或重开内容与保存前不符"));
             }
         }
         if mode == "quality" && (reopened["quality_report"]["issues"] != 7

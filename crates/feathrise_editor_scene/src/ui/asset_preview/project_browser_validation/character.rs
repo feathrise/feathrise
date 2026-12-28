@@ -8,6 +8,7 @@ use workflow_validation as bridge;
 pub(super) mod equipment;
 mod quality;
 pub(super) mod rename;
+pub(super) mod copies;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Step {
@@ -17,7 +18,8 @@ pub(super) enum Step {
     OpenClothing(bool), SelectClothing, Copy, OpenWeights, EditWeights, Bind, Bound,
     Equipment(equipment::Step),
     Quality(quality::Phase),
-    OpenSettings, ChooseLocale, CloseSettings, BeginBatch, Rename(rename::Phase),
+    OpenSettings, ChooseLocale, CloseSettings, BeginBatch,
+    Rename(rename::Phase), Copies(copies::Phase),
     OpenDefinition, MissingHip, PickTarget, PickHip, MappedHip, ApplyDefinition,
     FootPrepare, FootBefore, FootApply, FootAfter,
     Save, Saved, Reopen, OpenBaked(usize), SeekBaked, ShowBaked,
@@ -45,8 +47,10 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         && !matches!(step, RotationImage | EventImage | MixImage | Bound | MissingHip | MappedHip | Reopen | ShowBaked | FootBefore | FootAfter
             | Quality(_) | Rename(_)
             | Equipment(equipment::Step::Marked | equipment::Step::Moved | equipment::Step::Create))
-        && !capture(world, run, waiting)? {
-        return Ok(None);
+        && (run.capture.is_none() || run.steps.contains_key("character_waiting_at")) {
+        // 等待现场只占用空闲的截图槽。按钮、状态等专项像素回读要交还原请求。
+        if run.capture.is_none() { run.steps.insert("character_waiting_at".into(), json!(format!("{step:?}"))); }
+        if !capture(world, run, waiting)? { return Ok(None); }
     }
     let source = run.assets.join(skin::PATH);
     let state = world.resource::<AnimationEditorState>();
@@ -63,10 +67,11 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         Some("quality") => "quality",
         Some("root-motion" | "root-in-place") => "root",
         Some("rename" | "rename-en") => "rename",
+        Some("copies" | "copies-en") => "copies",
         _ => "event",
     };
-    // 名称表和画布分开发布。等整份草稿接管显示后再按顶栏，避免按下与松开跨越模型换代。
-    if history == "rename" && matches!(step, Undo | Redo | Save) && run.click.is_none()
+    // 目录和画布分开发布。等同一份草稿接管显示再按顶栏，已按下的按钮仍须在原帧序列释放。
+    if matches!(history, "rename" | "copies") && matches!(step, Undo | Redo | Save) && run.click.is_none()
         && current.is_none_or(|s| world.resource::<AssetPreviewState>().displayed_model_document(&s.document).is_none())
     {
         return Ok(None);
@@ -80,6 +85,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         "quality" => s.document.clips.len() == 3,
         "root" => s.document.clips.len() == 2 && s.document.bone_locked(0),
         "rename" => rename::matches_names(s, true),
+        "copies" => copies::matches_clips(s, true),
         _ => s.document.clips[0].events.len() == 1,
     };
     let click_mix = |world: &mut World, run: &mut Run, action| {
@@ -195,9 +201,10 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         }
         BeginBatch => {
             if world.resource::<SceneEditorSettingsState>().open { return Ok(None); }
-            Rename(rename::Phase::First)
+            if history == "copies" { Copies(copies::Phase::Narrow) } else { Rename(rename::Phase::First) }
         }
         Rename(phase) => return rename::advance(world, run, window, phase),
+        Copies(phase) => return copies::advance(world, run, window, phase),
         Edit => {
             if !state.visible() || state.busy() || state.source() != Some(&source) { return Ok(None); }
             // 追加后选中新片段，时间轴仍为只读。通过原「编辑动画」按钮取得当前 GLB 的历史权限。
@@ -288,7 +295,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 if history == "quality" && quality::probe(s)? != run.steps["quality_after"] {
                     return Err("重做未恢复修复副本".into());
                 }
-                if matches!(history, "quality" | "root" | "rename") {
+                if matches!(history, "quality" | "root" | "rename" | "copies") {
                     if !skin::source_unchanged(run, "编辑在显式保存前改写了源文件")? { return Ok(None); }
                     run.steps.insert(format!("{history}_source_unchanged"), json!(true));
                 }
@@ -329,6 +336,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 "socket" => s.dirty() && equipment::socket_at(s, 0.),
                 "root" => !s.dirty() && s.document.clips.len() == 1 && s.document.bone_locked(0),
                 "rename" => !s.dirty() && rename::matches_names(s, false),
+                "copies" => !s.dirty() && copies::matches_clips(s, false),
                 _ => !s.dirty() && !edited(s),
             }) else { return Ok(None); };
             if history == "quality" && quality::probe(s)? != run.steps["quality_before"] {
@@ -383,8 +391,8 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             Save
         }
         Save => {
-            if history == "rename" && state.glb_publication_sequence != 0 {
-                return Err("批量重命名在显式保存前已发布 GLB".into());
+            if matches!(history, "rename" | "copies") && state.glb_publication_sequence != 0 {
+                return Err("批量编辑在显式保存前已发布 GLB".into());
             }
             if !action(world, run, EditorAction::Save) { return Ok(None); }
             Saved
@@ -395,12 +403,12 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             receipt.as_ref().map_err(Clone::clone)?;
             if state.busy() || current.is_none_or(|s| s.dirty()) { return Ok(None); }
             let mode = run.character_mode.clone().ok_or("缺少角色验收模式")?;
-            if history == "rename" {
+            if matches!(history, "rename" | "copies") {
                 let Some(s) = object_copy::active(world, run, skin::PATH) else { return Ok(None); };
                 // 资产刷新会消费发布消息。用单调序号和活动会话实际采用的版本核对同一次保存。
                 let publication = state.glb_publication_sequence;
-                if publication == 0 || s.transfer_dirty() || s.cursor != 1 || !rename::matches_names(s, true) {
-                    return Err("保存未发布或未采用本次批量重命名".into());
+                if publication == 0 || s.transfer_dirty() || s.cursor != 1 || !edited(s) {
+                    return Err("保存未发布或未采用本次批量编辑".into());
                 }
                 let Some((request, digest)) = object_copy::adopted_digest(run, s)? else { return Ok(None); };
                 run.steps.insert("adopted_save".into(), json!({"request":request,"sha256":digest,"publication":publication}));
@@ -421,6 +429,9 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
             }
             if rename::matches_names(s, true) {
                 return Ok(Some(Stage::Character(Rename(rename::Phase::Result))));
+            }
+            if copies::matches_clips(s, true) {
+                return Ok(Some(Stage::Character(Copies(copies::Phase::Result))));
             }
             let doc = &s.document;
             if quality::is_fixture(s) || matches!(doc.clips.as_slice(), [walk] if walk.name == "Walk") {

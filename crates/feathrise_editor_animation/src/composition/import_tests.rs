@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     data::{AnimationEventMarker, BoneCollectionEdit, Keyframe, tests::{TemporaryDirectory, test_scene, with_bone_group}},
     editing, mix,
-    resources::{AnimationEditorState, Metadata, Session, TransferFile, TransferWork},
+    resources::{AnimationEditorState, Metadata, Session, StructureOrigin, TransferFile, TransferWork},
     types::Command,
 };
 use feathrise_editor_animation_model::host::AnimationProjectIdentity;
@@ -148,6 +148,35 @@ fn one_batch_replaces_a_sparse_target_skips_renames_and_round_trips_undo_after_s
     assert_eq!(doc.clips[1], before[1]);
     assert_eq!(doc.clips[2].name, "新片段");
     let updated = doc.clips.clone();
+    // 磁盘仍是旧片段。用删除留下空号后的稳定编号同时复制替换稿和未改动的原动作，再交换副本名称。
+    let cancel = AtomicBool::new(false);
+    let frozen = [ContentSpan { kind: ContentKind::Animation, first: 1, last: 2 }];
+    let copies = doc.duplicate_selected_clips(&frozen, Some(2), &cancel).unwrap();
+    let [a, b] = [3, 4].map(|row| copies.content_at(ContentKind::Animation, row).unwrap().0);
+    assert!(copies.renamed_clip_name(a.id, &copies.clips[4].name).is_err());
+    let names = copies.preview_content_renames(&[a, b], |item, _|
+        copies.clips[if item == a { 4 } else { 3 }].name.clone(), &cancel).unwrap();
+    let renamed = Arc::new(copies.rename_content(&names, &cancel).unwrap());
+    let duplicate = Edit::Structure { before: Arc::new(doc.clone()), after: copies.clone(), origin: StructureOrigin::ClipCopies };
+    let swap = Edit::Structure { before: copies, after: renamed, origin: StructureOrigin::BatchRename };
+    duplicate.apply(&mut doc, true).unwrap();
+    swap.apply(&mut doc, true).unwrap();
+    assert_eq!(fs::read(&path).unwrap(), doc.disk_bytes().as_ref());
+    doc = doc.save_rebased(&path).unwrap();
+    let combined = AnimationDocument::load(&path).unwrap();
+    assert_eq!(combined.clips[3].name, "原动作 副本");
+    assert_eq!(combined.clips[4].name, "保留槽名 副本");
+    for (original, copy) in [(0, 3), (1, 4)] {
+        assert_eq!(combined.clips[copy].channels, combined.clips[original].channels);
+        assert_eq!(combined.clips[copy].events, combined.clips[original].events);
+    }
+    assert_eq!(combined.clips[3].events[0].name, "替换通知");
+    assert!(combined.clip_duration(&combined.clips[3]) < previous[0]);
+    // 保存后逐笔撤销本文件命令，原来的替换和追加仍须作为一笔独立历史恢复。
+    swap.replay(&mut doc, false).unwrap();
+    assert_eq!(doc.clips[3].name, "保留槽名 副本");
+    duplicate.replay(&mut doc, false).unwrap();
+    assert_eq!(doc.clips, updated);
     doc = doc.save_rebased(&path).unwrap();
     let disk = AnimationDocument::load(&path).unwrap();
     assert_eq!(disk.clips[0].name, "保留槽名");

@@ -1,4 +1,4 @@
-//! 只在收到清理预览后，按场景公共游标核对已打开草稿及历史中的数字引用。
+//! 仅在保存或清理请求到达后，分帧核对同源 GLB 草稿及受资源重排影响的数字引用。
 use super::path_key;
 use crate::{authoring::EditorAuthoringSession, ui::scene_documents::SceneDocuments};
 use bevy::prelude::*;
@@ -15,13 +15,15 @@ pub(super) struct Check {
     revision: u64,
     placement_revision: u64,
     parked: Arc<()>,
+    last_source_scene: Option<SceneId>,
     cursor: PlacementCursor,
     material: usize,
     draft: Option<String>,
 }
 
 pub(super) fn check(mut request: ResMut<CleanupReferences>, mut scan: Local<Check>,
-    session: Option<Res<EditorAuthoringSession>>, docs: Option<Res<SceneDocuments>>) {
+    session: Option<Res<EditorAuthoringSession>>, docs: Option<Res<SceneDocuments>>,
+    animation: Option<Res<super::AnimationEditorState>>, documents: Option<Res<super::DocumentState>>) {
     let Some(review) = request.review.upgrade() else { return; };
     if matches!(request.result, Some(Err(_))) { return; }
     let (Some(session), Some(docs)) = (session.as_deref(), docs.as_deref()) else {
@@ -45,6 +47,25 @@ pub(super) fn check(mut request: ResMut<CleanupReferences>, mut scan: Local<Chec
         return;
     }
     if request.result.is_some() { return; }
+    if let Some(gate) = animation.as_deref().and_then(|state| state.cleanup_gate.as_ref())
+        .filter(|gate| gate.source_only && Arc::ptr_eq(&gate.impact, &review))
+    {
+        use feathrise_editor_preset_workspace::references::CHECKS_PER_FRAME;
+        let (Some(documents), Some(draft)) = (documents.as_deref(), gate.version.document.upgrade()) else {
+            request.result = Some(Err("场景文档未就绪，请重新检查引用".into()));
+            return;
+        };
+        // 只在投递原件保存时按路径查索引。活动场景也计入预算，停放快照换代由上方复核。
+        let last = &mut scan.last_source_scene;
+        let parked = std::iter::from_fn(move || {
+            *last = docs.next_scene(last.as_ref());
+            Some(&docs.parked[last.as_ref()?].session)
+        });
+        let result = super::super::structure_edits::check_glb_write(&gate.path, &review.source,
+            Some(draft.source_path()), std::iter::once(session).chain(parked).take(CHECKS_PER_FRAME), documents);
+        if result.is_err() || scan.last_source_scene.is_none() { request.result = Some(result); }
+        return;
+    }
     let Check { cursor, material, source, draft, .. } = &mut *scan;
     let outcome = cursor.advance(session, docs, true, true, |owner, step| {
         let record = match step {

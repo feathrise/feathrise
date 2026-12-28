@@ -1309,15 +1309,16 @@ pub(super) fn launch_save(state: &mut AnimationEditorState, path: &std::path::Pa
     state.begin_document_save(AnimationDocumentVersion::capture(session));
     state.transfer_save = project.filter(|_| transfer).map(|project| (project.clone(), Arc::new(())));
     if let Some(gate) = gate {
+        state.status = if gate.source_only { "正在检查已打开场景的同源 GLB 草稿…" }
+            else { "正在检查已打开场景的摆放和历史…" }.into();
         state.cleanup_gate = Some(gate);
-        state.status = "正在检查已打开场景的摆放和历史…".into();
     } else {
         start_save(state, path.to_owned(), origin, Ok(snapshot));
     }
     Ok(())
 }
 
-/// 只有已确认的清理改变编号时，保存先等待场景回复。成功、失败和磁盘发布仍使用原回执。
+/// 组合和清理的场景核查结束后，成功、失败和磁盘发布仍使用原回执。
 fn start_save(state: &mut AnimationEditorState, path: std::path::PathBuf,
     origin: Option<feathrise_editor_animation_model::host::GlbSaveOrigin>,
     snapshot: Result<Arc<AnimationDocument>, String>) {

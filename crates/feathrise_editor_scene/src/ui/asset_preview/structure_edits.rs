@@ -13,7 +13,7 @@ use crate::{
 use bevy::prelude::*;
 use feathrise_editor_animation_model::data::GlbStructure;
 use feathrise_editor_weights_model::host::WeightStage;
-use std::sync::Arc;
+use std::{path::Path, sync::Arc};
 
 pub(crate) mod batch_rename;
 
@@ -135,16 +135,24 @@ pub(crate) fn checked_source(binding: &TreeItemBinding, session: &EditorAuthorin
 {
     if binding.asset_root.as_path() != documents.asset_root() { return Err("源 GLB 所在工程已变化".into()); }
     let source = binding.asset_root.join(&binding.path);
-    check_glb_write(&source, &binding.path, Some(session), documents)?;
+    check_glb_write(&source, &binding.path, None, Some(session), documents)?;
     Ok(source)
 }
 
-pub(super) fn check_glb_write<'a>(source: &std::path::Path, relative: &str,
+pub(super) fn check_glb_write<'a>(source: &Path, relative: &str, loaded: Option<&Path>,
     sessions: impl IntoIterator<Item = &'a EditorAuthoringSession>, documents: &DocumentState) -> Result<(), String>
 {
+    use feathrise_editor_project_browser_model::file_operations::path_key;
     if let Some(reason) = documents.file_writes.write_blocker(source) { return Err(reason.into()); }
-    if sessions.into_iter().any(|session| session.saving || session.draft.as_ref()
-        .is_some_and(|draft| draft.source_glb_edits.version(relative).is_some()))
+    // 场景源按 source_path 已核过的真实拼写索引。Windows 标签可能仅大小写或长路径前缀不同。
+    // 同一平台键才补查后台载入时的原件相对名，保留完整目录，不在帧内解析磁盘路径。
+    let alias = loaded.filter(|&disk| disk != source && path_key(disk) == path_key(source))
+        .and_then(|disk| disk.strip_prefix(disk.ancestors().nth(relative.split('/').count())?).ok())
+        .and_then(Path::to_str).map(|p| p.replace('\\', "/")).filter(|p| p != relative);
+    if sessions.into_iter().any(|session| session.saving || session.draft.as_ref().is_some_and(|draft| {
+        let edits = &draft.source_glb_edits;
+        edits.version(relative).is_some() || alias.as_deref().is_some_and(|p| edits.version(p).is_some())
+    }))
     {
         return Err("请先完成当前源 GLB 的保存或文件操作".into());
     }

@@ -1,4 +1,18 @@
 # 稳定键	简体中文	English
+animation.content.duplicate_selected	为所选动画创建副本	Duplicate Selected Clips
+animation.content.duplicate_cancel	取消创建副本	Cancel Duplication
+animation.content.duplicate_retry	重试创建副本	Retry Duplication
+animation.content.duplicate_running	正在为所选动画创建副本并核对源文件…	Duplicating selected clips and checking the source file…
+animation.content.duplicate_cancelling	正在取消创建动画副本…	Cancelling clip duplication…
+animation.content.duplicate_success	已为所选动画创建副本，可撤销或保存	Selected clips duplicated. You can undo or save.
+animation.content.duplicate_cancelled	已取消创建动画副本，草稿已保留	Duplication cancelled. Your draft is unchanged.
+animation.content.duplicate_invalid	请在当前 GLB 中重新选择要创建副本的动画	Select the clips to duplicate in the current GLB again.
+animation.content.duplicate_malformed	「{name}」的动画数据不是有效对象，无法创建副本	Cannot duplicate “{name}”. Its animation data must be an object.
+animation.content.transfer_busy	请先完成当前 GLB 操作	Finish the current GLB operation first.
+animation.content.transfer_open	请打开目标 GLB	Open the target GLB.
+animation.content.transfer_changed	目标文档已变化，请重新选择	The target document changed. Select the items again.
+animation.content.transfer_project	请先打开工程	Open a project first.
+animation.content.transfer_pending	请先处理来源更新或未确认的操作	Resolve changes to the source or pending edits first.
 glb.rename.action	批量重命名…	Batch Rename…
 glb.rename.title	批量重命名	Batch Rename
 selection.asset.items	已选 {count} 项	{count} items selected
@@ -835,6 +849,7 @@ animation.cleanup.remove	（待删除）	(to remove)
 animation.cleanup.removed	（已删除）	(removed)
 animation.cleanup.scope	范围为整份 GLB，包含未使用的库资源。请核对未打开场景和脚本中的编号引用。	Applies to the whole GLB, including unused library entries. Check index references in closed scenes and scripts.
 animation.cleanup.references	正在检查已打开场景的摆放和历史…	Checking placements and history in open scenes…
+animation.transfer.check_sources	正在检查已打开场景的同源 GLB 草稿…	Checking open scenes for unsaved edits to the same GLB…
 animation.cleanup.checking	正在核对原文件和外链…	Checking the original file and external assets…
 animation.cleanup.stale	清理预览已过期，请重新检查未使用资源	The cleanup preview expired. Check for unused resources again.
 animation.cleanup.file_changed	GLB 或外链已变化，未应用清理	The GLB or an external asset changed. Cleanup was not applied.

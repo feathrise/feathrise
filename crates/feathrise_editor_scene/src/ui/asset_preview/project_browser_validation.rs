@@ -29,7 +29,7 @@ use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     asset_catalog::{AssetTypeFilter, EditorAssetCatalog, project_files::EditorProjectFileCatalog},
     components::{SceneEditorActionButton, SceneEditorAssetFolderText, SceneEditorAssetRow, SceneEditorLayoutButton, SceneEditorPane, SceneEditorPaneSplitter, SceneEditorSettingsButton},
-    constants::EDITOR_CONTENT_MIN_WIDTH,
+    constants::{EDITOR_CONTENT_MIN_WIDTH, EDITOR_INSPECTOR_MIN_WIDTH},
     resources::{SceneEditorLayoutState, SceneEditorSettingsState, SceneEditorState},
     types::{EditorAction, EditorLayoutAction, EditorPane, EditorSettingsAction},
     ui::{
@@ -259,6 +259,10 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
     let now = Instant::now();
     let character_mode = std::env::var("FEATHRISE_CHARACTER_AUTHOR_VALIDATION").ok();
     let stage = match character_mode.as_deref() {
+        Some("copies" | "copies-en") => {
+            character::copies::install(app);
+            Stage::OpenDirectory
+        }
         Some("multi-source") => Stage::MultiSource(multi_source::Step::Start),
         Some("multi-source-reopen") => Stage::MultiSource(multi_source::Step::Reopen),
         Some("object-copy") => Stage::ObjectCopy(object_copy::Step::Begin),
@@ -335,7 +339,10 @@ fn drive(world: &mut World) {
         let report = json!({
             "window_title":title,
             "passed":error.is_none(),"error":error,"stage":format!("{:?}",run.stage),
-            "tree_selection":tree.map(|t| json!({"item":format!("{:?}",t.item),"revision":t.revision,"path":t.path})),
+            "tree_selection":tree.map(|t| json!({"item":format!("{:?}",t.item),"revision":t.revision,"path":t.path,
+                "projecting":t.projecting,"visible_count":t.visible_count(),"only_animations":t.only_animations(),
+                "ctrl":world.resource::<ButtonInput<KeyCode>>().pressed(KeyCode::ControlLeft),
+                "shift":world.resource::<ButtonInput<KeyCode>>().pressed(KeyCode::ShiftLeft)})),
             "pending_click":run.click.map(|(e,pressed)|json!({"entity":format!("{e:?}"),"pressed":pressed,
                 "interaction":format!("{:?}",world.get::<UiInteraction>(e)),
                 "open_clip_revision":world.get::<feathrise_editor_animation_model::request::OpenTreeClip>(e).map(|b|b.0)})),
@@ -453,7 +460,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             }
             run.steps.insert("skeleton_nested".into(), json!(paths));
             match run.character_mode.as_deref() {
-                Some("actions" | "humanoid" | "socket" | "footlock" | "quality" | "root-in-place" | "rename" | "rename-en" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
+                Some("actions" | "humanoid" | "socket" | "footlock" | "quality" | "root-in-place"
+                    | "rename" | "rename-en" | "copies" | "copies-en" | "reopen") => Stage::SkinAuthor(skin::Stage::Open(false)),
                 Some("garment" | "cleanup" | "cleanup-reopen") => Stage::FilterAll,
                 _ if run.contact().is_some_and(Case::sword) => Stage::FilterAll,
                 _ => Stage::SelectHero,
@@ -569,7 +577,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                 [MOTIONS, "roles", "empty", "swatch.png", "beep.wav", "sample.avi"]
                     .iter().all(|path| paths.iter().any(|entry| entry == path))
             }) else { return Ok(None); };
-            if !narrow(world, run, window) { return Ok(None); }
+            if !narrow(world, run, window, EditorPane::Content) { return Ok(None); }
             run.steps.insert("all_asset_root".into(), json!(paths));
             Stage::OpenToolsHelp
         }
@@ -1240,7 +1248,8 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
                     Some("humanoid") => return Ok(Some(Stage::Character(character::Step::OpenDefinition))),
                     Some("garment") => return Ok(Some(Stage::Character(character::Step::OpenWeights))),
                     Some("socket") => return Ok(Some(Stage::Character(character::Step::Equipment(character::equipment::Step::Hand)))),
-                    Some("rename" | "rename-en") => return Ok(Some(Stage::Character(character::Step::OpenSettings))),
+                    Some("rename" | "rename-en" | "copies" | "copies-en") =>
+                        return Ok(Some(Stage::Character(character::Step::OpenSettings))),
                     _ => {}
                 }
             }
@@ -1698,24 +1707,31 @@ fn choose_filter(world: &mut World, run: &mut Run, window: Entity, target: Asset
     }
 }
 
-fn narrow(world: &mut World, run: &mut Run, window: Entity) -> bool {
+fn narrow(world: &mut World, run: &mut Run, window: Entity, pane: EditorPane) -> bool {
+    let layout = world.resource::<SceneEditorLayoutState>();
+    let (width, minimum, direction) = if pane == EditorPane::Inspector {
+        (layout.inspector_width, EDITOR_INSPECTOR_MIN_WIDTH, 1.)
+    } else {
+        (layout.content_width, EDITOR_CONTENT_MIN_WIDTH, -1.)
+    };
     if let Some(origin) = run.splitter_x {
-        let physical_scale = world.get::<Window>(window).unwrap().scale_factor() * world.resource::<UiScale>().0;
-        // 真实分隔条的下限由生产布局代码裁剪，验收只提供鼠标移动量。
-        move_cursor(world, window, origin - DVec2::new(180.0 * f64::from(physical_scale), 0.0));
-        if world.resource::<SceneEditorLayoutState>().content_width > EDITOR_CONTENT_MIN_WIDTH + 1.0 { return false; }
+        move_cursor(world, window, origin);
+        if width > minimum + 1.0 { return false; }
         mouse(world, window, ButtonState::Released);
         run.splitter_x = None;
         return true;
     }
-    let Some(entity) = visible(world, |splitter: &SceneEditorPaneSplitter| splitter.0 == EditorPane::Content) else {
+    if width <= minimum + 1.0 { return true; }
+    let Some(entity) = visible(world, |splitter: &SceneEditorPaneSplitter| splitter.0 == pane) else {
         return false;
     };
     let center = world.get::<UiGlobalTransform>(entity).unwrap().affine().translation.as_dvec2();
     move_cursor(world, window, center);
     if world.get::<UiInteraction>(entity) == Some(&UiInteraction::Hovered) {
         mouse(world, window, ButtonState::Pressed);
-        run.splitter_x = Some(center);
+        // 左右两栏共用生产分隔条，移动量按真实缩放和待收起的宽度计算。
+        let scale = world.get::<Window>(window).unwrap().scale_factor() * world.resource::<UiScale>().0;
+        run.splitter_x = Some(center + DVec2::X * f64::from(direction * (width - minimum) * scale));
     }
     false
 }
@@ -1759,6 +1775,17 @@ fn scroll_inspector(world: &mut World, window: Entity, panel: Entity, y: f32) {
     window_event(world, MouseWheel { window, unit: MouseScrollUnit::Pixel, x: 0., y, phase: TouchPhase::Moved });
 }
 
+/// 统计末行与动画操作区共用真实滚动和裁剪范围，滚轮改变后下一帧重新量取。
+fn reveal_inspector_region(world: &mut World, window: Entity, panel: Entity, label: Entity, area: Rect) -> Option<Rect> {
+    let panel_rect = crate::ui::list_layout::physical_rect(world.get::<ComputedNode>(panel)?,
+        world.get::<UiGlobalTransform>(panel)?);
+    let view = feathrise_editor_ui::clipped_ui_bounds(world.get::<bevy::ui::CalculatedClip>(label)?, panel_rect)?;
+    let delta = crate::ui::list_layout::visible_delta(view, area);
+    if delta == 0.0 { return Some(view); }
+    scroll_inspector(world, window, panel, -delta - delta.signum() * 4.);
+    None
+}
+
 fn capture_statistics(world: &mut World, run: &mut Run, window: Entity, path: &str, name: &str) -> Result<bool, String> {
     if active_hero(world) != run.tab || world.resource::<SceneEditorState>().selected_asset.as_deref() != Some(path)
         || world.resource::<SceneEditorSidebarState>().right != EditorRightSidebarTab::Assets {
@@ -1768,27 +1795,19 @@ fn capture_statistics(world: &mut World, run: &mut Run, window: Entity, path: &s
     if !text.contains("磁盘版本") { return Ok(false); }
     let Some(label) = visible(world, |label: &Text| label.0 == text) else { return Ok(false); };
     let Some(panel) = inspector_scroll(world, label) else { return Ok(false); };
-    let (Some(layout), Some(clip)) = (
-        world.get::<TextLayoutInfo>(label), world.get::<bevy::ui::CalculatedClip>(label),
-    ) else { return Ok(false); };
     // 与 UI 字形绘制使用同一内容原点。按实际换行取末四行的物理边界，避免只检查 Text 外壳。
-    let Some(last) = layout.glyphs.last() else { return Ok(false); };
-    if last.line_index as usize + 1 < text.lines().count() { return Ok(false); }
-    let Some(tail) = crate::ui::list_layout::glyph_bounds_from(world, label, last.line_index.saturating_sub(3))
+    let Some(last) = world.get::<TextLayoutInfo>(label).and_then(|layout| layout.glyphs.last()).map(|g| g.line_index)
         else { return Ok(false); };
-    let panel_rect = crate::ui::list_layout::physical_rect(world.get::<ComputedNode>(panel).unwrap(),
-        world.get::<UiGlobalTransform>(panel).unwrap());
-    let Some(view) = feathrise_editor_ui::clipped_ui_bounds(clip, panel_rect) else { return Ok(false); };
-    let delta = crate::ui::list_layout::visible_delta(view, tail);
-    if delta != 0.0 {
-        scroll_inspector(world, window, panel, -delta - delta.signum() * 4.);
-        return Ok(false);
-    }
+    if last as usize + 1 < text.lines().count() { return Ok(false); }
+    let Some(tail) = crate::ui::list_layout::glyph_bounds_from(world, label, last.saturating_sub(3))
+        else { return Ok(false); };
+    let Some(view) = reveal_inspector_region(world, window, panel, label, tail) else { return Ok(false); };
+    let Some(clip) = world.get::<bevy::ui::CalculatedClip>(label) else { return Ok(false); };
     if !clip.contains_point(tail.min) || !clip.contains_point(tail.max) {
         return Err(format!("文件统计末行横向越界 {tail:?} / {view:?}"));
     }
     // 上三行只参与布局核对。像素证据单独取末行，避免前几行的亮字掩盖末行漏绘。
-    let Some(line) = crate::ui::list_layout::glyph_bounds_from(world, label, last.line_index)
+    let Some(line) = crate::ui::list_layout::glyph_bounds_from(world, label, last)
         else { return Ok(false); };
     let region = URect::from_corners(line.min.ceil().as_uvec2(), line.max.floor().as_uvec2());
     if !capture_region(world, run, name, Some(evidence::Region::Statistics(region)))? { return Ok(false); }

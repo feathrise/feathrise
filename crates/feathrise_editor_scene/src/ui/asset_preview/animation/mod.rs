@@ -156,7 +156,9 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
             .chain(animation.transfer_work.as_ref().and_then(|t| t.live_source.as_ref()).map(|f| f.path.as_path()))
         {
             let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else { continue; };
-            if super::structure_edits::check_glb_write(path, &relative.replace('\\', "/"),
+            let loaded = animation.saving_source().filter(|&source| source == path)
+                .and_then(|source| animation.sessions.get(source)).map(|session| session.document.source_path());
+            if super::structure_edits::check_glb_write(path, &relative.replace('\\', "/"), loaded,
                 source.authoring.as_deref(), &source.documents).is_err() && !blocked.iter().any(|p: &PathBuf| p == path)
             {
                 blocked.push(path.to_owned());

@@ -52,6 +52,8 @@ pub(crate) fn scene() -> impl Scene {
         Children [
             ~{wrap()} Children [@button(Button::CopyObjects, "复制模型")-- @button(Button::PasteObjects, "粘贴模型")--
                 @button(Button::Copy, "复制动作")-- @button(Button::Paste, "粘贴动作")-- @button(Button::Adapt, "按预览适配粘贴")--
+                @button(Button::Duplicate, "为所选动画创建副本")--
+                @button(Button::CancelDuplicate, "取消创建副本")-- @button(Button::RetryDuplicate, "重试创建副本")--
                 @button(Button::RootFromSelection, "提取所选根运动")--
                 @button(Button::RootFromClipboard, "适配已复制根运动")--
                 @button(Button::MarkWeapon, "指定持握武器")--
@@ -97,6 +99,7 @@ pub(super) fn sync(
         &mut EditorButtonClick,
     )>,
     selection: Res<GlbTreeSelection>,
+    mut displayed_selection: Local<Option<u64>>,
     mut garment: ResMut<GarmentClipboard>,
     mut menu: ResMut<GlbObjectMenu>,
     mut retirement: Option<ResMut<feathrise_editor_core::retirement::AuthoringRetirement>>,
@@ -111,6 +114,25 @@ pub(super) fn sync(
         && state.active.as_ref().is_some_and(|p| *p == host.asset_root.join(&tab.path))).map(|tab| tab.id);
     let version = state.active.as_ref().and_then(|p| state.sessions.get(p)).map(AnimationDocumentVersion::capture);
     let model = (preview.scene_root(), preview.model.as_ref().map(|m| m.generation));
+    // Input 可能先更新面板的选区版本。用上次展示的版本决定是否取消按压，普通可变访问不换绑。
+    let selection_changed = displayed_selection.replace(selection.revision) != Some(selection.revision);
+    // 首次单击可能早于文档加载。只补上第一份同路径版本，之后换稿必须重新选择。
+    let selected_version = version.as_ref().filter(|_| selection.path == state.active);
+    if selection_changed || panel.copy_selection_version.is_none() && selected_version.is_some() {
+        // Input 的旧目录点选和 Drive 的同路径换稿可能同帧到达。只重新核对单行原名及稳定编号，
+        // 普通多选仍归旧目录，Ctrl+A 另由 projection_matches 核对全选文档。
+        let crossed = panel.path == state.active && panel.version.as_ref().zip(selected_version)
+            .is_some_and(|(old, new)| old != new);
+        panel.copy_selection_version = if crossed && !selection.explicit_all
+            && current.is_some_and(|doc| !copies::verified_single(&selection, doc)) {
+            panel.version.clone()
+        } else {
+            selected_version.cloned()
+        };
+    }
+    let copies_changed = panel.model != model || panel.tab != tab || panel.version != version
+        || panel.project != host.project_identity || selection_changed;
+    if copies_changed && panel.retry_copies { panel.retry_copies = false; }
     if panel.model != model { panel.model = model; }
     if panel.tab != tab { panel.tab = tab; }
     if panel.version != version { panel.version = version; }
@@ -199,7 +221,16 @@ pub(super) fn sync(
             clips.comparison.as_ref().is_some_and(|view| !view.report.misses.is_empty())))
     });
     if panel.motion != motion { panel.motion = motion; }
-    if !panel.is_changed() && !refreshed && !selection.is_changed() {
+    let duplicate_action = if let Some(work) = &panel.copies {
+        (state.transfer_work.as_ref().is_some_and(|active| Arc::ptr_eq(active, work))
+            && !work.cancel.load(std::sync::atomic::Ordering::Acquire)).then_some(Button::CancelDuplicate)
+    } else if tab.is_some() && writable && !state.busy() && state.mix.is_none()
+        && !panel.mapping.open() && !state.retargeting()
+        && current.is_some_and(|doc| panel.copy_selection_matches(&selection, doc)) {
+        Some(if panel.retry_copies { Button::RetryDuplicate } else { Button::Duplicate })
+    } else { None };
+    if panel.duplicate_action != duplicate_action { panel.duplicate_action = duplicate_action; }
+    if !panel.is_changed() && !refreshed && !copies_changed && !selection.is_changed() {
         return;
     }
     menu.0 = panel.object_context(selection.revision);
@@ -217,6 +248,7 @@ pub(super) fn sync(
     let can_export = bound && selection.has_items() && current.is_some_and(|doc| !doc.read_only);
     // 文件根和无骨架的资源库也可体检。试播期间沿用根运动面板，结束后恢复检查结果。
     let health = dependencies::visible(&panel, dependencies::Action::Health, &selection);
+    let clips_selected = can_export && selection.only_animations();
     for mut n in &mut body {
         n.display = display(failed || current.is_some_and(|doc| motion.is_some() || health || panel.inspection.is_some()
             || can_define || item.is_some() || doc.read_only || panel.copied.is_some() || panel.drag.is_some()
@@ -241,7 +273,8 @@ pub(super) fn sync(
             Button::RootFromClipboard | Button::CompareFeet | Button::CompareSword => (can_paste && !panel.mapping.open()
                 && panel.copied_info.as_ref().is_some_and(|info| info.count == 1), false),
             Button::OpenClip => (item.is_some_and(|i| i.kind == ContentKind::Animation), false),
-            Button::Copy => (can_export && selection.only_animations(), false),
+            Button::Copy => (clips_selected, false),
+            Button::Duplicate | Button::RetryDuplicate | Button::CancelDuplicate => (duplicate_action == Some(*button), false),
             Button::CopyObjects => (tab.is_some() && can_export && (selection.only_kind(ContentKind::Node) || selection.includes(ContentKind::Skin)), false),
             Button::PasteObjects => (paste_objects, false),
             Button::CopyGarment => (can_export && selection.single_item().is_some_and(|i|
@@ -265,7 +298,8 @@ pub(super) fn sync(
             Button::Save => (controls.2, false),
             _ => (true, false),
         };
-        if refreshed || node.display != display(show) {
+        if refreshed || node.display != display(show)
+            || copies_changed && matches!(*button, Button::Duplicate | Button::RetryDuplicate | Button::CancelDuplicate) {
             click.invalidate();
         }
         node.display = display(show);
