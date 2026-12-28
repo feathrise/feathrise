@@ -52,5 +52,5 @@ impl Plugin for AssetPreviewPlugin {
 pub mod testing {
     pub use super::{loading::poll_asset_preview_loading, navigation::{control_asset_preview as image_gesture, sync_asset_preview_view}, workspace::restore_navigation};
     pub use super::model::{advance_asset_preview_bounds, observe_asset_preview_world_ready, reveal_asset_preview};
-    pub use super::subassets::advance_model_catalog;
+    pub use super::subassets::{advance_model_catalog, invalidate_model_hot_reload, revalidate_primitive_mesh};
 }

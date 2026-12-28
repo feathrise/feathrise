@@ -402,6 +402,28 @@ fn asset_center_model_drag_keeps_scene_camera_unchanged() {
     assert_eq!(test.app.world().resource::<SceneEditorViewportState>().yaw, map);
 }
 
+#[test]
+fn material_sphere_target_reset_ends_a_held_model_gesture() {
+    for button in [MouseButton::Right, MouseButton::Middle] {
+        let mut test = fixture(false);
+        test.app.world_mut().resource_mut::<ButtonInput<MouseButton>>().press(button);
+        step(&mut test.app);
+        let world = test.app.world_mut();
+        assert_eq!(world.resource::<ViewportNavigationState>().drag_target(), Some((test.canvas, button)));
+
+        // 材质球准备完成时，原标签、画布和模型代次都没变。按键还未松开。
+        world.resource_mut::<AssetPreviewNavigation>().reset_for_model_target();
+        world.run_system_once(crate::viewport::instances::sync_viewport_cameras).unwrap();
+        let before = world.resource::<AssetPreviewNavigation>().view;
+        world.write_message(MouseMotion { delta: Vec2::new(30.0, 12.0) });
+        step(&mut test.app);
+        let world = test.app.world();
+        assert_eq!(world.resource::<AssetPreviewNavigation>().view, before);
+        let navigation = world.resource::<ViewportNavigationState>();
+        assert!(navigation.drag.is_none() && navigation.captured);
+    }
+}
+
 #[test] // 捕获拖出后仍只旋转模型，release帧不得让场景接手。
 fn model_drag_outside_canvas_keeps_scene_camera_unchanged_until_release() {
     let mut test = fixture(false); // 使用模型右键轨道。

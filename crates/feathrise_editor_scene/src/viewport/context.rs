@@ -200,7 +200,9 @@ impl Views<'_, '_> {
         let preview = self.preview.as_deref()?;
         let AssetPreviewModelBounds { minimum, maximum } = preview.model_bounds?;
         let full = ((minimum + maximum) * 0.5, (maximum - minimum).abs() * 0.5);
-        if preview.embedded_model.is_some() || preview.embedded_root.is_some() { return Some(full); }
+        if preview.embedded_model.is_some() || preview.embedded_root.is_some()
+            || preview.model.as_ref().is_some_and(|model| matches!(model.target, AssetPreviewModelTarget::Material(_)))
+        { return Some(full); }
         let documents = self.documents.as_deref()?;
         if let Some(point) = self.rigging.as_deref().and_then(|rigging|
             rigging.selected_landmark(documents.asset_root(), preview))

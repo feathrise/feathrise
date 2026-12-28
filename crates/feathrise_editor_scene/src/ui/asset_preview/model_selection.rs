@@ -58,6 +58,7 @@ impl DisplayedModel<'_> {
     pub(crate) fn selected(&self) -> Option<AssetPreviewSceneNode> {
         let (model, path) = self.current()?;
         match model.target {
+            AssetPreviewModelTarget::Material(_) => None,
             AssetPreviewModelTarget::Primitive(id) => {
                 model.selected_primitive.filter(|choice| choice.id == id)?;
                 Some(AssetPreviewSceneNode { entity: model.primitive_root?, local_bounds: None })
@@ -80,6 +81,8 @@ impl DisplayedModel<'_> {
 
     pub(crate) fn source(&self) -> Option<ModelSelectionSource> {
         let (model, path) = self.current()?;
+        // 临时展示球没有作者节点，不能从它开始拾取、框选或模型编辑。
+        if matches!(model.target, AssetPreviewModelTarget::Material(_)) { return None; }
         Some(ModelSelectionSource {
             revision: self.tree.viewport_revision()?,
             tab: self.preview.selected_tab?,
@@ -95,6 +98,7 @@ impl DisplayedModel<'_> {
     pub(crate) fn hit_row(&self, entity: Entity, identities: &SurfaceIdentity) -> Option<usize> {
         let (model, path) = self.current()?;
         let target = match model.target {
+            AssetPreviewModelTarget::Material(_) => return None,
             AssetPreviewModelTarget::Scene0 => {
                 let identity = identities.resolve(entity)?;
                 (self.node(model, path, identity.node_index)? == identity.node)
@@ -109,6 +113,7 @@ impl DisplayedModel<'_> {
     pub(crate) fn rows(&self) -> Option<std::ops::Range<usize>> {
         let (model, _) = self.current()?;
         match model.target {
+            AssetPreviewModelTarget::Material(_) => None,
             AssetPreviewModelTarget::Scene0 => Some(self.tree.search_index()?.scene_zero()),
             AssetPreviewModelTarget::Primitive(id) => {
                 let row = self.tree.viewport_mesh_row(MeshTarget::Primitive(id.mesh))?;
@@ -127,6 +132,7 @@ impl DisplayedModel<'_> {
     fn row_entity(&self, raw: usize) -> Option<Entity> {
         let (model, path) = self.current()?;
         match model.target {
+            AssetPreviewModelTarget::Material(_) => None,
             AssetPreviewModelTarget::Scene0 => {
                 let tree = self.tree.search_index()?;
                 let node = tree.owner_node(raw)?;

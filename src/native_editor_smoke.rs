@@ -23,6 +23,27 @@ use std::{
     time::Instant,
 };
 
+#[derive(bevy::ecs::schedule::ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
+struct AnimationReplay;
+
+/// 每帧交换两次。编辑期间保留跨帧悬停，进入窗口后端前恢复同一主窗的原生坐标。
+/// IME 等功能也会修改 Window，单靠回放时跳过变更检测无法避免系统移动鼠标。
+#[derive(Resource, Default)]
+struct ReplayCursor(Option<(Entity, Option<Vec2>)>);
+
+fn exchange_cursor(
+    mut other: ResMut<ReplayCursor>,
+    mut windows: Query<(Entity, &mut Window), With<PrimaryWindow>>,
+) {
+    let Ok((entity, mut window)) = windows.single_mut() else { other.0 = None; return; };
+    let here = window.physical_cursor_position();
+    if let Some((owner, position)) = other.0.replace((entity, here))
+        && owner == entity && position != here
+    {
+        window.bypass_change_detection().set_physical_cursor_position(position.map(|p| p.as_dvec2()));
+    }
+}
+
 pub(super) fn install(
     app: &mut App,
     project: &Project,
@@ -96,14 +117,22 @@ pub(super) fn install(
     })
     .add_systems(
         Last,
-        (
-            open_original_scene,
-            observe,
-            crate::native_project_close::drive_validation,
-        )
+        (observe, crate::native_project_close::drive_validation)
             .chain()
             .after(crate::native_play_recovery_validation::RecoverySet),
     );
+    if animation_only {
+        // 命中检查要读这一帧的回放位置。先推进原驱动，再撤回坐标，让 Last 同步真实窗口。
+        app.init_resource::<ReplayCursor>()
+            .add_systems(First, exchange_cursor.before(bevy::picking::PickingSystems::Input))
+            .init_schedule(AnimationReplay)
+            .add_systems(AnimationReplay, (open_original_scene, exchange_cursor).chain());
+        app.world_mut().resource_mut::<bevy::app::MainScheduleOrder>().insert_before(Last, AnimationReplay);
+    } else {
+        app.add_systems(Last, open_original_scene
+            .after(crate::native_play_recovery_validation::RecoverySet)
+            .before(observe));
+    }
     if std::env::var_os("FEATHRISE_WORKSPACE_SMOKE_DIR").is_some()
         && crate::workspace_window::EmbedTarget::from_env()?.is_some()
     {

@@ -121,7 +121,28 @@ pub fn move_cursor(world: &mut World, window: Entity, physical: DVec2) {
     // 避免半像素合成 Press 随后的系统回报被误认为用户移动（高 DPI 分隔条复验）。
     let physical = physical.round();
     let mut target = world.get_mut::<Window>(window).unwrap();
-    target.set_physical_cursor_position(Some(physical));
+    // 验收只回放 Bevy 的输入。写入命中坐标时不触发 Changed<Window>，避免后端请求移动系统光标。
+    target.bypass_change_detection().set_physical_cursor_position(Some(physical));
     let position = physical.as_vec2() / target.scale_factor();
     window_event(world, CursorMoved { window, position, delta: None });
+}
+
+#[test]
+fn replayed_cursor_updates_ui_without_requesting_a_system_warp() {
+    let mut app = App::new();
+    app.add_message::<CursorMoved>().add_message::<WindowEvent>();
+    let world = app.world_mut();
+    let window = world.spawn(Window::default()).id();
+    world.clear_trackers();
+    move_cursor(world, window, DVec2::new(12.4, 22.6));
+
+    let target = world.entity(window).get_ref::<Window>().unwrap();
+    let point = Vec2::new(12.0, 23.0);
+    assert_eq!(target.physical_cursor_position(), Some(point));
+    let expected = point / target.scale_factor();
+    assert!(world.resource::<Messages<CursorMoved>>().iter_current_update_messages()
+        .any(|e| e.window == window && e.position == expected));
+    assert!(world.resource::<Messages<WindowEvent>>().iter_current_update_messages()
+        .any(|e| matches!(e, WindowEvent::CursorMoved(m) if m.window == window && m.position == expected)));
+    assert!(!target.is_changed(), "回放事件不能让窗口后端移动系统鼠标");
 }

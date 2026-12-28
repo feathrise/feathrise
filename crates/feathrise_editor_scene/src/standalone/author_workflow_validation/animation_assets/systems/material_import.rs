@@ -1,6 +1,7 @@
 //! 自建工程实窗。按住材质或纹理行经过目标标签，直到真实图元或纹理槽出现才松开。
 
 mod branch;
+mod sphere;
 use super::*;
 use crate::standalone::validation_fixture as ui;
 use crate::ui::asset_preview::project_browser_validation::{evidence, project_point};
@@ -29,6 +30,7 @@ enum Step {
     Release,
     Draft,
     Screenshot,
+    Sphere,
     Undo,
     Restored,
     Redo,
@@ -65,6 +67,10 @@ struct Probe {
     frame: u8,
     images: Value,
     capture: Option<evidence::CaptureTask>,
+    check_spheres: bool,
+    sphere: Option<sphere::Check>,
+    parked_view: Option<feathrise_editor_animation_model::media::AssetPreviewNavigation>,
+    spheres: Vec<Value>,
     receipt: Option<(u64, Task<String>)>,
 }
 
@@ -86,6 +92,8 @@ pub(super) fn start_if_enabled(world: &mut World) -> Result<bool, String> {
         reopen: mode.starts_with("reopen"),
         local: if mode.ends_with("default") { 0 } else { 2 },
         texture: mode.ends_with("texture"),
+        check_spheres: !mode.ends_with("texture")
+            && std::env::var("FEATHRISE_GLB_MATERIAL_SPHERE_VALIDATION").as_deref() == Ok("1"),
         ..default()
     });
     reveal_asset(world, FILE)?;
@@ -104,6 +112,7 @@ pub(super) fn diagnostic(world: &mut World) -> Value {
     let can_freeze = author.author_path().is_some_and(|path| author.can_freeze_transfer(path));
     let p = world.resource::<Probe>();
     json!({"step":format!("{:?}",p.step),"history":p.history,"frame":p.frame,"details":details,
+        "sphere":p.sphere.as_ref().map(|s| format!("{:?}",s.stage)),
         "origin":p.from.to_array(),"tab":p.tab.to_array(),"hovered_tab":over_tab,"can_freeze":can_freeze,
         "resource":kind.key(),"id":id,"control":channel,
         "slot_cursor":cursor,"accepted_hover":hover.is_some() && hover == slot,"selection_revision":world.resource::<GlbTreeSelection>().revision,
@@ -125,6 +134,10 @@ fn target(world: &World, paths: &Paths) -> bool {
 pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -> Result<Option<Value>, String> {
     world.resource_scope(|world, mut probe: Mut<Probe>| {
         let p = &mut *probe;
+        // 球体多次进出目录。原按钮回读已写 process.log，专项摘要保留请求、业务结果和采样证据。
+        if p.check_spheres && fixture.trace.last().is_some_and(|entry| entry["kind"] == "original_action_observed") {
+            fixture.trace.pop();
+        }
         let before = p.step;
         match before {
             Step::Open if expanded_model_ready(world, FILE) && target(world, paths) => {
@@ -168,7 +181,12 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
             }
             Step::Resources if ui::open_scene_tree(world)? => {
                 let (kind, id, _) = p.drag_target();
-                if material_slots::reveal_resource(world, fixture, kind, id)? { p.step = Step::Press; }
+                if material_slots::reveal_resource(world, fixture, kind, id)? {
+                    if p.check_spheres && !p.second {
+                        p.sphere = Some(sphere::Check::start(world, true, false, id)?);
+                        p.step = Step::Sphere;
+                    } else { p.step = Step::Press; }
+                }
             }
             Step::Press | Step::Hover | Step::Release => drag(world, fixture, paths, p)?,
             Step::Draft | Step::Restored | Step::Reapplied if target(world, paths) => {
@@ -194,8 +212,25 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 }
             }
             Step::Screenshot if capture_roof(world, fixture, p)? => {
-                if p.reopen { return Ok(Some(json!({"history":p.history,"images":p.images}))); }
-                p.step = Step::Undo;
+                if p.check_spheres {
+                    p.sphere = Some(sphere::Check::start(world, false, p.reopen, p.local)?);
+                    p.step = Step::Sphere;
+                } else if p.reopen {
+                    return Ok(Some(json!({"history":p.history,"images":p.images})));
+                } else { p.step = Step::Undo; }
+            }
+            Step::Sphere => {
+                let check = p.sphere.as_mut().ok_or("缺少材质球验收状态")?;
+                if let Some(proof) = check.advance(world, fixture, paths, &mut p.capture)? {
+                    p.spheres.push(proof);
+                    if p.reopen { return Ok(Some(json!({"history":p.history,"images":p.images,"spheres":p.spheres}))); }
+                    p.step = if check.library { Step::Press } else if p.rejecting {
+                        // 在球上直接离签。只带走视角，不保活原网格、材质或实体。
+                        p.parked_view = Some(check.navigation);
+                        Step::Away
+                    } else { Step::Undo };
+                    p.sphere = None;
+                }
             }
             Step::Undo if click(world, fixture, "slot-undo")? => p.step = Step::Restored,
             Step::Redo if click(world, fixture, "slot-redo")? => p.step = Step::Reapplied,
@@ -203,6 +238,16 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
             Step::Away if branch::tab(world, fixture, p, LIBRARY)? => p.step = Step::Back,
             Step::Back if (fixture.click.is_some() || branch::ready(world, paths, LIBRARY))
                 && branch::tab(world, fixture, p, FILE)? => p.step = Step::Branch,
+            Step::Branch if p.parked_view.is_some() => {
+                if branch::restored(world, paths, p.local)? {
+                    let restored = world.resource::<feathrise_editor_animation_model::media::AssetPreviewNavigation>();
+                    if restored.view != p.parked_view.take().unwrap().view || !restored.framed {
+                        return Err("在材质球上切换标签后，分店图元的视角没有恢复".into());
+                    }
+                    trace(fixture, json!({"kind":"material_sphere_tab_restore","target":"Mesh0/Primitive1"}));
+                    p.step = Step::BackToLibrary;
+                }
+            }
             Step::Branch if target(world, paths) && branch::pick(world, fixture, paths, &mut p.expanding, false)? => p.step = Step::PreviewBranch,
             Step::PreviewBranch if branch::preview(world, fixture, false)? => p.step = Step::Single,
             Step::Single if branch::unchanged(world, paths, p.local)? => {
@@ -211,7 +256,10 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
             Step::SingleScreenshot if capture_roof(world, fixture, p)? => {
                 p.frame = 0;
                 p.rejecting = true;
-                p.step = Step::BackToLibrary;
+                if p.check_spheres {
+                    p.sphere = Some(sphere::Check::start(world, false, false, p.local)?);
+                    p.step = Step::Sphere;
+                } else { p.step = Step::BackToLibrary; }
             }
             Step::Rejected if branch::restored(world, paths, p.local)? => {
                 p.step = Step::Scene;
@@ -240,7 +288,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
             Step::Digest => {
                 let (ticket, task) = p.receipt.as_mut().ok_or("缺少保存任务回执")?;
                 if let Some(hash) = check_ready(task) {
-                    return Ok(Some(json!({"history":p.history,"images":p.images,"request":*ticket,"sha256":hash})));
+                    return Ok(Some(json!({"history":p.history,"images":p.images,"request":*ticket,"sha256":hash,"spheres":p.spheres})));
                 }
             }
             _ => {}

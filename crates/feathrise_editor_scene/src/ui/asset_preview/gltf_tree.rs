@@ -153,7 +153,7 @@ fn animation_row_input(
     if !pending_mapping { state.pose_pick = None; }
 }
 
-fn update(
+pub(super) fn update(
     project: Res<ProjectAssetTree>,
     animation: Option<Res<super::AnimationEditorState>>,
     editor: Res<SceneEditorState>,
@@ -214,14 +214,20 @@ fn update(
 #[derive(SystemParam, Deref)]
 pub(crate) struct TreeView<'w>(AssetTreeView<'w>);
 
+/// 材质行、树定位共用同一检查，旧行号不能匹配刚换版的文档。
+pub(super) fn ready_tree_index<'a>(state: &'a TreeState, browser: &crate::ui::gltf_browser::EditorGltfBrowserState,
+    draft: Option<&Arc<feathrise_editor_animation_model::data::AnimationDocument>>) -> Option<&'a data::Index> {
+    let directory = browser.ready_index(&state.selected.as_ref()?.path, draft)?;
+    state.search_index().filter(|index| std::ptr::eq(*index, directory.as_ref()))
+}
+
 impl TreeView<'_> {
     /// 文件标签可先于目录恢复。等已发布的树与当前动画草稿使用同一索引后才能定位。
     pub(in crate::ui) fn ready_index(&self, browser: &crate::ui::gltf_browser::EditorGltfBrowserState) -> Option<&data::Index> {
         let state = self.state()?;
         let source = state.selected.as_ref()?;
         let draft = self.animation.as_ref().and_then(|a| a.sessions.get(&source.absolute)).map(|s| &s.document);
-        let directory = browser.ready_index(&source.path, draft)?;
-        state.search_index().filter(|index| std::ptr::eq(*index, directory.as_ref()))
+        ready_tree_index(state, browser, draft)
     }
 
     pub(crate) fn menu_active(&self, editor: &SceneEditorState) -> bool {

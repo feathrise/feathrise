@@ -148,7 +148,13 @@ pub(super) fn sync_asset_preview_selection(
         // 装备版本也属于完整生命周期身份。
         // 同模型路径的动画、装备或缩放修改也必须换代。
         *navigation = if same_model && state.selected_tab.is_some() && wanted_tab.is_none() {
-            AssetPreviewNavigation { view: navigation.view, framed: navigation.framed, ..default() }
+            // 恢复侧栏早于材质球退场。沿用进球前的观察状态，不能把球的取景交给 Scene0。
+            let previous = match state.model.as_ref().map(|model| model.target) {
+                Some(AssetPreviewModelTarget::Material(_)) =>
+                    state.mounted_material().map(|p| p.navigation).unwrap_or_default(),
+                _ => *navigation,
+            };
+            AssetPreviewNavigation { view: previous.view, framed: previous.framed, ..default() }
         } else {
             AssetPreviewNavigation::default()
         };
@@ -169,9 +175,7 @@ pub(super) fn sync_asset_preview_selection(
                 commands.entity(root).try_insert((Visibility::Hidden, AssetPreviewRetiredRoot));
             }
         }
-        if let Some(root) = state.model.as_ref().and_then(|model| model.primitive_root) {
-            commands.entity(root).try_despawn(); // 单体副本与Scene0根使用同一个文件生命周期回收。
-        }
+        super::subassets::retire_single_preview(&mut commands, &state);
         if let Some(projection) = projection.as_mut() { projection.retire_preview(&mut state); }
         state.bounds_scan = None; // 旧根的未完成工作不能污染新选择。
         state.model_bounds = None; // 旧模型取景范围不能用于新文件。

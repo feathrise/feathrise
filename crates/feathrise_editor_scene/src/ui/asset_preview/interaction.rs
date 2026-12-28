@@ -14,7 +14,7 @@ use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorState}; // 
 use crate::ui::asset_context_menu::helpers::copy_asset_text_status; // 与右键路径菜单共用真实剪贴板反馈。
 use crate::ui::sidebars::{EditorRightSidebarTab, SceneEditorSidebarState}; // 隐藏资产页不接收旧按钮动作。
 
-/// 树选择只更新属性；只有作者显式点击预览按钮才会切换画布目标。
+/// 场景与图元经预览按钮显式切换；材质行由草稿投影直接接入同一画布。
 pub(super) fn inspected_target(
     selection: Option<&feathrise_editor_animation_model::request::GlbTreeSelection>,
     documents: Option<&super::DocumentState>,
@@ -38,6 +38,7 @@ pub(super) fn primary_reference(source: &str, target: AssetPreviewModelTarget) -
     match target {
         AssetPreviewModelTarget::Scene0 => scene_reference(source),
         AssetPreviewModelTarget::Primitive(id) => primitive_reference(source, id),
+        AssetPreviewModelTarget::Material(index) => material_reference(source, Some(index)),
     }
 }
 
@@ -118,6 +119,8 @@ pub(super) fn handle_asset_preview_actions(
             AssetPreviewAction::PreviewSelected => match target {
                 AssetPreviewModelTarget::Scene0 => show_scene0(&mut commands, &mut state, &mut navigation, &mut scene_roots),
                 AssetPreviewModelTarget::Primitive(id) => show_primitive(id, &mut commands, &server, &mut state, &mut navigation, &mut scene_roots),
+                // 材质预览由真正的材质行选择驱动，按钮不单独创建第二个请求。
+                AssetPreviewModelTarget::Material(_) => Ok(()),
             },
             AssetPreviewAction::CopyPrimaryReference => (|| {
                     let reference = primary_reference(path, target);
@@ -156,14 +159,15 @@ pub(super) fn handle_asset_preview_actions(
         };
         if let Err(error) = result {
             state.status = error; // 失败不切换目标、不重试剪贴板。
-        } else if restoring
-            && matches!(action, AssetPreviewAction::PreviewSelected)
-            && let Some(media) = media.as_mut()
-        {
-            // 已采用的手动目标优先于失败的恢复请求，等待原加载链完成后按新目标取景。
-            media.restore_view = false;
+        } else if matches!(action, AssetPreviewAction::PreviewSelected) {
+            if restoring && let Some(media) = media.as_mut() {
+                // 已采用的手动目标优先于失败的恢复请求，等待原加载链完成后按新目标取景。
+                media.restore_view = false;
+            }
+            // 预览进度由 AssetPreviewStatusText 持续投影。复制到全局回执会让旧图元的加载路径留在材质球下方。
+            break;
         }
-        editor.status = state.status.clone(); // F12底栏始终回显本次明确动作结果。
+        editor.status.clone_from(&state.status); // 明确的拒绝与剪贴板结果仍回显到底栏。
         break; // 单帧最多执行一个按钮，避免异常多Pressed组合重复平台写入。
     }
 }

@@ -5,6 +5,7 @@ use bevy::gltf::gltf::{Glb, Gltf};
 use std::borrow::Cow;
 
 pub(super) const MODE: &str = "FEATHRISE_GLB_MATERIAL_IMPORT_VALIDATION";
+const SPHERE: &str = "FEATHRISE_GLB_MATERIAL_SPHERE_VALIDATION";
 const SOURCE: &str = "scene/材质库.glb";
 const TARGET: &str = "scene/客栈.glb";
 
@@ -165,6 +166,8 @@ pub(super) fn run(work: &Path, root: &Path, target: &Path, control: &BuildContro
     let output = work.join("editor-1");
     let texture = mode == "texture";
     let (source, inn) = prepare(&assets, mode)?;
+    let sphere = !texture && std::env::var(SPHERE).as_deref() == Ok("1");
+    if sphere { command.env(SPHERE, "1"); }
     command.env(MODE, mode);
     let (_, observed) = run_author_window(&command, control, root, &output)?;
     let workflow = &observed["animation_edit"];
@@ -185,6 +188,14 @@ pub(super) fn run(work: &Path, root: &Path, target: &Path, control: &BuildContro
     if texture { screenshots.push(read_author_screenshot(&output.join("texture-normal-draft.png"))?); }
     screenshots.push(read_author_screenshot(&output.join("material-import-draft.png"))?);
     if !texture { screenshots.push(read_author_screenshot(&output.join("material-import-branch.png"))?); }
+    if sphere {
+        if first["spheres"] != json!([first["images"], first["images"], first["images"]]) {
+            return Err("材质库、未保存草稿或分店单图元上的材质球贴图与屋顶不一致".into());
+        }
+        for name in ["material-sphere-library.png", "material-sphere-draft.png", "material-sphere-single.png"] {
+            screenshots.push(read_author_screenshot(&output.join(name))?);
+        }
+    }
 
     // 仅移动刚生成、已逐字节复核的来源。另一个进程没有同名文件或首进程的资源缓存。
     let detached = work.join("detached-material-source");
@@ -192,6 +203,7 @@ pub(super) fn run(work: &Path, root: &Path, target: &Path, control: &BuildContro
     fs::rename(&source_path, detached.join("材质库.glb")).map_err(|e| e.to_string())?;
     let output = work.join("editor-reopen");
     let mut reopen = author_window_command(root, target, &output, true)?;
+    if sphere { reopen.env(SPHERE, "1"); }
     reopen.env("NEW_EDITOR_NATIVE_SMOKE_SAVE", "1").env("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS", "1")
         .env(ANIMATION_EDIT_VALIDATION,"1").env(MODE, if mode == "1" { "reopen".into() } else { format!("reopen-{mode}") });
     let (_, observed) = run_author_window(&reopen, control, root, &output)?;
@@ -202,6 +214,10 @@ pub(super) fn run(work: &Path, root: &Path, target: &Path, control: &BuildContro
         || source_path.try_exists().map_err(|e| e.to_string())? || fs::read(saved_path).map_err(|e| e.to_string())? != saved
     { return Err(format!("移开材质库后重开失败：{second}")); }
     screenshots.push(read_author_screenshot(&output.join("material-import-reopen.png"))?);
+    if sphere {
+        if second["spheres"] != json!([first["images"]]) { return Err("移开材质库重开后材质球贴图发生变化".into()); }
+        screenshots.push(read_author_screenshot(&output.join("material-sphere-reopen.png"))?);
+    }
     steps.push(json!({"stage":"glb_material_import","mode":mode,"sha256":sha256,"source_sha256":digest(&source),
         "window":first,"reopened":second,"screenshots":screenshots,"passed":true}));
     Ok(())
