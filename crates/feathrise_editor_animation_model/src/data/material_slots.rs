@@ -1,4 +1,4 @@
-//! 同一 GLB 的节点实例材质槽。共享网格只在写盘时复制描述，几何、蒙皮及贴图仍引用原资源。
+//! 以节点和图元定位实例槽。本地覆盖与导入共用槽写入，其他实例继续引用原网格。
 
 use super::{AnimationDocument, reader::array};
 use serde_json::{Value, json};
@@ -8,6 +8,22 @@ use std::{collections::BTreeMap, sync::Arc};
 pub struct MaterialSlot {
     pub node: usize,
     pub primitive: usize,
+}
+
+impl MaterialSlot {
+    /// 调用方已取得该实例独占的网格描述。只写明示图元，默认材质在 glTF 中省略字段。
+    pub(super) fn write(self, mesh: &mut Value, material: Option<usize>) -> Result<(), String> {
+        let primitive = mesh.get_mut("primitives")
+            .and_then(|list| list.get_mut(self.primitive))
+            .and_then(Value::as_object_mut)
+            .ok_or("所选对象或图元槽已改变")?;
+        if let Some(material) = material {
+            primitive.insert("material".into(), json!(material));
+        } else {
+            primitive.remove("material");
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -80,8 +96,9 @@ impl AnimationDocument {
         array(&self.source.json, "materials").get(material)?.pointer("/extras/feathriseMaterialNodes")
     }
 
-    pub fn can_replace_material(&self) -> bool {
-        !self.read_only && has_material_choices(&self.source.json)
+    /// 独立文件允许接收另一个标签的材质。是否已有本地可选材质只影响场景内替换。
+    pub fn can_replace_material(&self, node: usize) -> bool {
+        !self.read_only && self.material_slot_count(node) > 0
     }
 
     fn material_mesh(&self, node: usize) -> Option<&Value> {
@@ -209,14 +226,7 @@ impl MaterialDraft {
                 nodes[slot.node]["mesh"] = json!(mesh_id);
                 instance = Some(slot.node);
             }
-            let primitive = meshes[mesh_id]["primitives"][slot.primitive]
-                .as_object_mut()
-                .ok_or("GLB 图元无效")?;
-            if let Some(material) = material {
-                primitive.insert("material".into(), json!(material));
-            } else {
-                primitive.remove("material");
-            }
+            slot.write(&mut meshes[mesh_id], material)?;
         }
         json["meshes"] = Value::Array(meshes);
         Ok(true)

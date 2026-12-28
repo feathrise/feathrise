@@ -1,8 +1,8 @@
-//! 所选对象的图元材质槽。直接从左树拖动同一文件内的材质到目标槽，保持原对象的编辑归属。
+//! 所选对象的图元材质槽。本文件复用材质索引，其他标签只复制所拖材质和依赖。
 
 use super::view::{button, wrap};
 use super::*;
-use crate::{data::MaterialSlot, resources::Edit};
+use crate::{data::{ContentItem, MaterialSlot}, resources::Edit};
 use feathrise_editor_ui::localization::EditorLocale;
 
 pub(super) const SLOTS: usize = 3;
@@ -29,6 +29,41 @@ pub(super) fn scene() -> impl Scene {
         @slot(0)-- @slot(1)-- @slot(2)--
         ~{wrap()} Children [@button(Button::SlotsPrevious,"上一组图元")-- @button(Button::SlotsNext,"下一组图元")--
             @button(Button::Undo,"撤销")-- @button(Button::Redo,"重做")-- @button(Button::Save,"保存 GLB")] ] }
+}
+
+/// 只保存显式展开过的目标，页码由图元号还原，无需在标签切换时查找所有文档。
+pub(super) fn remember_target(panel: &State, state: &mut AnimationEditorState) {
+    let Some(path) = panel.path.as_deref() else { return; };
+    let Some(session) = state.sessions.get_mut(path) else { return; };
+    let Some(version) = panel.version.as_ref().filter(|v| v.matches(session)) else { return; };
+    session.material_target = panel.slot_node.filter(|_| panel.slots_open).map(|node| {
+        let primitive = panel.active_slot.filter(|index| index / SLOTS == panel.slot_page)
+            .unwrap_or(panel.slot_page * SLOTS);
+        (version.clone(), MaterialSlot { node, primitive })
+    });
+}
+
+pub(super) fn restore_target(
+    panel: &mut State,
+    state: &AnimationEditorState,
+    selection: &mut GlbTreeSelection,
+    path: &Path,
+) {
+    if panel.selection_revision.is_some()
+        || !panel.drag.as_ref().is_some_and(|drag| drag.kind() == ContentKind::Material && drag.origin != path)
+        || state.author_path() != Some(path) { return; }
+    let Some(session) = state.current() else { return; };
+    let Some((version, slot)) = &session.material_target else { return; };
+    if !version.matches(session) || session.source_changed || session.document.slot_material(*slot).is_none() {
+        return;
+    }
+    let item = ContentItem { kind: ContentKind::Node, id: slot.node };
+    // 离签会撤销可见行绑定，即使旧属性还在，也要交给新目录重新定位一次。
+    selection.select(path.to_owned(), Some(item), false, false, false);
+    panel.slot_node = Some(slot.node);
+    panel.slot_page = slot.primitive / SLOTS;
+    panel.active_slot = Some(slot.primitive);
+    panel.slots_open = true;
 }
 
 pub(super) fn action(
@@ -81,6 +116,52 @@ pub(super) fn action(
         }
         _ => {}
     }
+    if matches!(action, Button::Slots | Button::Slot(_) | Button::SlotsNext | Button::SlotsPrevious) {
+        remember_target(panel, state);
+    }
+}
+
+/// 松手只接受当前页实际显示的行，绝不把页内行号直接当作绝对图元号。
+fn target_slot(panel: &State, state: &AnimationEditorState, row: usize) -> Result<MaterialSlot, String> {
+    let path = panel.path.as_deref().ok_or("请选择目标 GLB")?;
+    let doc = panel.shown.as_ref().ok_or("目标 GLB 尚未就绪")?;
+    if row >= SLOTS || state.busy() || state.author_path() != Some(path)
+        || !state.current().is_some_and(|s| Arc::ptr_eq(doc, &s.document) && !s.source_changed)
+    { return Err("目标 GLB 已变化或正在处理其他操作".into()); }
+    if let Some(reason) = state.source_write_blocker(path) { return Err(reason.into()); }
+    let node = panel.slot_node.ok_or("先选择含网格的对象")?;
+    let slot = MaterialSlot { node, primitive: panel.slot_page * SLOTS + row };
+    doc.slot_material(slot).ok_or("所选对象或图元槽已改变")?;
+    Ok(slot)
+}
+
+/// 公共跨标签命令负责签收与历史。计算池只在私有候选里追加资源并改这一个实例。
+pub(super) fn drop_external(
+    panel: &mut State,
+    state: &mut AnimationEditorState,
+    source: Copied,
+    row: usize,
+) -> Result<(), String> {
+    if !panel.slots_open || panel.path.as_ref() == Some(&source.origin) {
+        return Err("请将材质拖到另一份 GLB 的图元槽".into());
+    }
+    let slot = target_slot(panel, state, row)?;
+    let session = state.current().ok_or("请选择目标 GLB")?;
+    if source.kind() != ContentKind::Material || !session.material_target.as_ref().is_some_and(|(version, shown)|
+        version.matches(session) && shown.node == slot.node && shown.primitive / SLOTS == panel.slot_page)
+    {
+        return Err("所选对象或图元槽已改变".into());
+    }
+    panel.queue_transfer(state, source, true, move |source, spans, root, target, cancel| {
+        let items = source.resolve_content_cancellable(spans, cancel)?;
+        let [item] = items.as_slice() else { return Err("请只拖入一种材质".into()); };
+        let snapshot = source.structure_snapshot()?;
+        target.import_material_slot(&snapshot, *item, slot, root, cancel)?;
+        Ok(true)
+    })?;
+    panel.active_slot = Some(slot.primitive);
+    panel.show_feedback = true;
+    Ok(())
 }
 
 pub(super) fn drop_material(
@@ -89,22 +170,9 @@ pub(super) fn drop_material(
     index: usize,
     row: usize,
 ) {
-    let Some((doc, node)) = panel.shown.as_ref().zip(panel.slot_node) else {
-        return;
-    };
-    if state.author_path() != panel.path.as_deref()
-        || panel.path.as_ref().is_some_and(|path| state.source_write_blocker(path).is_some())
-        || !state
-            .current()
-            .is_some_and(|s| Arc::ptr_eq(doc, &s.document))
-    {
-        return;
-    }
+    let Ok(slot) = target_slot(panel, state, row) else { return; };
+    let Some(doc) = panel.shown.as_ref() else { return; };
     panel.show_feedback = true;
-    let slot = MaterialSlot {
-        node,
-        primitive: panel.slot_page * SLOTS + row,
-    };
     panel.active_slot = Some(slot.primitive);
     if state.current().is_some_and(|s| s.pose.is_some()) {
         state.status = "请先插入或还原当前临时姿势".into();
@@ -145,8 +213,10 @@ pub(super) fn sync(
             .map_or_else(
                 || locale.editor_label("先选择含网格的对象").to_owned(),
                 |(_, name)| {
-                    let tip = if let Some(source) = panel.drag.as_ref().filter(|c| c.kind() == ContentKind::Material) {
+                    let tip = if let Some(drag) = panel.drag.as_ref().filter(|d| d.kind() == ContentKind::Material) {
+                        let external = panel.path.as_ref() != Some(&drag.origin);
                         match panel.slot_hover {
+                            Some(_) if external => "松开以复制材质和贴图并替换此图元",
                             Some(row)
                                 if panel
                                     .slot_node
@@ -157,7 +227,7 @@ pub(super) fn sync(
                                         })
                                     })
                                     .flatten()
-                                    == Some(source.spans[0].first) && Arc::ptr_eq(doc, &source.document) =>
+                                    == drag.spans.first().map(|span| span.first) =>
                             {
                                 "该图元已经使用所选材质"
                             }
@@ -165,7 +235,7 @@ pub(super) fn sync(
                             None => "拖到图元材质槽后松开",
                         }
                     } else {
-                        "从左侧场景树拖入材质"
+                        "从当前文件或另一标签拖入材质"
                     };
                     format!("{name} · {}", locale.editor_label(tip))
                 },

@@ -1,6 +1,7 @@
 //! 右栏展示当前树选区的可用操作、剪贴板与回执。文件内部目录只在左侧绘制。
 
 use super::*;
+use feathrise_editor_animation_model::media::AssetPreviewModelTarget;
 
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct Feedback;
@@ -104,15 +105,13 @@ pub(super) fn sync(
     mut menu: ResMut<GlbObjectMenu>,
     mut retirement: Option<ResMut<feathrise_editor_core::retirement::AuthoringRetirement>>,
 ) {
-    let current = state
-        .active
-        .as_ref()
-        .and_then(|p| state.sessions.get(p))
-        .map(|s| &s.document);
+    // 目录、槽和显示版本始终属于宿主。试播时 state.current() 可能是另一个动作文件。
+    let session = state.active.as_ref().and_then(|p| state.sessions.get(p));
+    let current = session.map(|s| &s.document);
     let tab = media.expanded.as_ref().filter(|tab| media.active(host.tab)
         && preview.selected_tab == Some(tab.id)
         && state.active.as_ref().is_some_and(|p| *p == host.asset_root.join(&tab.path))).map(|tab| tab.id);
-    let version = state.active.as_ref().and_then(|p| state.sessions.get(p)).map(AnimationDocumentVersion::capture);
+    let version = session.map(AnimationDocumentVersion::capture);
     let model = (preview.scene_root(), preview.model.as_ref().map(|m| m.generation));
     // Input 可能先更新面板的选区版本。用上次展示的版本决定是否取消按压，普通可变访问不换绑。
     let selection_changed = displayed_selection.replace(selection.revision) != Some(selection.revision);
@@ -146,8 +145,11 @@ pub(super) fn sync(
         panel.mapping.close();
         if panel.path != state.active {
             panel.show_feedback = false;
+            panel.selection_revision = None;
         }
-        if panel.path != state.active || !current.zip(panel.shown.as_ref()).is_some_and(|(a,b)| Arc::ptr_eq(&a.source_identity, &b.source_identity)) {
+        let keep_slot = panel.slots_open && session.is_some_and(|s| panel.keeps_slot(s));
+        if panel.path != state.active || !keep_slot && !current.zip(panel.shown.as_ref())
+            .is_some_and(|(a,b)| Arc::ptr_eq(&a.source_identity, &b.source_identity)) {
             panel.slot_node = None;
             panel.slot_page = 0;
             panel.active_slot = None;
@@ -212,8 +214,11 @@ pub(super) fn sync(
     if panel.writable != writable { panel.writable = writable; }
     let cleanable = dependencies::can_clean(&state, &host, &preview, &media);
     if panel.cleanable != cleanable { panel.cleanable = cleanable; }
-    let controls = state.current().filter(|_| panel.slots_open && writable).map_or((false,false,false), |s|
-        (s.material_action(&PendingAction::Undo),s.material_action(&PendingAction::Redo),s.dirty()));
+    // 场景属性通过此入口首次打开源 GLB，此时还没有文档会话。只有试播会撤下入口。
+    let controls = (!state.in_place_rig_preview()).then(|| {
+        session.filter(|_| panel.slots_open && writable).map_or((false, false, false), |s|
+            (s.material_action(&PendingAction::Undo), s.material_action(&PendingAction::Redo), s.dirty()))
+    });
     if panel.slot_controls != controls { panel.slot_controls = controls; }
     let motion = state.trial_draft().and_then(|d| d.preview.as_ref()).and_then(|preview| {
         let clips = preview.motion.as_ref()?;
@@ -285,7 +290,7 @@ pub(super) fn sync(
             Button::Map(action) => panel.mapping.button(action, can_paste, can_define),
             Button::Overwrite => (confirming, false),
             Button::Confirm => (!confirming, false),
-            Button::Slots => (true, panel.slots_open), // 宿主按当前源节点和材质可用性显隐整组控件。
+            Button::Slots => (controls.is_some(), panel.slots_open),
             Button::Slot(i) => {
                 let slot = panel.slot_page * material::SLOTS + i;
                 (current.zip(panel.slot_node).is_some_and(|(d,n)| slot < d.material_slot_count(n)),
@@ -293,9 +298,9 @@ pub(super) fn sync(
             }
             Button::SlotsPrevious => (panel.slot_page > 0, false),
             Button::SlotsNext => (current.zip(panel.slot_node).is_some_and(|(d,n)| (panel.slot_page + 1) * material::SLOTS < d.material_slot_count(n)), false),
-            Button::Undo => (controls.0, false),
-            Button::Redo => (controls.1, false),
-            Button::Save => (controls.2, false),
+            Button::Undo => (controls.is_some_and(|c| c.0), false),
+            Button::Redo => (controls.is_some_and(|c| c.1), false),
+            Button::Save => (controls.is_some_and(|c| c.2), false),
             _ => (true, false),
         };
         if refreshed || node.display != display(show)
@@ -372,8 +377,15 @@ pub(super) fn feedback(
             locale.editor_notice(&state.status)
         };
         if !panel.load_failed && panel.slots_open && !panel.dependency_busy
-            && state.current().is_some_and(|s| s.document.has_structure_draft() && s.document.has_material_draft())
-            && preview.model.as_ref().is_some_and(|m| m.target != feathrise_editor_animation_model::media::AssetPreviewModelTarget::Scene0)
+            && let Some(session) = panel.path.as_ref().and_then(|p| state.sessions.get(p))
+            && session.document.has_structure_draft()
+            && (session.document.has_material_draft() || session.material_action(&PendingAction::Undo)
+                || session.material_action(&PendingAction::Redo))
+            && let Some(model) = preview.model.as_ref()
+            && model.target != AssetPreviewModelTarget::Scene0
+            // 当前单体有明确实例时，由同一份冻结草稿成对发布网格与材质。
+            && !model.selected_primitive.is_some_and(|p| model.target == AssetPreviewModelTarget::Primitive(p.id)
+                && model.primitive_root.is_some() && session.projected_material_slot(p.id.mesh, p.id.primitive).is_some())
         {
             message.to_mut().push('\n');
             message.to_mut().push_str(locale.text("animation.cleanup.material_preview"));

@@ -1090,7 +1090,7 @@ pub(super) fn triangle_cursor(world: &mut World, fixture: Fixture, run: &Run) ->
     Some((generation, project_point(world, point)?))
 }
 
-fn project_point(world: &mut World, point: Vec3) -> Option<DVec2> {
+pub(crate) fn project_point(world: &mut World, point: Vec3) -> Option<DVec2> {
     let (node, layout) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform), With<AssetPreviewCanvas>>()
         .single(world).ok()?;
     let (size, scale, center) = (node.size(), node.inverse_scale_factor(), layout.translation);

@@ -53,7 +53,7 @@ pub(super) fn start(world: &mut World) -> Result<(), String> {
     reveal_asset(world, FILE)
 }
 
-fn published(world: &World) -> bool {
+pub(super) fn published(world: &World) -> bool {
     let author = world.resource::<AnimationEditorState>();
     let preview = world.resource::<AssetPreviewState>();
     // 新建后点回对象可能已回到静态模型。只有动画接管画布时才等待姿势容器。
@@ -156,22 +156,7 @@ fn step(
         Step::Tree if click_tree_item(world, fixture, ContentKind::Node, 0)? => probe.step = Step::Slots,
         Step::Slots if click(world, fixture, "slots")? => probe.step = Step::Primitive,
         Step::Primitive if click(world, fixture, "slot-first")? => probe.step = Step::Materials,
-        Step::Materials => {
-            if tree_item(world, ContentKind::Material, 1).is_some() && fixture.click.is_none() {
-                probe.step = Step::Drag;
-            } else {
-                // 材质分组默认折叠，点分组自身的箭头，保留右侧原部件的材质槽。
-                use crate::ui::gltf_browser::SceneEditorGltfBrowserRowText;
-                let group = world.query_filtered::<(Entity, &Text), With<SceneEditorGltfBrowserRowText>>()
-                    .iter(world).find_map(|(entity, label)| {
-                        if label.as_str() != "材质" && label.as_str() != "Materials" { return None; }
-                        let caption = world.get::<ChildOf>(entity)?.parent();
-                        let row = world.get::<ChildOf>(caption)?.parent();
-                        crate::standalone::scene_format_validation::tree_branch_arrow(world, row)
-                    });
-                click_window_button(world, fixture, "ExpandMaterials", |_| group)?;
-            }
-        }
+        Step::Materials if reveal_material(world, fixture, 1)? => probe.step = Step::Drag,
         Step::Drag => {
             let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
             if probe.drag.is_some() {
@@ -274,21 +259,39 @@ fn step(
     Ok(false)
 }
 
-/// 颜色来自当前可见实例的真实 MeshMaterial3d，独立于文档草稿和文件元数据。
-fn colors(world: &mut World, path: &str) -> Option<[u8; 4]> {
+/// 同文件与跨文件用同一分组箭头进入，英文本地化下也定位真实行。
+pub(super) fn reveal_material(world: &mut World, fixture: &mut Fixture, index: usize) -> Result<bool, String> {
+    if tree_item(world, ContentKind::Material, index).is_some() && fixture.click.is_none() { return Ok(true); }
+    // 材质分组默认折叠，点分组自身的箭头，保留右侧原部件的材质槽。
+    use crate::ui::gltf_browser::SceneEditorGltfBrowserRowText;
+    let group = world.query_filtered::<(Entity, &Text), With<SceneEditorGltfBrowserRowText>>()
+        .iter(world).find_map(|(entity, label)| {
+            if label.as_str() != "材质" && label.as_str() != "Materials" { return None; }
+            let caption = world.get::<ChildOf>(entity)?.parent();
+            let row = world.get::<ChildOf>(caption)?.parent();
+            crate::standalone::scene_format_validation::tree_branch_arrow(world, row)
+        });
+    click_window_button(world, fixture, "ExpandMaterials", |_| group)?;
+    Ok(false)
+}
+
+/// 返回两个实例、各两个图元的真实可见网格和材质句柄，独立于文档元数据。
+pub(super) fn visible_primitives(world: &mut World, path: &str) -> Option<[(Entity, Handle<Mesh>, Handle<StandardMaterial>); 4]> {
     let preview = world.resource::<AssetPreviewState>();
     let [a, b] = world
         .get_resource::<BindingState>()
         .map_or([None; 2], |r| r.weight_roots(path));
     let roots = [preview.scene_root(), a, b];
-    let mut result = [u8::MAX; 4];
+    let mut result = [const { None }; 4];
     let mut query = world.query::<(
+        Entity,
         &ChildOf,
         &EmbeddedPrimitive,
+        &Mesh3d,
         &MeshMaterial3d<StandardMaterial>,
         &InheritedVisibility,
     )>();
-    for (parent, primitive, handle, visibility) in query.iter(world) {
+    for (entity, parent, primitive, mesh, handle, visibility) in query.iter(world) {
         if !visibility.get() {
             continue;
         }
@@ -309,11 +312,18 @@ fn colors(world: &mut World, path: &str) -> Option<[u8; 4]> {
         if e.is_none() {
             continue;
         }
-        let material = world
-            .resource::<Assets<StandardMaterial>>()
-            .get(&handle.0)?;
+        result[2 * node.0 + primitive.index] = Some((entity, mesh.0.clone(), handle.0.clone()));
+    }
+    let [a, b, c, d] = result;
+    Some([a?, b?, c?, d?])
+}
+
+fn colors(world: &mut World, path: &str) -> Option<[u8; 4]> {
+    let mut result = [u8::MAX; 4];
+    for (index, (_, _, handle)) in visible_primitives(world, path)?.iter().enumerate() {
+        let material = world.resource::<Assets<StandardMaterial>>().get(handle)?;
         let color = material.base_color.to_linear().to_f32_array();
-        result[2 * node.0 + primitive.index] = if near_color(color, [0.8, 0.05, 0.04, 1.0]) {
+        result[index] = if near_color(color, [0.8, 0.05, 0.04, 1.0]) {
             0
         } else if near_color(color, [0.03, 0.2, 0.85, 1.0]) {
             1

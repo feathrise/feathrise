@@ -186,8 +186,8 @@ pub(super) struct CachedGltfAsset {
     pub(super) file: Option<std::sync::Arc<mounted::MountedFile>>,
     draft: Option<std::sync::Weak<feathrise_editor_animation_model::data::AnimationDocument>>,
     error: Option<String>,
-    /// 强句柄保证至少一个实例展开期间Scene0不会因无实例引用被卸载。
-    pub(super) handle: Handle<WorldAsset>,
+    /// 场景实例持有真实 Scene0。仅含资源的独立文件由预览根跟踪热更。
+    pub(super) handle: Option<Handle<WorldAsset>>,
     /// 热更期间仍可浏览上次完整采用的 file。
     pub(super) phase: CachedGltfAssetPhase,
     /// 每次相关资产事件递增；分帧构建完成时必须仍匹配才能采用。
@@ -200,7 +200,7 @@ impl CachedGltfAsset {
         let json = serde_json::to_vec(&document).unwrap();
         let index = content::decode(&json, &std::sync::atomic::AtomicBool::new(false)).unwrap();
         Self { file: Some(mounted::MountedFile::new(path.into(), std::sync::Arc::new(index))), draft: None, error: None,
-            handle: Handle::default(), phase: CachedGltfAssetPhase::Ready, content_revision: 1 }
+            handle: Some(Handle::default()), phase: CachedGltfAssetPhase::Ready, content_revision: 1 }
     }
 }
 
@@ -210,6 +210,8 @@ pub(crate) struct EditorGltfBrowserState {
     file_job: Option<cache::FileJob>,
     /// 中央文件标签和展开的摆放共用同一个路径缓存与后台槽。
     standalone_path: Option<String>,
+    /// 无 Scene0 时没有场景资产事件，使用预览根的已采用代次刷新同一目录。
+    standalone_resource_generation: Option<u64>,
     pub(super) main_file: Option<std::sync::Arc<main_file::MainFile>>,
     /// 只保存相对公共目录默认值的折叠改动；新版本文件不能继承旧行号。
     file_folds: HashMap<Option<String>, (std::sync::Weak<mounted::MountedFile>, content::Folds)>,
@@ -301,17 +303,35 @@ pub(crate) struct EditorGltfBrowserState {
 }
 
 impl EditorGltfBrowserState {
-    pub(crate) fn request_standalone_file(&mut self, path: Option<&str>, preview: &super::asset_preview::AssetPreviewState) {
+    /// 返回是否能用当前模型代次认领目录。无 Scene0 的库在预览根重载期间只保留旧树展示。
+    pub(crate) fn request_standalone_file(&mut self, path: Option<&str>, preview: &super::asset_preview::AssetPreviewState) -> bool {
         use feathrise_editor_animation_model::media::AssetPreviewCatalogPhase;
-        if self.standalone_path.as_deref() == path { return; }
+        let model = preview.model.as_ref().filter(|model| preview.selected_path.as_deref() == path
+            && model.catalog.phase != AssetPreviewCatalogPhase::Loading);
+        let resource_generation = model.filter(|model| model.catalog.scene_count == 0).map(|model| model.generation);
+        let cached = path.and_then(|p| self.assets.get(p));
+        let available = model.is_some() || cached.is_some_and(|entry| entry.handle.is_some());
+        if self.standalone_path.as_deref() == path {
+            // 同一路径热更完成前保留旧目录；仅有资源的文件也能切换为含场景的文件。
+            if let Some(path) = path && model.is_some() && self.standalone_resource_generation != resource_generation {
+                self.standalone_resource_generation = resource_generation;
+                self.pending_asset_invalidations.insert(path.to_owned());
+                self.asset_demand_changes.insert(path.to_owned());
+            }
+            return available;
+        }
         if let Some(old) = self.standalone_path.take() { self.asset_demand_changes.insert(old); }
         // 文件树在画布之后更新。首载目录未返回前抢先请求 #Scene0 会让 Bevy 再次解析同一文件。
         // 已展开的摆放可以直接共享已有缓存，同路径热更也不撤下上一份完整树。
-        let path = path.filter(|&path| self.assets.contains_key(path)
-            || preview.selected_path.as_deref() == Some(path)
-                && preview.model.as_ref().is_some_and(|model| model.catalog.phase != AssetPreviewCatalogPhase::Loading));
+        let path = path.filter(|_| available);
+        // 切出后立即切回时，旧路径可能还没轮到退役。没有 Scene0 事件可证明这份目录仍是最新。
+        if let Some(path) = path && cached.is_some_and(|entry| entry.handle.is_none() || resource_generation.is_some()) {
+            self.pending_asset_invalidations.insert(path.to_owned());
+        }
+        self.standalone_resource_generation = resource_generation;
         self.standalone_path = path.map(str::to_owned);
         if let Some(path) = path { self.asset_demand_changes.insert(path.to_owned()); }
+        available
     }
 
     /// 已采用的源文件草稿优先于磁盘。两个树入口与热更后的行身份校验都用这里的同一版本。
@@ -537,7 +557,9 @@ impl EditorGltfBrowserState {
     /// 旧树可在重载期间继续显示，源属性读取只认本次已采用的 Scene0 缓存。
     pub(crate) fn ready_source_revision(&self, path: &str) -> Option<(AssetId<WorldAsset>, u64)> {
         let cached = self.assets.get(path)?;
-        (cached.phase == CachedGltfAssetPhase::Ready).then(|| (cached.handle.id(), cached.content_revision))
+        let handle = cached.handle.as_ref()?;
+        (cached.phase == CachedGltfAssetPhase::Ready && !self.pending_asset_invalidations.contains(path))
+            .then(|| (handle.id(), cached.content_revision))
     }
 
     #[cfg(test)]
@@ -562,7 +584,7 @@ impl EditorGltfBrowserState {
         self.assets.insert(path, CachedGltfAsset {
             file: None,
             draft: None, error: None,
-            handle: Handle::default(),
+            handle: Some(Handle::default()),
             phase: CachedGltfAssetPhase::Ready, content_revision: revision,
         });
     }

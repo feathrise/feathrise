@@ -476,6 +476,8 @@ pub struct Session {
     pub mesh_local_recovery: bool,
     /// 时间轴是文件工作区的可收起面板，不影响同一源文件的草稿和其他编辑能力。
     pub timeline_open: bool,
+    /// 跨标签悬停只恢复作者展开过的图元页。弱版本随会话失效，不能让旧节点号绑定到重载文件。
+    pub material_target: Option<(AnimationDocumentVersion, super::data::MaterialSlot)>,
     /// 从树或文件选择器明确选过的片段随原会话保留。重新读取文件时不会继承旧选择。
     pub(crate) selected_clip: Option<usize>,
     pub metadata: Metadata,
@@ -542,6 +544,14 @@ impl Session {
             PendingAction::Redo => self.history.get(self.cursor),
             _ => None,
         }
+    }
+
+    /// 单体目录按当前文档的明确实例和图元寻址。历史中的 Mesh0 可能仍由另一节点使用。
+    pub fn projected_material_slot(&self, mesh: usize, primitive: usize) -> Option<super::data::MaterialSlot> {
+        let (version, slot) = self.material_target.as_ref()?;
+        (version.matches(self) && slot.primitive == primitive
+            && self.document.disk_mesh_index(slot.node) == Some(mesh)
+            && self.document.slot_material(*slot).is_some()).then_some(*slot)
     }
 
     pub fn material_action(&self, action: &PendingAction) -> bool {
@@ -743,6 +753,7 @@ impl Session {
             mesh_visual_revalidation: None,
             mesh_local_recovery: false,
             timeline_open: false,
+            material_target: None,
             selected_clip: None,
             metadata,
             clip: 0,

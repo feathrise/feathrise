@@ -73,6 +73,18 @@ pub fn poll_asset_preview_loading(
         && *handle == Handle::default()
         && let Some((model, gltfs)) = state.model.as_ref().zip(gltfs.as_deref())
         && model.catalog.gltf != Handle::default() {
+        // 纯材质库只等根和依赖，沿用真实目录。仅在加载或失败重试时改变状态。
+        if previewing_scene && asset_server.is_loaded_with_dependencies(model.catalog.gltf.id())
+            && let Some(gltf) = gltfs.get(&model.catalog.gltf)
+            && gltf.scenes.is_empty() && gltf.meshes.is_empty() && gltf.animations.is_empty()
+            && !gltf.materials.is_empty()
+        {
+            if let AssetPreviewContent::Model { phase, .. } = &mut state.content {
+                *phase = AssetPreviewPhase::Ready;
+                state.status = "材质库没有三维场景，可从左树拖出材质".into();
+            }
+            return;
+        }
         match feathrise_editor_mesh_projection_model::subassets::scene0(&asset_server, gltfs, &model.catalog.gltf) {
             Ok(Some(scene)) => {
                 if scene_roots.get(*root).is_err() {

@@ -193,10 +193,10 @@ fn update(
             && super::workspace::idle_model_tab(&media, &preview).is_some_and(|tab| tab.path == source.path)
             && selection.as_ref().is_some_and(|pick| pick.path.as_ref() == Some(&source.absolute)
                 && state.selected_row.and_then(|raw| rows.as_ref().ok()?.get(raw)?.content_item()) == pick.item)));
-    directory.request_standalone_file(file, &preview);
+    let available = directory.request_standalone_file(file, &preview);
     // 草稿重排资源后同名旧行可能已指向另一项。可保留完整旧树展示，只给当前文档的目录交互权。
     let draft = wanted.and_then(|(root, path, _)| animation.as_ref()?.sessions.get(&root.join(path))).map(|s| &s.document);
-    let loaded = wanted.and_then(|(_, path, _)| {
+    let loaded = wanted.filter(|_| available).and_then(|(_, path, _)| {
         match directory.file_index(path)? {
             Ok(_) => directory.ready_index(path, draft).map(Ok),
             error => Some(error),
@@ -1021,6 +1021,75 @@ mod selection_tests {
         assert_eq!(tree.viewport_node(editor, frozen).unwrap().1, node);
         world.resource_mut::<AssetPreviewState>().model.as_mut().unwrap().generation += 1;
         assert!(view.get(&world).unwrap().viewport_node(world.resource::<SceneEditorState>(), frozen).is_none());
+    }
+
+    #[test]
+    fn material_library_tree_requires_both_the_ready_root_and_the_current_draft() {
+        use feathrise_editor_animation_model::{data::AnimationDocument, media::AssetPreviewCatalogPhase::{Loading, Ready}};
+        use feathrise_editor_mesh_projection::test_glb;
+
+        let path = "models/tiles.glb";
+        let documents = DocumentState::default();
+        let root = documents.asset_root().to_owned();
+        let media = AssetPreviewWorkspace { expanded: Some(ExpandedAssetPreview {
+            id: 4, path: path.into(), return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
+            framed: true, target: default(), audio_position: 0.0,
+        }), ..default() };
+        let mut model = AssetPreviewModelSession::new(7, Handle::default());
+        model.catalog.phase = Ready;
+        let mut app = App::new();
+        app.add_plugins(MinimalPlugins)
+            .insert_resource(documents).insert_resource(media)
+            .insert_resource(AssetPreviewState { selected_path: Some(path.into()), selected_tab: Some(4),
+                model: Some(model), ..default() })
+            .insert_resource(feathrise_editor_scene_tree::asset_projection_for_test())
+            .init_resource::<EditorGltfBrowserState>().init_resource::<AnimationEditorState>()
+            .init_resource::<TreeState>().init_resource::<GlbTreeSelection>()
+            .init_resource::<SceneEditorState>().init_resource::<SceneEditorSidebarState>()
+            .init_resource::<PresetWorkspaceState>().add_systems(Update, update);
+        app.world_mut().resource_mut::<SceneEditorState>().open = true;
+        app.world_mut().resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::AssetPreview;
+        app.update(); // 先订阅文件，再交付目录，等同首次打开没有 Scene0 的材质库。
+
+        for name in ["青瓦", "改名后的青瓦"] {
+            let json = serde_json::json!({"asset":{"version":"2.0"}, "materials":[{"name":name}]});
+            let session = Session::new(AnimationDocument::from_glb_bytes(&root.join(path), test_glb::glb(json.clone())).unwrap());
+            let draft = session.document.clone();
+            app.world_mut().resource_mut::<AnimationEditorState>().sessions.insert(root.join(path), session);
+            app.update();
+            let state = app.world().resource::<TreeState>();
+            assert!(state.selection_document.is_none() && state.result().is_none(), "同一行号不能冒用旧草稿目录");
+
+            let mut cache = app.world_mut().resource_mut::<EditorGltfBrowserState>();
+            cache.load_test_directory(&root, path, json, Some(&draft));
+            cache.assets.get_mut(path).unwrap().handle = None; // 纯材质库没有 Scene0 句柄。
+            let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            loop {
+                app.update();
+                let state = app.world().resource::<TreeState>();
+                if state.result().is_some_and(Result::is_ok) {
+                    assert_eq!(state.selection_document.as_ref().unwrap().as_ptr(), Arc::as_ptr(&draft));
+                    break;
+                }
+                assert!(std::time::Instant::now() < until, "没有采用 {name} 的目录");
+                std::thread::yield_now();
+            }
+            app.world_mut().resource_mut::<AssetPreviewState>().model.as_mut().unwrap().catalog.phase = Loading;
+            app.update();
+            let state = app.world().resource::<TreeState>();
+            assert!(state.complete.is_some() && state.result().is_none() && state.selection_document.is_none(),
+                "预览根未就绪时只保留旧树显示，不能绑定草稿");
+            app.world_mut().resource_mut::<AssetPreviewState>().model.as_mut().unwrap().catalog.phase = Ready;
+            app.update();
+            assert!(app.world().resource::<TreeState>().result().is_some(), "同代就绪后恢复原目录");
+        }
+        // 关闭后缓存来不及退役即重新打开。原始根和草稿都相同，仍须等目录完成复查。
+        for closing in [true, false] {
+            app.world_mut().resource_mut::<SceneEditorState>().close_requested = closing;
+            app.update();
+            let state = app.world().resource::<TreeState>();
+            assert!(state.selection_document.is_none() && state.result().is_none());
+        }
     }
 
     #[test]

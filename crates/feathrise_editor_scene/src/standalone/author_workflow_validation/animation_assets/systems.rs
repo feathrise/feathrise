@@ -38,6 +38,8 @@ mod composition;
 #[cfg(feature = "validation")]
 mod material_slots;
 #[cfg(feature = "validation")]
+mod material_import;
+#[cfg(feature = "validation")]
 mod curve;
 #[cfg(feature = "validation")]
 mod timeline_tree;
@@ -105,6 +107,10 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                 #[cfg(feature = "validation")]
                 if state.phase==Phase::MaterialSlots {return Err(format!("材质槽验收超时：{}；{}",material_slots::diagnostic(world),bridge::diagnostic(world)));}
                 #[cfg(feature = "validation")]
+                if state.phase == Phase::MaterialImport {
+                    return Err(format!("跨标签材质导入超时，{}，{}", material_import::diagnostic(world), bridge::diagnostic(world)));
+                }
+                #[cfg(feature = "validation")]
                 if state.phase==Phase::ClipTiming {return Err(format!("动画时间编辑验收超时：{}；{}",clip_timing::diagnostic(world),bridge::diagnostic(world)));}
                 if matches!(state.phase, Phase::OpenModel | Phase::MeshReload | Phase::MaterialReload | Phase::TextureReload) {
                     let evidence = json!({"initial":state.model_before, "mesh":state.model_mesh, "material":state.model_material,
@@ -124,6 +130,11 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                     let IoResult::Prepared(prepared)=result?else{return Err("动画资产准备回执身份不符".into());};
                     state.disk_before=prepared.animation_sha256;state.model_bytes=Some(prepared.model);state.texture_bytes=Some(prepared.texture);
                     state.unanimated_model_sha256 = prepared.unanimated_model_sha256;
+                    #[cfg(feature = "validation")]
+                    if material_import::start_if_enabled(world)? {
+                        state.phase = Phase::MaterialImport;
+                        return Ok(());
+                    }
                     reveal_asset(world, ANIMATION)?;
                     state.phase=Phase::OpenAnimation;
                 }
@@ -314,6 +325,15 @@ pub(super) fn advance(world: &mut World) -> Option<Result<Value, String>> {
                         if std::env::var("FEATHRISE_CLIP_TIMING_VALIDATION").as_deref() == Ok("1") {
                             state.phase = Phase::ClipTiming;
                         }
+                    }
+                }
+                #[cfg(feature = "validation")]
+                Phase::MaterialImport => {
+                    if let Some(proof) = material_import::advance(world, &mut state, &paths)? {
+                        state.report = Some(json!({"passed":true, "source_asset_root":paths.assets,
+                            "material_import":proof, "stage_and_action_trace":state.trace}));
+                        state.pulse = Some(crate::standalone::validation_fixture::request_scene_tab(world)?);
+                        state.phase = Phase::ReturnAfterFocusedValidation;
                     }
                 }
                 #[cfg(feature = "validation")]

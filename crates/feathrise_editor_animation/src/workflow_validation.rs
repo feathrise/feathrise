@@ -82,6 +82,11 @@ pub fn clip_import_preview_published(world: &World) -> bool {
     ).is_ok()
 }
 
+#[cfg(feature = "validation")]
+pub fn composition_drag_origin(world: &World) -> Option<&Path> {
+    world.get_resource::<super::composition::CompositionPanel>()?.drag_origin()
+}
+
 pub fn timeline_ruler(world: &mut World) -> Option<(Entity, f32)> {
     let state = world.get_resource::<AnimationEditorState>()?;
     if !state.visible() || state.busy() {
@@ -537,8 +542,9 @@ pub fn diagnostic(world: &mut World) -> String {
 /// 读取原输入所有者；前一按钮受理后的释放门也属于忙碌，不把下一动作投进必被丢弃的一帧。
 pub fn input_ready(world: &World) -> bool {
     let animation = world.resource::<AnimationEditorState>();
-    // 没有动画的模型尚未长出时间轴，属性中的新建按钮仍可接受窗口输入。
-    (animation.visible() || animation.can_create_clip())
+    // 零动作模型仍有新建按钮。纯材质库没有动画节点，但目录箭头和标签仍可接收窗口输入。
+    (animation.visible() || animation.can_create_clip()
+        || animation.current().is_some_and(|s| !s.source_changed && s.document.material_count() > 0))
         && !animation.busy()
         && !world
             .get_resource::<SceneEditorNumericScrubMouseGuard>()

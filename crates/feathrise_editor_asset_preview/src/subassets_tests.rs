@@ -784,6 +784,54 @@ fn initial_modified_events_are_drained_before_hot_reload_is_armed() {
 }
 
 #[test]
+fn material_only_glb_publishes_a_stable_catalog_without_a_scene() {
+    use bevy::{asset::io::embedded::EmbeddedAssetRegistry, world_serialization::WorldAssetRoot};
+    use feathrise_editor_mesh_projection::test_glb;
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+    test_glb::install_model_assets(&mut app, false);
+    // 从正式文件入口加载只有 Material0 的 GLB，不补节点、网格或空 Scene0。
+    let path = std::path::Path::new("tiles.glb");
+    let bytes = test_glb::glb(r#"{"asset":{"version":"2.0"},"materials":[{"name":"青瓦"}]}"#.parse().unwrap());
+    app.world().resource::<EmbeddedAssetRegistry>().insert_asset(path.to_owned(), path, bytes);
+    app.init_resource::<AssetPreviewNavigation>()
+        .insert_resource(AssetPreviewState { selected_path: Some("embedded://tiles.glb".into()), ..default() })
+        .add_systems(Startup, |mut commands: Commands, server: Res<AssetServer>, mut state: ResMut<AssetPreviewState>| {
+            crate::mount::start(&mut commands, &server, &mut state, None, None);
+        })
+        .add_systems(Update, (invalidate_model_hot_reload, advance_model_catalog,
+            super::super::loading::poll_asset_preview_loading).chain());
+    app.finish();
+    app.cleanup();
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        app.update();
+        let preview = app.world().resource::<AssetPreviewState>();
+        if preview.model.as_ref().unwrap().hot_reload_armed { break; }
+        assert!(Instant::now() < deadline, "材质库目录未完成：{}", preview.status);
+        std::thread::yield_now();
+    }
+    let world = app.world();
+    let preview = world.resource_ref::<AssetPreviewState>();
+    let model = preview.model.as_ref().unwrap();
+    let catalog = &model.catalog;
+    assert_eq!(catalog.phase, AssetPreviewCatalogPhase::Ready, "{}", catalog.status);
+    let gltf = world.resource::<Assets<Gltf>>().get(&catalog.gltf).unwrap();
+    assert!(gltf.scenes.is_empty() && gltf.meshes.is_empty() && catalog.choices.is_empty());
+    assert_eq!(catalog.material_indices.get(&gltf.materials[0].id()), Some(&0));
+    assert!(world.resource::<Assets<GltfMaterial>>().contains(gltf.materials[0].id()));
+    assert!(matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }), "{}", preview.status);
+    assert!(!model.scene_ready && world.get::<WorldAssetRoot>(preview.scene_root().unwrap()).is_none());
+
+    // 热更新基线建立后，轮询同一材质库不应每帧标脏预览资源。
+    let tick = preview.last_changed();
+    app.update();
+    assert_eq!(app.world().resource_ref::<AssetPreviewState>().last_changed(), tick);
+}
+
+#[test]
 fn reloaded_gltf_without_scene0_cannot_reuse_the_still_live_world() {
     use bevy::world_serialization::WorldAssetRoot;
     let (mut app, asset, _) = feathrise_editor_mesh_projection::test_glb::loaded();

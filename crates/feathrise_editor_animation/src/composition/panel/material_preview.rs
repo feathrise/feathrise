@@ -34,8 +34,7 @@ struct Draw {
     material_source: Option<std::sync::Weak<()>>,
     handles: BTreeMap<PreviewMaterial, Handle<StandardMaterial>>,
     revision: Option<std::sync::Weak<BTreeMap<MaterialSlot, Option<usize>>>>,
-    roots: [Option<Entity>; 4],
-    isolated: Option<(Entity, MaterialSlot, Option<usize>)>,
+    roots: [Option<Entity>; 3],
     refresh: bool,
     stack: Vec<(Entity, usize)>,
     original: BTreeMap<Entity, Handle<StandardMaterial>>,
@@ -128,7 +127,6 @@ fn ready(event: On<WorldInstanceReady>, mut draw: ResMut<Draw>) {
 fn preview(
     mut commands: Commands,
     state: Res<AnimationEditorState>,
-    panel: Res<State>,
     scene: Res<AssetPreviewState>,
     host: Res<AnimationHost>,
     binding: Option<Res<BindingState>>,
@@ -169,28 +167,14 @@ fn preview(
         draw.retire_materials();
         draw.projected = projected.cloned();
         draw.material_source = identity;
+        draw.refresh = true;
     }
     let active = owner.filter(|(_, s)| !s.source_changed);
     let source = active.map(|(p, _)| p);
-    // 单图元模式展示网格资源。同一资源可能属于多实例，只有面板明确选择的对象决定该副本的材质。
-    let isolated = active.and_then(|(_, s)| {
-        let model = scene.model.as_ref()?;
-        let choice = model.selected_primitive?;
-        let node = panel.slot_node?;
-        (s.document.disk_mesh_index(node) == Some(choice.id.mesh)).then_some((
-            model.primitive_root?,
-            MaterialSlot {
-                node,
-                primitive: choice.id.primitive,
-            },
-            choice.material,
-        ))
-    });
-    let roots = source.map_or([None; 4], |path| {
-        let [a, b] = binding
-            .as_deref()
-            .map_or([None; 2], |r| r.weight_roots(path));
-        [scene.scene_root(), a, b, isolated.map(|(root, _, _)| root)]
+    // 单体实体只由公共草稿投影成对换入网格和材质，此处仅处理场景根与动作容器。
+    let roots = source.map_or([None; 3], |path| {
+        let [a, b] = binding.as_deref().map_or([None; 2], |r| r.weight_roots(path));
+        [scene.scene_root(), a, b]
     });
     let revision = active.map(|(_, s)| Arc::downgrade(s.document.material_changes()));
     let changed = match (&draw.revision, &revision) {
@@ -200,7 +184,6 @@ fn preview(
     };
     if draw.source.as_deref() != source
         || draw.roots != roots
-        || draw.isolated != isolated
         || draw.refresh
     {
         // 根失效时先恢复还在显示的旧实例，再释放其余缓存的材质。
@@ -210,7 +193,6 @@ fn preview(
         }
         draw.source = source.map(str::to_owned);
         draw.roots = roots;
-        draw.isolated = isolated;
         draw.refresh = true;
     }
     if changed || draw.refresh {
@@ -240,6 +222,7 @@ fn preview(
     let Some((path, session)) = active else {
         return;
     };
+    if draw.stack.is_empty() && draw.pending.is_empty() { return; }
     let retry = draw.pending.len().min(BUDGET / 2);
     for i in 0..BUDGET {
         let entity = if i < retry {
@@ -272,24 +255,12 @@ fn preview(
         if let Some(source) = source_material && *base != source {
             draw.original.entry(entity).or_insert(source);
         }
-        let (slot, original, inverted) =
-            if let Some((_, slot, original)) = isolated.filter(|(e, _, _)| *e == entity) {
-                (slot, original, false)
-            } else if let Some(prim) = identity {
-                // 默认材质没有负缩放标签，换成显式材质时按该实例的真实手性剔除背面。
-                let inverted = prim.inverted
-                    || prim.material.is_none() && transform.affine().matrix3.determinant() < 0.0;
-                (
-                    MaterialSlot {
-                        node: prim.node_index,
-                        primitive: prim.index,
-                    },
-                    prim.material,
-                    inverted,
-                )
-            } else {
-                continue;
-            };
+        let Some(prim) = identity else { continue; };
+        // 默认材质没有负缩放标签，换成显式材质时按该实例的真实手性剔除背面。
+        let inverted = prim.inverted
+            || prim.material.is_none() && transform.affine().matrix3.determinant() < 0.0;
+        let slot = MaterialSlot { node: prim.node_index, primitive: prim.index };
+        let original = prim.material;
         let Some(desired) = session.document.slot_material(slot) else {
             continue;
         };
