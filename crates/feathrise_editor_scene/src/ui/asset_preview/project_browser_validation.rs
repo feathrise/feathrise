@@ -1,6 +1,6 @@
 //! 目录筛选与动作选择真窗口验收。仅在通过宿主归属核对的自建工程启用。
 
-mod evidence;
+pub(crate) mod evidence;
 mod author;
 mod skin;
 mod skin_pick;
@@ -9,7 +9,7 @@ mod character;
 mod root_motion;
 mod object_copy;
 
-pub(crate) use author::offset_x_field;
+pub(crate) use author::{offset_x_field, project_point};
 pub(crate) use skin::{embedded_frame, visible_modeling_positions};
 
 use super::{

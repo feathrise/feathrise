@@ -47,7 +47,10 @@ pub(crate) fn source_position_field_for_validation(world: &mut World) -> Option<
 #[cfg(feature = "validation")]
 pub(crate) fn object_sections_for_validation(world: &mut World, in_scene: bool) -> Option<Vec<Entity>> {
     let state = world.resource::<Inspector>();
-    let slots = state.geometry?.replaceable_slots > 0;
+    let slots = match &state.file {
+        Some(file) => file.document.can_replace_material(file.index),
+        None => state.geometry?.replaceable_slots > 0,
+    };
     let mut groups = Vec::new();
     for (id, section, node) in world.query::<(Entity, &Section, &Node)>().iter(world) {
         let expected = match section {
@@ -583,7 +586,7 @@ fn refresh(
             Section::Geometry | Section::Bake => show_mesh || state.file.as_ref().is_some_and(|node| node.has_mesh),
             // 文件已有槽位索引，不能因后台几何统计尚未返回而移除整组按钮。
             Section::Materials => match &state.file {
-                Some(node) => node.document.can_replace_material() && node.document.material_slot_count(node.index) > 0,
+                Some(node) => node.document.can_replace_material(node.index),
                 None => show_mesh && state.geometry.is_some_and(|mesh| mesh.replaceable_slots > 0)
                     && state.editable_target(&browser, &editor, &session).is_some(),
             },

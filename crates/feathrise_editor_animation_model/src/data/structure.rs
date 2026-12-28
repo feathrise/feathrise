@@ -29,6 +29,7 @@ mod retarget;
 mod garment;
 pub use skeleton::{JointEdit, is_manual_joint};
 pub(super) use skeleton::joint_set;
+mod material_import;
 mod transfer;
 pub use transfer::{GlbCleanupItem, GlbCleanupPreview};
 pub use transfer::{

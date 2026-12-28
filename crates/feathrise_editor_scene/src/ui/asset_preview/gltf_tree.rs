@@ -193,9 +193,9 @@ fn update(
             && super::workspace::idle_model_tab(&media, &preview).is_some_and(|tab| tab.path == source.path)
             && selection.as_ref().is_some_and(|pick| pick.path.as_ref() == Some(&source.absolute)
                 && state.selected_row.and_then(|raw| rows.as_ref().ok()?.get(raw)?.content_item()) == pick.item)));
-    directory.request_standalone_file(file, &preview);
+    let available = directory.request_standalone_file(file, &preview);
     // 草稿重排资源后同名旧行可能已指向另一项。可保留完整旧树展示，只给当前文档的目录交互权。
-    let loaded = wanted.and_then(|(root, path, _)| {
+    let loaded = wanted.filter(|_| available).and_then(|(root, path, _)| {
         let draft = animation.as_ref().and_then(|a| a.sessions.get(&root.join(path))).map(|s| &s.document);
         match directory.file_index(path)? {
             Ok(_) => directory.ready_index(path, draft).map(Ok),

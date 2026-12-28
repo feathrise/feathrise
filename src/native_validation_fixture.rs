@@ -776,7 +776,7 @@ fn encode_surface(assets: &Path) -> Result<(), String> {
     write_new(&terrain.join("surface/weights.ktx2"), &weights)
 }
 
-fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(super) fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
     fs::create_dir_all(path.parent().ok_or("夹具文件缺少父目录")?).map_err(|error| error.to_string())?;
     OpenOptions::new().write(true).create_new(true).open(path)
         .and_then(|mut file| file.write_all(bytes))

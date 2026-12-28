@@ -3,6 +3,9 @@
 use super::*;
 use crate::{data::MaterialSlot, resources::Edit};
 
+#[path = "material_import.rs"]
+mod material_import;
+
 #[test]
 fn clean_unused_materials_remaps_all_meshes_variants_and_animation_pointers_only() {
     let json = json!({

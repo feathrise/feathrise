@@ -8,7 +8,7 @@ fn cached_asset(handle: Handle<WorldAsset>, revision: u64) -> CachedGltfAsset {
     let mut asset = CachedGltfAsset::test_file("gltf/river.glb", serde_json::json!({
         "scenes":[{"nodes":[0]}], "nodes":[{"name":"旧节点"},{"name":"未挂接"}]
     }));
-    asset.handle = handle;
+    asset.handle = Some(handle);
     asset.phase = CachedGltfAssetPhase::Loading;
     asset.content_revision = revision;
     asset
@@ -29,9 +29,97 @@ fn standalone_tree_reuses_the_first_loaded_catalog_without_racing_the_scene_requ
     preview.model.as_mut().unwrap().catalog.phase = AssetPreviewCatalogPhase::Loading;
     state.request_standalone_file(Some(path), &preview);
     assert!(state.asset_demand_changes.is_empty(), "重载期间保留原订阅");
+    let model = preview.model.as_mut().unwrap();
+    model.generation += 1;
+    model.catalog.phase = AssetPreviewCatalogPhase::Ready;
+    state.request_standalone_file(Some(path), &preview);
+    assert_eq!(state.pending_asset_invalidations.pop_first().as_deref(), Some(path), "资源库由根热更触发换代");
+    preview.model.as_mut().unwrap().catalog.scene_count = 1;
+    state.request_standalone_file(Some(path), &preview);
+    assert!(state.standalone_resource_generation.is_none());
+    assert_eq!(state.asset_demand_changes.pop_first().as_deref(), Some(path), "同路径新增场景要重新订阅");
     state.request_standalone_file(Some("gltf/other.glb"), &preview);
     assert_eq!(state.asset_demand_changes, BTreeSet::from([path.to_owned()]));
     assert!(state.standalone_path.is_none());
+}
+
+#[test]
+fn standalone_tree_uses_only_scene_labels_present_in_the_loaded_gltf() {
+    use bevy::gltf::Gltf;
+    use feathrise_editor_animation_model::{data::tests::TemporaryDirectory,
+        media::{AssetPreviewCatalogPhase, AssetPreviewModelSession, AssetPreviewState}};
+    use feathrise_editor_mesh_projection::test_glb;
+    let temp = TemporaryDirectory::new();
+    std::fs::write(temp.0.join("tiles.glb"), test_glb::glb(serde_json::json!({
+        "asset":{"version":"2.0"}, "materials":[{"name":"青瓦"}]
+    }))).unwrap();
+    std::fs::write(temp.0.join("inn.glb"), test_glb::glb(serde_json::json!({
+        "asset":{"version":"2.0"}, "scenes":[{"nodes":[0]}], "nodes":[{"name":"客栈"}]
+    }))).unwrap();
+    let (mut app, _asset, _mesh) = test_glb::loaded_at(Some(&temp.0));
+    app.add_systems(Update, feathrise_editor_asset_preview::testing::advance_model_catalog);
+    let server = app.world().resource::<AssetServer>().clone();
+    let mut state = EditorGltfBrowserState::default();
+    for (path, has_scene) in [("tiles.glb", false), ("inn.glb", true)] {
+        let root: Handle<Gltf> = server.load(path);
+        app.insert_resource(AssetPreviewState { selected_path: Some(path.into()),
+            model: Some(AssetPreviewModelSession::new(1, root.clone())), ..default() });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            app.update();
+            let preview = app.world().resource::<AssetPreviewState>();
+            state.request_standalone_file(Some(path), preview);
+            let catalog = &preview.model.as_ref().unwrap().catalog;
+            if catalog.phase == AssetPreviewCatalogPhase::Ready { break; }
+            assert!(catalog.phase != AssetPreviewCatalogPhase::Failed && std::time::Instant::now() < deadline,
+                "{path} 预览根未就绪：{}", catalog.status);
+            std::thread::yield_now();
+        }
+        let scene = app.world().resource::<Assets<Gltf>>().get(&root).unwrap().scenes.first().cloned();
+        assert_eq!(scene.is_some(), has_scene);
+        assert!(process_asset_demand_budget(&mut state, &server));
+        let label = GltfAssetLabel::Scene(0).from_asset(path.to_owned());
+        assert_eq!(server.get_handle::<WorldAsset>(label), scene);
+        assert_eq!(state.assets[path].handle, scene);
+        finish_loading(&mut state, path, &temp.0);
+        if let Some(scene) = scene {
+            assert_eq!(state.asset_paths_by_id.get(&scene.id()).map(String::as_str), Some(path));
+            assert_eq!(state.ready_source_revision(path), Some((scene.id(), 1)));
+            state.pending_asset_invalidations.insert(path.to_owned());
+            assert!(state.ready_source_revision(path).is_none(), "不能以新场景身份采用待失效的旧文件");
+        } else {
+            assert!(state.asset_paths_by_id.is_empty() && state.ready_source_revision(path).is_none());
+            let index = state.ready_index(path, None).unwrap();
+            assert!((0..index.len()).any(|i| index.get(i).is_some_and(|row|
+                row.kind == super::super::content::Kind::Material && row.name == "青瓦")));
+            // 在需求队列释放旧库前切回同一路径。新代未就绪时禁止交互，旧目录不能沿用。
+            let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
+            preview.model.as_mut().unwrap().catalog.phase = AssetPreviewCatalogPhase::Loading;
+            assert!(!state.request_standalone_file(Some(path), &preview));
+            state.request_standalone_file(None, &preview);
+            std::fs::write(temp.0.join(path), test_glb::glb(serde_json::json!({
+                "asset":{"version":"2.0"}, "materials":[{"name":"改版青瓦"}]
+            }))).unwrap();
+            let model = preview.model.as_mut().unwrap();
+            model.generation += 1;
+            model.catalog.phase = AssetPreviewCatalogPhase::Ready;
+            assert!(state.request_standalone_file(Some(path), &preview));
+            assert!(state.ready_index(path, None).is_none());
+            assert!(invalidate_cached_paths(&mut state, BTreeSet::new()));
+            process_loading_budget(&mut state, None, &temp.0);
+            assert!(state.file_job.is_some());
+            let old_revision = state.assets[path].content_revision;
+            assert!(invalidate_cached_paths(&mut state, BTreeSet::from([path.into()])));
+            assert!(!file::adopt(&mut state, path, None, old_revision, Err("旧任务".into())));
+            finish_loading(&mut state, path, &temp.0);
+            let index = state.ready_index(path, None).unwrap();
+            assert!((0..index.len()).any(|i| index.get(i).is_some_and(|row| row.name == "改版青瓦")));
+            state.request_standalone_file(None, &preview);
+            preview.model.as_mut().unwrap().catalog.scene_count = 1;
+            state.request_standalone_file(Some(path), &preview);
+            assert!(state.ready_index(path, None).is_none(), "新场景不能沿用离签前的纯材质目录");
+        }
+    }
 }
 
 #[test]
@@ -47,9 +135,9 @@ fn stale_or_failed_file_results_preserve_the_previous_complete_index() {
     let selected = row(0);
     let loose = row(1);
     let replacement = CachedGltfAsset::test_file(&path, serde_json::json!({})).file.unwrap();
-    assert!(!file::adopt(&mut state, &path, handle.id(), 1, Ok(replacement.clone())));
+    assert!(!file::adopt(&mut state, &path, Some(handle.id()), 1, Ok(replacement.clone())));
     assert!(std::sync::Arc::ptr_eq(state.assets[&path].file.as_ref().unwrap(), &original));
-    assert!(file::adopt(&mut state, &path, handle.id(), 2, Err("坏文件".into())));
+    assert!(file::adopt(&mut state, &path, Some(handle.id()), 2, Err("坏文件".into())));
     assert_eq!(state.assets[&path].phase, CachedGltfAssetPhase::Failed);
     assert!(std::sync::Arc::ptr_eq(state.assets[&path].file.as_ref().unwrap(), &original));
     assert!(selected.current(&state), "失败时仍可从上一份完整目录检查所选行");
@@ -62,12 +150,12 @@ fn stale_or_failed_file_results_preserve_the_previous_complete_index() {
     session::reload_file_selection(&mut state, false);
     assert!(state.picked_file.is_none(), "关闭分支后不能保留隐藏的选中行");
     invalidate_cached_paths(&mut state, BTreeSet::from([path.clone()]));
-    assert!(file::adopt(&mut state, &path, handle.id(), 3, Ok(replacement.clone())));
+    assert!(file::adopt(&mut state, &path, Some(handle.id()), 3, Ok(replacement.clone())));
     assert!(std::sync::Arc::ptr_eq(state.assets[&path].file.as_ref().unwrap(), &replacement));
     assert!(!selected.current(&state), "成功换代后旧行号必须失效");
     release_browser_session(&mut state);
     assert!(state.assets.is_empty() && state.loading_queue.is_empty());
-    assert!(!file::adopt(&mut state, &path, handle.id(), 3, Ok(original)));
+    assert!(!file::adopt(&mut state, &path, Some(handle.id()), 3, Ok(original)));
 }
 
 #[test]

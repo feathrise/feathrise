@@ -35,6 +35,8 @@ mod drag;
 mod mapping;
 mod material;
 mod material_preview;
+#[cfg(test)]
+mod material_tests;
 mod output;
 #[cfg(test)]
 mod quality_tests;
@@ -135,7 +137,7 @@ pub(crate) struct State {
     slots_open: bool,
     slot_node: Option<usize>,
     active_slot: Option<usize>,
-    slot_controls: (bool, bool, bool),
+    slot_controls: Option<(bool, bool, bool)>,
     writable: bool,
     slot_page: usize,
     slot_hover: Option<usize>,
@@ -159,6 +161,13 @@ pub(crate) fn install(app: &mut App) {
         );
     drag::install(app);
     material_preview::install(app);
+}
+
+#[cfg(feature = "validation")]
+impl State {
+    pub(crate) fn drag_origin(&self) -> Option<&std::path::Path> {
+        self.drag.as_ref().map(|source| source.origin.as_path())
+    }
 }
 
 #[cfg(feature = "validation")]
@@ -214,6 +223,7 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
         "export" => Button::Export,
         "confirm" => Button::Confirm,
         "slots" => Button::Slots,
+        "hovered-slot" => Button::Slot(world.resource::<State>().slot_hover?),
         "slot-first" => Button::Slot(0),
         "slot-second" => Button::Slot(1),
         "slot-undo" => Button::Undo,
@@ -307,6 +317,24 @@ fn input(
     mut menu: MessageReader<GlbObjectCommand>,
 ) {
     let command = menu.read().last();
+    // 原位试播的目录仍属于宿主，作者历史却指向动作源。只撤下控件，保留两份文件各自的槽。
+    let previewing = state.in_place_rig_preview();
+    if previewing && (panel.slots_open || panel.slot_hover.is_some()) {
+        panel.slots_open = false;
+        panel.slot_hover = None;
+    }
+    // 试播和折叠期间仍接受宿主目录的明确改选。离签、目录投影或待映射的骨骼都不能清掉原槽。
+    if panel.selection_revision != Some(selection.revision) && !selection.projecting && selection.pending_rig_node.is_none()
+        && let Some(path) = selection.path.as_ref()
+        && state.active.as_ref() == Some(path) && panel.path.as_ref() == Some(path)
+        && let Some((_, slot)) = state.sessions.get(path).and_then(|s| s.material_target.as_ref())
+        && !selection.single_item().is_some_and(|i| i.kind == ContentKind::Node && i.id == slot.node)
+    {
+        if let Some(session) = state.sessions.get_mut(path) { session.material_target = None; }
+        panel.slots_open = false;
+        panel.slot_hover = None;
+        panel.active_slot = None;
+    }
     let (available, focused) = {
         let c = contexts.p0();
         (
@@ -382,6 +410,8 @@ fn input(
         }
         return;
     }
+    // 仅在切签后恢复明确展开过的目标页，不覆盖后续手工选择。
+    if !previewing { material::restore_target(&mut panel, &state, &mut selection, &path); }
     let tree_bound = selection.path.as_deref() == Some(path.as_path());
     let item = selection.item.filter(|_| tree_bound);
     let updated = panel.selection_revision != Some(selection.revision);
@@ -390,15 +420,23 @@ fn input(
     if updated {
         panel.selection_revision = Some(selection.revision);
         panel.show_feedback = false;
-        if let Some(item) = item.filter(|i| i.kind == ContentKind::Node) {
+        if let Some(item) = selection.single_item().filter(|i| tree_bound && i.kind == ContentKind::Node) {
+            let same = panel.slot_node == Some(item.id);
             panel.slot_node = (doc.material_slot_count(item.id) > 0).then_some(item.id);
-            panel.slot_page = 0;
-            panel.active_slot = None;
-        }
-        if !item.is_some_and(|i| i.kind == ContentKind::Node && panel.slot_node.is_some()) {
+            if !same {
+                panel.slot_page = 0;
+                panel.active_slot = None;
+            }
+        } else {
+            panel.slot_node = None;
             panel.slots_open = false;
         }
         panel.export = false;
+    }
+    if panel.slots_open && tree_bound && state.sessions.get(&path).is_some_and(|s|
+        s.material_target.as_ref().is_none_or(|(v, slot)| !v.matches(s) || panel.slot_node != Some(slot.node)))
+    {
+        material::remember_target(&panel, &mut state);
     }
     let mut action = buttons.iter().find(|(_, c)| c.is_clicked()).map(|(b, _)| *b);
     let menu_row = if let Some(GlbObjectCommand(_, row)) = command {
@@ -406,8 +444,10 @@ fn input(
         row.as_ref()
     } else { None };
     if open && item.is_some_and(|item| item.kind == ContentKind::Node) {
+        if previewing { return; }
         // 只有经源路径和网格号复核、实际选中的节点才会带此标记。直接展开，重复定位不能反向关掉。
-        panel.slots_open = panel.slot_node.is_some() && doc.can_replace_material();
+        panel.slots_open = panel.slot_node.is_some_and(|node| doc.can_replace_material(node));
+        material::remember_target(&panel, &mut state);
         if !panel.slots_open { state.status = "当前 GLB 节点没有可替换的材质槽".into(); }
         return;
     }
@@ -474,6 +514,7 @@ fn input(
             }
         }
         Button::Slots | Button::Slot(_) | Button::SlotsNext | Button::SlotsPrevious | Button::Undo | Button::Redo | Button::Save => {
+            if previewing { return; }
             let context = contexts.p0();
             material::action(action, &doc, &mut panel, &mut state, context.host.project_identity.as_ref());
         }

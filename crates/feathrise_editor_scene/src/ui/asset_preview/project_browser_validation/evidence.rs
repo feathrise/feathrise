@@ -16,16 +16,20 @@ use std::{
     sync::{Mutex, mpsc},
 };
 
-pub(super) type CaptureTask = Mutex<mpsc::Receiver<Result<Option<Value>, String>>>;
+pub(crate) type CaptureTask = Mutex<mpsc::Receiver<Result<Option<Value>, String>>>;
 
 #[derive(Clone, Copy)]
-pub(super) enum Region { Help(URect), Statistics(URect), Uv(URect), NodePreview(URect), Weapons(URect) }
+pub(crate) enum Region {
+    Help(URect), Statistics(URect), Uv(URect), NodePreview(URect), Weapons(URect),
+    // 取投影到实际画布的图元内部。材质、光照各异，夹具只提供预期的色彩关系。
+    Material(URect, fn(u8, u8, u8) -> bool),
+}
 
-pub(super) fn capture(
+pub(crate) fn capture(
     world: &mut World,
     pending: &mut Option<CaptureTask>,
     path: &Path,
-    check: Option<Region>,
+    checks: impl IntoIterator<Item = Region>,
 ) -> Result<Option<Value>, String> {
     if let Some(receiver) = pending {
         return match receiver.get_mut().map_err(|error| error.to_string())?.try_recv() {
@@ -37,8 +41,10 @@ pub(super) fn capture(
     let (sender, receiver) = mpsc::sync_channel(1);
     *pending = Some(Mutex::new(receiver));
     let path = path.to_owned();
+    let checks: Vec<_> = checks.into_iter().collect();
     world.spawn(Screenshot::primary_window()).observe(move |event: On<ScreenshotCaptured>| {
         let (image, path, sender) = (event.image.clone(), path.clone(), sender.clone());
+        let checks = checks.clone();
         IoTaskPool::get().spawn(async move {
             let result = (|| {
                 let image = image.try_into_dynamic().map_err(|error| error.to_string())?.to_rgba8();
@@ -50,13 +56,17 @@ pub(super) fn capture(
                 let varied = (0..height).step_by(13).flat_map(|y| (0..width).step_by(13).map(move |x| (x, y)))
                     .filter(|&(x, y)| image.get_pixel(x, y) != clear).take(64).count();
                 if varied < 64 { return Ok(None); } // 若窗口只交付了清屏帧，下一轮重新请求回读。
-                let measured = if let Some(check) = check {
+                let mut proof = json!({"source":"Bevy ScreenshotCaptured","width":width,"height":height});
+                let mut others = Vec::new();
+                // 所有区域必须来自同一帧。带贴图和纯色的渲染管线可能在不同帧就绪。
+                for check in checks {
                     let (region, key, background) = match check {
                         Region::Help(rect) => (rect, "help_text_pixels", 70),
                         Region::Statistics(rect) => (rect, "statistics_text_pixels", 70),
                         Region::Uv(rect) => (rect, "uv_selected_pixels", 100),
                         Region::NodePreview(rect) => (rect, "node_gold_pixels", 100),
                         Region::Weapons(rect) => (rect, "weapon_cyan_pixels", 0),
+                        Region::Material(rect, _) => (rect, "material_pixels", 0),
                     };
                     let max = region.max.min(UVec2::new(width, height));
                     if region.min.cmpge(max).any() { return Ok(None); }
@@ -74,6 +84,7 @@ pub(super) fn capture(
                                 Region::NodePreview(_) => r > 160 && r > g && g > b && b > 35,
                                 // 夹具的青钢贴图在中性网格上呈青色，排除角落的深蓝坐标轴。
                                 Region::Weapons(_) => g > 120 && b > g && g.saturating_sub(r) > 55 && b - g < 45,
+                                Region::Material(_, expected) => expected(r, g, b),
                             });
                             dark += u32::from(brightest < background);
                         }
@@ -81,24 +92,27 @@ pub(super) fn capture(
                     if light < 32 || background != 0 && dark * 2 < (max.x - region.min.x) * (max.y - region.min.y) {
                         return Ok(None); // UI 重挂的首个回读允许尚未绘制正文，下一帧再取。
                     }
-                    Some((key, light))
-                } else { None };
+                    // GPU 回执可能晚到几帧，保留送检矩形供父进程对照排版。
+                    if let Region::Statistics(rect) = check {
+                        proof["last_line_px"] = json!([rect.min.to_array(), rect.max.to_array()]);
+                    }
+                    if let Region::Material(rect, _) = check {
+                        let sample = json!([rect.min.to_array(), rect.max.to_array()]);
+                        if proof.get(key).is_some() {
+                            others.push(json!({"sample_px":sample,"material_pixels":light}));
+                            continue;
+                        }
+                        proof["sample_px"] = sample;
+                    }
+                    proof[key] = json!(light);
+                }
+                if !others.is_empty() { proof["other_primitives"] = Value::Array(others); }
                 let mut output = Cursor::new(Vec::new());
                 image::DynamicImage::ImageRgba8(image).write_to(&mut output, image::ImageFormat::Png)
                     .map_err(|error| error.to_string())?;
                 let bytes = output.into_inner();
                 write_new(&path, &bytes)?;
-                let mut proof = json!({
-                    "source":"Bevy ScreenshotCaptured","width":width,"height":height,
-                    "sha256":sha256(&bytes),
-                });
-                if let Some((key, pixels)) = measured {
-                    proof[key] = json!(pixels);
-                }
-                if let Some(Region::Statistics(rect)) = check {
-                    // GPU 回执可能晚到几帧。记录送入像素核对的原矩形，供父进程对照当前排版。
-                    proof["last_line_px"] = json!([rect.min.to_array(), rect.max.to_array()]);
-                }
+                proof["sha256"] = json!(sha256(&bytes));
                 Ok(Some(proof))
             })();
             let _ = sender.send(result);

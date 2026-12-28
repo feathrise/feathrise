@@ -11,6 +11,9 @@ pub(crate) mod animation_workspaces;
 mod boundary;
 #[path = "native_validation_fixture.rs"]
 mod fixture;
+#[cfg(windows)]
+#[path = "native_material_import.rs"]
+mod material_import;
 #[path = "native_validation_geometry.rs"]
 mod geometry;
 #[cfg(windows)]
@@ -420,6 +423,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let after = protected_files(&repository)?;
     let unchanged = before == after;
     let passed = result.is_ok() && unchanged && !control.cleanup_failed();
+    // 材质专项移出来源后另起进程重开同一工程，只有收到重开回执才计入实测范围。
+    let material_reopened = steps.iter().any(|step| step["stage"] == "glb_material_import" && step["passed"] == true);
     let scope = if water_preset { "water_preset_live_preview_save_reopen" }
         else if batch_preset { "vegetation_batch_preset_change_undo_save_reopen" }
         else if layer_preset { "vegetation_layer_preset_change_undo_save_reopen" }
@@ -431,6 +436,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         else if motion_triggers { "scene_motion_trigger_authoring_and_reopen" }
         else if shared_timeline { "shared_timeline_scene_authoring_save_and_reopen" }
         else if animation_workspaces { "animation_workspaces_edit_reopen_and_gameplay" }
+        else if material_reopened { "glb_material_import_save_reopen" }
         else if animation_edit { "native_editor_animation_edit_mode" }
         else if scene_tree_glb { "scene_tree_choose_existing_glb_save_and_reopen" }
         else if scene_tree_rect_light { "scene_tree_rect_light_save_and_reopen" }
@@ -455,6 +461,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
             else if shared_timeline { "role animation authoring, independent game, packaged export, physical keyboard and mouse, private RPG project" }
             else if animation_workspaces { "packaged export, physical keyboard and mouse, private RPG project" }
             else if scene_tree_startup { "saved play, independent game and export" }
+            else if material_reopened { "saved play, independent game, physical input and export" }
             else if animation_edit { "saved play, independent game, project reopening and export" }
             else if mesh_roundtrip { "independent cargo runs, resident viewport comparison, export and gameplay" }
             else { "player initialization, movement, inventory, skills and combat" },
@@ -584,6 +591,9 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
         if std::env::var(option).as_deref() == Ok("1") {
             command.env(option, "1");
         }
+    }
+    if let Ok(mode) = std::env::var(material_import::MODE) && matches!(mode.as_str(), "1" | "default") {
+        return material_import::run(work, &root, target, control, steps, command, &mode);
     }
     let (project, observed) = run_author_window(&command, control, &root, &output)?;
     let workflow = &observed["animation_edit"];

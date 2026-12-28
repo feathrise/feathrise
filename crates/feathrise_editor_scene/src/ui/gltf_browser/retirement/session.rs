@@ -41,6 +41,7 @@ pub(in crate::ui::gltf_browser) fn take_browser_session_generation(
     generation.string(state.main_glb_path.take());
     if let Some(job) = &state.file_job { job.cancel(); } // 直至后台完成仍占同一槽，连续关闭重开不会叠加解析。
     state.standalone_path = None;
+    state.standalone_resource_generation = None;
     state.clip_target = None;
     if let Some(picked) = state.picked_file.take() { state.retirement.release_file(picked.file); }
     state.set_main_file(None);

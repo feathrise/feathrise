@@ -28,6 +28,20 @@ glb.material.next	下一组图元	Next Primitives
 glb.material.choose_object	先选择含网格的对象	Select an object with a mesh
 glb.material.drag	点击图元，从材质列表拖入槽	Click a primitive, then drag a material onto its slot
 glb.material.release	松开以替换此图元材质	Release to replace this primitive's material
+glb.material.import_release	松开以复制材质和贴图并替换此图元	Release to copy the material and textures to this primitive
+glb.material.import_drag	从当前文件或另一标签拖入材质	Drag a material from this file or another tab
+glb.material.import_one	请只拖入一种材质	Drag a single material
+glb.material.import_slot	请将材质拖到另一份 GLB 的图元槽	Drop the material on a primitive slot in another GLB
+glb.material.import_changed	目标 GLB 已变化或正在处理其他操作	The target GLB has changed or is busy
+glb.material.import_canceled	已取消材质导入	Material import canceled
+glb.material.import_uv	目标图元缺少有效的 UV 坐标 {set}	The target primitive lacks valid UV coordinates for {set}.
+glb.material.import_uv_accessor	目标图元的 UV 访问器 {set} 无效，{error}	The target primitive has an invalid UV accessor for {set}. {error}
+glb.material.import_uv_format	目标图元的 UV 坐标 {set} 需要有效的 VEC2 属性	The target primitive needs a valid VEC2 attribute for {set}.
+glb.material.import_uv_count	目标图元的 UV 坐标 {set} 数量与顶点不符	The target primitive needs one {set} coordinate per vertex.
+glb.material.import_uv_data	目标图元的 UV 数据 {set} 无效，{error}	The target primitive has invalid UV data for {set}. {error}
+glb.material.import_reference	材质纹理引用无效	Invalid material texture reference
+glb.material.library	材质库没有三维场景，可从左树拖出材质	This library has no 3D scene. Drag a material from the tree.
+glb.material.primitive_ready	图元材质预览已更新	Primitive material preview updated
 glb.material.dragging	拖到图元材质槽后松开	Drag onto a primitive slot and release
 glb.material.primitive	图元	Primitive
 glb.material.default	默认材质	Default material

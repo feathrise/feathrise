@@ -96,20 +96,30 @@ fn reconcile_asset_path(
     asset_server: &AssetServer,
     asset_path: &str,
 ) -> AssetPathReconcile {
-    let wanted = state.standalone_path.as_deref() == Some(asset_path)
-        || state.selection_validation_path.as_deref() == Some(asset_path)
+    let placed = state.selection_validation_path.as_deref() == Some(asset_path)
         || state.asset_demand_counts.get(asset_path).is_some_and(|count| *count > 0);
     // 展开实例和当前精确网格共用同一份缓存，即使树收起也可继续校验所选网格。
-    if wanted {
-        if state.assets.contains_key(asset_path) {
-            return AssetPathReconcile::Unchanged; // 已有Loading/Ready/Failed缓存均复用原强句柄。
+    if placed || state.standalone_path.as_deref() == Some(asset_path) {
+        let wants_scene = placed || state.standalone_resource_generation.is_none();
+        if state.assets.get(asset_path).is_some_and(|cached| cached.handle.is_some() == wants_scene) {
+            return AssetPathReconcile::Unchanged;
         }
-        let handle = asset_server.load(
-            GltfAssetLabel::Scene(0).from_asset(asset_path.to_owned()), // 与正式实例使用相同Scene0身份。
-        );
-        state
-            .asset_paths_by_id
-            .insert(handle.id(), asset_path.to_owned()); // 热更事件按ID直接O(1)定位。
+        // 独立文件复用根加载器已登记的标签。纯材质库只走原有文件目录任务，不请求不存在的 Scene0。
+        let handle = wants_scene.then(|| {
+            let label = GltfAssetLabel::Scene(0).from_asset(asset_path.to_owned());
+            // load 复用已加载的身份，也会重试先前加载失败的同名标签。
+            let handle = asset_server.load(label);
+            state.asset_paths_by_id.insert(handle.id(), asset_path.to_owned());
+            handle
+        });
+        if let Some(cached) = state.assets.get_mut(asset_path) {
+            if let Some(old) = cached.handle.take() { state.asset_paths_by_id.remove(&old.id()); }
+            cached.handle = handle;
+            if cached.phase != CachedGltfAssetPhase::Loading || state.file_job.as_ref().is_some_and(|job| job.path == asset_path) {
+                state.pending_asset_invalidations.insert(asset_path.to_owned());
+            }
+            return AssetPathReconcile::Changed;
+        }
         state.assets.insert(
             asset_path.to_owned(),
             CachedGltfAsset {
@@ -132,7 +142,7 @@ fn reconcile_asset_path(
     let Some((old_phase, old_handle_id)) = state
         .assets
         .get(asset_path)
-        .map(|cached| (cached.phase, cached.handle.id()))
+        .map(|cached| (cached.phase, cached.handle.as_ref().map(Handle::id)))
     else {
         state.queued_revision_by_path.remove(asset_path); // 没有缓存时仍清掉可能的旧队列身份。
         return AssetPathReconcile::Unchanged;
@@ -146,9 +156,8 @@ fn reconcile_asset_path(
     let mut retired = BrowserRetiredGeneration::default();
     retired.cached_asset(owned_path, cached); // 强句柄及旧网格逐项退役。
     state.retirement.enqueue_normal_reserved(retired); // release构建也必须真实转移旧缓存所有权。
-    if state
-        .asset_paths_by_id
-        .get(&old_handle_id)
+    if let Some(old_handle_id) = old_handle_id
+        && state.asset_paths_by_id.get(&old_handle_id)
         .is_some_and(|path| path == asset_path)
     {
         state.asset_paths_by_id.remove(&old_handle_id); // 迟到事件不再唤醒已释放路径。
@@ -258,11 +267,11 @@ fn process_loading_budget(
             continue; // 路径已经释放，迟到物理票只消耗一次固定预算。
         };
         let _ticket_was_coalesced = ticket.content_revision != content_revision; // 热更可更新索引而复用同一物理票。
-        let Some((phase, handle)) = state
+        let Some((phase, id)) = state
             .assets
             .get(&path)
             .filter(|cached| cached.content_revision == content_revision)
-            .map(|cached| (cached.phase, cached.handle.clone()))
+            .map(|cached| (cached.phase, cached.handle.as_ref().map(Handle::id)))
         else {
             clear_queued_revision(state, &path, content_revision); // 已释放或身份异常票在预算内丢弃。
             continue;
@@ -279,7 +288,7 @@ fn process_loading_budget(
         let shared = state.main_file.as_ref().filter(|main| draft.is_none()
             && state.main_glb_path.as_deref() == Some(&path) && main.file.path == absolute
             && main.file.index.default_scene() == 0).map(|main| main.file.index.clone());
-        state.file_job = Some(FileJob::start(root.to_owned(), path, content_revision, handle.id(), draft, shared));
+        state.file_job = Some(FileJob::start(root.to_owned(), path, content_revision, id, draft, shared));
         break;
     }
     changed

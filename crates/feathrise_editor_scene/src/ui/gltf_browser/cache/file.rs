@@ -10,14 +10,14 @@ pub(in crate::ui::gltf_browser) struct FileJob {
     pub(super) path: String,
     absolute: PathBuf,
     revision: u64,
-    id: AssetId<WorldAsset>,
+    id: Option<AssetId<WorldAsset>>,
     shared: Option<Arc<content::Index>>,
     cancel: Arc<AtomicBool>,
     task: Task<Result<Arc<MountedFile>, String>>,
 }
 
 impl FileJob {
-    pub(super) fn start(root: PathBuf, path: String, revision: u64, id: AssetId<WorldAsset>,
+    pub(super) fn start(root: PathBuf, path: String, revision: u64, id: Option<AssetId<WorldAsset>>,
         draft: Option<Arc<AnimationDocument>>, shared: Option<Arc<content::Index>>) -> Self {
         let absolute = root.join(&path);
         let destination = absolute.clone();
@@ -83,9 +83,9 @@ impl EditorGltfBrowserState {
     }
 }
 
-pub(super) fn adopt(state: &mut EditorGltfBrowserState, path: &str, id: AssetId<WorldAsset>,
+pub(super) fn adopt(state: &mut EditorGltfBrowserState, path: &str, id: Option<AssetId<WorldAsset>>,
     revision: u64, result: Result<Arc<MountedFile>, String>) -> bool {
-    if !state.assets.get(path).is_some_and(|cached| cached.handle.id() == id
+    if !state.assets.get(path).is_some_and(|cached| cached.handle.as_ref().map(|handle| handle.id()) == id
         && cached.content_revision == revision && cached.phase == CachedGltfAssetPhase::Loading)
     {
         if let Ok(file) = result { state.retirement.release_file(file); }

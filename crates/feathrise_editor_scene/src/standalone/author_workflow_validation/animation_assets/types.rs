@@ -43,6 +43,8 @@ pub(super) enum Phase {
     #[cfg(feature = "validation")]
     ReopenClipTiming,
     #[cfg(feature = "validation")]
+    MaterialImport,
+    #[cfg(feature = "validation")]
     ReturnAfterFocusedValidation,
     EnterEditMode,
     RotatePoseTool,

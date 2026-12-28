@@ -10,6 +10,7 @@ use bevy::{
     world_serialization::{InstanceId, WorldAsset, WorldAssetRoot, WorldInstance, WorldInstanceReady},
 };
 use crate::authoring::mesh_edit::MeshEditState;
+use crate::ui::mesh_projection::candidate_asset::{MeshCandidateAsset, RetiredMeshCandidate};
 use feathrise_editor_animation_model::{
     assembly::AnimationSystems,
     data::AnimationDocument,
@@ -31,6 +32,61 @@ struct Version {
     generation: u64,
     /// 后台任务开始时的实际 Scene0；同根下切换句柄也会使候选过期。
     scene: Handle<WorldAsset>,
+    primitive: Option<PrimitiveTarget>,
+}
+
+/// 单图元保持原实体和取景，只从新草稿一次换入网格与材质。材质号不能代替来源代次。
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct PrimitiveTarget {
+    entity: Entity,
+    catalog: AssetId<Gltf>,
+    choice: AssetPreviewPrimitiveId,
+    node: usize,
+}
+
+struct EncodedProjection {
+    bytes: Vec<u8>,
+    // 实际写入的网格和材质可能因本地覆盖、实例分离改变，不能直接沿用磁盘编号。
+    primitive: Option<(AssetPreviewPrimitiveId, Option<usize>)>,
+}
+
+struct PrimitiveFile {
+    version: Version,
+    asset: MeshCandidateAsset,
+    id: AssetPreviewPrimitiveId,
+    material: Option<usize>,
+}
+
+/// 切回目录或取消实例检查时还原接管前的成对句柄。当前实体被别的入口换过就不回写。
+struct VisiblePrimitive {
+    file: PrimitiveFile,
+    original: (Handle<Mesh>, Handle<StandardMaterial>),
+    installed: (AssetId<Mesh>, AssetId<StandardMaterial>),
+}
+
+impl VisiblePrimitive {
+    fn owns(&self, mesh: &Mesh3d, material: &MeshMaterial3d<StandardMaterial>) -> bool {
+        (mesh.0.id(), material.0.id()) == self.installed
+    }
+}
+
+impl PrimitiveFile {
+    fn retire(self, registry: &EmbeddedAssetRegistry) -> RetiredProjection {
+        RetiredProjection { primitive: Some(self.asset.retire(registry)), version: Some(self.version), ..default() }
+    }
+
+    /// 对同一份已就绪的 GLTF 取两个正式子资源。新法线贴图可能让加载器为原几何生成切线。
+    fn handles(&self, server: &AssetServer) -> Result<Option<(Handle<Mesh>, Handle<StandardMaterial>)>, String> {
+        if !self.asset.file_ready(server)? { return Ok(None); }
+        let source = self.asset.gltf().and_then(|gltf| gltf.path()).ok_or("图元候选缺少来源")?.to_string();
+        let mesh = server.get_handle::<Mesh>(subassets::primitive_reference(&source, self.id))
+            .ok_or("图元候选缺少网格资源")?;
+        let material = server.get_handle::<StandardMaterial>(subassets::material_reference(&source, self.material))
+            .ok_or("图元候选缺少材质资源")?;
+        if !subassets::asset_ready(server, mesh.id().untyped(), "图元网格")?
+            || !subassets::asset_ready(server, material.id().untyped(), "图元材质")? { return Ok(None); }
+        Ok(Some((mesh, material)))
+    }
 }
 
 impl Version {
@@ -41,7 +97,7 @@ impl Version {
     fn matches(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.document, &other.document) && self.path == other.path
             && self.tab == other.tab && self.root == other.root && self.generation == other.generation
-            && self.scene == other.scene
+            && self.scene == other.scene && self.primitive == other.primitive
     }
 }
 
@@ -133,6 +189,7 @@ struct SourceWatch {
 #[derive(Default)]
 struct RetiredProjection {
     data: Option<Data>,
+    primitive: Option<RetiredMeshCandidate>,
     bytes: Option<Vec<u8>>,
     candidate: Option<Candidate>,
     model: Option<AssetPreviewModelSession>,
@@ -146,7 +203,7 @@ struct RetiredProjection {
 
 impl RetiredProjection {
     fn release(self) {
-        drop((self.data, self.bytes, self.candidate, self.model, self.content,
+        drop((self.data, self.primitive, self.bytes, self.candidate, self.model, self.content,
             self.document, self.modeling_surface, self.modeling_failure, self.scans, self.version));
     }
 }
@@ -154,8 +211,13 @@ impl RetiredProjection {
 #[derive(Resource, Default)]
 pub(crate) struct DraftProjection {
     serial: u64,
-    task: Option<(Version, Task<Result<Option<Vec<u8>>, String>>)>,
+    task: Option<(Version, Task<Result<EncodedProjection, String>>)>,
     candidate: Option<Candidate>,
+    // 与 Scene0 共用 task 和退休槽。单体不要求文件存在场景，也不挂第二套相机或模型根。
+    pending_primitive: Option<PrimitiveFile>,
+    // 同一任务槽从编码到子资源就绪都保留起始句柄，首轮接管时也能识别其他入口换图。
+    primitive_start: Option<(AssetId<Mesh>, AssetId<StandardMaterial>)>,
+    visible_primitive: Option<VisiblePrimitive>,
     world_watch: Option<WorldWatch>,
     active: Option<ActiveProjection>,
     source: Option<SourceWatch>,
@@ -240,8 +302,7 @@ fn watch_source(
     let source = workspace.model_document().or_else(|| idle.map(|tab| (tab.id, &tab.path)))
         .filter(|(_, path)| preview.selected_path.as_ref() == Some(*path))
         .and_then(|tab| preview.modeling_base().map(|(model, _)| (tab, model)))
-        .filter(|(_, model)| !preview.is_embedded() && preview.external_preview.is_none()
-            && model.target == AssetPreviewModelTarget::Scene0)
+        .filter(|(_, _)| !preview.is_embedded() && preview.external_preview.is_none())
         .map(|((tab, path), model)| (tab, path, model, host.asset_root().join(path)))
         .filter(|(_, _, _, absolute)| idle.is_some() || editor.active.as_ref() == Some(absolute));
     let Some((tab, path, model, absolute)) = source else {
@@ -258,7 +319,7 @@ fn watch_source(
         // 新订阅也须消费已排队的同句柄事件；文件比较会过滤属于自身保存的通知。
     }
     // 完整根升级不改变磁盘源，仍要消费同一帧已排队事件。
-    let projecting = projection.task.is_some() || projection.candidate.is_some();
+    let projecting = projection.task.is_some() || projection.candidate.is_some() || projection.pending_primitive.is_some();
     let source = projection.source.as_mut().expect("已认领当前磁盘来源");
     let overflow = events.len() > 128;
     let changed = events.read().take(128).any(|event| match event {
@@ -325,9 +386,16 @@ fn wanted(preview: &AssetPreviewState, workspace: &AssetPreviewWorkspace,
         .filter(|session| !session.source_changed && !session.mesh_visual_needs_proof()
             && !session.mesh_local_recovery)?;
     let (model, root) = preview.modeling_base()?;
-    if model.target != AssetPreviewModelTarget::Scene0 { return None; }
+    let primitive = match model.target {
+        AssetPreviewModelTarget::Scene0 => None,
+        AssetPreviewModelTarget::Primitive(choice) => {
+            if model.selected_primitive?.id != choice { return None; }
+            let slot = session.projected_material_slot(choice.mesh, choice.primitive)?;
+            Some(PrimitiveTarget { entity: model.primitive_root?, catalog: model.catalog.gltf.id(), choice, node: slot.node })
+        }
+    };
     let version = Version { document: session.document.clone(), path: path.clone(), tab,
-        root, generation: model.generation, scene: scene.clone() };
+        root, generation: model.generation, scene: scene.clone(), primitive };
     // 同版局部画面足以继续建模与对象操作。动画、调权需要用新 Scene0 实例化独立蒙皮容器，
     // 才在这里升级整根。其它文档、换根、换代和画面失效继续走原来的完整校验。
     if preview.modeling_base_document(&version.document).is_some_and(|shown| !shown.complete_root)
@@ -374,8 +442,7 @@ fn discard_candidate(projection: &mut DraftProjection, registry: &EmbeddedAssetR
 /// 源文档与编码都在唯一后台槽冻结；旧画面在新资源失败或过期时保持完整可见。
 pub(super) fn prepare(
     mut commands: Commands,
-    server: Res<AssetServer>,
-    registry: Res<EmbeddedAssetRegistry>,
+    assets: (Res<AssetServer>, Res<EmbeddedAssetRegistry>, Query<(&mut Mesh3d, &mut MeshMaterial3d<StandardMaterial>)>),
     mut preview: ResMut<AssetPreviewState>,
     workspace: Res<AssetPreviewWorkspace>,
     editor: Res<AnimationEditorState>,
@@ -390,6 +457,7 @@ pub(super) fn prepare(
     instances: Query<(&WorldAssetRoot, &WorldInstance)>,
     mut projection: ResMut<DraftProjection>,
 ) {
+    let (server, registry, mut primitives) = assets;
     if projection.retire_task.as_mut().is_some_and(|task| check_ready(task).is_some()) {
         projection.retire_task = None;
     }
@@ -406,6 +474,57 @@ pub(super) fn prepare(
     if !surface.quiescent() || editor.mesh_geometry_transition.is_some()
         || mesh.as_deref().and_then(|mesh| mesh.native_surface_candidate()).is_some() { return; }
     let wanted = wanted(&preview, &workspace, &editor, &host, weights.as_deref());
+    if let Some(visible) = &projection.visible_primitive
+        && let Some(old) = visible.file.version.primitive
+        && wanted.as_ref().and_then(|v| v.primitive) != Some(old)
+    {
+        let visible = projection.visible_primitive.take().unwrap();
+        if preview.model.as_ref().is_some_and(|m| m.primitive_root == Some(old.entity) && m.catalog.gltf.id() == old.catalog)
+            && let Ok((mut mesh, mut material)) = primitives.get_mut(old.entity)
+            && visible.owns(&mesh, &material)
+        {
+            (mesh.0, material.0) = visible.original;
+        }
+        projection.retired = Some(visible.file.retire(&registry));
+        return;
+    }
+    if let Some(file) = projection.pending_primitive.as_ref() {
+        let current = wanted.as_ref().is_some_and(|version| file.version.matches(version));
+        let result = if current { file.handles(&server) } else { Ok(None) };
+        if current && matches!(result, Ok(None)) { return; }
+        let file = projection.pending_primitive.take().expect("已检查待接收图元");
+        let start = projection.primitive_start.take();
+        let target = file.version.primitive.expect("单图元候选有明确落点");
+        match (result, primitives.get_mut(target.entity)) {
+            (Ok(Some((mesh, material))), Ok((mut old_mesh, mut old_material))) => {
+                // 任务期间同一实体也可能被其他工具接管。旧候选既不能覆盖新画面，也不能逐帧重复投递。
+                if start != Some((old_mesh.0.id(), old_material.0.id()))
+                    || projection.visible_primitive.as_ref().is_some_and(|old| !old.owns(&old_mesh, &old_material))
+                {
+                    projection.failed = Some(file.version.clone());
+                    projection.retired = Some(file.retire(&registry));
+                    return;
+                }
+                let installed = (mesh.id(), material.id());
+                let original = if let Some(old) = projection.visible_primitive.take() {
+                    projection.retired = Some(old.file.retire(&registry));
+                    old.original
+                } else {
+                    (old_mesh.0.clone(), old_material.0.clone())
+                };
+                (old_mesh.0, old_material.0) = (mesh, material);
+                projection.visible_primitive = Some(VisiblePrimitive { file, original, installed });
+                preview.status = "图元材质预览已更新".into();
+            }
+            (Err(error), _) => {
+                preview.status = format!("图元预览未更新：{error}");
+                projection.failed = Some(file.version.clone());
+                projection.retired = Some(file.retire(&registry));
+            }
+            _ => projection.retired = Some(file.retire(&registry)),
+        }
+        return;
+    }
     let tick = worlds.last_changed();
     let expired_failure = projection.failed.as_ref().is_some_and(|failed| {
         wanted.as_ref().is_none_or(|wanted| !failed.matches(wanted))
@@ -468,10 +587,15 @@ pub(super) fn prepare(
     }
     if let Some(result) = projection.task.as_mut().and_then(|(_, task)| check_ready(task)) {
         let (version, _) = projection.task.take().expect("刚完成的草稿任务");
-        let source_current = projection.world_watch.as_ref().is_some_and(|watch| !watch.stale);
+        let source_current = version.primitive.is_some() || projection.world_watch.as_ref().is_some_and(|watch| !watch.stale);
         if source_current && !retry && wanted.as_ref().is_some_and(|wanted| version.matches(wanted)) {
             match result {
-                Ok(Some(bytes)) => {
+                Ok(EncodedProjection { bytes, primitive: Some((id, material)) }) => {
+                    let asset = MeshCandidateAsset::register(&registry, &server, bytes);
+                    projection.pending_primitive = Some(PrimitiveFile { version, asset, id, material });
+                    return;
+                }
+                Ok(EncodedProjection { bytes, primitive: None }) => {
                     projection.serial = projection.serial.wrapping_add(1).max(1);
                     let uri = format!("embedded://feathrise/glb-draft/{}/model.glb", projection.serial);
                     let path = PathBuf::from(format!("feathrise/glb-draft/{}/model.glb", projection.serial));
@@ -482,7 +606,6 @@ pub(super) fn prepare(
                         version, path, root: None, scan: None, rescan: false, reveal: false, instance: None,
                     });
                 }
-                Ok(None) => unreachable!("完整文档编码始终有字节"),
                 Err(error) => {
                     warn!("GLB 草稿完整预览未采用：{error}");
                     preview.status = format!("草稿预览未更新：{error}");
@@ -490,7 +613,7 @@ pub(super) fn prepare(
                     if old.is_some() { projection.retired = Some(RetiredProjection { version: old, ..default() }); }
                 }
             }
-        } else if let Ok(Some(bytes)) = result {
+        } else if let Ok(EncodedProjection { bytes, .. }) = result {
             if !source_current && wanted.as_ref().is_some_and(|wanted| version.matches(wanted)) {
                 let old = hold_failed(&mut projection, version.clone(), &mut versions);
                 debug_assert!(old.is_none());
@@ -534,30 +657,46 @@ pub(super) fn prepare(
         || surface.blocks_document(&version.document, version.root, version.generation)
         || preview.displayed_model_document(&version.document).is_some()
     { return; }
-    if !versions.caught_up_notified(tick, &world_events) || !worlds.contains(version.scene.id()) { return; }
-    let Ok((asset, instance)) = instances.get(version.root) else { return; };
-    if asset.0 != version.scene { return; }
-    let Some(watch) = WorldWatch::start(&mut versions, version.scene.id(), **instance, tick) else { return; };
-    projection.world_watch = Some(watch);
+    if let Some(primitive) = version.primitive {
+        if projection.visible_primitive.as_ref().is_some_and(|shown| shown.file.version.matches(&version))
+            || projection.visible_primitive.is_none() && !version.document.has_structure_draft()
+                && !version.document.has_material_draft() && preview.displayed_document.as_ref()
+                    .is_none_or(|shown| Arc::ptr_eq(&shown.document, &version.document)) { return; }
+        let Ok((mesh, material)) = primitives.get(primitive.entity) else { return; };
+        projection.primitive_start = Some((mesh.0.id(), material.0.id()));
+    } else {
+        if !versions.caught_up_notified(tick, &world_events) || !worlds.contains(version.scene.id()) { return; }
+        let Ok((asset, instance)) = instances.get(version.root) else { return; };
+        if asset.0 != version.scene { return; }
+        let Some(watch) = WorldWatch::start(&mut versions, version.scene.id(), **instance, tick) else { return; };
+        projection.world_watch = Some(watch);
+    }
     let document = version.document.clone();
+    let primitive = version.primitive;
     projection.task = Some((version, AsyncComputeTaskPool::get().spawn(async move {
-        encode_self_contained(&document).map(Some)
+        // 临时显示版本使用文档已有的冻结外链，作者文件本身仍保留原 URI。
+        checked_projection(document.encode_self_contained_preview()?, primitive)
     })));
 }
 
-fn encode_self_contained(document: &AnimationDocument) -> Result<Vec<u8>, String> {
-    // 临时显示版本使用文档已有的冻结外链，作者文件本身仍保留原 URI。
-    check_self_contained(document.encode_self_contained_preview()?)
+pub(super) fn check_self_contained(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+    Ok(checked_projection(bytes, None)?.bytes)
 }
 
-pub(super) fn check_self_contained(bytes: Vec<u8>) -> Result<Vec<u8>, String> {
+fn checked_projection(bytes: Vec<u8>, target: Option<PrimitiveTarget>) -> Result<EncodedProjection, String> {
     let gltf = gltf::Gltf::from_slice(&bytes).map_err(|error| format!("无法读取草稿 GLB：{error}"))?;
     let external_buffer = gltf.buffers().any(|buffer| matches!(buffer.source(), gltf::buffer::Source::Uri(uri) if !uri.starts_with("data:")));
     let external_image = gltf.images().any(|image| matches!(image.source(), gltf::image::Source::Uri { uri, .. } if !uri.starts_with("data:")));
     if external_buffer || external_image {
         return Err("GLB 草稿包含外链资源，当前画面保留原版本，等待按原文件来源解析".into());
     }
-    Ok(bytes)
+    let primitive = if let Some(target) = target {
+        let mesh = gltf.nodes().nth(target.node).and_then(|n| n.mesh()).ok_or("预览节点已没有网格")?;
+        let id = AssetPreviewPrimitiveId { mesh: mesh.index(), primitive: target.choice.primitive };
+        let item = mesh.primitives().nth(id.primitive).ok_or("预览图元不存在")?;
+        Some((id, item.material().index()))
+    } else { None };
+    Ok(EncodedProjection { bytes, primitive })
 }
 
 /// Ready 重入时旧队列可能很大；退休槽占用期间保留它，不在观察器中同步析构。
@@ -757,7 +896,15 @@ mod tests {
     }
 
     fn projection_app(complete_root: bool) -> (App, Arc<AnimationDocument>) {
-        let document = Arc::new(document("model.glb"));
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default(),
+            bevy::world_serialization::WorldSerializationPlugin)).init_asset::<Gltf>();
+        mesh_asset_versions::install_world_assets(&mut app);
+        projection_session(app, document("model.glb"), complete_root)
+    }
+
+    fn projection_session(mut app: App, initial: AnimationDocument, complete_root: bool) -> (App, Arc<AnimationDocument>) {
+        let document = Arc::new(initial);
         let mut session = Session::new((*document).clone());
         session.document = document.clone();
         let mut editor = AnimationEditorState { active: Some("model.glb".into()), ..default() };
@@ -765,14 +912,9 @@ mod tests {
         let mut model = AssetPreviewModelSession::new(1, default());
         model.scene_ready = true;
         model.scene_mesh_count = 1;
-        let mut app = App::new();
-        app.add_plugins((MinimalPlugins, AssetPlugin::default(),
-            bevy::world_serialization::WorldSerializationPlugin))
-            .init_asset::<Gltf>()
-            .init_resource::<super::super::surface_projection::SurfaceProjection>()
+        app.init_resource::<super::super::surface_projection::SurfaceProjection>()
             .init_resource::<DraftProjection>()
             .add_observer(world_ready);
-        mesh_asset_versions::install_world_assets(&mut app);
         let scene = app.world_mut().resource_mut::<Assets<WorldAsset>>().add(WorldAsset::new(World::new()));
         let root = app.world_mut().spawn((WorldAssetRoot(scene.clone()), Visibility::Inherited)).id();
         app.update(); // 实际实例由 Bevy 原生 WorldInstanceSpawner 创建。
@@ -788,6 +930,132 @@ mod tests {
         app.insert_resource(AnimationHost::default()).insert_resource(editor)
             .insert_resource(preview).insert_resource(workspace);
         (app, document)
+    }
+
+    #[test]
+    fn material_import_on_an_unshared_primitive_publishes_one_ready_mesh_and_material_pair() {
+        use feathrise_editor_animation_model::{data::{ContentItem, ContentKind, MaterialSlot}, resources::AnimationDocumentVersion};
+        use feathrise_editor_mesh_projection::test_glb;
+        use std::{sync::atomic::AtomicBool, time::{Duration, Instant}};
+
+        let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/scene").canonicalize().unwrap();
+        let initial = AnimationDocument::load(&folder.join("probe.glb")).unwrap();
+        let library = AnimationDocument::from_glb_bytes(&folder.join("tiles.glb"), test_glb::glb(serde_json::json!({
+            "asset":{"version":"2.0"}, "images":[{"uri":"albedo.png"}], "textures":[{"source":0}],
+            "materials":[{"normalTexture":{"index":0},"pbrMetallicRoughness":{"roughnessFactor":0.375}}]
+        }))).unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        test_glb::install_model_assets(&mut app, true);
+        app.finish();
+        app.cleanup();
+        let (mut app, before) = projection_session(app, initial, true);
+        let id = AssetPreviewPrimitiveId { mesh: 0, primitive: 0 };
+        let slot = MaterialSlot { node: 0, primitive: 0 };
+        let current = |world: &World| wanted(world.resource(), world.resource(), world.resource(), world.resource(), None);
+        // 先从真实目录取得无切线的单体。两份文件的材质均为 0，导入后网格仍是 0。
+        let base = PrimitiveFile {
+            version: current(app.world()).unwrap(), id, material: Some(0),
+            asset: MeshCandidateAsset::register(app.world().resource(), app.world().resource(),
+                before.encode_self_contained_preview().unwrap()),
+        };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let (mesh, material) = loop {
+            app.update();
+            if let Some(pair) = base.handles(app.world().resource()).unwrap() { break pair; }
+            assert!(Instant::now() < deadline, "原图元未就绪");
+            std::thread::yield_now();
+        };
+        assert!(!app.world().resource::<Assets<Mesh>>().get(&mesh).unwrap().contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+        let entity = app.world_mut().spawn((Mesh3d(mesh.clone()), MeshMaterial3d(material.clone()))).id();
+        let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
+        let model = preview.model.as_mut().unwrap();
+        model.catalog.gltf = base.asset.gltf().unwrap().clone();
+        model.primitive_root = Some(entity);
+        model.target = AssetPreviewModelTarget::Primitive(id);
+        model.selected_primitive = Some(AssetPreviewPrimitiveChoice { id, material: Some(0), requires_skinning: false });
+        let item = ContentItem { kind: ContentKind::Material, id: 0 };
+        let after = before.edit_structure(|target| target.import_material_slot(
+            library.source_structure(), item, slot, &folder, &AtomicBool::new(false))).unwrap();
+        assert_eq!(after.disk_mesh_index(slot.node), Some(id.mesh));
+        assert_eq!(after.slot_material(slot), Some(Some(1)));
+        let mut editor = app.world_mut().resource_mut::<AnimationEditorState>();
+        let session = editor.current_mut().unwrap();
+        session.document = Arc::new(after);
+        session.material_target = Some((AnimationDocumentVersion::capture(session), slot));
+        let wanted = current(app.world()).unwrap();
+        assert!(wanted.primitive.is_some_and(|p| p.entity == entity && p.choice == id && p.node == slot.node));
+        app.add_systems(Update, prepare);
+        loop {
+            app.update();
+            let world = app.world();
+            let projection = world.resource::<DraftProjection>();
+            let pair = (&world.get::<Mesh3d>(entity).unwrap().0, &world.get::<MeshMaterial3d<StandardMaterial>>(entity).unwrap().0);
+            if let Some(visible) = &projection.visible_primitive {
+                assert!(visible.file.version.matches(&wanted));
+                assert_ne!(pair.0, &mesh);
+                assert_ne!(pair.1, &material);
+                assert!(world.resource::<Assets<Mesh>>().get(pair.0).unwrap().contains_attribute(Mesh::ATTRIBUTE_TANGENT));
+                let tile = world.resource::<Assets<StandardMaterial>>().get(pair.1).unwrap();
+                assert_eq!(tile.perceptual_roughness, 0.375);
+                assert!(world.resource::<Assets<Image>>().get(tile.normal_map_texture.as_ref().unwrap()).is_some());
+                break;
+            }
+            assert_eq!(pair, (&mesh, &material), "就绪前必须保留整对原句柄");
+            assert!(projection.failed.is_none() && Instant::now() < deadline, "{}", world.resource::<AssetPreviewState>().status);
+            std::thread::yield_now();
+        }
+        app.update();
+        let projection = app.world().resource::<DraftProjection>();
+        assert!(projection.visible_primitive.is_some() && projection.task.is_none() && projection.pending_primitive.is_none(),
+            "同一版本不应重复编码单体");
+    }
+
+    #[test]
+    fn material_import_closing_the_inspector_releases_only_the_owned_primitive_pair() {
+        for intervening_edit in [false, true] {
+            let (mut app, _) = projection_app(true);
+            app.init_asset::<Mesh>().init_asset::<StandardMaterial>();
+            let base = (app.world().resource::<Assets<Mesh>>().reserve_handle(),
+                app.world().resource::<Assets<StandardMaterial>>().reserve_handle());
+            let installed = (app.world().resource::<Assets<Mesh>>().reserve_handle(),
+                app.world().resource::<Assets<StandardMaterial>>().reserve_handle());
+            let entity = app.world_mut().spawn((Mesh3d(installed.0.clone()), MeshMaterial3d(installed.1.clone()))).id();
+            let mut version = wanted(app.world().resource(), app.world().resource(), app.world().resource(),
+                app.world().resource(), None).unwrap();
+            let id = AssetPreviewPrimitiveId { mesh: 0, primitive: 1 };
+            let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
+            let model = preview.model.as_mut().unwrap();
+            model.primitive_root = Some(entity);
+            model.target = AssetPreviewModelTarget::Primitive(id);
+            model.selected_primitive = Some(AssetPreviewPrimitiveChoice { id, material: None, requires_skinning: false });
+            version.primitive = Some(PrimitiveTarget { entity, catalog: model.catalog.gltf.id(), choice: id, node: 0 });
+            let asset = MeshCandidateAsset::File { gltf: default(), path: Arc::new("test/tiles.glb".into()) };
+            app.world_mut().resource_mut::<DraftProjection>().visible_primitive = Some(VisiblePrimitive {
+                file: PrimitiveFile { version, asset, id, material: Some(1) },
+                installed: (installed.0.id(), installed.1.id()), original: base.clone(),
+            });
+            if intervening_edit {
+                app.world_mut().get_mut::<Mesh3d>(entity).unwrap().0 = Handle::default();
+            }
+            let visible = app.world().resource::<DraftProjection>().visible_primitive.as_ref().unwrap();
+            assert_eq!(visible.owns(app.world().get::<Mesh3d>(entity).unwrap(),
+                app.world().get::<MeshMaterial3d<StandardMaterial>>(entity).unwrap()), !intervening_edit);
+            // 面板已收起，目录和实体未变。再次换历史版本也不能让旧绑定接管同号的分店。
+            app.add_systems(Update, prepare);
+            app.update();
+            app.world_mut().resource_mut::<AnimationEditorState>().current_mut().unwrap().document = Arc::new(document("model.glb"));
+            app.update();
+            let mesh = &app.world().get::<Mesh3d>(entity).unwrap().0;
+            let material = &app.world().get::<MeshMaterial3d<StandardMaterial>>(entity).unwrap().0;
+            if intervening_edit {
+                assert_eq!(mesh, &Handle::default());
+                assert_eq!(material, &installed.1);
+            } else {
+                assert_eq!((mesh, material), (&base.0, &base.1));
+            }
+            assert!(app.world().resource::<DraftProjection>().visible_primitive.is_none());
+        }
     }
 
     #[test]

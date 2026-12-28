@@ -58,9 +58,11 @@ fn drop_onto_file(
     }
     let Some(source) = panel.drag.as_ref() else { return; };
     let material = source.kind() == ContentKind::Material;
+    let local = material && panel.path.as_ref() == Some(&source.origin)
+        && panel.tab == source.tab && panel.shown.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &source.document));
     // 侧栏的同文件材质替换不需要独立标签，跨文件操作始终要求实际按下的来源标签继续存活。
-    if !(source.live(&state, &media) || material && source.tab.is_none()
-        && panel.shown.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &source.document)))
+    if !(source.live(&state, &media) || local && source.tab.is_none() && state.can_freeze_transfer(&source.origin)
+        && source.version.as_ref().is_some_and(|v| state.sessions.get(&source.origin).is_some_and(|s| v.matches(s))))
         || !mouse.pressed(MouseButton::Left) && !mouse.just_released(MouseButton::Left)
     {
         panel.drag = None;
@@ -68,6 +70,8 @@ fn drop_onto_file(
         return;
     }
     let tab = tabs.iter_mut().find(|(_, cursor, visibility, _)| cursor.cursor_over() && visibility.get());
+    // 来源页签或失效页签也遮挡槽位，不能因没有可粘贴的目标而回落到旧的悬停行。
+    let over_tab = tab.is_some();
     let destination = tab.and_then(|(tab, _, _, mut click)| {
         let path = checked_clip_path(&source.root, &tab.0).ok()?;
         if path == source.origin || source.tab.is_none()
@@ -88,24 +92,34 @@ fn drop_onto_file(
     });
     let hint = destination.as_ref().filter(|_| !material)
         .and_then(|(_, path)| path.strip_prefix(&host.asset_root).ok()).map(|p| p.display().to_string());
+    // 拖放先于面板输入，补齐属性也会推进修订。按当前唯一节点确认落点，改选或投影中均不得写旧槽。
+    let hit = if material && panel.slots_open && !state.busy() && !state.in_place_rig_preview()
+        && context.available(&preview, &media) && preview.selected_path.as_deref().is_some_and(|p| selection.matches_file(&host.asset_root, p))
+        && panel.tab == media.expanded.as_ref().filter(|_| media.active(host.tab)).map(|tab| tab.id)
+        && panel.tab.is_none_or(|id| preview.selected_tab == Some(id))
+        && (local || panel.tab.is_some() && panel.path.as_ref() != Some(&source.origin))
+        && selection.path == panel.path && selection.pending_rig_node.is_none()
+        && selection.single_item().is_some_and(|item| item.kind == ContentKind::Node && Some(item.id) == panel.slot_node)
+        && host.glb_drop_hover.is_none() && !over_tab
+    { hovered_slot() } else { None };
     if panel.drop_hint != hint { panel.drop_hint = hint; }
     if !mouse.just_released(MouseButton::Left) {
-        if material {
-            let hit = hovered_slot();
-            if hit != panel.slot_hover { panel.slot_hover = hit; }
-        }
+        if hit != panel.slot_hover { panel.slot_hover = hit; }
         return;
     }
     let source = panel.drag.take().unwrap();
     panel.slot_hover = None;
     if material {
-        if panel.slots_open && !state.busy() && context.available(&preview, &media)
-            && let Some(slot) = hovered_slot()
-        {
-            if panel.shown.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &source.document)) {
+        if let Some(slot) = hit {
+            if local {
                 material::drop_material(&mut panel, &mut state, source.spans[0].first, slot);
+            } else {
+                panel.show_feedback = true;
+                if let Err(error) = material::drop_external(&mut panel, &mut state, source, slot) {
+                    state.status = error;
+                }
+                state.changed();
             }
-            // 跨文件材质落点由 P1 的 material::drop_external 接管，松到页签不改槽。
         }
         return;
     }
