@@ -1,5 +1,5 @@
 //! 整体对象只桥接原工具已发布的姿态；引用查找与编码留在原有单飞后台槽。
-use super::resources::{EmbeddedAuthorPreviewState, Key, Version};
+use super::resources::{EmbeddedAuthorPreviewState, Key, PoseTargetCredit, Version};
 use feathrise_editor_scene_model::embedded::ScenePreviewSources;
 use feathrise_scene_content::SceneManifestAsset;
 use bevy::prelude::*;
@@ -27,6 +27,12 @@ pub(super) enum FrozenPose {
     },
 }
 impl FrozenPose {
+    fn target(&self) -> EndTarget {
+        match self {
+            Self::Subscene { id, .. } => EndTarget::Subscene(id.clone()),
+            Self::Terrain { id, .. } => EndTarget::Terrain(id.clone()),
+        }
+    }
     fn active(&self) -> bool {
         match self {
             Self::Subscene { active, .. } | Self::Terrain { active, .. } => *active,
@@ -66,21 +72,6 @@ impl FrozenPose {
                         })
             }
             _ => false,
-        }
-    }
-    fn authoritative(&self, manifest: &SceneManifestAsset) -> Self {
-        match self {
-            Self::Subscene { id, .. } => Self::Subscene {
-                id: id.clone(),
-                source: manifest.subscenes.clone(),
-                active: false,
-            },
-            Self::Terrain { id, .. } => Self::Terrain {
-                id: id.clone(),
-                source: manifest.terrains.clone(),
-                preview: None,
-                active: false,
-            },
         }
     }
     pub(super) fn encode(self, scene_id: SceneId, revision: u64) -> AuthorPreview {
@@ -123,6 +114,30 @@ impl FrozenPose {
     }
 }
 
+#[derive(Clone)]
+pub(super) enum EndTarget {
+    Subscene(SceneInstanceId),
+    Terrain(TerrainId),
+}
+
+impl EndTarget {
+    fn authoritative(self, manifest: &SceneManifestAsset) -> FrozenPose {
+        match self {
+            Self::Subscene(id) => FrozenPose::Subscene {
+                id,
+                source: manifest.subscenes.clone(),
+                active: false,
+            },
+            Self::Terrain(id) => FrozenPose::Terrain {
+                id,
+                source: manifest.terrains.clone(),
+                preview: None,
+                active: false,
+            },
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct PoseMailbox {
     observed: Option<FrozenPose>,
@@ -135,7 +150,7 @@ impl PoseMailbox {
     pub(super) fn pending_count(&self) -> usize { self.queue.len() }
 
     pub(super) fn clear(&mut self) {
-        // 序号不回退；完整来源接管撤销旧边沿，当前仍在拖动的源下一帧自然重放。
+        // 序号不回退。旧正文全部撤下，快照确认后再根据当前源重建。
         self.retired.extend(self.observed.take());
         self.retired
             .extend(self.queue.drain(..).map(|(_, value)| value));
@@ -176,13 +191,17 @@ impl PoseMailbox {
         self.queue.push_back((ticket, value));
         true
     }
-    fn observe(&mut self, current: Option<FrozenPose>, manifest: &SceneManifestAsset) {
-        if let Some(previous) = self.observed.as_ref().filter(|value| value.active())
-            && current
-                .as_ref()
-                .is_none_or(|value| !previous.same_target(value))
-            && !self.push(previous.authoritative(manifest))
-        {
+    fn observe(&mut self, current: Option<FrozenPose>, manifest: &SceneManifestAsset, carried: Option<&EndTarget>) {
+        // 新快照首帧只恢复结束职责。同目标仍拖动时直接采用最新姿态，换目标先结束旧目标。
+        let end = match &self.observed {
+            Some(previous) if previous.active() && current.as_ref().is_none_or(|value| !previous.same_target(value)) => {
+                Some(previous.target().authoritative(manifest))
+            }
+            None => carried.cloned().map(|target| target.authoritative(manifest))
+                .filter(|end| current.as_ref().is_none_or(|value| !end.same_target(value))),
+            _ => None,
+        };
+        if let Some(end) = end && !self.push(end) {
             return;
         }
         if let Some(current) = current {
@@ -212,7 +231,62 @@ impl PoseMailbox {
     }
 }
 
+pub(super) fn remember_sent(state: &mut EmbeddedAuthorPreviewState, sequence: u64) {
+    let Some(credit) = state.applied_pose_targets.as_mut() else { return; };
+    if credit.pose_flight.is_some() || state.pending_pose_targets.is_some()
+        || !state.enabled || credit.session != state.session || credit.generation != state.generation
+        || !state.ready.as_ref().is_some_and(|ready| ready.sequence == sequence
+            && ready.session == credit.session && ready.generation == credit.generation
+            && ready.scene_id == credit.scene_id.as_str())
+    {
+        return;
+    }
+    let Some((key, version, _)) = &state.offered else { return; };
+    let mailbox = match key {
+        Key::SubscenePose => &state.subscene_pose,
+        Key::TerrainPose => &state.terrain_pose,
+        _ => return,
+    };
+    // 队首只合并同目标的更新；若已换目标，结束帧必先于新目标。
+    if let Some((_, pose)) = mailbox.queue.front() {
+        credit.pose_flight = Some((sequence, version.present, pose.target()));
+    }
+}
+
+pub(super) fn settle_ack(state: &mut EmbeddedAuthorPreviewState) {
+    let sequence = state.acknowledged_sequence;
+    // 只结算宿主真正送出的姿态，编码就绪或其他作者域的回执均不能改变当前目标。
+    let Some(credit) = state.applied_pose_targets.as_mut() else { return; };
+    let Some((_, active, target)) = credit.pose_flight.take_if(|(sent, _, _)| *sent == sequence) else {
+        return;
+    };
+    let slot = match target {
+        EndTarget::Subscene(_) => &mut credit.subscene_end,
+        EndTarget::Terrain(_) => &mut credit.terrain_end,
+    };
+    *slot = active.then_some(target);
+}
+
+/// 只从真实采用记录交接结束职责，连续快照不能带回已经确认的结束帧。
+pub(super) fn carry_ends(state: &EmbeddedAuthorPreviewState, next: &mut PoseTargetCredit) {
+    let Some(old) = state.pending_pose_targets.as_ref().or(state.applied_pose_targets.as_ref())
+        .filter(|old| state.enabled && old.session == next.session
+            && old.generation == next.generation && old.scene_id == next.scene_id)
+    else { return; };
+    let carry = |previous: &Option<EndTarget>| {
+        previous.as_ref().filter(|id| match id {
+            EndTarget::Subscene(id) => next.targets.subscenes.contains(id),
+            EndTarget::Terrain(id) => next.targets.terrains.contains(id),
+        }).cloned()
+    };
+    next.subscene_end = carry(&old.subscene_end);
+    next.terrain_end = carry(&old.terrain_end);
+}
+
 pub(super) fn observe(world: &World, state: &mut EmbeddedAuthorPreviewState, map: &SceneId) {
+    if !state.enabled || state.pending_pose_targets.is_some() {
+        return; // 本轮完整快照尚未确认，不能依据旧名单提前编码。
+    }
     let Some(draft) = ScenePreviewSources::live_scene(world).filter(|draft| draft.scene_id == map) else {
         return;
     };
@@ -221,6 +295,11 @@ pub(super) fn observe(world: &World, state: &mut EmbeddedAuthorPreviewState, map
             && known.generation == state.generation
             && &known.scene_id == map
     });
+    if let Some((sent, _, _)) = known.and_then(|credit| credit.pose_flight.as_ref())
+        && state.ready.as_ref().is_none_or(|ready| ready.sequence != *sent)
+    {
+        return; // 断源后队首已撤销，待上一帧真实采用再判断旧目标是否仍需结束。
+    }
     let subscene = (world.resource::<ScenePreviewSources>().subscene_target)(world);
     let subscene = subscene
         .filter(|id| known.is_some_and(|known| known.targets.subscenes.contains(id)))
@@ -246,8 +325,8 @@ pub(super) fn observe(world: &World, state: &mut EmbeddedAuthorPreviewState, map
             preview: Some(*pose),
             active: true,
         });
-    state.subscene_pose.observe(subscene, draft.manifest);
-    state.terrain_pose.observe(terrain, draft.manifest);
+    state.subscene_pose.observe(subscene, draft.manifest, known.and_then(|k| k.subscene_end.as_ref()));
+    state.terrain_pose.observe(terrain, draft.manifest, known.and_then(|k| k.terrain_end.as_ref()));
 }
 
 pub(super) fn acknowledge(world: &mut World, state: &mut EmbeddedAuthorPreviewState) {
@@ -264,7 +343,7 @@ pub(super) fn acknowledge(world: &mut World, state: &mut EmbeddedAuthorPreviewSt
 
 pub(super) fn retire_stale(world: &mut World, state: &mut EmbeddedAuthorPreviewState) {
     let (enabled, session, generation) = (state.enabled, state.session, state.generation);
-    let stale = |credit: &super::resources::PoseTargetCredit| {
+    let stale = |credit: &PoseTargetCredit| {
         !enabled || credit.session != session || credit.generation != generation
     };
     let pending = if state.pending_pose_targets.as_ref().is_some_and(stale) {

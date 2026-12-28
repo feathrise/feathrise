@@ -12,6 +12,8 @@ pub(super) fn advance(world: &mut World) {
     let mut state = world
         .remove_resource::<EmbeddedAuthorPreviewState>()
         .unwrap();
+    // 同图换画布也会短暂断源，必须先结算已到的姿态回执，再撤下旧正文与队列。
+    super::poses::settle_ack(&mut state);
     let mut current = source::identity(world, &state);
     if current != state.identity {
         state.epoch = state.epoch.wrapping_add(1);

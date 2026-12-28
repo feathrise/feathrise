@@ -79,4 +79,9 @@ pub(super) struct PoseTargetCredit {
     pub revision: u64,
     pub scene_id: SceneId,
     pub targets: Arc<super::super::embedded_snapshot::EmbeddedPoseTargets>,
+    // 仅记录上一版确实显示、仍需接回的目标，不跨快照携带旧姿态或清单。
+    pub subscene_end: Option<super::poses::EndTarget>,
+    pub terrain_end: Option<super::poses::EndTarget>,
+    // 原单飞槽已发送的姿态。画布断源时正文须立即撤回，只有这个目标可等迟到回执。
+    pub pose_flight: Option<(u64, bool, super::poses::EndTarget)>,
 }

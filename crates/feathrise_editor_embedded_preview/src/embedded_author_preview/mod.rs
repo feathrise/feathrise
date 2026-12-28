@@ -42,17 +42,28 @@ pub fn invalidate(world: &mut World) {
     }
 }
 
+/// 仅在宿主已将作者正文交给实际发送队列时调用。编码就绪不代表运行端采用。
+pub fn preview_sent(world: &mut World, sequence: u64) {
+    if let Some(mut state) = world.get_resource_mut::<EmbeddedAuthorPreviewState>() {
+        poses::remember_sent(&mut state, sequence);
+    }
+}
+
 /// 登记实际发送的完整快照；最新 ready 不能替另一个在途版本提供对象存在信用。
 pub fn snapshot_sent(world: &mut World, session: u64, generation: u64, revision: u64,
     scene_id: feathrise_scene_content::SceneId,
     targets: std::sync::Arc<super::embedded_snapshot::EmbeddedPoseTargets>) {
     let Some(mut state) = world.get_resource_mut::<EmbeddedAuthorPreviewState>() else { return; };
+    // 接收回执与发送快照可在同一次宿主轮询中发生，来源系统此时还未消费回执。
+    poses::settle_ack(&mut state);
     // 宿主可在本帧发送完整快照时推进场景代次，不能等下一帧 configure 才承认这次在途身份。
     state.session = session;
     state.generation = generation;
-    let old = state.pending_pose_targets.replace(resources::PoseTargetCredit {
-        session, generation, revision, scene_id, targets,
-    });
+    let mut next = resources::PoseTargetCredit {
+        session, generation, revision, scene_id, targets, subscene_end: None, terrain_end: None, pose_flight: None,
+    };
+    poses::carry_ends(&state, &mut next);
+    let old = state.pending_pose_targets.replace(next);
     world.resource_mut::<feathrise_editor_core::retirement::AuthoringRetirement>().push(old);
 }
 

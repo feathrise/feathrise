@@ -610,6 +610,16 @@ fn compute_prepared(report: &Value) -> bool {
         })
 }
 
+// 实体编号只在原 World 中有意义。取消时整图修订可推进，三次取证仍须是同一场景代次的同一根。
+fn terrain_pose_root(capture: &Value) -> Option<[u64; 4]> {
+    Some([
+        capture["pid"].as_u64()?,
+        capture["world_id"].as_u64()?,
+        capture["scene_generation"].as_u64()?,
+        capture["content"]["object_pose"]["actual"]["entity"].as_u64()?,
+    ])
+}
+
 /// 协调器在进程结束后重新读取独立截图回执，并复核手势边界与历史；不能只相信passed字段。
 pub(super) fn verify(directory: &Path, report: &Value, cube: &str) -> Result<(), String> {
     let proof = &report["continuous_previews"];
@@ -657,11 +667,11 @@ pub(super) fn verify(directory: &Path, report: &Value, cube: &str) -> Result<(),
     let terrain_first = find("terrain_first_pose_while_held")?;
     let terrain_second = find("terrain_second_pose_while_held")?;
     let terrain_cancel = find("terrain_cancel_restored_without_history")?;
-    let entity = &terrain_first["capture"]["content"]["object_pose"]["actual"]["entity"];
+    let root = terrain_pose_root(&terrain_first["capture"]).ok_or("整体地形预览缺少运行根身份")?;
     for entry in [terrain_first, terrain_second, terrain_cancel] {
         if entry["author"]["undo_len"] != undo + 2
             || entry["input"]["author_pose"] != terrain_first["input"]["author_pose"]
-            || entry["capture"]["content"]["object_pose"]["actual"]["entity"] != *entity
+            || terrain_pose_root(&entry["capture"]) != Some(root)
         {
             return Err("整体地形预览更换了实际根、污染来源或增加了历史".into());
         }
@@ -788,6 +798,22 @@ fn verify_numeric_inputs(entries: &[Value]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn terrain_pose_root_allows_snapshot_progress_but_rejects_reused_entity_numbers() {
+        let mut capture = json!({"pid":12,"world_id":34,"scene_generation":1,"revision":36,
+            "content":{"object_pose":{"actual":{"entity":77}}}});
+        let root = terrain_pose_root(&capture).unwrap();
+        capture["revision"] = json!(38);
+        assert_eq!(terrain_pose_root(&capture), Some(root));
+        for key in ["pid", "world_id", "scene_generation"] {
+            let mut changed = capture.clone();
+            changed[key] = json!(99);
+            assert_ne!(terrain_pose_root(&changed), Some(root), "{key}");
+        }
+        capture["content"]["object_pose"]["actual"]["entity"] = json!(78);
+        assert_ne!(terrain_pose_root(&capture), Some(root));
+    }
+
     #[test]
     fn numeric_evidence_rejects_domain_only_success_without_public_capture_and_escape() {
         let mut entries:Vec<Value>=[

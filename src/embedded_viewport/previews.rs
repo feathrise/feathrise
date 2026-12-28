@@ -141,6 +141,9 @@ pub(super) fn sync(world: &mut World, runtime: &mut Runtime, status: &mut Embedd
             },
             status,
         ) {
+            if ready.kind == PreviewKind::AuthorDomain {
+                feathrise_editor_embedded_preview::embedded_author_preview::preview_sent(world, ready.sequence);
+            }
             *runtime.previews.slot(ready.kind) = Some(Flight {
                 sequence: ready.sequence,
                 started: Instant::now(),
