@@ -289,7 +289,8 @@ async fn prepare(
             foci.push(p);
         }
     }
-    let resident = feathrise_scene::build_volume_display(objects, &source, &foci, lods).await?;
+    let resident: feathrise_scene::VolumeDisplayBuild =
+        feathrise_scene_terrain::volume::build_volume_display(objects, &source, &foci, lods).await?;
     let meshes = resident.meshes;
     if meshes.is_empty() {
         return Err("当前落笔邻域没有可用体积表面".into());
