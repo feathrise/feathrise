@@ -10,6 +10,16 @@ pub struct MaterialSlot {
     pub primitive: usize,
 }
 
+/// 拖入纹理时由作者明确指定。颜色空间取决于槽位，同一张图也可能有不同的采样器。
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextureSlot {
+    BaseColor,
+    Normal,
+    MetallicRoughness,
+    Occlusion,
+    Emissive,
+}
+
 impl MaterialSlot {
     /// 调用方已取得该实例独占的网格描述。只写明示图元，默认材质在 glTF 中省略字段。
     pub(super) fn write(self, mesh: &mut Value, material: Option<usize>) -> Result<(), String> {

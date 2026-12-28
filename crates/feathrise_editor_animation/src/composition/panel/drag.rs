@@ -33,9 +33,6 @@ fn drop_onto_file(
     let Some(mouse) = mouse.as_deref() else {
         return;
     };
-    let hovered_slot = || buttons.iter().find_map(|(b, c, v, n)| match b {
-        Button::Slot(row) if c.cursor_over() && v.get() && !n.is_empty() => Some(*row), _ => None,
-    });
     let host = &context.host;
     if !context.window_accepts_input() || context.guard.blocked() || !host.open || host.closing
         || host.switching_scene || host.weights_own_viewport || host.geometry_owns_viewport
@@ -57,8 +54,9 @@ fn drop_onto_file(
         panel.drag = state.can_freeze_transfer(&row.path).then(|| panel.freeze_row(&selection, row)).flatten();
     }
     let Some(source) = panel.drag.as_ref() else { return; };
-    let material = source.kind() == ContentKind::Material;
-    let local = material && panel.path.as_ref() == Some(&source.origin)
+    let kind = source.kind();
+    let targets_slot = source.targets_slot();
+    let local = kind == ContentKind::Material && panel.path.as_ref() == Some(&source.origin)
         && panel.tab == source.tab && panel.shown.as_ref().is_some_and(|shown| Arc::ptr_eq(shown, &source.document));
     // 侧栏的同文件材质替换不需要独立标签，跨文件操作始终要求实际按下的来源标签继续存活。
     if !(source.live(&state, &media) || local && source.tab.is_none() && state.can_freeze_transfer(&source.origin)
@@ -85,15 +83,15 @@ fn drop_onto_file(
         Some((tab.1, path))
     }).or_else(|| {
         let tab = media.expanded.as_ref()?;
-        if material || host.glb_drop_hover != Some(tab.id) || source.tab == Some(tab.id)
+        if targets_slot || host.glb_drop_hover != Some(tab.id) || source.tab == Some(tab.id)
             || preview.selected_tab != Some(tab.id) || !media.active(host.tab) { return None; }
         let path = checked_clip_path(&source.root, &tab.path).ok()?;
         (path != source.origin).then_some((tab.id,path))
     });
-    let hint = destination.as_ref().filter(|_| !material)
+    let hint = destination.as_ref().filter(|_| !targets_slot)
         .and_then(|(_, path)| path.strip_prefix(&host.asset_root).ok()).map(|p| p.display().to_string());
     // 拖放先于面板输入，补齐属性也会推进修订。按当前唯一节点确认落点，改选或投影中均不得写旧槽。
-    let hit = if material && panel.slots_open && !state.busy() && !state.in_place_rig_preview()
+    let hit = if targets_slot && panel.slots_open && !state.busy() && !state.in_place_rig_preview()
         && context.available(&preview, &media) && preview.selected_path.as_deref().is_some_and(|p| selection.matches_file(&host.asset_root, p))
         && panel.tab == media.expanded.as_ref().filter(|_| media.active(host.tab)).map(|tab| tab.id)
         && panel.tab.is_none_or(|id| preview.selected_tab == Some(id))
@@ -101,18 +99,25 @@ fn drop_onto_file(
         && selection.path == panel.path && selection.pending_rig_node.is_none()
         && selection.single_item().is_some_and(|item| item.kind == ContentKind::Node && Some(item.id) == panel.slot_node)
         && host.glb_drop_hover.is_none() && !over_tab
-    { hovered_slot() } else { None };
+    {
+        buttons.iter().find_map(|(button, cursor, visible, node)| {
+            (matches!(button, Button::Slot(_) | Button::Texture(..))
+                && cursor.cursor_over() && visible.get() && !node.is_empty()).then_some(*button)
+        })
+    } else { None };
     if panel.drop_hint != hint { panel.drop_hint = hint; }
     if !mouse.just_released(MouseButton::Left) {
-        if hit != panel.slot_hover { panel.slot_hover = hit; }
+        let hover = hit.filter(|b| matches!((kind, b),
+            (ContentKind::Material, Button::Slot(_)) | (ContentKind::Texture, Button::Texture(..))));
+        if hover != panel.slot_hover { panel.slot_hover = hover; }
         return;
     }
     let source = panel.drag.take().unwrap();
     panel.slot_hover = None;
-    if material {
+    if targets_slot {
         if let Some(slot) = hit {
-            if local {
-                material::drop_material(&mut panel, &mut state, source.spans[0].first, slot);
+            if local && let Button::Slot(row) = slot {
+                material::drop_material(&mut panel, &mut state, source.spans[0].first, row);
             } else {
                 panel.show_feedback = true;
                 if let Err(error) = material::drop_external(&mut panel, &mut state, source, slot) {

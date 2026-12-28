@@ -255,10 +255,17 @@ pub(super) fn sync(
             Button::Overwrite => (confirming, false),
             Button::Confirm => (!confirming, false),
             Button::Slots => (controls.is_some(), panel.slots_open),
-            Button::Slot(i) => {
+            Button::Slot(i) | Button::Texture(i, _) => {
                 let slot = panel.slot_page * material::SLOTS + i;
-                (current.zip(panel.slot_node).is_some_and(|(d,n)| slot < d.material_slot_count(n)),
-                    if panel.drag.as_ref().is_some_and(|c| c.kind() == ContentKind::Material) { panel.slot_hover == Some(i) } else { panel.active_slot == Some(slot) })
+                let drag = panel.drag.as_ref().filter(|source| source.targets_slot());
+                let texture = matches!(button, Button::Texture(..));
+                let show = panel.slots_open && controls.is_some()
+                    && current.zip(panel.slot_node).is_some_and(|(d,n)| slot < d.material_slot_count(n))
+                    && (!texture || writable && tab.is_some() && drag.is_some_and(|source|
+                        source.kind() == ContentKind::Texture && panel.path.as_ref() != Some(&source.origin)));
+                let active = if drag.is_some() { panel.slot_hover == Some(*button) }
+                    else { !texture && panel.active_slot == Some(slot) };
+                (show, active)
             }
             Button::SlotsPrevious => (panel.slot_page > 0, false),
             Button::SlotsNext => (current.zip(panel.slot_node).is_some_and(|(d,n)| (panel.slot_page + 1) * material::SLOTS < d.material_slot_count(n)), false),

@@ -12,6 +12,10 @@ impl Copied {
         self.spans[0].kind
     }
 
+    pub(super) fn targets_slot(&self) -> bool {
+        matches!(self.kind(), ContentKind::Material | ContentKind::Texture)
+    }
+
     pub(super) fn live(&self, state: &AnimationEditorState, media: &AssetPreviewWorkspace) -> bool {
         media.tabs().any(|tab| Some(tab.id) == self.tab && self.root.join(&tab.path) == self.origin)
             && self.live_file(state).is_ok()
@@ -44,7 +48,7 @@ impl State {
         let document = self.shown.as_ref()?;
         let kind = spans.first()?.kind;
         if document.read_only
-            || (kind == ContentKind::Node && self.tab.is_none())
+            || (matches!(kind, ContentKind::Node | ContentKind::Texture) && self.tab.is_none())
         {
             return None;
         }
@@ -63,14 +67,15 @@ impl State {
     pub(super) fn freeze_row(&self, selection: &GlbTreeSelection, row: &GlbTreeRow) -> Option<Copied> {
         if selection.projecting || self.path.as_ref() != Some(&row.path) { return None; }
         let kind = row.item.kind;
-        if kind != ContentKind::Material && selection.contains(&row.path, row.item) {
+        if !matches!(kind, ContentKind::Material | ContentKind::Texture) && selection.contains(&row.path, row.item) {
             return self.freeze(selection);
         }
-        // 材质拖动只取命中的一行。未选中的模型或动作不借用另一组选区。
+        // 槽位只接收按下的单行。图像本身没有纹理的采样器，不能替代纹理行。
         let doc = self.shown.as_ref()?;
         let first = match kind {
             ContentKind::Animation if doc.clip_position(row.item.id).is_some() => row.item.id,
-            ContentKind::Material | ContentKind::Node if row.item.id < doc.content_count(kind) => row.item.id,
+            ContentKind::Material | ContentKind::Texture | ContentKind::Node
+                if row.item.id < doc.content_count(kind) => row.item.id,
             _ => return None,
         };
         self.snapshot(Arc::from([ContentSpan { kind, first, last: first }]))
