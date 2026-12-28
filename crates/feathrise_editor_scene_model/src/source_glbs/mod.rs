@@ -454,15 +454,7 @@ fn source_path_impl(root: &Path, relative: &str, allow_scene: bool) -> Result<Pa
         return Err("场景树源编辑需要项目内的 GLB 文件".into());
     }
     // 受摆放协议管理的主场景 GLB 由场景保存器生成，直接写文件会丢失摆放身份。
-    if !allow_scene && path.file_name().is_some_and(|name| {
-        name.eq_ignore_ascii_case(feathrise_scene_content::SCENE_PLACEMENTS_GLB_FILE_NAME)
-    }) && path.parent().is_some_and(|parent| {
-        parent
-            .join(feathrise_scene_content::SCENE_MANIFEST_FILE_NAME)
-            .is_file()
-    }) {
-        return Err("主场景 GLB 由场景草稿保存，请使用主场景节点的编辑入口".into());
-    }
+    if !allow_scene { feathrise_editor_assets::files::check_standalone_glb(&path)?; }
     let canonical_root = root
         .canonicalize()
         .map_err(|error| format!("无法解析资产目录：{error}"))?;

@@ -18,11 +18,12 @@ mod selection;
 pub use cleanup::{GlbCleanupItem, GlbCleanupPreview};
 pub use dependencies::{GlbDependencies, GlbDependency, GlbDependencyIssue, GlbResourceId, GlbResourceUse};
 pub use references::{visit_material_textures, visit_texture_images};
+pub(in crate::data) use references::check_transfer_metadata;
 pub(super) use references::animation_pointer;
 pub(super) use nodes::collect_subtrees;
 use references::References;
 
-fn active(cancel: &AtomicBool) -> Result<(), String> {
+pub(super) fn active(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Acquire) { Err("GLB 资源操作已取消".into()) } else { Ok(()) }
 }
 

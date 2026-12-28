@@ -358,11 +358,51 @@ pub enum BakeTarget {
     ConfirmRootMotion { clips: Arc<RootMotionClips>, moving: bool },
 }
 
+/// 来源和替换目标各自使用所在文档的稳定编号，名称只供显示和追加命名。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClipImportAction {
+    Append(String),
+    Skip,
+    Replace(usize),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipImportRow {
+    pub source: usize,
+    pub action: ClipImportAction,
+    pub conflict: bool,
+    pub filtered: usize,
+}
+
+/// 预检只给面板交付决策所需的目录，不复制动作曲线。多套骨架时由作者明确选择目标。
+#[derive(Clone, Debug)]
+pub struct ClipImportPlan {
+    pub rows: Vec<ClipImportRow>,
+    pub skins: Vec<usize>,
+    pub skin: Option<usize>,
+    pub filtered: usize,
+    pub conflicts: bool,
+    pub adapt: bool,
+    /// 预检、试播和确认各有票据，但一次跨标签导入始终共用原任务的取消信号。
+    pub cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub source_identity: std::sync::Weak<()>,
+    pub target_identity: std::sync::Weak<()>,
+}
+
+impl ClipImportPlan {
+    pub fn requires_confirmation(&self) -> bool {
+        self.conflicts || self.skins.len() > 1 || self.adapt
+    }
+}
+
 pub enum Command {
     Bake { expected: Arc<super::data::AnimationDocument>, clip: usize, fps: u32, cancel: Arc<std::sync::atomic::AtomicBool>, target: BakeTarget },
     GenerateMotions { expected: Arc<super::data::AnimationDocument>, request: super::motion::MotionRequest },
     ImportClips {
         source: Arc<super::data::AnimationDocument>, rows: Arc<[super::data::ContentSpan]>, adapt: bool,
+        plan: Option<Arc<ClipImportPlan>>,
+        /// 预览已按当前方案构造全部动作。确认时沿用同一笔历史，避免重新映射或靠名称猜测目标。
+        prepared: Option<super::resources::Edit>,
         ticket: std::sync::Weak<()>,
     },
     CreateClip,

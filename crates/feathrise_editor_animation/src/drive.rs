@@ -167,7 +167,7 @@ pub(super) fn drive(
         || !media.active(host.tab) && state.rig_bake.as_ref().is_none_or(|b| b.requires_asset_tab
             && !(b.root_motion && media.animation_target(host.tab).is_some_and(|(tab, path)|
                 preview.selected_tab == Some(tab) && state.active.as_ref().is_some_and(|p| *p == documents.asset_root().join(path)))))
-        || state.composition_output.is_none() && state.rig_bake.is_none()
+        || state.rig_bake.is_none()
             && escape) {
         state.composition_ticket = None;
     }
@@ -177,6 +177,25 @@ pub(super) fn drive(
         state.timeline_held = false;
     }
 
+    let selection_changed = state.export_selection.is_some_and(|id| tree.as_ref().is_none_or(|s| s.revision != id));
+    if state.export_guard.as_ref().is_some_and(|guard| escape || selection_changed
+        || !guard.current(&state, host, &media, &preview) || !context.window_accepts_input())
+    {
+        state.export_guard = None;
+        state.export_selection = None;
+        state.export_overwrite = None;
+    }
+    if state.composition_output.as_ref().is_some_and(|p| selection_changed || host.reserves_file(p)
+        || state.transfer_blocked.contains(p) || state.source_write_blocker(p).is_some()
+        || state.sessions.source_drafts(p).next().is_some())
+    {
+        state.composition_ticket = None;
+    }
+    if let Some(proposal) = &state.ready_import && (escape || !context.window_accepts_input()
+        || !proposal.transfer.current(&state, host, &media, &preview))
+    {
+        proposal.transfer.cancel.store(true, std::sync::atomic::Ordering::Release);
+    }
     // Esc 和任何一次身份失配都不可逆地撤销本次跨文件请求，迟到的成功结果也不能进入历史。
     if let Some(transfer) = &state.transfer_work
         && (escape || state.composition_ticket.is_none() || !context.window_accepts_input()
@@ -184,6 +203,10 @@ pub(super) fn drive(
     {
         transfer.cancel.store(true, std::sync::atomic::Ordering::Release);
         state.composition_ticket = None;
+    }
+    if state.export_pending.is_some() {
+        let owner = state.transfer_work.as_ref().is_some_and(|guard| guard.current(&state, host, &media, &preview));
+        super::composition::start_export(&mut state, owner);
     }
     // 动作命令先经 pending，再交给唯一任务槽。切签若恰好发生在这两步间，不能向新目标发起旧命令。
     if state.transfer_work.is_some() && state.work.is_none() && (state.composition_ticket.is_none()
@@ -310,8 +333,10 @@ pub(super) fn drive(
         } else { false };
         let reserved_read = (moved_during_read || documents.reserves_file(&work.path))
             && matches!(&completed, TaskResult::Load(_) | TaskResult::RigLoad { .. } | TaskResult::Unchanged | TaskResult::DirtySourceChanged);
-        let completed =
-            if history_rejected.is_some() || expired_cleanup || reserved_read
+        // 原子发布后的事实必须交回，即使取消与回读发生在同一帧。
+        let completed = if matches!(&completed, TaskResult::Exported(_)) {
+            Some(completed)
+        } else if history_rejected.is_some() || expired_cleanup || reserved_read
                 || (stale_source && matches!(&completed, TaskResult::Unchanged | TaskResult::DirtySourceChanged | TaskResult::Load(_)))
                 || cancelled_bake.is_some() || ((batch || bake.is_some() || transfer.is_some())
                     && (!composition_current || !is_current || stale_source))
@@ -370,22 +395,23 @@ pub(super) fn drive(
                     super::mix::publish(&mut state, snapshot, duration, events, motion);
                 }
                 TaskResult::Exported(result) => {
-                    if is_current {
-                        state.selection_written = matches!(result, Ok(SelectionOutput::Written(_)));
-                        state.status = match result {
-                            Ok(SelectionOutput::Written(path)) => format!("所选内容已另存为 {}", path.display()),
-                            Ok(SelectionOutput::ConfirmOverwrite { path, baseline }) if composition_current => {
-                                let status = format!("目标已存在，确认覆盖 {} 或更改文件名", path.display());
-                                if let Some(session) = state.sessions.get(&work.path) {
-                                    state.export_overwrite = Some((Arc::downgrade(&session.document), path, baseline));
-                                }
-                                status
-                            }
-                            Ok(SelectionOutput::ConfirmOverwrite { .. }) => "来源文件已改变，请重新选择另存内容".to_owned(),
-                            Err(error) => error,
-                        };
+                    let owner = is_current && !stale_source && transfer.as_ref()
+                        .is_some_and(|guard| guard.current(&state, host, &media, &preview));
+                    let valid = owner && composition_current && transfer.as_ref()
+                        .is_some_and(|guard| !guard.cancel.load(std::sync::atomic::Ordering::Acquire));
+                    let written = matches!(&result, Ok(SelectionOutput::Written(_)));
+                    if owner && !valid && !written { state.status = "所选另存已取消，原草稿保留".into(); }
+                    let error = result.is_err() && transfer.is_none() && is_current && composition_current && !stale_source;
+                    super::composition::finish_export(&mut state, &work.path, valid || owner && written || error, result);
+                    state.export_guard = if state.export_overwrite.is_some() { transfer.clone() } else { None };
+                }
+                TaskResult::ImportPlanned(Ok(proposal)) => state.ready_import = Some(proposal),
+                TaskResult::ImportPreview(Ok(preview)) => {
+                    if let Some(request) = transfer.clone() {
+                        super::mix::publish_clip_preview(&mut state, preview, request);
                     }
                 }
+                TaskResult::ImportPlanned(Err(error)) | TaskResult::ImportPreview(Err(error)) => state.status = error,
                 TaskResult::Copied(result) => match result {
                     Ok(clipboard) => {
                         if let Some(old) = state.clipboard.replace(clipboard) {
@@ -541,6 +567,8 @@ pub(super) fn drive(
                             let transfer_edit = matches!(applied_edit, Some(Edit::Structure {
                                 origin:StructureOrigin::ObjectImport | StructureOrigin::MaterialImport, ..
                             } | Edit::AppendClips { cross_file:true, .. }));
+                            let replaced_clips = matches!(applied_edit, Some(Edit::AppendClips { replacements, .. })
+                                if !replacements.is_empty());
                             let clip_metadata = matches!(applied_edit, Some(Edit::RenameClip { .. } | Edit::Event { .. }));
                             let events_changed = matches!(applied_edit, Some(Edit::Event { .. }));
                             let joint_limit = matches!(applied_edit, Some(Edit::JointLimit { .. }));
@@ -592,7 +620,7 @@ pub(super) fn drive(
                             if !asset_edit { session.pose = None; }
                             if structure || resized.is_some() || bake.is_some() { session.foot_start = None; }
                             if structure { session.selected_node = session.selected_node.filter(|&node| node < session.document.nodes.len()); }
-                            clips_changed = previous.clips.len() != session.document.clips.len();
+                            clips_changed = replaced_clips || previous.clips.len() != session.document.clips.len();
                             channels_changed = !clips_changed && !asset_edit
                                 && session.document.clips.get(target.0).zip(previous.clips.get(target.0))
                                     .is_some_and(|(next, old)| next.channels.len() != old.channels.len());
@@ -808,7 +836,7 @@ pub(super) fn drive(
         // 释放占用原作者工作槽，不 detach GC；旧结果完整归还前不再启动下一份大文档工作。
         let retired = state.retired.take().expect("已确认单份待释放所有权");
         release_retired(&mut state, retired);
-    } else if state.work.is_none() && state.mesh_geometry_transition.is_none() {
+    } else if state.work.is_none() && state.mesh_geometry_transition.is_none() && state.ready_import.is_none() {
         if let Some(request) = state.pending_model.take() {
             let action = match request.action {
                 ModelDocumentAction::Save => PendingAction::Save,
@@ -899,7 +927,7 @@ pub(super) fn drive(
     }));
     let pose_ready = runtime.as_deref().zip(binding.as_deref())
         .is_some_and(|(runtime, binding)| runtime.model_pose_published(&state, &preview, binding));
-    if state.visible && state.playing && !state.busy()
+    if state.visible && state.playing && !state.playback_busy()
         && (!wait_for_model || pose_ready)
     {
         let delta = time.delta_secs_f64().min(0.1) * f64::from(state.speed);

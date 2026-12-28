@@ -94,7 +94,13 @@ impl GlbStructure {
     }
 
     /// 完整目录和显示用的单网格目录共用同一读取器。只调整私有目录，保留原始文件的偏移。
-    pub fn geometry_reader(&self, mut root: gltf::json::Root) -> Result<(gltf::Document, Vec<Arc<[u8]>>), String> {
+    pub fn geometry_reader(&self, root: gltf::json::Root) -> Result<(gltf::Document, Vec<Arc<[u8]>>), String> {
+        self.geometry_reader_with_views(root, Some)
+    }
+
+    /// 选区只投影引用的视图。未选草稿块没有对应编号，其余仍须核对原偏移和长度。
+    pub(super) fn geometry_reader_with_views(&self, mut root: gltf::json::Root, view_index: impl Fn(usize) -> Option<usize>)
+        -> Result<(gltf::Document, Vec<Arc<[u8]>>), String> {
         // gltf 1.4 的 POSITION 范围校验会直接下标访问，先排除损坏的引用。
         for primitive in root.meshes.iter().flat_map(|mesh| &mesh.primitives) {
             if primitive.attributes.values().any(|index| index.value() >= root.accessors.len()) {
@@ -103,7 +109,8 @@ impl GlbStructure {
         }
         let mut buffers = self.base_buffers()?;
         for block in &self.geometry {
-            let view = root.buffer_views.get_mut(block.slot.view).ok_or("缺少草稿缓冲视图")?;
+            let Some(index) = view_index(block.slot.view) else { continue; };
+            let view = root.buffer_views.get_mut(index).ok_or("缺少草稿缓冲视图")?;
             if view.buffer.value() != 0
                 || view.byte_offset.map(|v| v.0).unwrap_or(0) != block.slot.offset as u64
                 || view.byte_length.0 != block.bytes.len() as u64

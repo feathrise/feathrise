@@ -10,6 +10,8 @@ mod humanoid;
 mod materials;
 #[path = "tests/dependencies.rs"]
 mod dependencies;
+#[path = "tests/skin_selection.rs"]
+mod skin_selection;
 #[path = "tests/cleanup.rs"]
 mod cleanup;
 #[path = "tests/cleanup_scale.rs"]

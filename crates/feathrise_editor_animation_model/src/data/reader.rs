@@ -191,12 +191,7 @@ impl AnimationDocument {
         let morph_nodes = read_morph_nodes(json);
         let mut clips = Vec::new();
         for (clip_index, animation) in array(json, "animations").iter().enumerate() {
-            let name = animation
-                .get("name")
-                .and_then(Value::as_str)
-                .filter(|name| !name.trim().is_empty())
-                .map(str::to_owned)
-                .unwrap_or_else(|| format!("动画 {}", clip_index + 1));
+            let name = Self::clip_display_name(animation, clip_index).into_owned();
             let mut channels = Vec::new();
             for (channel_index, channel) in array(animation, "channels").iter().enumerate() {
                 match read_channel(json, &buffers, &nodes, &morph_nodes, animation, channel, channel_index) {

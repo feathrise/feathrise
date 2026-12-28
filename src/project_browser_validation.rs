@@ -4,6 +4,7 @@ pub(crate) mod fixture;
 mod root_motion;
 mod cleanup;
 mod object_copy;
+mod multi_source;
 
 use bevy::prelude::Vec3;
 use crate::{build_process::{self, BuildControl}, project::Project};
@@ -49,6 +50,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
 
 fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
     let purpose = match std::env::var(CHARACTER).as_deref() {
+        Ok("multi-source") => "多来源组合验收",
         Ok("object-copy") => "模型复制验收",
         Ok("root-motion") => "跨比例根运动验收",
         Ok("cleanup") => "GLB主动清理验收",
@@ -94,9 +96,12 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
             command.env(CHARACTER, &mode);
             run_window(&command, work, proof)?;
             return cleanup::verify(command, work, &assets, original, proof);
-        } else if mode == "object-copy" {
+        } else if matches!(mode.as_str(), "object-copy" | "multi-source") {
             proof["project_name"] = json!(name);
             command.env(CHARACTER, &mode);
+            if mode == "multi-source" {
+                return multi_source::exercise(command, work, &project, &assets, original, proof);
+            }
             return object_copy::exercise(command, work, &project, &assets, original, proof);
         }
         let contact = Case::read(&mode);
@@ -762,7 +767,8 @@ fn verify_clothing(assets: &Path, saved: &Path) -> Result<Value, String> {
 
 pub(crate) fn preflight(project: &Project) -> Result<Option<PathBuf>, String> {
     let Some(work) = std::env::var_os(ENV).map(PathBuf::from) else { return Ok(None); };
-    let output = if matches!(std::env::var(CHARACTER).as_deref(), Ok("reopen" | "cleanup-reopen" | "object-copy-reopen")) {
+    let output = if matches!(std::env::var(CHARACTER).as_deref(),
+        Ok("reopen" | "cleanup-reopen" | "object-copy-reopen" | "multi-source-reopen")) {
         if read_json(&work.join("window.json"))?["passed"] != true {
             return Err("缺少同工程编辑进程的验收回执".into());
         }

@@ -61,8 +61,14 @@ fn composition_imports_two_files_reopens_independently_and_exports_selected_depe
     };
     let mut selection = feathrise_editor_animation_model::request::GlbTreeSelection::default();
     selection.select(path.clone(), Some(chosen), false, false, false);
-    let selected = separate.resolve_content(&selection.document_spans(&path, &separate)).unwrap();
+    let rows = separate.tree_rows_checked(&selection.frozen_spans(&path), || false).unwrap();
+    let selected = separate.resolve_content(&rows).unwrap();
     assert_eq!(selected, [chosen]);
+    // 先倒序再跨文件复制，动作预检和所选另存必须命中同一段及其事件。
+    let mut other = AnimationDocument::from_glb_bytes(Path::new("other.glb"), MODEL.to_vec()).unwrap();
+    import(&other, &separate, &rows, false).unwrap().apply(&mut other, true).unwrap();
+    assert_eq!(other.clips[0].name, "行走");
+    assert_eq!(other.clips[0].events[0].name, "行走开始");
     selection.all_of_kind(&separate, ContentKind::Animation);
     assert_eq!(separate.resolve_content(&selection.document_spans(&path, &separate)).unwrap().len(), 2);
     let usage = separate.selection_dependencies(&selected, &std::sync::atomic::AtomicBool::new(false)).unwrap();

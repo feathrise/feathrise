@@ -9,6 +9,8 @@ use feathrise_editor_animation_model::{host::AnimationHost, media::ExpandedAsset
 use feathrise_editor_core::PresetWorkspaceTab;
 use std::fs;
 
+mod proposals;
+
 fn fixture() -> (TemporaryDirectory, App, State, Copied) {
     let temp = TemporaryDirectory::new();
     let (mut app, _, _) = app_context();

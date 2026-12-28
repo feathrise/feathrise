@@ -32,6 +32,7 @@ use std::{
 };
 mod dependencies;
 mod drag;
+mod import;
 mod mapping;
 mod material;
 mod material_preview;
@@ -41,7 +42,7 @@ mod quality_tests;
 mod transfer;
 mod view;
 use feathrise_editor_animation_model::retarget::contact::{ContactRequest, sockets};
-use output::export;
+pub(crate) use output::{finish_export, start_export};
 pub(crate) use view::{material_slots, scene};
 use view::sync;
 
@@ -73,6 +74,7 @@ enum Button {
     RootClose,
     Dependency(dependencies::Action),
     Map(mapping::Action),
+    Import(import::Action),
     Export,
     Confirm,
     Overwrite,
@@ -90,6 +92,7 @@ enum Button {
 pub(super) struct Copied {
     document: Arc<AnimationDocument>,
     spans: Arc<[ContentSpan]>,
+    kind: ContentKind,
     root: PathBuf,
     origin: PathBuf,
     tab: Option<u64>,
@@ -115,6 +118,8 @@ pub(crate) struct State {
     root: PathBuf,
     export: bool,
     exporting: bool,
+    output_request: Option<std::sync::Weak<crate::resources::TransferWork>>,
+    output_name: Option<PathBuf>,
     confirming: bool,
     show_feedback: bool,
     copied: Option<Copied>,
@@ -124,6 +129,7 @@ pub(crate) struct State {
     load_failed: bool,
     cleanable: bool,
     mapping: mapping::Editor,
+    review: Option<import::Review>,
     /// None 为常规目录，试播时记录当前版本以便按变化刷新同一组控件。
     motion: Option<(bool, bool, bool)>,
     // 面板只记作者挑选的确切版本。文档卸载或换代后要求重新指定武器。
@@ -152,7 +158,7 @@ pub(crate) fn install(app: &mut App) {
         )
         .add_systems(
             Update,
-            (mapping::poll, dependencies::poll, sync, dependencies::labels, mapping::labels, material::sync, view::feedback)
+            (mapping::poll, dependencies::poll, sync, dependencies::labels, mapping::labels, import::labels, material::sync, view::feedback)
                 .chain()
                 .in_set(AnimationSystems::Presentation)
                 .in_set(SceneEditorSystemSet::Presentation),
@@ -174,7 +180,14 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
             .iter(world).find_map(|(entity, node, visible)|
                 (visible.get() && node.size().min_element() > 1.).then_some(entity));
     }
+    if action == "p3-name" {
+        return world.query_filtered::<(Entity, &ComputedNode, &InheritedVisibility), With<import::ReviewName>>()
+            .iter(world).find_map(|(entity, node, visible)|
+                (visible.get() && node.size().min_element() > 1.).then_some(entity));
+    }
     let button = match action {
+        "export-cancel" => Button::Cancel,
+        key if key.starts_with("p3-") => Button::Import(import::validation_action(world, key)?),
         "copy" => Button::Copy,
         "copy-objects" => Button::CopyObjects,
         "paste-objects" => Button::PasteObjects,
@@ -280,12 +293,25 @@ fn queue_paste(
     state.pending = Some(PendingAction::Command(Command::ImportClips {
         source: source.document,
         rows: source.spans,
-        adapt,
+        adapt, plan: None, prepared: None,
         ticket: Arc::downgrade(state.composition_ticket.insert(Arc::new(()))),
     }));
     state.playing = false;
     state.changed();
     Ok(())
+}
+
+/// 撤销发布许可，保留原任务槽和输出路径，直到 worker 交还真实写入结果。
+fn cancel_output(panel: &mut State, state: &mut AnimationEditorState) -> bool {
+    let Some(request) = state.transfer_work.as_ref().filter(|request|
+        state.composition_output.is_some() && panel.output_request.as_ref()
+            .is_some_and(|owner| owner.ptr_eq(&Arc::downgrade(request)))) else { return false; };
+    request.cancel.store(true, std::sync::atomic::Ordering::Release);
+    state.composition_ticket = None;
+    state.status = if state.export_pending.is_some() { "所选另存已取消，原草稿保留" }
+        else { "正在取消所选另存，等待写入结果" }.into();
+    panel.output_request = None;
+    true
 }
 
 fn input(
@@ -299,10 +325,12 @@ fn input(
     mut selection: ResMut<GlbTreeSelection>,
     mut garment: ResMut<GarmentClipboard>,
     mut retirement: Option<ResMut<feathrise_editor_core::retirement::AuthoringRetirement>>,
-    cleanup_references: Option<Res<crate::resources::CleanupReferences>>,
+    (cleanup_references, runtime, binding): (Option<Res<crate::resources::CleanupReferences>>,
+        Option<Res<crate::preview::PreviewRuntime>>, Option<Res<crate::resources::BindingState>>),
     tree_rows: Query<(&GlbTreeRow, &RelativeCursorPosition, &InheritedVisibility)>,
     body: Query<&RelativeCursorPosition, With<Body>>,
-    mut fields: Query<(Entity, &mut EditableText), With<OutputName>>,
+    (mut fields, mut names): (Query<(Entity, &mut EditableText), With<OutputName>>,
+        Query<&mut EditableText, (With<import::ReviewName>, Without<OutputName>)>),
     keys: Option<Res<ButtonInput<KeyCode>>>,
     mut menu: MessageReader<GlbObjectCommand>,
 ) {
@@ -320,8 +348,37 @@ fn input(
         )
     };
     // 同帧取消优先于清理确认和导入。输入法独占的 Esc 不会撤销面板或后台任务。
-    if !available || contexts.p0().cancel_requested(keys.as_deref()) {
+    let escape = contexts.p0().cancel_requested(keys.as_deref());
+    if state.ready_import.is_some() || panel.review.is_some() {
+        let action = buttons.iter().find_map(|(b, click)| match b {
+            Button::Import(action) if click.is_clicked() => Some(*action), _ => None,
+        });
+        let closing = {
+            let c = contexts.p0();
+            escape || !c.window_accepts_input() || state.ready_import.as_ref().is_none_or(|p|
+                !p.transfer.current(&state, &c.host, &media, &preview)
+                    || p.transfer.cancel.load(std::sync::atomic::Ordering::Acquire))
+        };
+        if let Some(retirement) = retirement.as_deref_mut() {
+            let decision = if closing { Some(import::Action::Cancel) } else { action.filter(|_| available) };
+            if decision.is_some() { state.mouse_owned = true; }
+            import::input(&mut panel, &mut state, decision, names.single_mut().ok().as_deref_mut(), retirement,
+                |state| crate::preview::check_clip_import_preview(state, &preview, runtime.as_deref(), binding.as_deref()));
+        }
+        if panel.review.is_none() && let Some(mut focus) = contexts.p1() { focus.clear(); }
         return;
+    }
+    if !available || escape {
+        return;
+    }
+    // 已经核过摘要的旧路径不能被编辑框中的新名字继承。即使改回旧名也重新询问。
+    if state.export_overwrite.is_some() && panel.export && let Ok((_, edit)) = fields.single()
+        && output::destination(&panel.root, &edit.value().to_string()).ok().as_ref() != panel.output_name.as_ref()
+    {
+        state.export_guard = None;
+        state.export_selection = None;
+        state.export_overwrite = None;
+        panel.confirming = false;
     }
     // 忙碌提示也要核对菜单身份和快捷键归属，不能把旧标签的粘贴提示留给新文档。
     let command = command.filter(|GlbObjectCommand(binding, _)|
@@ -339,6 +396,7 @@ fn input(
         for (button, click) in &buttons {
             if !click.is_clicked() { continue; }
             match button {
+                Button::Cancel if cancel_output(&mut panel, &mut state) => {}
                 Button::Dependency(dependencies::Action::Close) => dependencies::close(&mut panel, retirement.as_deref_mut()),
                 Button::Dependency(_) | Button::Copy | Button::CopyObjects | Button::Paste
                     | Button::PasteObjects | Button::Adapt => panel.dependency_busy = true,
@@ -454,6 +512,7 @@ fn input(
             }
             return;
         }
+        Button::Import(_) => return,
         Button::CopyGarment => {
             let Some(item) = selection.single_item().filter(|item| tree_bound && !updated
                 && item.kind == ContentKind::Node && doc.material_slot_count(item.id) > 0) else { return };
@@ -499,7 +558,7 @@ fn input(
                 let previous = panel.copied.replace(copied);
                 if let Some(retirement) = retirement.as_deref_mut() { retirement.push(previous); }
             }
-            None => state.status = "请在独立 GLB 中选择同类模型节点或动画片段".into(),
+            None => state.status = "请选择模型节点、动画片段，或连同骨架选择可组合的内容".into(),
         },
         Button::MarkWeapon => {
             if !updated && tree_bound && let Some(item) = selection.single_item()
@@ -567,6 +626,9 @@ fn input(
             }
         }
         Button::Export => {
+            state.export_guard = None;
+            state.export_selection = None;
+            state.export_overwrite = None;
             if selection.frozen_spans(&path).is_empty() {
                 state.status = "请先选择要另存的 GLB 内容".into();
             } else if let Ok((entity, mut edit)) = fields.single_mut() {
@@ -601,44 +663,33 @@ fn input(
                 Ok(path) => path,
                 Err(error) => { state.status = error; state.changed(); return; }
             };
-            let spans = selection.frozen_spans(&path);
-            let overwrite = state
-                .export_overwrite
-                .take()
-                .filter(|(source, _, _)| {
-                    action == Button::Overwrite
-                        && std::sync::Weak::ptr_eq(source, &Arc::downgrade(&doc))
-                })
-                .map(|(_, path, baseline)| (path, baseline));
-            // 已确认覆盖时，上一笔后台回执还提供了实际磁盘路径，目录别名也不能绕过租约。
-            let target = overwrite.as_ref().map_or(&destination, |(confirmed, _)| confirmed);
-            if let Some(reason) = state.source_write_blocker(&destination).or_else(|| state.source_write_blocker(target)) {
-                state.status = reason.into();
+            if action == Button::Overwrite {
+                let context = contexts.p0();
+                if state.export_guard.as_ref().is_none_or(|guard|
+                    !guard.current(&state, &context.host, &media, &preview))
+                {
+                    state.status = "覆盖确认已过期，请重新选择另存内容".into();
+                    state.export_overwrite = None;
+                    state.export_guard = None;
+                    state.changed();
+                    return;
+                }
+            }
+            state.export_guard = None;
+            panel.output_name = Some(destination.clone());
+            if let Err(error) = output::queue(&mut panel, &mut state, &selection, destination, action == Button::Overwrite) {
+                state.status = error;
                 state.changed();
                 return;
             }
-            let generation = state
-                .model_generation
-                .as_ref()
-                .filter(|(p, _)| p == &path)
-                .map(|(_, g)| *g);
-            state.selection_written = false;
-            state.composition_output = Some(target.to_owned());
-            let ticket = Arc::downgrade(state.composition_ticket.insert(Arc::new(())));
-            state.work = Some(Work {
-                path,
-                generation,
-                task: IoTaskPool::get().spawn(async move {
-                    TaskResult::Exported(export(&root, &destination, doc, spans, overwrite, ticket))
-                }),
-            });
-            panel.exporting = true;
             if let Some(mut f) = contexts.p1() {
                 f.clear();
             }
         }
         Button::Cancel | Button::Confirm | Button::Overwrite => {
             panel.export = false;
+            state.export_guard = None;
+            state.export_selection = None;
             state.export_overwrite = None;
             if let Some(mut f) = contexts.p1() {
                 f.clear();

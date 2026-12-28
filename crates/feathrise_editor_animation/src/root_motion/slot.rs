@@ -80,6 +80,7 @@ pub(crate) fn preview_trial(
     state.current_mut().expect("已确认目标会话").timeline_open = true;
     state.mix = Some(MixDraft {
         motion: Some(input),
+        import: None,
         version,
         source: path,
         source_revision: state.source_revision,

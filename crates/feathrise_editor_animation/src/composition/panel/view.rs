@@ -68,6 +68,7 @@ pub(crate) fn scene() -> impl Scene {
                 @button(Button::Dependency(dependencies::Action::Cleanup), "清理未使用资源…")]--
             @dependencies::scene()--
             @mapping::scene()--
+            @import::scene()--
             ClipboardInfo Text("") Pickable::IGNORE Node { display: Display::None, width: percent(100), min_width: px(0) }
                 TextColor(colors::TEXT_PRIMARY) TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }--
             Output Node { display: Display::None, width: percent(100), flex_wrap: FlexWrap::Wrap, column_gap: px(3) }
@@ -136,9 +137,12 @@ pub(super) fn sync(
         if let Some(retirement) = retirement.as_deref_mut() { retirement.push(old); }
         panel.export = false;
         panel.exporting = false;
+        panel.output_request = None;
+        panel.output_name = None;
     }
     if panel.exporting && !state.busy() {
         panel.exporting = false;
+        panel.output_request = None;
         panel.export = !state.selection_written;
     }
     let confirming = state.export_overwrite.as_ref().is_some_and(|(from, _, _)| {
@@ -215,13 +219,15 @@ pub(super) fn sync(
     for mut n in &mut body {
         n.display = display(failed || current.is_some_and(|doc| motion.is_some() || health || panel.inspection.is_some()
             || can_define || item.is_some() || doc.read_only || panel.copied.is_some() || panel.drag.is_some()
-            || panel.exporting || panel.show_feedback || panel.dependency_busy));
+            || panel.exporting || panel.show_feedback || panel.dependency_busy || panel.review.is_some()));
     }
     for mut n in &mut out {
-        n.display = display(panel.export);
+        n.display = display(panel.export && panel.review.is_none());
     }
     for (button, mut node, mut color, mut click) in &mut buttons {
         let (show, active) = match *button {
+            Button::Import(action) => import::button(&panel, &state, action),
+            _ if panel.review.is_some() => (false, false),
             Button::RootVersion(moving) => (matches!(motion, Some((_, false, _))), motion.is_some_and(|v| v.0 == moving)),
             Button::ContactVersion(after) => (matches!(motion, Some((_, true, _))), motion.is_some_and(|v| v.0 == after)),
             Button::LocateMiss => (motion.is_some_and(|v| v.2), false),
@@ -235,7 +241,7 @@ pub(super) fn sync(
                 && panel.copied_info.as_ref().is_some_and(|info| info.count == 1), false),
             Button::OpenClip => (item.is_some_and(|i| i.kind == ContentKind::Animation), false),
             Button::Copy => (can_export && selection.only_animations(), false),
-            Button::CopyObjects => (tab.is_some() && can_export && selection.only_kind(ContentKind::Node), false),
+            Button::CopyObjects => (tab.is_some() && can_export && (selection.only_kind(ContentKind::Node) || selection.includes(ContentKind::Skin)), false),
             Button::PasteObjects => (paste_objects, false),
             Button::CopyGarment => (can_export && selection.single_item().is_some_and(|i|
                 i.kind == ContentKind::Node && current.is_some_and(|d| d.material_slot_count(i.id) > 0)), false),

@@ -639,11 +639,12 @@ fn model_node(world: &World) -> Option<Entity> {
 }
 
 pub(super) struct Surface {
+    pub(super) entity: Entity,
     positions: Vec<[f32; 3]>,
     original_skin_hidden: bool,
     visible_unskinned: bool,
-    visible_skinned: bool,
-    in_view: bool,
+    pub(super) visible_skinned: bool,
+    pub(super) in_view: bool,
 }
 
 fn surface(world: &World) -> Option<Surface> {
@@ -656,7 +657,7 @@ pub(crate) fn visible_modeling_positions(world: &World, node: Entity, joints: us
     (surface.original_skin_hidden && surface.visible_unskinned && surface.in_view).then_some(surface.positions)
 }
 
-fn surface_at(world: &World, node: Entity, joints: usize) -> Option<Surface> {
+pub(super) fn surface_at(world: &World, node: Entity, joints: usize) -> Option<Surface> {
     let mut pending = vec![node];
     let meshes = world.resource::<Assets<Mesh>>();
     let mut original_skin_hidden = false;
@@ -672,10 +673,10 @@ fn surface_at(world: &World, node: Entity, joints: usize) -> Option<Surface> {
         let unskinned = !skinned && mesh.attribute(Mesh::ATTRIBUTE_JOINT_INDEX).is_none()
             && mesh.attribute(Mesh::ATTRIBUTE_JOINT_WEIGHT).is_none();
         let in_view = world.get::<ViewVisibility>(entity).is_some_and(|visible| visible.get());
-        current = Some((positions.clone(), unskinned, skinned, in_view));
+        current = Some((entity, positions.clone(), unskinned, skinned, in_view));
     }
-    let (positions, visible_unskinned, visible_skinned, in_view) = current?;
-    Some(Surface { positions, original_skin_hidden, visible_unskinned, visible_skinned, in_view })
+    let (entity, positions, visible_unskinned, visible_skinned, in_view) = current?;
+    Some(Surface { entity, positions, original_skin_hidden, visible_unskinned, visible_skinned, in_view })
 }
 
 pub(super) fn verify_skin(original: &[u8], saved: &[u8], expected: &[[f32; 3]], defaults: &[f32]) -> Result<Value, String> {

@@ -2,7 +2,8 @@
 use super::{
     components::{MixAction, MixField},
     data::{ClipSnapshot, MixLayer},
-    resources::{AnimationDocumentVersion, AnimationEditorState, MixDraft, MixPreview, PendingAction, Retired, TaskResult},
+    resources::{AnimationDocumentVersion, AnimationEditorState, ClipImportPreview, ClipImportTrial, Edit, MixDraft,
+        MixPreview, PendingAction, Retired, TaskResult, TransferWork},
     types::{BakeTarget, Command},
 };
 use feathrise_editor_ui::{animation_timeline::{self, short_node_name, panel::{KeyStyle, PanelKeys, PanelRow, RowId}},
@@ -84,6 +85,7 @@ pub(super) fn open(state: &mut AnimationEditorState) {
     let layer = MixLayer::new(clip.source_index, s.metadata.durations[s.clip]);
     state.mix = Some(MixDraft {
         motion: None,
+        import: None,
         version: AnimationDocumentVersion::capture(s), clip: s.clip, source_revision: state.source_revision,
         source: state.author_path().unwrap().to_owned(), layers: Arc::new(vec![layer]), index: 0, preview: None,
     });
@@ -139,6 +141,42 @@ pub(super) fn candidate(snapshot: ClipSnapshot, motion: Option<Arc<crate::types:
     }
 }
 
+/// 试播绑定活动目标的真实版本，不打开来源会话。允许在带骨架且还没有片段的模型上核对第一个动作。
+pub(super) fn publish_clip_preview(state: &mut AnimationEditorState, preview: ClipImportPreview, transfer: Arc<TransferWork>) {
+    let target = &transfer.target;
+    let current = state.current().filter(|s| state.mix.is_none() && state.can_create_clip()
+        && state.author_path() == Some(target.path.as_path()) && target.version.matches(s)
+        && !state.retargeting() && !s.source_changed && !s.mesh_visual_needs_proof() && s.model_path.is_none()
+        && !transfer.cancel.load(std::sync::atomic::Ordering::Acquire));
+    let Some(session) = current else {
+        state.retired = Some(Retired::Result(TaskResult::ImportPreview(Ok(preview))));
+        state.status = "试播目标已变化，请在当前 GLB 重新选择动作".into();
+        return;
+    };
+    let ClipImportPreview { row, edit, snapshot, duration, events } = preview;
+    state.mix = Some(MixDraft {
+        version: target.version.clone(), source: target.path.clone(), clip: session.clip,
+        source_revision: state.source_revision, index: 0, layers: Arc::default(), motion: None, preview: None,
+        import: Some(ClipImportTrial { transfer, row, edit, timeline_was_open: session.timeline_open }),
+    });
+    state.current_mut().expect("已确认目标会话").timeline_open = true;
+    state.model_binding_revision = state.model_binding_revision.wrapping_add(1);
+    publish(state, snapshot, duration, events, None);
+    state.changed();
+}
+
+/// 归还显示区后可在当前帧确认。试播专用快照交给公共回收槽，原文档任务槽留给确认和磁盘核验。
+pub(super) fn take_clip_preview(state: &mut AnimationEditorState,
+    retirement: &mut feathrise_editor_core::retirement::AuthoringRetirement) -> Option<(Arc<TransferWork>, Edit)> {
+    let trial = state.trial_draft()?.import.as_ref()?;
+    let result = (trial.transfer.clone(), trial.edit.clone());
+    let draft = state.mix.take()?;
+    restore_view(state, &draft);
+    retirement.push(draft);
+    state.changed();
+    Some(result)
+}
+
 /// 只替换公共播放头和视区。原选区、轨道、文件基线和撤销游标继续归源片段。
 pub(super) fn publish(state: &mut AnimationEditorState, snapshot: ClipSnapshot, duration: f32,
     events: Arc<[super::resources::EventSlot]>, motion: Option<Arc<crate::types::RootMotionClips>>) {
@@ -153,7 +191,9 @@ pub(super) fn publish(state: &mut AnimationEditorState, snapshot: ClipSnapshot, 
     s.window_start = 0.;
     s.window_span = duration;
     s.page = 0;
-    state.status = if let Some(clips) = &motion {
+    state.status = if state.mix.as_ref().is_some_and(|draft| draft.import.is_some()) {
+        format!("正在目标模型试播「{}」，确认后导入整批动作", snapshot.clip.name)
+    } else if let Some(clips) = &motion {
         clips.trial_status(&snapshot.clip)
     } else { "正在试播组合。可拖动播放头检查结果，烘焙组合后在当前 GLB 新增独立动作。".into() };
     state.mix.as_mut().unwrap().preview = Some(MixPreview { snapshot, duration, events, previous_view, motion });
@@ -164,7 +204,11 @@ fn restore_view(state: &mut AnimationEditorState, draft: &MixDraft) {
     if let Some(s) = state.sessions.get_mut(&draft.source)
         && draft.version.matches(s) && s.clip == draft.clip
     {
-        if draft.motion.as_ref().is_some_and(|input| !input.timeline_was_open) { s.timeline_open = false; }
+        if draft.motion.as_ref().is_some_and(|input| !input.timeline_was_open)
+            || draft.import.as_ref().is_some_and(|input| !input.timeline_was_open)
+        {
+            s.timeline_open = false;
+        }
         let Some(preview) = &draft.preview else { return; };
         (s.position, s.window_start, s.window_span, s.page) = preview.previous_view;
         s.elapsed = f64::from(s.position);

@@ -51,6 +51,38 @@ pub(super) fn install(app: &mut App) {
     );
 }
 
+/// 试播与旧动作共用目标文档和播放头。确认导入必须看见本批曲线的实际发布帧，求解失败的回退姿势不能确认。
+pub(super) fn check_clip_import_preview(
+    editor: &AnimationEditorState, preview: &AssetPreviewState,
+    runtime: Option<&PreviewRuntime>, binding: Option<&BindingState>,
+) -> Result<(), String> {
+    let waiting = "请等待当前导入动作的试播画面就绪";
+    let trial = editor.trial_draft().filter(|draft| draft.import.is_some())
+        .and_then(|draft| draft.preview.as_ref()).ok_or("导入方案已变化，请重新试播")?;
+    let runtime = runtime.filter(|r| r.document_ready(editor, preview)
+        && r.identity.as_ref().is_some_and(|id| id.revision == editor.source_revision())).ok_or(waiting)?;
+    // Scene0 尚在分帧扫描时网格数也为零，不能把正在加载的蒙皮角色当成纯骨架确认。
+    let model = preview.model.as_ref().filter(|m| m.scene_ready && preview.bounds_scan.is_none()).ok_or(waiting)?;
+    let pose = runtime.published_pose.as_ref().filter(|pose| {
+        std::ptr::eq(pose.rig.trial_clip.as_ptr(), Arc::as_ptr(&trial.snapshot.clip))
+            && editor.current().is_some_and(|session| pose.matches_session(session))
+            && (editor.playing || pose.time == editor.position())
+    }).ok_or(waiting)?;
+    if let Some(error) = &pose.rig.error {
+        return Err(format!("导入试播的约束求解失败：{error}"));
+    }
+    // 纯骨架可能先完成采样，等画布打开后才分帧发布骨线。两种目标都必须收到实际发布回执。
+    let shown = if model.scene_mesh_count == 0 {
+        runtime.published_skeleton_view.is_some()
+    } else {
+        binding.is_some_and(|b| runtime.binding_revision == b.revision && runtime.model_pose_published(editor, preview, b))
+    };
+    if !shown {
+        return Err(waiting.into());
+    }
+    Ok(())
+}
+
 #[cfg(feature = "validation")]
 pub struct RigAnimationProbe {
     pub model_path: String,
@@ -139,6 +171,18 @@ fn prepare_pose_draft(document: Arc<AnimationDocument>, clip: usize, time: f32, 
     prepare_placed_pose(document, clip, time, draft, Mat4::IDENTITY, None, None)
 }
 
+/// 原地适配和直接粘贴使用目标文件约束。只有明确烘焙过的动作及组合试播才跳过重复求解。
+struct Trial {
+    clip: Arc<super::data::Clip>,
+    solve: bool,
+}
+
+impl Trial {
+    fn from_snapshot(snapshot: &super::data::ClipSnapshot, importing: bool) -> Self {
+        Self { clip: snapshot.clip.clone(), solve: importing && !snapshot.is_baked() }
+    }
+}
+
 fn prepare_placed_pose(
     document: Arc<AnimationDocument>,
     clip: usize,
@@ -146,8 +190,9 @@ fn prepare_placed_pose(
     draft: Option<PoseDraft>,
     root: Mat4,
     previous: Option<&Pose>,
-    mix: Option<&Arc<super::data::Clip>>,
+    trial: Option<&Trial>,
 ) -> Pose {
+    let mix = trial.map(|trial| &trial.clip);
     let channels = mix.map(Arc::as_ref).or_else(|| document.clips.get(clip))
         .map_or(&[][..], |clip| clip.channels.as_slice());
     let mut local = sampled_pose(&document.nodes, channels, time, draft.as_ref());
@@ -155,9 +200,10 @@ fn prepare_placed_pose(
         root, mix: mix.is_some(), trial_clip: mix.map(Arc::downgrade).unwrap_or_default(),
         controllers: document.rig().controllers.iter().copied().collect(), ..default()
     };
-    if mix.is_none() && !document.rig().constraints.is_empty() && !document.rig_is_baked(clip) {
+    if !document.rig().constraints.is_empty() && trial.map_or_else(|| !document.rig_is_baked(clip), |trial| trial.solve) {
         use feathrise_editor_animation_model::rig::{Clock, solve_with_clock};
-        let previous = previous.filter(|p| !p.rig.mix && p.clip == clip && time >= p.time && p.rig.error.is_none()
+        // 同一目标上可以连续试播不同来源，不能沿用另一份临时曲线或原片段的弹簧速度。
+        let previous = previous.filter(|p| p.rig.trial_clip.ptr_eq(&rig.trial_clip) && p.clip == clip && time >= p.time && p.rig.error.is_none()
             && p.draft.is_none() && draft.is_none() && std::ptr::eq(p.document.as_ptr(), Arc::as_ptr(&document)));
         if let Some(p) = previous { rig.dynamics = p.rig.dynamics.clone(); }
         let clock = match previous {
@@ -217,8 +263,9 @@ fn prepare_placed_pose(
 fn attach_reference(pose: &mut Pose, source: Arc<AnimationDocument>,
     comparison: &feathrise_editor_animation_model::retarget::contact::Comparison)
 {
+    let baked = comparison.baked_source.as_ref().map(|clip| Trial { clip: clip.clone(), solve: false });
     let reference = prepare_placed_pose(source, comparison.source_position, pose.time, None,
-        pose.rig.root * comparison.aligned_from_source, None, comparison.baked_source.as_ref());
+        pose.rig.root * comparison.aligned_from_source, None, baked.as_ref());
     pose.rig.reference_spacing = comparison.spacing * pose.rig.root.transform_vector3(Vec3::Y).length();
     pose.rig.reference = Some(Box::new(reference));
     // 播放头可落在两个烘焙点之间。新增驱动轨共用同一组秒值，按最近采样标记所有不可达末端。
@@ -560,7 +607,10 @@ pub(super) fn drive(
             let position = editor.position();
             let draft = super::quality::repair::draft(&editor)
                 .or_else(|| editor.current()?.pose.as_ref()).cloned();
-            let mix = editor.mix_preview().map(|snapshot| snapshot.clip.clone());
+            let mix = editor.trial_draft().and_then(|draft| {
+                let snapshot = &draft.preview.as_ref()?.snapshot;
+                Some(Trial::from_snapshot(snapshot, draft.import.is_some()))
+            });
             let reference = editor.trial_draft().and_then(|draft| {
                 let source = &draft.motion.as_ref()?.source;
                 let comparison = draft.preview.as_ref()?.motion.as_ref()?.comparison.as_ref()?;
@@ -728,6 +778,115 @@ pub(super) fn drive(
             if preview.status != status {
                 preview.status = status.into();
             }
+        }
+    }
+}
+
+#[test]
+fn import_confirmation_requires_the_published_trial_and_current_model() {
+    use crate::{
+        composition::{clip_import_plan, prepare_clip_preview},
+        data::{ContentKind, ContentSpan}, kinematics_tests::legs, mix,
+        resources::{Session, TransferFile, TransferWork},
+    };
+    use feathrise_editor_animation_model::host::AnimationProjectIdentity;
+    let path = PathBuf::from("assets/target.glb");
+    let mut editor = AnimationEditorState { active: Some(path.clone()), visible: true, ..default() };
+    editor.sessions.insert(path.clone(), Session::new(legs()));
+    let target = editor.document_snapshot().unwrap();
+    let source = legs();
+    let transfer = Arc::new(TransferWork {
+        project: AnimationProjectIdentity { asset_root: "assets".into(), context: Some(7) },
+        target: TransferFile::capture(2, &path, editor.current().unwrap()), live_source: None,
+        model: (Some(Entity::PLACEHOLDER), Some(1)), cancel: Arc::default(),
+    });
+    let rows = [ContentSpan { kind: ContentKind::Animation, first: 0, last: 0 }];
+    let owner = Arc::new(());
+    let ticket = Arc::downgrade(&owner);
+    let plan = clip_import_plan(&target, &source, &rows, false, &ticket, transfer.cancel.clone()).unwrap();
+    let trial = prepare_clip_preview(&target, &source, &rows, &plan, 0, &ticket).unwrap();
+    let sample = Trial::from_snapshot(&trial.snapshot, true);
+    mix::publish_clip_preview(&mut editor, trial, transfer);
+    editor.playing = false;
+    let root = Entity::PLACEHOLDER;
+    let mut view = AssetPreviewState {
+        model: Some(AssetPreviewModelSession::new(1, default())), render_visible: true,
+        content: AssetPreviewContent::Model { handle: default(), root, phase: AssetPreviewPhase::Ready },
+        selected_tab: Some(2), selected_path: Some("target.glb".into()), ..default()
+    };
+    let mut runtime = PreviewRuntime {
+        identity: Some(SourceIdentity { path, revision: editor.source_revision(), scene: root }), ..default()
+    };
+    let pose = |trial| prepare_placed_pose(target.clone(), 0, 0., None, Mat4::IDENTITY, None, Some(trial));
+    let check = |editor: &AnimationEditorState, view: &AssetPreviewState, runtime: &PreviewRuntime|
+        check_clip_import_preview(editor, view, Some(runtime), None);
+    runtime.pose = Some(Arc::new(pose(&sample)));
+    assert!(check(&editor, &view, &runtime).is_err());
+    publish_pose(&mut runtime, 1);
+    assert!(check(&editor, &view, &runtime).is_err());
+    view.model.as_mut().unwrap().scene_ready = true;
+    assert!(check(&editor, &view, &runtime).is_err());
+    let camera = feathrise_editor_animation_model::gizmo::GizmoCamera::from_projection(
+        &Projection::default(), &GlobalTransform::IDENTITY, Vec2::splat(400.), 1.).unwrap();
+    runtime.published_skeleton_view = Some(SkeletonView { camera, selected: None, onion: None });
+    check(&editor, &view, &runtime).unwrap();
+    view.model.as_mut().unwrap().scene_mesh_count = 1;
+    assert!(check(&editor, &view, &runtime).is_err());
+    view.model.as_mut().unwrap().scene_mesh_count = 0;
+    editor.seek(0.5);
+    assert!(check(&editor, &view, &runtime).is_err());
+    editor.seek(0.);
+    let old = Trial { clip: Arc::new((*sample.clip).clone()), solve: true };
+    runtime.pose = Some(Arc::new(pose(&old)));
+    publish_pose(&mut runtime, 0);
+    assert!(check(&editor, &view, &runtime).is_err());
+    let mut failed = pose(&sample);
+    failed.rig.error = Some("测试约束失败".into());
+    runtime.pose = Some(Arc::new(failed));
+    publish_pose(&mut runtime, 1);
+    assert!(check(&editor, &view, &runtime).unwrap_err().contains("测试约束失败"));
+}
+
+#[test]
+fn import_preview_and_reopened_clip_solve_only_unbaked_target_constraints() {
+    use crate::{
+        composition::{clip_import_plan, import_with_plan, prepare_clip_preview},
+        data::{ContentKind, ContentSpan, RigConstraint, RigEdit, RigKind},
+        kinematics_tests::legs, resources::Edit, types::ClipImportAction,
+    };
+    let target = Arc::new(legs().edit_structure(|draft| draft.edit_rig(RigEdit::Add(RigConstraint {
+        node: 3, target: 6, weight: 0.5, enabled: true,
+        kind: RigKind::Copy { translation: true, rotation: false, scale: false },
+    })).map(drop)).unwrap());
+    // 同一条半权重约束若漏算或重复求解，左脚最终位置都会不同。
+    let mut source = AnimationDocument::from_glb_bytes(Path::new("source.glb"), target.encode().unwrap()).unwrap();
+    let snapshot = source.bake_rig(0, 30., &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    Edit::ClipSlot { position: 1, snapshot, insert_forward: true }.apply(&mut source, true).unwrap();
+    let rows = [ContentSpan { kind: ContentKind::Animation, first: 0, last: 1 }];
+    let owner = Arc::new(());
+    let ticket = Arc::downgrade(&owner);
+    let expected = prepare_pose(target.clone(), 0, 0.5).world[3];
+    for replace in [0, 1] {
+        let mut plan = clip_import_plan(&target, &source, &rows, false, &ticket, Arc::default()).unwrap();
+        plan.rows[replace].action = ClipImportAction::Replace(0);
+        for row in [0, 1] {
+            let trial = prepare_clip_preview(&target, &source, &rows, &plan, row, &ticket).unwrap();
+            assert_eq!(trial.snapshot.is_baked(), row == 1);
+            let sample = Trial::from_snapshot(&trial.snapshot, true);
+            let shown = prepare_placed_pose(target.clone(), 0, 0.5, None, Mat4::IDENTITY, None, Some(&sample));
+            assert!(shown.rig.error.is_none() && shown.world[3].abs_diff_eq(expected, 1e-5));
+            let edit = import_with_plan(&target, &source, &rows, false, &ticket, Some(&plan), Some(&trial.edit)).unwrap();
+            let mut destination = (*target).clone();
+            edit.apply(&mut destination, true).unwrap();
+            let saved = AnimationDocument::from_glb_bytes(Path::new("saved.glb"), destination.encode().unwrap()).unwrap();
+            let slot = usize::from(row != replace);
+            assert_eq!(saved.rig_is_baked(slot), row == 1);
+            assert!(prepare_pose(Arc::new(saved), slot, 0.5).world[3].abs_diff_eq(expected, 1e-5));
+            edit.replay(&mut destination, false).unwrap();
+            assert_eq!(destination.clips, target.clips);
+            assert!(!destination.rig_is_baked(0));
+            edit.replay(&mut destination, true).unwrap();
+            assert_eq!(destination.rig_is_baked(slot), row == 1);
         }
     }
 }

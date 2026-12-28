@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 impl Copied {
     pub(super) fn kind(&self) -> ContentKind {
-        self.spans[0].kind
+        self.kind
     }
 
     pub(super) fn live(&self, state: &AnimationEditorState, media: &AssetPreviewWorkspace) -> bool {
@@ -40,40 +40,47 @@ impl State {
         })
     }
 
-    fn snapshot(&self, spans: Arc<[ContentSpan]>) -> Option<Copied> {
+    fn snapshot(&self, spans: Arc<[ContentSpan]>, independent_rig: bool) -> Option<Copied> {
         let document = self.shown.as_ref()?;
-        let kind = spans.first()?.kind;
+        let first = spans.first()?.kind;
+        // 混选的首项可能是动画、材质或对象，只有明确选中骨架才是独立模型组合。
+        let kind = if independent_rig { ContentKind::Node } else { first };
         if document.read_only
             || (kind == ContentKind::Node && self.tab.is_none())
         {
             return None;
         }
         Some(Copied {
-            document: document.clone(), spans, root: self.root.clone(), origin: self.path.clone()?,
+            document: document.clone(), spans, kind, root: self.root.clone(), origin: self.path.clone()?,
             tab: self.tab, version: self.version.clone(),
         })
     }
 
     pub(super) fn freeze(&self, selection: &GlbTreeSelection) -> Option<Copied> {
-        if !selection.only_animations() && !selection.only_kind(ContentKind::Node) { return None; }
+        let rig = selection.includes(ContentKind::Skin);
+        if !rig && !selection.only_animations() && !selection.only_kind(ContentKind::Node) { return None; }
         let spans = selection.frozen_spans(self.path.as_deref()?);
-        self.snapshot(spans)
+        self.snapshot(spans, rig)
     }
 
     pub(super) fn freeze_row(&self, selection: &GlbTreeSelection, row: &GlbTreeRow) -> Option<Copied> {
         if selection.projecting || self.path.as_ref() != Some(&row.path) { return None; }
         let kind = row.item.kind;
-        if kind != ContentKind::Material && selection.contains(&row.path, row.item) {
-            return self.freeze(selection);
+        if selection.contains(&row.path, row.item) {
+            // 不可表达的分组仍会留下其余选中行。起拖不能将这种残缺选区降为单行材质。
+            if !selection.has_items() { return None; }
+            if kind != ContentKind::Material || selection.includes(ContentKind::Skin) {
+                return self.freeze(selection);
+            }
         }
-        // 材质拖动只取命中的一行。未选中的模型或动作不借用另一组选区。
+        // 已选的显式骨架组从任一成员起拖都保持整组。组外的材质只取实际命中行。
         let doc = self.shown.as_ref()?;
         let first = match kind {
             ContentKind::Animation if doc.clip_position(row.item.id).is_some() => row.item.id,
-            ContentKind::Material | ContentKind::Node if row.item.id < doc.content_count(kind) => row.item.id,
+            ContentKind::Material | ContentKind::Node | ContentKind::Skin if row.item.id < doc.content_count(kind) => row.item.id,
             _ => return None,
         };
-        self.snapshot(Arc::from([ContentSpan { kind, first, last: first }]))
+        self.snapshot(Arc::from([ContentSpan { kind, first, last: first }]), kind == ContentKind::Skin)
     }
 
     pub(super) fn paste(&self, state: &mut AnimationEditorState, source: Copied,
@@ -82,9 +89,8 @@ impl State {
             ContentKind::Node if !adapt => self.queue_transfer(state, source, live, copy_objects),
             ContentKind::Animation if self.path.as_ref() != Some(&source.origin) => {
                 let request = self.transfer_request(state, &source, live)?;
-                queue_paste(state, source, adapt)?;
-                state.transfer_work = Some(request);
-                Ok(())
+                state.stop_rig_preview();
+                import::plan(state, source, request, adapt)
             }
             ContentKind::Animation => queue_paste(state, source, adapt),
             _ => Err("当前选择不能用于此粘贴操作".into()),
@@ -160,10 +166,14 @@ impl State {
     }
 }
 
-fn copy_objects(source: &AnimationDocument, spans: &[ContentSpan], root: &Path,
+pub(super) fn copy_objects(source: &AnimationDocument, spans: &[ContentSpan], root: &Path,
     target: &mut GlbStructure, cancel: &AtomicBool) -> Result<bool, String> {
     let rows = source.tree_rows_checked(spans, || cancel.load(Ordering::Acquire))?;
     let items = source.resolve_content_cancellable(&rows, cancel)?;
+    if items.iter().any(|item| item.kind == ContentKind::Skin) {
+        target.copy_selection_from(source, &items, GlbParent::Scene(0), root, cancel)?;
+        return Ok(true);
+    }
     if items.is_empty() || items.iter().any(|item| item.kind != ContentKind::Node) {
         return Err("请选择要复制的模型节点".into());
     }

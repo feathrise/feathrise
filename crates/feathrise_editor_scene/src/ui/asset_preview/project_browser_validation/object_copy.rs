@@ -86,8 +86,8 @@ fn shown(world:&mut World, run:&Run, file:&str, after_save:bool) -> Result<bool,
     Ok(true)
 }
 
-/// 目录与实体可能先于首帧材质就绪。沿用公共截图回读，在实际画布出现青钢贴图后才接受证据。
-fn capture_weapons(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String> {
+/// 目录与实体可能先于首帧材质就绪。武器与组合角色共用青色贴图，等实际画布显示后才收截图。
+pub(super) fn capture_albedo(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String> {
     let Some([min, max]) = visible(world, |_: &AssetPreviewCanvas| true)
         .and_then(|canvas| author::panel_pixels(world, canvas)) else { return Ok(false); };
     let rect = URect::from_corners(Vec2::from(min).as_uvec2(), Vec2::from(max).as_uvec2());
@@ -229,16 +229,16 @@ pub(super) fn advance(world:&mut World, run:&mut Run, window:Entity, step:Step) 
             let cursor = session.cursor;
             if step==CheckReopen {
                 run.steps.insert("objects_reopened".into(),json!(session.document.clips.iter().map(|c|&c.name).collect::<Vec<_>>()));
-                if !capture_weapons(world,run,"objects-reopened.png")? {return Ok(None);}
+                if !capture_albedo(world,run,"objects-reopened.png")? {return Ok(None);}
                 return Ok(Some(Stage::ObjectCopy(Pick(0))));
             }
             if step==Pasted { Undo } else if step==Dragged {
                 run.steps.insert("objects_drag".into(),json!(cursor));
-                if !capture_weapons(world,run,"objects-empty.png")? {return Ok(None);}
+                if !capture_albedo(world,run,"objects-empty.png")? {return Ok(None);}
                 EmptyUndo
             } else {
                 run.steps.insert("objects_redo".into(),json!(cursor));
-                if !capture_weapons(world,run,"objects-actor.png")? {return Ok(None);}
+                if !capture_albedo(world,run,"objects-actor.png")? {return Ok(None);}
                 Pick(0)
             }
         }
@@ -338,7 +338,7 @@ pub(super) fn advance(world:&mut World, run:&mut Run, window:Entity, step:Step) 
             let state = world.resource::<AnimationEditorState>();
             if state.playing || time != 1. || state.current().is_none_or(|s| s.position != time) { return Ok(None); }
             run.steps.insert("objects_end".into(), json!({"time":time,"sword":sword.to_array(),"sheath":sheath.to_array()}));
-            if !capture_weapons(world, run, "objects-drawn.png")? { return Ok(None); }
+            if !capture_albedo(world, run, "objects-drawn.png")? { return Ok(None); }
             if run.character_mode.as_deref() == Some("object-copy-reopen") {
                 return Ok(Some(Stage::Complete));
             }

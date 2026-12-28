@@ -99,6 +99,21 @@ pub fn safe_asset_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(root.join(path))
 }
 
+/// 只有同目录存在场景清单的 scene.glb 归场景保存器管理。文件另存和源编辑均在 IO 线程检查。
+pub fn check_standalone_glb(path: &Path) -> Result<(), String> {
+    if path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(feathrise_scene_content::SCENE_PLACEMENTS_GLB_FILE_NAME))
+        && let Some(parent) = path.parent()
+    {
+        // 无权限或暂时无法访问时不能证明这是普通同名文件。
+        match std::fs::metadata(parent.join(feathrise_scene_content::SCENE_MANIFEST_FILE_NAME)) {
+            Ok(metadata) if metadata.is_file() => return Err("主场景 GLB 由场景草稿保存，请使用主场景节点的编辑入口".into()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(format!("无法核对主场景清单：{error}")),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// 保存零写入预检使用的跨Windows/Linux词法路径键；输入必须先通过`safe_asset_path`。
 pub fn asset_path_collision_key(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/").to_lowercase() // Windows默认大小写不敏感，不能让大小写别名绕过覆盖检查。
@@ -188,12 +203,21 @@ pub fn atomic_create(path: &Path, bytes: &[u8], before_publish: impl FnOnce() ->
     write_staged(path, bytes, false, before_publish)
 }
 
-pub use feathrise_scene_content::authoring_io::file_hash as destination_hash;
+pub use feathrise_scene_content::authoring_io::{bytes_hash, file_hash as destination_hash};
 
 /// 副本由作者确认覆盖时，在正式事务最终发布前再次核验作者看到的磁盘版本。
 pub fn replace_confirmed(path: &Path, bytes: &[u8], baseline: &str, before_publish: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    replace_confirmed_with_source(path, bytes, baseline, || Ok(()), before_publish)
+}
+
+/// GLB 的原件和外链比对可能耗时。先检查这些输入，最后再核对被覆盖文件的摘要及当前发布许可。
+pub fn replace_confirmed_with_source(
+    path: &Path, bytes: &[u8], baseline: &str,
+    source_unchanged: impl Fn() -> Result<(), String>, before_publish: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
     use feathrise_scene_content::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
     commit_prepared_writes_checked(vec![PreparedWrite::borrowed(path.to_owned(), bytes)], |_, _| {
+        source_unchanged()?;
         if destination_hash(path)? != baseline { return Err("目标文件已经改变，请重新确认覆盖".into()); }
         before_publish()
     }).map_err(|error| error.message().to_string())

@@ -4,13 +4,22 @@ use super::{JointProfile, sdk::{self, Joint, Mapping, OPTIONAL, Skeleton}};
 use bevy::prelude::Vec3;
 pub use feathrise_scene_content::humanoid::CORE_JOINTS;
 use feathrise_scene_content::humanoid::Index;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::{collections::{BTreeMap, HashMap, HashSet}, sync::atomic::AtomicBool};
 
 type SkinBounds = Vec<(usize, Vec3, Vec3)>;
 
 /// 仅在绑定或映射任务中读取一次 Scene0。动画节点编号来自当前文档，名称和静置变换可以尚未保存。
 pub(crate) fn snapshot(doc: &AnimationDocument) -> Result<(Skeleton, SkinBounds), String> {
-    let (skin, bounds) = doc.scene_skin();
+    snapshot_for_skin(doc, None)
+}
+
+fn snapshot_for_skin(doc: &AnimationDocument, selected: Option<(usize, &AtomicBool)>) -> Result<(Skeleton, SkinBounds), String> {
+    let (mut skin, bounds) = doc.scene_skin();
+    if let Some((selected, cancel)) = selected {
+        // 保留文件内真实下标、父链和静置姿势。只有本次选中的关节可以参与 SDK 的角色匹配。
+        let joints = doc.clip_import_joints(selected, cancel)?;
+        for (i, used) in skin.iter_mut().enumerate() { *used &= joints.contains(&i); }
+    }
     let structure = doc.source_structure();
     let mut nodes = Vec::with_capacity(doc.nodes.len());
     for (index, node) in doc.nodes.iter().enumerate() {
@@ -54,7 +63,7 @@ impl std::ops::DerefMut for Plan {
 
 /// 权重只需要实际参与的关节，允许非人形和局部蒙皮，缺失影响由传递器在插值时拒绝。
 pub fn matched_joints(source: &AnimationDocument, target: &AnimationDocument) -> Result<HashMap<usize, usize>, String> {
-    let plan = Plan::build(source, target, true, true)?;
+    let plan = Plan::build(source, target, true, true, None)?;
     for (doc, choices) in [source, target].into_iter().zip(&plan.choices) {
         let nodes = &doc.source_structure().json()["nodes"];
         for &i in choices {
@@ -116,12 +125,17 @@ impl Plan {
     }
 
     pub fn prepare(source: &AnimationDocument, target: &AnimationDocument, reuse: bool) -> Result<Self, String> {
-        Self::build(source, target, reuse, false)
+        Self::build(source, target, reuse, false, None)
     }
 
-    fn build(source: &AnimationDocument, target: &AnimationDocument, reuse: bool, strict: bool) -> Result<Self, String> {
+    pub fn read_for_skin(source: &AnimationDocument, target: &AnimationDocument, skin: usize, cancel: &AtomicBool) -> Result<Self, String> {
+        Self::build(source, target, true, false, Some((skin, cancel)))
+    }
+
+    fn build(source: &AnimationDocument, target: &AnimationDocument, reuse: bool, strict: bool,
+        skin: Option<(usize, &AtomicBool)>) -> Result<Self, String> {
         let (source, _) = snapshot(source)?;
-        let (target, target_bounds) = snapshot(target)?;
+        let (target, target_bounds) = snapshot_for_skin(target, skin)?;
         let table = sdk::Plan::build(&source, &target, reuse, strict)?;
         Ok(Self { table, source: Some(source), target, target_bounds })
     }
