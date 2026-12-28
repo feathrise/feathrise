@@ -1,39 +1,18 @@
 //! 跨卷移动逐项持有源和目标句柄，核验同一对象后再按源句柄删除。
 
-use super::{Control, filesystem::{reject_link, reject_link_chain}, tree_manifest::{Entry, FileKey}};
+use super::{Control, filesystem::{reject_link, reject_link_chain}, tree_manifest::Entry};
+use feathrise_editor_assets::files::identity::{FileKey, file_key};
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Seek},
     os::windows::{fs::OpenOptionsExt, io::AsRawHandle},
     path::Path,
 };
-use windows_sys::Win32::{
-    Foundation::{ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED},
-    Storage::FileSystem::{
-        DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
-        FILE_GENERIC_READ, FILE_ID_INFO, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        FileDispositionInfo, FileIdInfo, GetFileInformationByHandleEx, SYNCHRONIZE, SetFileInformationByHandle,
-    },
+use windows_sys::Win32::Storage::FileSystem::{
+    DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_GENERIC_READ, FILE_READ_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, FileDispositionInfo,
+    SYNCHRONIZE, SetFileInformationByHandle,
 };
-
-pub(super) fn file_key(file: &File, path: &Path) -> Result<FileKey, String> {
-    let mut info = FILE_ID_INFO::default();
-    // FileIdInfo 的卷序列号加 128 位 ID 属于此句柄，能识别原路径被同长度、同时间的文件替换。
-    if unsafe { GetFileInformationByHandleEx(file.as_raw_handle(), FileIdInfo,
-        (&raw mut info).cast(), std::mem::size_of::<FILE_ID_INFO>() as u32) } == 0
-    {
-        let error = io::Error::last_os_error();
-        let reason = if matches!(error.raw_os_error().map(|code| code as u32),
-            Some(ERROR_INVALID_FUNCTION | ERROR_INVALID_PARAMETER | ERROR_NOT_SUPPORTED))
-        {
-            "此卷或 Windows 版本不支持 FileIdInfo"
-        } else { "无法从句柄取得文件 ID" };
-        return Err(format!("{reason}，源保留 {}：{error}", path.display()));
-    }
-    let id = info.FileId.Identifier;
-    if id == [0; 16] { return Err(format!("文件系统未返回有效文件 ID，源保留：{}", path.display())); }
-    Ok(FileKey { volume: info.VolumeSerialNumber, id })
-}
 
 pub(super) fn lock_source(path: &Path, entry: &Entry, removing: bool) -> Result<(File, FileKey), String> {
     reject_link_chain(path)?;
@@ -55,7 +34,7 @@ pub(super) fn lock_source(path: &Path, entry: &Entry, removing: bool) -> Result<
     let key = file_key(&file, path)?;
     // 移除子项本身可能改变目录的时间或大小。清理目录依靠原 ID 与空目录约束。
     if metadata.is_dir() != entry.directory
-        || entry.file_key.as_ref().is_some_and(|expected| expected.volume != key.volume || expected.id != key.id)
+        || entry.file_key.as_ref().is_some_and(|expected| *expected != key)
         || !(entry.directory && removing) && !entry.matches(&metadata)
     {
         return Err(format!("源文件身份或内容已改变，跨卷移动停止：{}", path.display()));

@@ -1,7 +1,7 @@
 //! 与预览共用 TRS 采样和约束求解器。只替换受驱动属性，原动作和其他轨道保留原插值、切线及扩展。
 use super::{AnimationDocument, BAKED};
 use crate::{
-    data::{Clip, ClipSnapshot, Keyframe, sampled_local, types::RetainedClip},
+    data::{Clip, ClipSnapshot, Keyframe, sampled_local},
     rig::{self, RigState},
     types::PoseProperty,
 };
@@ -72,15 +72,14 @@ impl AnimationDocument {
 }
 
 impl ClipSnapshot {
+    /// 导入试播还没有占用目标文档的片段槽，只能查看本次候选自带的烘焙标记。
+    pub fn is_baked(&self) -> bool {
+        self.retained.as_ref().is_some_and(|source| source.animation["extras"][BAKED] == true)
+    }
+
     /// 约束、分层与根运动都输出标准轨道，预览和重开时不能再次解算文件级约束。
     pub fn mark_baked(mut self) -> Result<Self, String> {
-        let dest = &self.clip;
-        // 还未保存的新动作没有源 JSON。用空通道基线，让现有写入器追加全部标准轨道。
-        let retained = self.retained.get_or_insert_with(|| Arc::new(RetainedClip {
-            original: Clip {source_index: dest.source_index, name: dest.name.clone(), channels: Vec::new(), events: Default::default()},
-            animation: json!({"name": dest.name, "channels":[], "samplers":[]}),
-        }));
-        let raw = &mut Arc::make_mut(retained).animation;
+        let raw = &mut Arc::make_mut(self.ensure_baseline()).animation;
         if raw.get("extras").is_some_and(|v| !v.is_object()) {
             return Err("动作 extras 不是对象，无法保留原数据并记录烘焙状态".into());
         }

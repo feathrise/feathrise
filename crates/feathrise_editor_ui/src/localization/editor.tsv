@@ -753,6 +753,51 @@ animation.content.garment_marking	正在更新服装部件标记…	Updating the
 animation.content.garment_marked	服装部件标记已更新，请保存 GLB	Garment marker updated. Save the GLB to keep this change.
 animation.content.garment_cancelled	服装操作已取消，模型未改变	Garment editing was cancelled. The model is unchanged.
 animation.content.garment_source	已设为来源，可切到另一个图元或 GLB 传递权重	Source set. Switch to another primitive or GLB to transfer weights.
+animation.import.rig_prev	上一组骨架	Previous Skeletons
+animation.import.rig_a	选骨架 A	Skeleton A
+animation.import.rig_b	选骨架 B	Skeleton B
+animation.import.rig_next	下一组骨架	Next Skeletons
+animation.import.prev	上一项动作	Previous Clip
+animation.import.next	下一项动作	Next Clip
+animation.import.append	保留并追加	Keep Both
+animation.import.skip	跳过此项	Skip This Clip
+animation.import.replace	替换指定动作	Replace Clip
+animation.import.back	上个替换目标	Previous Target
+animation.import.forward	下个替换目标	Next Target
+animation.import.preview	试播当前项	Preview Clip
+animation.import.confirm	确认导入	Confirm Import
+animation.import.cancel	取消导入	Cancel Import
+animation.import.preflight	正在核对动作名称和目标骨架	Checking clip names and target skeletons
+animation.import.choose	请核对名称和目标骨架，再确认导入	Review names and target skeletons before confirming.
+animation.import.need_rig	请先选择目标骨架	Choose a target skeleton.
+animation.import.all_skip	已跳过全部动作，目标未改变	All clips skipped. The destination is unchanged.
+animation.import.cancelled	导入已取消或文档已变化，原草稿保留	Import cancelled or document changed. Your draft was kept.
+animation.import.prepare	正在准备整组动作，试播当前项	Preparing this group for preview
+animation.import.export_cancel	所选另存已取消，原草稿保留	Save Selection cancelled. Your draft was kept.
+animation.import.manual_binding	请取消导入并解除手动模型绑定后再试播	Cancel the import and unlink the manually bound model before previewing.
+animation.import.trial	正在目标模型试播「{name}」，确认后导入整批动作	Previewing “{name}” on the target model. Confirm to import all selected clips.
+animation.import.wait_trial	请等待当前导入动作的试播画面就绪	Wait for the current clip to appear in the preview.
+animation.import.trial_changed	导入方案已变化，请重新试播	The import settings changed. Preview again.
+animation.import.trial_error	导入试播的约束求解失败：{error}	Constraints failed during the import preview. {error}
+animation.import.target_changed	试播目标已变化，请在当前 GLB 重新选择动作	The preview target changed. Select the clips again in this GLB.
+animation.import.busy	请先完成当前 GLB 操作	Finish the current GLB operation first.
+animation.import.blocked	来源、目标或选区已变化，请重新粘贴动作	The source, target or selection changed. Paste the clips again.
+animation.import.duplicate	已有同名动画「{name}」，请改名或指定替换目标	A clip named “{name}” already exists. Rename it or choose a clip to replace.
+animation.import.repeated	不能在同一笔导入中多次替换同一片段	Each target clip can be replaced only once per import.
+animation.import.select	请选择当前场景中要接收动作的目标骨架	Choose a skeleton in the current scene to receive the clips.
+animation.import.blocked_export	另存位置正在使用或有未保存的场景修改	The destination is in use or has unsaved scene changes.
+animation.import.dirty_export	目标文件有未保存的修改，请改用其他副本名称	The destination has unsaved changes. Choose another file name.
+animation.import.export_wait	正在取消所选另存，等待写入结果	Cancelling Save Selection. Waiting for the write result.
+animation.import.export_stale	文档或选区已变化，请重新选择另存内容	The document or selection changed. Select the content to save again.
+animation.import.export_overwrite	目标已存在，确认覆盖 {path} 或更改文件名	Confirm overwriting {path} or choose another file name.
+animation.import.export_saved	所选内容已另存为 {path} · {count} 项资源 · 动画索引 {clips} · SHA-256 {digest}	Selection saved to {path} · {count} resources · clip indices {clips} · SHA-256 {digest}
+animation.import.export_static	所选内容已另存为 {path} · {count} 项资源 · 无动画 · SHA-256 {digest}	Selection saved to {path} · {count} resources · no clips · SHA-256 {digest}
+animation.import.export_check	已写入，重开验证失败（{error}） {path} · {count} 项资源 · 动画索引 {clips} · SHA-256 {digest}	File written to {path}. Readback failed ({error}) · {count} resources · clip indices {clips} · SHA-256 {digest}
+animation.import.export_check_static	已写入，重开验证失败（{error}） {path} · {count} 项资源 · 无动画 · SHA-256 {digest}	File written to {path}. Readback failed ({error}) · {count} resources · no clips · SHA-256 {digest}
+animation.import.managed	主场景 GLB 由场景草稿保存，请使用主场景节点的编辑入口	Edit the main scene node to save this GLB with the scene draft.
+animation.import.manifest	无法核对主场景清单：{error}	Could not check the main scene manifest. {error}
+animation.import.export_change	来源文件或关联资源已在外部修改，未另存副本	The source file or a linked asset changed on disk. No copy was saved.
+animation.import.export_external	副本不能覆盖原 GLB 引用的外部资源	A copy cannot overwrite an external asset referenced by the original GLB.
 animation.content.export	所选另存为…	Save Selection As…
 animation.deps.open	检查依赖	Check Dependencies
 animation.deps.health	资产体检	Check GLB

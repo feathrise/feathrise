@@ -116,7 +116,19 @@ pub enum Edit {
     /// 本会话新建的片段仍有独立稳定身份。
     AppendClip(Arc<Clip>),
     /// 导入或生成的一组动作共用一次历史。生成后和手工新建一样打开时间轴。
-    AppendClips { position: usize, clips: Arc<[Clip]>, generated: bool, cross_file: bool },
+    AppendClips {
+        position: usize,
+        // 试播只借用其中一项。共享整段曲线，避免为时间轴再深拷贝所有关键帧。
+        clips: Arc<[Arc<Clip>]>,
+        /// 仅记录本批已烘焙的追加项偏移，替换项由各自快照保存标记。
+        baked: Arc<[usize]>,
+        generated: bool,
+        cross_file: bool,
+        /// 作者指定的替换与追加共用一笔历史。只保留受影响槽位的前后快照。
+        replacements: Arc<[(usize, ClipSnapshot, ClipSnapshot)]>,
+        /// 仅试播期间保留。确认时核对同一份选择、适配和替换决定，进入正式历史前移除。
+        review: Option<Arc<ClipImportPlan>>,
+    },
     MaterialSlot(super::data::MaterialChange),
     /// 关节限制随节点保存，不改变已存在的键或当前动画选区。
     JointLimit {
@@ -178,7 +190,7 @@ impl Edit {
         match self {
             Self::MaterialSlot(_) | Self::Structure { .. } | Self::MeshGeometry { .. } | Self::JointLimit { .. } => (0, 0), // 文件编辑保留当前动画选区。
             Self::AppendClip(clip) => (clip.source_index, 0),
-            Self::AppendClips { position, .. } => (*position, 0),
+            Self::AppendClips { position, replacements, .. } => (replacements.first().map_or(*position, |r| r.0), 0),
             Self::RenameClip { clip, .. } | Self::Event { clip, .. } => (*clip, 0),
             Self::ClipSlot { position, .. } => (*position, 0),
             Self::Channels { clip, values, first_appended, .. } => {
@@ -202,6 +214,10 @@ impl Edit {
                 Self::JointLimit { node, .. } => doc.bone_locked(*node),
                 Self::ClipSlot { position, insert_forward: false, .. } => doc.clips.get(*position)
                     .is_some_and(|clip| doc.clip_targets(clip).any(|(node, path)| locked(node, path))),
+                Self::AppendClips { replacements, .. } => replacements.iter().any(|(position, _, after)| {
+                    doc.clips.get(*position).is_some_and(|clip| doc.clip_targets(clip).any(|(node, path)| locked(node, path)))
+                        || after.clip.channels.iter().any(locked_channel)
+                }),
                 Self::Key { clip, channel, .. } | Self::Interpolation { clip, channel, .. } =>
                     doc.clips.get(*clip).and_then(|clip| clip.channels.get(*channel)).is_some_and(locked_channel),
                 Self::Channels { clip, values, appended, .. } => {
@@ -246,11 +262,30 @@ impl Edit {
                 *doc = next;
                 Ok(None)
             }
-            Self::AppendClips { position, clips, .. } => {
+            Self::AppendClips { position, clips, baked, replacements, .. } => {
+                // 先核对整个批次。保存后仍按稳定身份认领原槽，不按已压紧的磁盘数组索引猜测。
+                let len = if forward { *position } else { position + clips.len() };
+                if doc.clips.len() != len
+                    || forward && (doc.clips.last().zip(clips.first()).is_some_and(|(old, first)| old.source_index >= first.source_index)
+                        || clips.windows(2).any(|pair| pair[0].source_index >= pair[1].source_index))
+                    || replacements.iter().any(|(row, before, after)| *row >= *position
+                        || before.clip.source_index != after.clip.source_index
+                        || doc.clips[*row].source_index != before.clip.source_index)
+                    || !forward && doc.clips[*position..].iter().zip(clips.iter()).any(|(a, b)| a.source_index != b.source_index)
+                {
+                    return Err("动作批次或指定替换槽已变化，请重新选择".into());
+                }
                 if forward {
-                    for (offset, clip) in clips.iter().enumerate() { doc.insert_clip(position + offset, clip, None)?; }
+                    for (offset, clip) in clips.iter().enumerate() {
+                        let snapshot = baked.binary_search(&offset).is_ok()
+                            .then(|| ClipSnapshot::generated(clip.clone()).mark_baked()).transpose()?;
+                        doc.insert_clip(position + offset, clip, snapshot.as_ref())?;
+                    }
                 } else {
                     for (offset, clip) in clips.iter().enumerate().rev() { doc.remove_clip(position + offset, clip.source_index)?; }
+                }
+                for (row, before, after) in replacements.iter() {
+                    doc.replace_clip(*row, if forward { after } else { before });
                 }
                 Ok(None)
             }
@@ -846,8 +881,25 @@ pub enum PendingAction {
     Save,
     Reload,
 }
+#[derive(Debug)]
+pub struct SelectionReceipt {
+    pub path: PathBuf,
+    pub digest: String,
+    pub resources: usize,
+    pub clips: usize,
+    pub readback_error: Option<String>,
+}
+
+/// 预检与确认绑定同一对文档。规划结果只存行身份与决策，试播和提交共用工作槽。
+pub struct ImportProposal {
+    pub transfer: Arc<TransferWork>,
+    pub source: Arc<AnimationDocument>,
+    pub rows: Arc<[ContentSpan]>,
+    pub plan: Arc<ClipImportPlan>,
+}
+
 pub enum SelectionOutput {
-    Written(PathBuf),
+    Written(SelectionReceipt),
     ConfirmOverwrite { path: PathBuf, baseline: String },
 }
 
@@ -959,6 +1011,8 @@ pub enum TaskResult {
         pose: Option<super::preview::WeightPoseTicket>, result: Box<TaskResult> },
     /// 另存副本保留当前文档的保存游标、历史和磁盘基线。
     Exported(Result<SelectionOutput, String>),
+    ImportPlanned(Result<ImportProposal, String>),
+    ImportPreview(Result<ClipImportPreview, String>),
     Copied(Result<Arc<super::types::Clipboard>, String>),
     Load(Result<Session, String>),
     /// `None` 表示已复验缓存的同一文件，继续沿用作者草稿和历史。
@@ -1047,9 +1101,26 @@ pub struct RootMotionInput {
     pub timeline_was_open: bool,
 }
 
+/// 整批转换全部通过后，才将作者点中的那一行交给公共时间轴，确认仍提交同一批曲线。
+pub struct ClipImportPreview {
+    pub row: usize,
+    pub edit: Edit,
+    pub snapshot: ClipSnapshot,
+    pub duration: f32,
+    pub events: Arc<[EventSlot]>,
+}
+
+pub struct ClipImportTrial {
+    pub transfer: Arc<TransferWork>,
+    pub row: usize,
+    pub edit: Edit,
+    pub timeline_was_open: bool,
+}
+
 /// 临时片段共用目标文档、播放区与发布身份。只有分层组合才有可编辑的层。
 pub struct MixDraft {
     pub motion: Option<RootMotionInput>,
+    pub import: Option<ClipImportTrial>,
     pub version: AnimationDocumentVersion,
     pub source: PathBuf,
     pub source_revision: u64,
@@ -1401,6 +1472,12 @@ pub struct AnimationEditorState {
     /// 所选另存的写入目标可以与其作者源不同，两个入口都核对真正的目标。
     pub composition_output: Option<PathBuf>,
     pub selection_written: bool,
+    pub selection_receipt: Option<SelectionReceipt>,
+    pub export_selection: Option<u64>,
+    pub export_guard: Option<Arc<TransferWork>>,
+    /// 等宿主确认目标没有与场景源或整理中的文件重叠，再启动后台发布。
+    pub export_pending: Option<(Arc<[ContentSpan]>, PathBuf, Option<(PathBuf, String)>)>,
+    pub ready_import: Option<ImportProposal>,
     pub active: Option<PathBuf>,
     pub sessions: AnimationSessions,
     pub work: Option<Work>,
@@ -1474,6 +1551,11 @@ impl Default for AnimationEditorState {
             quality_preview: None,
             composition_output: None,
             selection_written: false,
+            selection_receipt: None,
+            export_selection: None,
+            export_guard: None,
+            export_pending: None,
+            ready_import: None,
             active: None,
             sessions: AnimationSessions::default(),
             work: None,
@@ -1552,6 +1634,8 @@ impl AnimationEditorState {
     pub fn has_source_work(&self, matches: impl Fn(&Path) -> bool) -> bool {
         self.work.as_ref().is_some_and(|work| matches(&work.path))
             || self.cleanup_gate.as_ref().is_some_and(|gate| matches(&gate.path))
+            || self.ready_import.as_ref().is_some_and(|p| matches(&p.transfer.target.path)
+                || p.transfer.live_source.as_ref().is_some_and(|f| matches(&f.path)))
             || self.transfer_work.as_ref().is_some_and(|t|
                 matches(&t.target.path) || t.live_source.as_ref().is_some_and(|s| matches(&s.path)))
             || self.composition_output.as_deref().is_some_and(&matches)
@@ -1851,6 +1935,11 @@ impl AnimationEditorState {
         {
             return None;
         }
+        if let Some(input) = &draft.import {
+            return (session.timeline_open && self.can_create_clip() && session.model_path.is_none()
+                && !session.mesh_visual_needs_proof() && input.transfer.target.version.matches(session)
+                && !input.transfer.cancel.load(std::sync::atomic::Ordering::Acquire)).then_some(draft);
+        }
         let Some(input) = &draft.motion else { return self.editing_animation().then_some(draft); };
         let source = self.sessions.get(&input.source)?;
         if let Some(request) = &input.contacts { self.check_contact_input(request).ok()?; }
@@ -1863,7 +1952,7 @@ impl AnimationEditorState {
     }
 
     pub fn mix_draft(&self) -> Option<&MixDraft> {
-        self.trial_draft().filter(|draft| draft.motion.is_none())
+        self.trial_draft().filter(|draft| draft.motion.is_none() && draft.import.is_none())
     }
 
     pub fn mix_preview(&self) -> Option<&ClipSnapshot> {
@@ -1903,9 +1992,19 @@ impl AnimationEditorState {
                     ModelDocumentAction::Save => false,
                 }))
     }
+    /// 待确认方案从后台交回时就占用文档。只有方案自身和它的试播允许在此期间操作。
     pub fn busy(&self) -> bool {
-        self.work.is_some() || self.cleanup_gate.is_some() || self.retired.is_some()
+        self.ready_import.is_some() || self.task_busy()
+    }
+
+    pub fn task_busy(&self) -> bool {
+        self.export_pending.is_some()
+            || self.work.is_some() || self.cleanup_gate.is_some() || self.retired.is_some()
             || self.pending.is_some() || self.pending_model.is_some()
+    }
+
+    pub fn playback_busy(&self) -> bool {
+        self.task_busy() || self.ready_import.is_some() && self.mix_preview().is_none()
     }
 
     /// 独立 GLB 网格和形态键提交同一个文档任务，完成后由普通历史更新及保存流程接管。

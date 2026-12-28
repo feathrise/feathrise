@@ -10,6 +10,8 @@ use feathrise_scene_content::{
     SceneTerrainObject, authoring_io::read_json_file,
 };
 
+pub mod identity;
+
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0); // 只用于临时文件唯一后缀。
 
 /// 外链整文件和 GLB 目录都按块复核冻结字节。调用方限定读取范围，按需包裹 CancelRead。
@@ -97,6 +99,21 @@ pub fn safe_asset_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
         return Err(format!("场景作者路径必须位于assets内：{relative}"));
     }
     Ok(root.join(path))
+}
+
+/// 只有同目录存在场景清单的 scene.glb 归场景保存器管理。文件另存和源编辑均在 IO 线程检查。
+pub fn check_standalone_glb(path: &Path) -> Result<(), String> {
+    if path.file_name().is_some_and(|name| name.eq_ignore_ascii_case(feathrise_scene_content::SCENE_PLACEMENTS_GLB_FILE_NAME))
+        && let Some(parent) = path.parent()
+    {
+        // 无权限或暂时无法访问时不能证明这是普通同名文件。
+        match std::fs::metadata(parent.join(feathrise_scene_content::SCENE_MANIFEST_FILE_NAME)) {
+            Ok(metadata) if metadata.is_file() => return Err("主场景 GLB 由场景草稿保存，请使用主场景节点的编辑入口".into()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(format!("无法核对主场景清单：{error}")),
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// 保存零写入预检使用的跨Windows/Linux词法路径键；输入必须先通过`safe_asset_path`。
@@ -188,14 +205,32 @@ pub fn atomic_create(path: &Path, bytes: &[u8], before_publish: impl FnOnce() ->
     write_staged(path, bytes, false, before_publish)
 }
 
-pub use feathrise_scene_content::authoring_io::file_hash as destination_hash;
+pub use feathrise_scene_content::authoring_io::{bytes_hash, file_hash as destination_hash};
 
 /// 副本由作者确认覆盖时，在正式事务最终发布前再次核验作者看到的磁盘版本。
 pub fn replace_confirmed(path: &Path, bytes: &[u8], baseline: &str, before_publish: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    replace_confirmed_with_source(path, bytes, baseline, || Ok(()), before_publish)
+}
+
+/// 原件和外链只比对一次。路径与发布许可必须是可重复的只读检查，核对目标内容的前后都要有效。
+pub fn replace_confirmed_with_source(
+    path: &Path, bytes: &[u8], baseline: &str,
+    source_unchanged: impl Fn() -> Result<(), String>, before_publish: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
     use feathrise_scene_content::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
+    const CHANGED: &str = "目标文件已经改变，请重新确认覆盖";
     commit_prepared_writes_checked(vec![PreparedWrite::borrowed(path.to_owned(), bytes)], |_, _| {
-        if destination_hash(path)? != baseline { return Err("目标文件已经改变，请重新确认覆盖".into()); }
-        before_publish()
+        source_unchanged()?;
+        let before = identity::version(path)?;
+        // 外部工具可在核准路径期间原位等长写回并恢复时间。许可返回后再读一次完整内容摘要。
+        before_publish()?;
+        if before.is_none() != (baseline == "missing") || destination_hash(path)? != baseline {
+            return Err(CHANGED.into());
+        }
+        // 读大文件期间仍可撤销授权或出现主场景清单。最后只查许可与身份，不再遍历来源或目标。
+        before_publish()?;
+        if before != identity::version(path)? { return Err(CHANGED.into()); }
+        Ok(())
     }).map_err(|error| error.message().to_string())
 }
 
@@ -265,4 +300,90 @@ pub fn publish_staged_file(source: &Path, destination: &Path, replace: bool) -> 
 #[cfg(not(windows))]
 pub fn publish_staged_file(source: &Path, destination: &Path, replace: bool) -> std::io::Result<()> {
     if replace { std::fs::rename(source, destination) } else { std::fs::hard_link(source, destination) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, time::Duration};
+
+    fn with_target(check: impl FnOnce(&Path)) {
+        let id = TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("feathrise-overwrite-{}-{id}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let path = root.join("out.glb");
+        check(&path);
+        assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "不得遗留暂存或备份文件");
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn overwrite_rejects_an_atomic_replacement_with_the_same_length_and_mtime() {
+        with_target(|path| {
+            fs::write(path, b"first").unwrap();
+            let modified = fs::metadata(path).unwrap().modified().unwrap();
+            let baseline = destination_hash(path).unwrap();
+            let result = replace_confirmed_with_source(path, b"ours", &baseline, || Ok(()), || {
+                // 真正替换目录项，并还原原时间，单看长度和时间的检查必须在这个场景标红。
+                atomic_write(path, b"other").unwrap();
+                fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(modified).unwrap();
+                let current = fs::metadata(path).unwrap();
+                assert_eq!((current.len(), current.modified().unwrap()), (5, modified));
+                Ok(())
+            });
+            assert_eq!(fs::read(path).unwrap(), b"other");
+            assert!(result.unwrap_err().contains("重新确认覆盖"));
+        });
+    }
+
+    #[test]
+    fn overwrite_rechecks_in_place_changes_during_the_permit() {
+        // 原地等长写入也能恢复修改时间。三种情况都必须保留外部版本。
+        for (next, keep_time) in [(b"longer".as_slice(), true), (b"new", false), (b"new", true)] {
+            with_target(|path| {
+                fs::write(path, b"old").unwrap();
+                let stamp = fs::metadata(path).unwrap().modified().unwrap();
+                let result = replace_confirmed(path, b"ours", &destination_hash(path).unwrap(), || {
+                    fs::write(path, next).unwrap();
+                    let modified = if keep_time { stamp } else { stamp - Duration::from_secs(10) };
+                    fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(modified).unwrap();
+                    Ok(())
+                });
+                assert_eq!(fs::read(path).unwrap(), next);
+                assert!(result.unwrap_err().contains("重新确认覆盖"));
+            });
+        }
+    }
+
+    #[test]
+    fn overwrite_rejects_permission_revoked_during_the_digest() {
+        with_target(|path| {
+            fs::write(path, b"old").unwrap();
+            let granted = std::cell::Cell::new(true);
+            let result = replace_confirmed(path, b"ours", &destination_hash(path).unwrap(), || {
+                granted.replace(false).then_some(()).ok_or_else(|| "已取消".into())
+            });
+            assert!(result.unwrap_err().contains("已取消"));
+            assert_eq!(fs::read(path).unwrap(), b"old");
+        });
+    }
+
+    #[test]
+    fn overwrite_preserves_missing_cancellation_and_regular_publication() {
+        with_target(|path| {
+            let missing = destination_hash(path).unwrap();
+            let result = replace_confirmed(path, b"ours", &missing, || atomic_write(path, b"other"));
+            assert_eq!(fs::read(path).unwrap(), b"other");
+            assert!(result.unwrap_err().contains("重新确认覆盖"));
+            fs::remove_file(path).unwrap();
+            replace_confirmed(path, b"first", &missing, || Ok(())).unwrap();
+            let baseline = destination_hash(path).unwrap();
+            let result = replace_confirmed(path, b"ours", &baseline, || Err("已取消".into()));
+            assert!(result.unwrap_err().contains("已取消"));
+            assert_eq!(fs::read(path).unwrap(), b"first");
+            replace_confirmed(path, b"ours", &baseline, || Ok(())).unwrap();
+            assert_eq!(fs::read(path).unwrap(), b"ours");
+        });
+    }
 }

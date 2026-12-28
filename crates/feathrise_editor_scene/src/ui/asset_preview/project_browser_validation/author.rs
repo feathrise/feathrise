@@ -183,7 +183,7 @@ fn show_assets(world: &mut World, run: &mut Run, window: Entity) -> bool {
 }
 
 /// 精简显示是跨文件偏好。材质分组和图元行都要先通过真实工具栏切到完整树，等释放生效再查行。
-fn tree_compact(world: &mut World, run: &mut Run, window: Entity, compact: bool) -> bool {
+pub(super) fn tree_compact(world: &mut World, run: &mut Run, window: Entity, compact: bool) -> bool {
     if world.resource::<SceneEditorSidebarState>().scene_tree.compact == compact { return true; }
     click(world, run, window, |action: &SceneConfigAction|
         matches!(action, SceneConfigAction::ToggleTree(SceneTreeOption::Compact)));

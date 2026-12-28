@@ -105,7 +105,7 @@ pub(super) fn panel_action(action: AnimationAction) -> Option<Action> {
 
 /// 仅查询当前会话的能力，播放栏刷新不采样形态键数值或复制整份选区。
 pub(super) fn enabled(action: Action, state: &AnimationEditorState, session: &Session, writing: bool) -> bool {
-    if state.busy() || super::quality::repair::active(state) { return false; }
+    if state.playback_busy() || super::quality::repair::active(state) { return false; }
     let author = writing && state.editable();
     match action {
         Action::PreviousKey | Action::NextKey | Action::Copy if state.mix_preview().is_some() => false,
@@ -240,8 +240,8 @@ pub(super) fn prepare(
     panel.allow_shortcuts = allowed && !context.text_input_focused();
     let allowed = allowed && !super::quality::repair::active(&state);
     panel.editable = allowed && writing && state.editable() && !state.busy();
-    panel.can_seek = allowed && session.pose.is_none() && !state.busy();
-    panel.can_start = allowed && !state.busy();
+    panel.can_seek = allowed && session.pose.is_none() && !state.playback_busy();
+    panel.can_start = allowed && !state.playback_busy();
     panel.shared_document_commands = host.shared_document_commands;
     panel.animation_controls(writing, |action| enabled(action, &state, session, writing));
 }
@@ -279,7 +279,7 @@ impl GlbTimeline<'_> {
 
 impl panel::TimelineDocument for GlbTimeline<'_> {
     type Key = super::data::Keyframe;
-    fn busy(&self) -> bool { self.state.busy() }
+    fn busy(&self) -> bool { self.state.playback_busy() }
     fn can_seek(&self) -> bool { self.session().pose.is_none() }
     fn editable(&self) -> bool { self.state.editable() }
 

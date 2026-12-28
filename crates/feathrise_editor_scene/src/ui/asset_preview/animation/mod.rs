@@ -152,6 +152,7 @@ fn publish_host(source: HostInputs, mut host: ResMut<AnimationHost>) {
             .chain(animation.active.as_deref())
             .chain(animation.work.as_ref().map(|w| w.path.as_path()).or_else(|| animation.saving_source()))
             .chain(animation.composition_output.as_deref())
+            .chain(animation.ready_import.as_ref().and_then(|p| p.transfer.live_source.as_ref()).map(|f| f.path.as_path()))
             .chain(animation.transfer_work.as_ref().and_then(|t| t.live_source.as_ref()).map(|f| f.path.as_path()))
         {
             let Some(relative) = path.strip_prefix(root).ok().and_then(Path::to_str) else { continue; };

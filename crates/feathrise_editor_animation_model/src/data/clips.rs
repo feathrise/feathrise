@@ -3,9 +3,22 @@
 use super::{ContentItem, ContentKind, reader::array, types::*};
 use serde_json::Value;
 use std::{
+    borrow::Cow,
+    collections::{HashMap, HashSet},
     sync::{Arc, atomic::{AtomicBool, AtomicU64, Ordering}},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+impl ClipSnapshot {
+    /// 尚未保存的动作没有原 JSON。烘焙和整段替换都从空槽追加标准通道，不继承旧动作的时长或事件。
+    pub(super) fn ensure_baseline(&mut self) -> &mut Arc<RetainedClip> {
+        let dest = &self.clip;
+        self.retained.get_or_insert_with(|| Arc::new(RetainedClip {
+            original: Clip {source_index: dest.source_index, name: dest.name.clone(), channels: Vec::new(), events: Default::default()},
+            animation: serde_json::json!({"name": dest.name, "channels":[], "samplers":[]}),
+        }))
+    }
+}
 
 /// 场景树和资产动画工作台用同一身份格式，避免在同一 GLB 内复制出相同运行时身份。
 pub fn new_scene_clip_id() -> String {
@@ -46,15 +59,20 @@ impl AnimationDocument {
         }).ok()
     }
 
+    /// 无名动作使用原文件中的序号。读取、查重和重排时须对同一个槽位得出同一个名称。
+    pub(super) fn clip_display_name(animation: &Value, index: usize) -> Cow<'_, str> {
+        animation["name"].as_str().filter(|name| !name.trim().is_empty())
+            .map(Cow::Borrowed).unwrap_or_else(|| Cow::Owned(format!("动画 {}", index + 1)))
+    }
+
     /// 已保存目录名称用于校验行身份，作者可能已改名或持有删除前的无名片段占位名称。
     pub fn disk_clip_name_matches(&self, index: usize, name: &str) -> bool {
-        array(&self.source.json, "animations").get(index).is_some_and(|clip| {
-            clip["name"].as_str().filter(|name| !name.trim().is_empty())
-                .map_or_else(|| name == format!("动画 {}", index + 1), |disk_name| name == disk_name)
-        })
+        array(&self.source.json, "animations").get(index).is_some_and(|clip| Self::clip_display_name(clip, index) == name)
     }
 
     pub(super) fn disk_clip_index(&self, id: usize) -> Option<usize> {
+        // 保存前，整段替换的历史基线优先于磁盘同编号的另一段动作。保存后由 rebase 接管新文件。
+        if self.retained_clips.contains_key(&id) { return None; }
         self.source.original_clips.binary_search_by_key(&id, |clip| clip.source_index).ok()
     }
 
@@ -81,6 +99,21 @@ impl AnimationDocument {
         (2..).map(|index| format!("{base} {index}")).find(|name| !in_use(name)).unwrap()
     }
 
+    /// 动作粘贴和连同骨架复制共用本批名称。多个同名片段从上一次后缀继续找，保留既有片段。
+    pub fn clip_name_allocator(names: impl Iterator<Item = String>) -> impl FnMut(&str) -> String {
+        let mut used: HashSet<_> = names.collect();
+        let mut next = HashMap::new();
+        move |base| {
+            if used.insert(base.to_owned()) { return base.to_owned(); }
+            let suffix = next.entry(base.to_owned()).or_insert(2usize);
+            loop {
+                let name = format!("{base}_{suffix}");
+                *suffix += 1;
+                if used.insert(name.clone()) { return name; }
+            }
+        }
+    }
+
     /// 整段变换和跨文件动作导入都必须覆盖全部原通道，包括解析器跳过的只读轨道。
     pub fn check_complete_channels(&self, clip: &Clip) -> Result<(), String> {
         self.check_event_track(clip)?;
@@ -102,6 +135,43 @@ impl AnimationDocument {
             }
         }
         Ok(())
+    }
+
+    /// 跨 GLB 导入、替换和所选另存必须能独立重放。只检查所选片段，普通原文件编辑沿用原规则。
+    pub fn check_transfer_channels(&self, clip: &Clip) -> Result<(), String> {
+        self.check_complete_channels(clip)?;
+        let mut targets = HashSet::new();
+        for channel in clip.channels.iter().filter(|channel| !channel.keys.is_empty()) {
+            if !targets.insert((channel.node, &channel.path)) {
+                return Err(format!("「{}」有重复目标通道 {} / {}", clip.name, channel.node_name, channel.path));
+            }
+            // 适配读取当前草稿的完整父链，新增辅助骨可能尚未写回原表。原表仅用于识别只读矩阵。
+            if matches!(channel.path.as_str(), "translation" | "rotation" | "scale")
+                && (self.nodes.get(channel.node).is_none()
+                    || array(&self.source.json, "nodes").get(channel.node).is_some_and(|node| node.get("matrix").is_some()))
+            {
+                return Err(format!("「{}」的节点 {} 不存在或使用矩阵，无法写入 TRS 通道", clip.name, channel.node_name));
+            }
+        }
+        if let Some((_, raw)) = self.original_clip(clip.source_index) {
+            let check = |kind, part| super::structure::check_transfer_metadata(kind, part)
+                .map_err(|error| format!("「{}」{error}", clip.name));
+            check("animations", raw)?;
+            for sampler in array(raw, "samplers") { check("animationSamplers", sampler)?; }
+            for channel in array(raw, "channels") {
+                check("channels", channel)?;
+                check("target", &channel["target"])?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn checked_clip_name(name: &str) -> Result<&str, String> {
+        let name = name.trim();
+        if name.is_empty() || name.chars().any(char::is_control) {
+            return Err("请输入可显示的动画名称".into());
+        }
+        Ok(name)
     }
 
     pub fn renamed_clip_name(&self, id: usize, name: &str) -> Result<String, String> {
@@ -148,6 +218,22 @@ impl AnimationDocument {
         Ok(copy)
     }
 
+    /// 保留目标槽名与稳定编号。撤销时即使磁盘已经保存了新动作，也可恢复被替换片段的完整基线。
+    pub fn replacement_snapshots(&self, position: usize, mut incoming: Clip, baked: bool) -> Result<(ClipSnapshot, ClipSnapshot), String> {
+        let previous = self.clips.get(position).ok_or("指定替换的动作不存在")?;
+        self.check_transfer_channels(previous)?;
+        if self.original_clip(previous.source_index).is_some_and(|(_, raw)| raw["extras"]["feathrise_scene_animation"] == true) {
+            return Err("场景动作保留专用触发身份，不能跨文件替换".into());
+        }
+        let mut before = self.snapshot_clip(position)?;
+        incoming.name.clone_from(&previous.name);
+        incoming.source_index = previous.source_index;
+        let mut after = ClipSnapshot::generated(Arc::new(incoming));
+        before.ensure_baseline();
+        if baked { after = after.mark_baked()?; } else { after.ensure_baseline(); }
+        Ok((before, after))
+    }
+
     pub(crate) fn insert_clip(&mut self, position: usize, clip: &Clip, snapshot: Option<&ClipSnapshot>) -> Result<(), String> {
         let id = clip.source_index;
         if position > self.clips.len()
@@ -156,6 +242,21 @@ impl AnimationDocument {
         {
             return Err("动画片段已改变，请重新选择".into());
         }
+        let clip = self.prepare_clip(clip, snapshot);
+        self.clips.insert(position, clip);
+        Ok(())
+    }
+
+    pub(crate) fn replace_clip(&mut self, position: usize, snapshot: &ClipSnapshot) {
+        // 位置和稳定编号已由批次统一核对，原位交换避免每替换一次都移动后续全部片段。
+        let id = snapshot.clip.source_index;
+        self.retained_clips.remove(&id);
+        self.clip_durations.remove(&id);
+        self.clips[position] = self.prepare_clip(&snapshot.clip, Some(snapshot));
+    }
+
+    fn prepare_clip(&mut self, clip: &Clip, snapshot: Option<&ClipSnapshot>) -> Clip {
+        let id = clip.source_index;
         if self.preserved_channel_counts.len() <= id {
             self.preserved_channel_counts.resize(id + 1, 0);
         }
@@ -164,15 +265,16 @@ impl AnimationDocument {
             if let Some(duration) = &snapshot.duration {
                 self.clip_durations.insert(id, duration.clone());
             }
-            if let Some(source) = &snapshot.retained {
+            if let Some(source) = &snapshot.retained
+                && self.disk_clip_index(id).is_none_or(|i| self.source.json["animations"][i] != source.animation)
+            {
                 self.retained_clips.insert(id, source.clone());
             }
         }
         self.removed_clips.remove(&id);
         let mut clip = clip.clone();
         self.prepare_material_channels(&[], &mut clip.channels);
-        self.clips.insert(position, clip);
-        Ok(())
+        clip
     }
 
     pub(crate) fn remove_clip(&mut self, position: usize, id: usize) -> Result<(), String> {

@@ -40,12 +40,13 @@ fn drop_onto_file(
     if !context.window_accepts_input() || context.guard.blocked() || !host.open || host.closing
         || host.switching_scene || host.weights_own_viewport || host.geometry_owns_viewport
         || host.project_identity != panel.project || panel.root != host.asset_root
-        || context.cancel_requested(keys.as_deref())
+        || context.cancel_requested(keys.as_deref()) || state.ready_import.is_some() || panel.review.is_some()
     {
         if panel.drag.is_some() || panel.pending_drop.is_some() {
             panel.drag = None;
             panel.pending_drop = None;
             panel.slot_hover = None;
+            panel.drop_hint = None;
         }
         return;
     }

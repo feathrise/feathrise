@@ -19,6 +19,7 @@ enum Step {
     PickedImage,
     Copy,
     Drag,
+    ConfirmName,
     OpenTarget,
     Target,
     Paste,
@@ -159,7 +160,7 @@ fn step(
             if probe.drag.is_some() {
                 // 已按下时继续发送缓存的指针轨迹，界面换绑不能让松键丢失。
                 if crate::ui::file_manager_validation::drag(world, &mut probe.drag, window, None, Default::default()) {
-                    probe.step = Step::Wait;
+                    probe.step = Step::ConfirmName;
                     trace(fixture, json!({"kind":"glb_composition", "step":"Drag", "status":status}));
                 }
                 return Ok(false);
@@ -185,6 +186,8 @@ fn step(
                 probe.drag = Some((source, origin, point, 0));
             }
         }
+        // 第二次是同名动作，拖放和粘贴均须通过同一确认面板，不能绕过作者选择。
+        Step::ConfirmName if click(world, fixture, "p3-apply")? => probe.step = Step::Wait,
         Step::Copy if click(world, fixture, "copy")? => probe.step = Step::OpenTarget,
         Step::OpenTarget if status.contains("已复制所选动画") => {
             reveal_asset(world, TARGET)?;

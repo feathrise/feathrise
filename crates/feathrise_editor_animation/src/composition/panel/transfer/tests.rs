@@ -9,6 +9,8 @@ use feathrise_editor_animation_model::{host::AnimationHost, media::ExpandedAsset
 use feathrise_editor_core::PresetWorkspaceTab;
 use std::fs;
 
+mod proposals;
+
 fn fixture() -> (TemporaryDirectory, App, State, Copied) {
     let temp = TemporaryDirectory::new();
     let (mut app, _, _) = app_context();
@@ -170,7 +172,7 @@ fn redo_of_external_animation_reinstates_publication_guard_but_local_edits_do_no
     {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         let request = target.transfer_request(&state, &copied, false).unwrap();
-        queue_paste(&mut state, copied, false).unwrap();
+        queue_paste(&mut state, copied).unwrap();
         state.transfer_work = Some(request);
     }
     run_until_idle(&mut app);

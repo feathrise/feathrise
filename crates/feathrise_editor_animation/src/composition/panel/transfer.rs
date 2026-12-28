@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 impl Copied {
     pub(super) fn kind(&self) -> ContentKind {
-        self.spans[0].kind
+        self.kind
     }
 
     pub(super) fn live(&self, state: &AnimationEditorState, media: &AssetPreviewWorkspace) -> bool {
@@ -40,53 +40,64 @@ impl State {
         })
     }
 
-    fn snapshot(&self, spans: Arc<[ContentSpan]>) -> Option<Copied> {
+    fn snapshot(&self, spans: Arc<[ContentSpan]>, independent_rig: bool) -> Option<Copied> {
         let document = self.shown.as_ref()?;
-        let kind = spans.first()?.kind;
+        let first = spans.first()?.kind;
+        // 混选的首项可能是动画、材质或对象，只有明确选中骨架才是独立模型组合。
+        let kind = if independent_rig { ContentKind::Node } else { first };
         if document.read_only
             || (kind == ContentKind::Node && self.tab.is_none())
         {
             return None;
         }
         Some(Copied {
-            document: document.clone(), spans, root: self.root.clone(), origin: self.path.clone()?,
+            document: document.clone(), spans, kind, root: self.root.clone(), origin: self.path.clone()?,
             tab: self.tab, version: self.version.clone(),
         })
     }
 
     pub(super) fn freeze(&self, selection: &GlbTreeSelection) -> Option<Copied> {
-        if !selection.only_animations() && !selection.only_kind(ContentKind::Node) { return None; }
+        let rig = selection.includes(ContentKind::Skin);
+        if !rig && !selection.only_animations() && !selection.only_kind(ContentKind::Node) { return None; }
         let spans = selection.frozen_spans_in(self.path.as_deref()?, self.shown.as_deref()?);
-        self.snapshot(spans)
+        self.snapshot(spans, rig)
     }
 
     pub(super) fn freeze_row(&self, selection: &GlbTreeSelection, row: &GlbTreeRow) -> Option<Copied> {
         if selection.projecting || self.path.as_ref() != Some(&row.path) { return None; }
         let kind = row.item.kind;
-        if kind != ContentKind::Material && selection.contains(&row.path, row.item) {
-            return self.freeze(selection);
+        if selection.contains(&row.path, row.item) {
+            // 不可表达的分组仍会留下其余选中行。起拖不能将这种残缺选区降为单行材质。
+            if !selection.has_items() || !selection.matches_document(&row.path, self.shown.as_deref()?) { return None; }
+            if kind != ContentKind::Material || selection.includes(ContentKind::Skin) {
+                return self.freeze(selection);
+            }
         }
-        // 材质拖动只取命中的一行。未选中的模型或动作不借用另一组选区。
+        // 已选的显式骨架组从任一成员起拖都保持整组。组外的材质只取实际命中行。
         let doc = self.shown.as_ref()?;
         let first = match kind {
             ContentKind::Animation if doc.clip_position(row.item.id).is_some() => row.item.id,
-            ContentKind::Material | ContentKind::Node if row.item.id < doc.content_count(kind) => row.item.id,
+            ContentKind::Material | ContentKind::Node | ContentKind::Skin if row.item.id < doc.content_count(kind) => row.item.id,
             _ => return None,
         };
-        self.snapshot(Arc::from([ContentSpan { kind, first, last: first }]))
+        self.snapshot(Arc::from([ContentSpan { kind, first, last: first }]), kind == ContentKind::Skin)
     }
 
     pub(super) fn paste(&self, state: &mut AnimationEditorState, source: Copied,
         live: bool, adapt: bool) -> Result<(), String> {
         match source.kind() {
             ContentKind::Node if !adapt => self.queue_transfer(state, source, live, copy_objects),
-            ContentKind::Animation if self.path.as_ref() != Some(&source.origin) => {
+            ContentKind::Animation if adapt || self.path.as_ref() != Some(&source.origin) => {
                 let request = self.transfer_request(state, &source, live)?;
-                queue_paste(state, source, adapt)?;
-                state.transfer_work = Some(request);
-                Ok(())
+                state.stop_rig_preview();
+                import::plan(state, source, request, adapt)
             }
-            ContentKind::Animation => queue_paste(state, source, adapt),
+            ContentKind::Animation => {
+                if !state.current().is_some_and(|s| Arc::ptr_eq(&s.document.source_identity, &source.document.source_identity)) {
+                    return Err("来源、目标或选区已变化，请重新粘贴动作".into());
+                }
+                queue_paste(state, source)
+            }
             _ => Err("当前选择不能用于此粘贴操作".into()),
         }
     }
@@ -102,7 +113,7 @@ impl State {
         let tab = self.tab.ok_or("请在独立 GLB 标签粘贴")?;
         if project.asset_root != self.root || source.root != self.root || source.tab.is_none()
             || project.origin(path).is_none() || project.origin(&source.origin).is_none()
-            || source.origin == path || source.document.read_only
+            || source.document.read_only
         {
             return Err("请在同一工程的另一个可编辑 GLB 中粘贴".into());
         }
@@ -111,7 +122,10 @@ impl State {
             return Err("请先完成目标 GLB 的保存或场景编辑".into());
         }
         let session = state.sessions.get(path).ok_or("目标 GLB 尚未就绪")?;
-        if session.document.source_path() == source.document.source_path()
+        // 同标签只有显式适配会进入动作提案，按原草稿和标签复核。模型、拖放及路径别名不能借此自拷贝。
+        let same = source.origin == path;
+        if same && (live || source.kind() != ContentKind::Animation || source.live_file(state)?.tab != tab)
+            || !same && session.document.source_path() == source.document.source_path()
             || state.sessions.source_sessions(path).any(|(other, _)| other != path)
         {
             return Err("来源与目标不能指向相同文件，或使用其他名称重复打开".into());
@@ -160,10 +174,14 @@ impl State {
     }
 }
 
-fn copy_objects(source: &AnimationDocument, spans: &[ContentSpan], root: &Path,
+pub(super) fn copy_objects(source: &AnimationDocument, spans: &[ContentSpan], root: &Path,
     target: &mut GlbStructure, cancel: &AtomicBool) -> Result<bool, String> {
     let rows = source.tree_rows_checked(spans, || cancel.load(Ordering::Acquire))?;
     let items = source.resolve_content_cancellable(&rows, cancel)?;
+    if items.iter().any(|item| item.kind == ContentKind::Skin) {
+        target.copy_selection_from(source, &items, GlbParent::Scene(0), root, cancel)?;
+        return Ok(true);
+    }
     if items.is_empty() || items.iter().any(|item| item.kind != ContentKind::Node) {
         return Err("请选择要复制的模型节点".into());
     }

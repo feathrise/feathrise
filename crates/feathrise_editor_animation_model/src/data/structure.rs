@@ -3,12 +3,14 @@
 use super::{
     reader::{BIN_CHUNK, JSON_CHUNK, float_array, index_field, read_chunks},
     types::{AnimationDocument, Chunk},
-    writer::{AppendBuffer, encode_chunks},
+    writer::AppendBuffer,
 };
+#[cfg(test)]
+use super::writer::encode_chunks;
 use bevy::prelude::{Mat4, Quat, Transform, Vec3};
 use feathrise_scene_content::rig::{checked_trs, decompose};
 use serde_json::{Value, json};
-use std::{collections::HashSet, sync::Arc};
+use std::{collections::HashSet, sync::{Arc, atomic::AtomicBool}};
 
 #[cfg(test)]
 mod tests;
@@ -32,6 +34,7 @@ mod garment;
 pub use skeleton::{JointEdit, is_manual_joint};
 pub(super) use skeleton::joint_set;
 mod transfer;
+pub(super) use transfer::check_transfer_metadata;
 pub use transfer::{GlbCleanupItem, GlbCleanupPreview};
 pub use transfer::{
     GlbDependencies, GlbDependency, GlbDependencyIssue, GlbResourceId, GlbResourceUse, visit_material_textures,
@@ -82,8 +85,8 @@ pub struct GlbStructure {
     pub(super) external: Arc<[super::external::FrozenExternal]>,
 }
 
-enum StructureEdit {
-    General,
+enum StructureEdit<'a> {
+    General(Option<&'a AtomicBool>),
     Mesh(usize),
     Cleanup,
 }
@@ -115,7 +118,13 @@ impl AnimationDocument {
 
     /// 无实际变更时跳过重新编码和文档历史，避免面外缩放等手势产生空提交。
     pub fn edit_structure_if_changed(&self, edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
-        self.edit_structure_checked(StructureEdit::General, edit)
+        self.edit_structure_checked(StructureEdit::General(None), edit)
+    }
+
+    /// 复制命令在临时结构上完成后，还要编码并重读目标。整个过程使用队列中同一个取消信号。
+    pub(crate) fn edit_transfer_if_changed(&self, cancel: &AtomicBool,
+        edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
+        self.edit_structure_checked(StructureEdit::General(Some(cancel)), edit)
     }
 
     /// 原生网格和场景作者配方共存时，只在节点级追加事务验证通过后刷新作者校验。
@@ -128,10 +137,14 @@ impl AnimationDocument {
         self.edit_structure_checked(StructureEdit::Mesh(node), edit)
     }
 
-    fn edit_structure_checked(&self, kind: StructureEdit, edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
-        let previous = self.structure_snapshot()?;
+    fn edit_structure_checked(&self, kind: StructureEdit<'_>, edit: impl FnOnce(&mut GlbStructure) -> Result<bool, String>) -> Result<Option<Self>, String> {
+        let cancel = match kind { StructureEdit::General(cancel) => cancel, _ => None };
+        let previous = self.structure_snapshot_checked(cancel)?;
+        super::writer::check_cancel(cancel)?;
         let mut structure = previous.as_ref().clone();
-        if !edit(&mut structure)? { return Ok(None); }
+        let changed = edit(&mut structure)?;
+        super::writer::check_cancel(cancel)?;
+        if !changed { return Ok(None); }
         if let StructureEdit::Mesh(node) = kind {
             // 带场景配方的原生节点也只改结构。内存中先核验追加范围并刷新可信摘要，
             // 文件交接时再由 SDK 对照最后一次通过校验的完整版本复核所有作者配方。
@@ -157,13 +170,16 @@ impl AnimationDocument {
             next.follow_structure_disk(self);
             return Ok(Some(next));
         }
-        let updated = structure.encode()?;
+        let updated = structure.encode_checked(cancel)?;
         // 已采用的结构快照可能包含合法的表面转换，磁盘只用于保存冲突。
         feathrise_scene_content::verify_scene_author_geometry_preserved(&self.source.bytes, &updated)?;
         if previous.has_scene_marker()? && !Arc::ptr_eq(&previous, &self.source.structure) {
-            feathrise_scene_content::verify_scene_author_geometry_preserved(&previous.encode()?, &updated)?;
+            feathrise_scene_content::verify_scene_author_geometry_preserved(&previous.encode_checked(cancel)?, &updated)?;
         }
-        self.rebase_structure(updated)
+        super::writer::check_cancel(cancel)?;
+        let next = self.rebase_structure(updated)?;
+        super::writer::check_cancel(cancel)?;
+        Ok(next)
     }
 
     /// 表面转换可合法移除目标节点的内置配方。将验证过的场景作为新基线，供后续原生几何延迟编码。
@@ -300,7 +316,11 @@ impl GlbStructure {
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, String> {
-        super::writer::encode_parts(&self.chunks, &self.json, self.binary_parts())
+        self.encode_checked(None)
+    }
+
+    pub(super) fn encode_checked(&self, cancel: Option<&AtomicBool>) -> Result<Vec<u8>, String> {
+        super::writer::encode_parts(&self.chunks, &self.json, self.binary_parts(), cancel)
     }
 
     /// 仅在后台的临时文档去掉关节属性。共享网格必须保留给仍在使用蒙皮的节点。

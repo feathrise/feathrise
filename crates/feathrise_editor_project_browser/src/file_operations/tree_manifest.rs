@@ -1,5 +1,6 @@
 //! 文件整理在后台冻结同一份目录清单，正序复核、逆序删除。内存只保留根、固定缓冲和单条路径。
 
+use feathrise_editor_assets::files::identity::{FileKey, metadata_file_key};
 use std::{
     borrow::Cow,
     ffi::OsString,
@@ -12,12 +13,6 @@ use std::{
 const BUFFER_BYTES: usize = 16 * 1024;
 const RECORD_OVERHEAD: u64 = 4 + 1 + 8 + 16 + 8 + 16 + 4;
 const NO_MTIME: i128 = i128::MIN;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) struct FileKey {
-    pub(super) volume: u64,
-    pub(super) id: [u8; 16],
-}
 
 pub(super) struct Entry {
     pub(super) relative: PathBuf,
@@ -45,20 +40,6 @@ impl Entry {
             && self.modified_ns == modified_ns(metadata)
             && metadata_file_key(metadata).is_none_or(|key| self.file_key == Some(key))
     }
-}
-
-#[cfg(unix)]
-fn metadata_file_key(metadata: &Metadata) -> Option<FileKey> {
-    use std::os::unix::fs::MetadataExt;
-    let mut id = [0; 16];
-    id[..8].copy_from_slice(&metadata.ino().to_le_bytes());
-    Some(FileKey { volume: metadata.dev(), id })
-}
-
-#[cfg(not(unix))]
-fn metadata_file_key(_metadata: &Metadata) -> Option<FileKey> {
-    // Windows 的卷序列号与文件 ID 由调用方通过打开的真实句柄取得。
-    None
 }
 
 fn modified_ns(metadata: &Metadata) -> i128 {

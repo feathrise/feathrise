@@ -1,10 +1,10 @@
 //! GLB 内容选择与跨文件片段组装。所有跨文件通道都重新绑定目标节点，沿用原片段保存器。
 
-use super::{reader::array, types::*};
+use super::{reader::{array, index_field}, types::*};
 use crate::types::{PoseDraft, PoseProperty};
 use bevy::prelude::{Mat4, Quat, Transform, Vec3};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::{collections::{BTreeMap, HashMap, HashSet}, sync::atomic::AtomicBool};
 
 #[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ContentKind {
@@ -66,6 +66,11 @@ pub struct DirectClipMapping<'a> {
     source_children: HashMap<(Option<usize>, &'a str), Option<usize>>,
     target_children: HashMap<(Option<usize>, &'a str), Option<usize>>,
     mapped: HashMap<usize, usize>,
+    owners: Vec<u8>,
+}
+
+fn check_import(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(std::sync::atomic::Ordering::Acquire) { Err("本次动作导入已取消".into()) } else { Ok(()) }
 }
 
 fn named_children(
@@ -177,14 +182,116 @@ impl AnimationDocument {
         Ok(clip)
     }
 
-    pub fn direct_clip_mapping<'a>(&'a self, source: &'a Self) -> DirectClipMapping<'a> {
-        DirectClipMapping {
-            source,
-            target: self,
-            source_children: named_children(source, 0..source.nodes.len()),
-            target_children: named_children(self, self.scene_node_indices()),
-            mapped: HashMap::new(),
+    /// 预检和实际映射使用相同的骨架编号。多个网格引用同一个 skin 时只有一个落点。
+    pub fn clip_import_skins(&self, adapt: bool, cancel: &AtomicBool) -> Result<Vec<usize>, String> {
+        check_import(cancel)?;
+        let visible = self.scene_node_indices().into_iter().collect();
+        Ok(self.clip_import_bindings(&visible, cancel)?.into_iter()
+            .filter_map(|(id, meshes)| (!adapt || !meshes.is_empty()).then_some(id)).collect())
+    }
+
+    fn clip_import_bindings(&self, visible: &HashSet<usize>, cancel: &AtomicBool) -> Result<BTreeMap<usize, Vec<usize>>, String> {
+        let json = &self.source.json;
+        let mut skins = BTreeMap::<usize, Vec<usize>>::new();
+        let mut elsewhere = HashSet::new();
+        for (index, node) in array(json, "nodes").iter().enumerate() {
+            check_import(cancel)?;
+            if node.get("skin").is_none() { continue; }
+            if !visible.contains(&index) || node.get("mesh").is_none() {
+                if let Ok(id) = index_field(node, "skin") { elsewhere.insert(id); }
+                continue;
+            }
+            let skin = index_field(node, "skin")?;
+            let mesh = index_field(node, "mesh")?;
+            if skin >= array(json, "skins").len() || mesh >= array(json, "meshes").len() {
+                return Err(format!("目标节点 {index} 的骨架或网格引用已失效"));
+            }
+            skins.entry(skin).or_default().push(index);
         }
+        // 单独加入的 Skin 没有网格引用。仅在整套关节可见且绑定有效时提供，其他场景引用和损坏的闲置项不参与。
+        let unused = (0..array(json, "skins").len()).filter(|id| !skins.contains_key(id) && !elsewhere.contains(id));
+        for id in self.independent_skins(unused, visible, cancel)? {
+            skins.insert(id, Vec::new());
+        }
+        Ok(skins)
+    }
+
+    /// 直接粘贴和人形适配的范围都由同一套实际关节决定，不能把另一套同名角色当成候选。
+    pub(crate) fn clip_import_joints(&self, skin: usize, cancel: &AtomicBool) -> Result<HashSet<usize>, String> {
+        let (owners, joints) = self.clip_import_scope(skin, &self.scene_node_indices(), true, cancel)?;
+        // 人形适配为整套映射生成旋转曲线。共享驱动关节会让未选角色也随之运动。
+        if joints.iter().any(|&joint| owners[joint] == 3) {
+            return Err("所选骨架与其他骨架共用驱动关节，无法独立适配".into());
+        }
+        Ok(joints)
+    }
+
+    fn visible_joints(&self, skin: usize, visible: &HashSet<usize>, cancel: &AtomicBool) -> Result<HashSet<usize>, String> {
+        let mut joints = HashSet::new();
+        for joint in array(&self.source.json["skins"][skin], "joints") {
+            check_import(cancel)?;
+            let index = joint.as_u64().and_then(|v| usize::try_from(v).ok())
+                .filter(|i| visible.contains(i)).ok_or_else(|| format!("骨架 {skin} 的关节无法从当前场景到达"))?;
+            if !joints.insert(index) { return Err(format!("骨架 {skin} 重复引用关节 {index}")); }
+        }
+        if joints.is_empty() { return Err(format!("骨架 {skin} 没有可用关节")); }
+        Ok(joints)
+    }
+
+    /// 位 1 为所选皮肤，位 2 为其他皮肤。共享祖先只能用于路径核对，不能直接写入动画。
+    fn clip_import_scope(&self, skin: usize, target: &[usize], adapt: bool, cancel: &AtomicBool)
+        -> Result<(Vec<u8>, HashSet<usize>), String> {
+        let visible: HashSet<_> = target.iter().copied().collect();
+        let mut owners = vec![0u8; self.nodes.len()];
+        let mut selected = None;
+        for (id, meshes) in self.clip_import_bindings(&visible, cancel)? {
+            // 独立骨架可直接接收同路径动作。人形适配仍须使用目标模型实际蒙皮的关节。
+            if adapt && id == skin && meshes.is_empty() { return Err("请选择已绑定目标网格的骨架进行适配".into()); }
+            let bit = if id == skin { 1 } else { 2 };
+            for index in meshes { owners[index] |= bit; }
+            let joints = self.visible_joints(id, &visible, cancel)?;
+            for &joint in &joints { owners[joint] |= bit; }
+            if id == skin { selected = Some(joints); }
+        }
+        // Scene0 遍历先父后子。向上合并归属，再让辅助挂点继承最近的骨架分支。
+        for &node in target.iter().rev() {
+            check_import(cancel)?;
+            if let Some(parent) = self.nodes[node].parent {
+                let owner = owners[node];
+                owners[parent] |= owner;
+            }
+        }
+        for &node in target {
+            check_import(cancel)?;
+            if owners[node] == 0 && let Some(parent) = self.nodes[node].parent { owners[node] = owners[parent]; }
+        }
+        Ok((owners, selected.ok_or("目标骨架已不在当前场景中")?))
+    }
+
+    pub fn direct_clip_mapping<'a>(&'a self, source: &'a Self, skin: Option<usize>, cancel: &AtomicBool)
+        -> Result<DirectClipMapping<'a>, String> {
+        check_import(cancel)?;
+        let mut target = self.scene_node_indices();
+        let mut owners = Vec::new();
+        if let Some(skin) = skin {
+            owners = self.clip_import_scope(skin, &target, false, cancel)?.0;
+            target.retain(|&node| owners[node] & 1 != 0);
+        }
+        // 单骨架和无骨架不经过上面的范围计算，建表时也必须能中断。残缺名称表绝不返回给映射器。
+        let running = |_: &usize| !cancel.load(std::sync::atomic::Ordering::Acquire);
+        let mut direct = DirectClipMapping {
+            source, target: self, owners,
+            source_children: HashMap::new(), target_children: HashMap::new(), mapped: HashMap::new(),
+        };
+        if skin.is_none() && std::sync::Arc::ptr_eq(&self.source_identity, &source.source_identity) {
+            // 同一作者来源按 Scene0 原编号定位，避免同名关节串到另一角色。跨文件仍逐级验证名称与静置姿态。
+            direct.mapped.extend(target.into_iter().take_while(running).map(|id| (id, id)));
+        } else {
+            direct.source_children = named_children(source, (0..source.nodes.len()).take_while(running));
+            direct.target_children = named_children(self, target.into_iter().take_while(running));
+        }
+        check_import(cancel)?;
+        Ok(direct)
     }
 
     pub fn new_imported_clip(&self, name: &str) -> Clip {
@@ -287,12 +394,13 @@ impl AnimationDocument {
 
 impl DirectClipMapping<'_> {
     /// 直接匹配需要祖先、名字和静置坐标逐级等价。不同文件中的数组序号永远不是节点身份。
-    pub fn copy(&mut self, clip: &Clip) -> Result<Clip, String> {
+    pub fn copy(&mut self, clip: &Clip, check: impl Fn() -> Result<(), String>) -> Result<Clip, String> {
         let source = self.source;
         let mapped = &mut self.mapped;
         let mut result = self.target.new_imported_clip(&clip.name);
         result.events = clip.events.clone();
         for channel in &clip.channels {
+            check()?;
             if channel.is_material() {
                 if channel.keys.is_empty() { continue; }
                 return Err("此片段包含材质动画，跨文件映射无法核对目标材质槽".into());
@@ -304,6 +412,9 @@ impl DirectClipMapping<'_> {
             let index = visit_chain(source, &self.source_children, mapped, channel.node, |_, parent, name, bind| {
                 target_node(self.target, &self.target_children, parent, name, bind)
             })?;
+            if self.owners.get(index) == Some(&3) {
+                return Err(format!("「{}」属于多套骨架，无法确定动作归属", channel.node_name));
+            }
             if !self.target.can_animate_node(index) {
                 return Err(format!("节点「{}」不可写入 TRS 通道", channel.node_name));
             }

@@ -64,10 +64,15 @@ impl TransferWork {
     pub fn verify_edit(self: Arc<Self>, compute: Task<TaskResult>) -> Task<TaskResult> {
         IoTaskPool::get().spawn(async move {
             let result = compute.await;
-            if matches!(&result, TaskResult::Edit { document: Ok(_), .. } | TaskResult::RenamePreview { .. })
+            if matches!(&result, TaskResult::Edit { document: Ok(_), .. }
+                | TaskResult::RenamePreview { .. } | TaskResult::ImportPlanned(Ok(_)) | TaskResult::ImportPreview(Ok(_)))
                 && let Err(error) = self.verify()
             {
-                return TaskResult::StructureRejected(error);
+                return match result {
+                    TaskResult::ImportPlanned(_) => TaskResult::ImportPlanned(Err(error)),
+                    TaskResult::ImportPreview(_) => TaskResult::ImportPreview(Err(error)),
+                    _ => TaskResult::StructureRejected(error),
+                };
             }
             result
         })
@@ -111,7 +116,10 @@ impl AnimationEditorState {
     ) -> Result<(), String> {
         let target = &transfer.target;
         let before = target.version.document.upgrade().ok_or("请重新选择目标 GLB")?;
-        self.queue_structure_edit_checked(&target.path, Some(&before), None, origin, edit)?;
+        // 复制时同一令牌也覆盖接收文档的快照和重编码，确认过期后不再继续打包大块数据。
+        let cancel = transfer.cancel.clone();
+        self.queue_document_edit_checked(&target.path, Some(&before), None, None, origin, None,
+            move |document| Ok(document.edit_transfer_if_changed(&cancel, edit)?.map(Arc::new)))?;
         self.guard_document_work(transfer);
         Ok(())
     }

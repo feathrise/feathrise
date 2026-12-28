@@ -268,14 +268,14 @@ pub(super) fn append(
     if !prepared.baked {
         return Ok(edit);
     }
-    // AppendClips 只携带标准曲线。带约束的文件需要原 ClipSlot 的烘焙标记，防止重开再次求解。
+    // 已烘焙的根运动继续使用原 ClipSlot 历史，防止重开再次求解。
     let Edit::AppendClips {
         position, clips, ..
     } = edit
     else {
         unreachable!()
     };
-    let snapshot = ClipSnapshot::generated(Arc::new(clips[0].clone())).mark_baked()?;
+    let snapshot = ClipSnapshot::generated(clips[0].clone()).mark_baked()?;
     Ok(Edit::ClipSlot {
         position,
         snapshot,

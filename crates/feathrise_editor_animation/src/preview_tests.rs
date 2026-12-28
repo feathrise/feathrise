@@ -28,7 +28,7 @@ fn framing_comparison_includes_the_travelling_pair_without_changing_the_pose() {
         &std::sync::atomic::AtomicBool::new(false)).unwrap();
     let comparison = pair.comparison.as_ref().unwrap();
     let clip = &comparison.corrected;
-    let mut pose = prepare_placed_pose(target.clone(), 0, clip.duration(), None, Mat4::IDENTITY, None, Some(clip));
+    let mut pose = prepare_placed_pose(target.clone(), 0, clip.duration(), None, Mat4::IDENTITY, None, Some(&Trial { clip: clip.clone(), solve: false }));
     attach_reference(&mut pose, source.clone(), comparison);
     let model = AssetPreviewModelBounds { minimum: Vec3::new(-0.5, 0.5, -0.2), maximum: Vec3::new(0.5, 1.5, 0.2) };
     let size = UVec2::new(1120, 420);

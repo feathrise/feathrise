@@ -1,5 +1,7 @@
 //! 工程目录专项的中性素材。生成最小蒙皮人形、独立动作与媒体，不引用真实作者工程。
 
+pub(super) mod multi_source;
+
 use super::{sha256, write_new};
 use feathrise_editor_animation::workflow_validation::contact::{Case, fixture};
 use feathrise_editor_animation_model::{data::{AnimationDocument, AnimationEventMarker}, motion::MotionKind, retarget::sdk};
@@ -33,11 +35,7 @@ pub(super) fn prepare_browser(assets: &Path) -> Result<BTreeMap<String, String>,
     glb.accessors[triangle]["max"] = json!([1, 1, 0]);
     let uv = glb.floats([0., 0., 1., 0., 0., 1., 1., 1.], 4, "VEC2");
     let uv_triangle = glb.floats([0., 0., 1., 0., 0., 1.], 3, "VEC2");
-    let image = include_bytes!("../../tests/fixtures/scene/albedo.png");
-    let view = glb.views.len();
-    glb.views.push(json!({"buffer":0,"byteOffset":glb.binary.len(),"byteLength":image.len()}));
-    glb.binary.extend_from_slice(image);
-    glb.binary.resize(glb.binary.len().next_multiple_of(4), 0);
+    let view = glb.albedo();
     glb.document = json!({
         "scene":0,"scenes":[{"nodes":[0,1]},{"nodes":[0]}],
         "nodes":[{"name":"共享","mesh":0},{"name":"共享","mesh":0,"translation":[0,1.5,0]}],
@@ -420,11 +418,7 @@ pub(super) fn model(skinned: bool, reverse_first_triangle: bool) -> Vec<u8> {
     if !skinned && reverse_first_triangle && std::env::var(super::CHARACTER).as_deref() == Ok("cleanup") {
         // 0 号网格所属对象已移除。其材质的发光贴图和剩余对象的基础色共用 1 号纹理。
         // 保留项都排在孤立项之后，防止只核对资源数量时漏掉错误的重编号。
-        let png = include_bytes!("../../tests/fixtures/scene/albedo.png");
-        let view = glb.views.len();
-        glb.views.push(json!({"buffer":0,"byteOffset":glb.binary.len(),"byteLength":png.len()}));
-        glb.binary.extend_from_slice(png);
-        glb.binary.resize(glb.binary.len().next_multiple_of(4), 0);
+        let view = glb.albedo();
         let j = &mut glb.document;
         j["nodes"][0]["mesh"] = json!(1);
         let mut live = j["meshes"][0].clone();
@@ -610,11 +604,7 @@ pub(super) fn weapon_pair() -> Vec<u8> {
     glb.accessors[time]["max"] = json!([1.]);
     let sword = glb.floats([0.45,0.2,0., 0.45,0.9,0.], 2, "VEC3");
     let sheath = glb.floats([0.61,0.2,0., 0.61,0.1,0.], 2, "VEC3");
-    let image = include_bytes!("../../tests/fixtures/scene/albedo.png");
-    let view = glb.views.len();
-    glb.views.push(json!({"buffer":0,"byteOffset":glb.binary.len(),"byteLength":image.len()}));
-    glb.binary.extend_from_slice(image);
-    glb.binary.resize(glb.binary.len().next_multiple_of(4), 0);
+    let view = glb.albedo();
     glb.document = json!({
         "scene":0,"scenes":[{"nodes":[0,1]}],
         "nodes":[{"name":"长剑","mesh":0,"translation":[0.45,0.2,0],"children":[2]},
@@ -645,6 +635,16 @@ struct Glb {
 }
 
 impl Glb {
+    /// 统计、清理和组合夹具内嵌同一中性贴图，保持 BIN 后续视图的四字节对齐。
+    fn albedo(&mut self) -> usize {
+        let image = include_bytes!("../../tests/fixtures/scene/albedo.png");
+        let view = self.views.len();
+        self.views.push(json!({"buffer":0,"byteOffset":self.binary.len(),"byteLength":image.len()}));
+        self.binary.extend_from_slice(image);
+        self.binary.resize(self.binary.len().next_multiple_of(4), 0);
+        view
+    }
+
     fn floats(&mut self, values: impl IntoIterator<Item = f32>, count: usize, kind: &str) -> usize {
         self.accessor(values.into_iter().flat_map(f32::to_le_bytes), 5126, count, kind)
     }

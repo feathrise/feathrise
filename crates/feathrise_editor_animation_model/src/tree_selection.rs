@@ -262,6 +262,14 @@ impl GlbTreeSelection {
         self.only_kind(ContentKind::Animation)
     }
 
+    pub fn includes(&self, kind: ContentKind) -> bool {
+        if !self.has_items() { return false; }
+        if let Some((rows, _)) = &self.visible {
+            return rows.binary_search_by_key(&kind, |s| s.kind).is_ok();
+        }
+        self.spans.iter().any(|s| s.kind == kind)
+    }
+
     pub fn only_kind(&self, kind: ContentKind) -> bool {
         if self.projecting || self.unrepresented_rows { return false; }
         if let Some((rows, _)) = &self.visible {

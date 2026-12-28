@@ -8,6 +8,7 @@ mod kinematics;
 mod character;
 mod root_motion;
 mod object_copy;
+mod multi_source;
 
 pub(crate) use author::offset_x_field;
 pub(crate) use skin::{embedded_frame, visible_modeling_positions};
@@ -170,6 +171,7 @@ enum Stage {
     Kinematics(kinematics::Step),
     Character(character::Step),
     ObjectCopy(object_copy::Step),
+    MultiSource(multi_source::Step),
     RootMotion(root_motion::Step),
     Complete,
 }
@@ -200,6 +202,7 @@ struct Run {
     tab: Option<(u64, usize)>,
     inspector_view: Option<ViewportView>,
     picker: Option<u64>,
+    multi: multi_source::Witness,
     playback: Option<PlaybackWitness>,
     motion_model_frame: Option<(u64, f32)>,
     motion_readback: Option<Task<Result<(Vec<u8>, Value), String>>>,
@@ -256,6 +259,8 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
     let now = Instant::now();
     let character_mode = std::env::var("FEATHRISE_CHARACTER_AUTHOR_VALIDATION").ok();
     let stage = match character_mode.as_deref() {
+        Some("multi-source") => Stage::MultiSource(multi_source::Step::Start),
+        Some("multi-source-reopen") => Stage::MultiSource(multi_source::Step::Reopen),
         Some("object-copy") => Stage::ObjectCopy(object_copy::Step::Begin),
         Some("object-copy-reopen") => Stage::ObjectCopy(object_copy::Step::Reopen),
         _ => Stage::OpenDirectory,
@@ -270,6 +275,7 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
         click: None, first_directory_click: false, initial_tools: None,
         splitter_x: None, tab: None, inspector_view: None, picker: None, playback: None,
         motion_model_frame: None, motion_readback: None, saved_motion: None, animation_revision: None,
+        multi: Default::default(),
         capture: None, help_ready: None, replacement: None,
         replacement_revision: None, steps: Map::new(), screenshots: Map::new(),
     })
@@ -1255,6 +1261,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
             if next == kinematics::Step::Complete { Stage::Complete } else { Stage::Kinematics(next) }
         }
         Stage::Character(step) => return character::advance(world, run, window, step),
+        Stage::MultiSource(step) => return multi_source::advance(world, run, window, step),
         Stage::ObjectCopy(step) => return object_copy::advance(world, run, window, step),
         Stage::RootMotion(step) => return root_motion::advance(world, run, window, step),
         Stage::Complete => return Ok(None),

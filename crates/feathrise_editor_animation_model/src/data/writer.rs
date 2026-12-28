@@ -114,7 +114,7 @@ impl AppendBuffer {
     }
 }
 
-fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
+pub(super) fn check_cancel(cancel: Option<&AtomicBool>) -> Result<(), String> {
     if cancel.is_some_and(|cancel| cancel.load(Ordering::Acquire)) {
         Err("GLB 事务已取消".into())
     } else { Ok(()) }
@@ -187,7 +187,7 @@ impl AnimationDocument {
         let mut output = self.source.append_output()?;
         let mut entries = Vec::new();
         for (clip, extras) in clips {
-            let mut encoded = encode_new_clip(self, &mut json, &mut output.bytes, clip)?;
+            let mut encoded = encode_new_clip(self, &mut json, &mut output.bytes, clip, None)?;
             encoded["extras"] = extras;
             entries.push(encoded);
         }
@@ -393,6 +393,12 @@ impl AnimationDocument {
 
     /// 动画、材质和关节修改合入同一内存版本。连续建模时没有这些覆盖，直接复用已核对的结构。
     pub fn structure_snapshot(&self) -> Result<Arc<super::GlbStructure>, String> {
+        self.structure_snapshot_checked(None)
+    }
+
+    /// 所选另存和跨文档复制需要先合入作者草稿，取消信号也要覆盖大块原始缓冲与新增关键帧。
+    pub(super) fn structure_snapshot_checked(&self, cancel: Option<&AtomicBool>) -> Result<Arc<super::GlbStructure>, String> {
+        check_cancel(cancel)?;
         if self.read_only {
             return Err("仅支持保存独立 GLB 文件".into());
         }
@@ -402,7 +408,7 @@ impl AnimationDocument {
             return Ok(self.source.structure.clone());
         }
         let mut json = self.source.json.clone();
-        let mut output = self.source.append_output()?;
+        let mut output = AppendBuffer::from_structure(&self.source.structure, &json, cancel)?;
         let mut source_animations = match json.get_mut("animations") {
             Some(Value::Array(animations)) => std::mem::take(animations),
             Some(_) if !self.clips.is_empty() => return Err("动画列表无效".into()),
@@ -418,6 +424,7 @@ impl AnimationDocument {
         let mut animations = Vec::with_capacity(self.clips.len());
         let mut clip_indices = HashSet::new();
         for (position, clip) in self.clips_in_file_order().into_iter().enumerate() {
+            check_cancel(cancel)?;
             let index = clip.source_index;
             if !clip_indices.insert(index) {
                 return Err("动画片段身份重复".into());
@@ -425,7 +432,7 @@ impl AnimationDocument {
             let disk_index = self.disk_clip_index(index);
             changed |= disk_index != Some(position);
             let Some((original, source_animation)) = self.original_clip(index) else {
-                let mut animation = encode_new_clip(self, &mut json, &mut output.bytes, clip)?;
+                let mut animation = encode_new_clip(self, &mut json, &mut output.bytes, clip, cancel)?;
                 self.write_clip_duration(index, &mut animation)?;
                 clip.write_material_channels(&mut animation)?;
                 self.write_events(clip, &[], &mut animation)?;
@@ -455,7 +462,11 @@ impl AnimationDocument {
                     .ok_or("动画通道列表无效")?.truncate(desired_len);
                 changed = true;
             }
-            if clip.name != original.name {
+            // 删除前一片段会压紧文件数组。原先按编号显示的无名动作必须保留当前名称，
+            // 否则本次追加的冲突检查和保存重开会把同一动作识别成两个名字。
+            if clip.name != original.name || disk_index != Some(position)
+                && Self::clip_display_name(&animation, position) != clip.name
+            {
                 animation["name"] = Value::String(clip.name.clone());
                 changed = true;
             }
@@ -464,6 +475,7 @@ impl AnimationDocument {
                 Some((usize::try_from(channel["target"]["node"].as_u64()?).ok()?, channel["target"]["path"].as_str()?))
             }).collect();
             for (position, channel) in clip.standard_channels().enumerate() {
+                check_cancel(cancel)?;
                 if !channel_indices.insert(channel.source_index) {
                     return Err("动画通道身份重复".into());
                 }
@@ -483,7 +495,7 @@ impl AnimationDocument {
                 if previous == Some(channel) {
                     continue;
                 }
-                let (input, output) = append_channel_accessors(self, &mut json, &mut output.bytes, channel)?;
+                let (input, output) = append_channel_accessors(self, &mut json, &mut output.bytes, channel, cancel)?;
                 // 新轨道可复用刚撤销后的尾部索引；只有同一目标才带上原扩展字段。
                 let old_channel = previous.filter(|previous| previous.node == channel.node && previous.path == channel.path)
                     .and_then(|_| raw_channels.get(channel.source_index));
@@ -530,15 +542,17 @@ impl AnimationDocument {
         } else {
             json["animations"] = Value::Array(animations);
         }
+        check_cancel(cancel)?;
         let mut next = self.source.structure.as_ref().clone();
         next.adopt_output(json, output)?;
         // 带场景作者根的 GLB 必须走 SDK 的字节级配方核验，普通 GLB 留在内存中。
         if !materials_changed && self.source.structure.has_scene_marker()? {
             // 只能将动画与同一几何快照比较，不能把上一次已验证文件当作本次动作的网格源。
             let base = if self.has_deferred_geometry() {
-                std::borrow::Cow::Owned(self.source.structure.encode()?)
+                std::borrow::Cow::Owned(self.source.structure.encode_checked(cancel)?)
             } else { std::borrow::Cow::Borrowed(self.source.bytes.as_ref()) };
-            if let Some(rebound) = feathrise_scene_content::rebind_scene_animation_geometry_hash(&base, &next.encode()?)? {
+            if let Some(rebound) = feathrise_scene_content::rebind_scene_animation_geometry_hash(&base, &next.encode_checked(cancel)?)? {
+                check_cancel(cancel)?;
                 return Ok(self.from_frozen_bytes(rebound)?.source.structure.clone());
             }
         }
@@ -546,7 +560,8 @@ impl AnimationDocument {
     }
 }
 
-fn encode_new_clip(document: &AnimationDocument, json: &mut Value, binary: &mut Vec<u8>, clip: &Clip) -> Result<Value, String> {
+fn encode_new_clip(document: &AnimationDocument, json: &mut Value, binary: &mut Vec<u8>, clip: &Clip,
+    cancel: Option<&AtomicBool>) -> Result<Value, String> {
     if clip.standard_channels().next().is_none() {
         return Err("新动画至少需要一条通道".into());
     }
@@ -560,7 +575,7 @@ fn encode_new_clip(document: &AnimationDocument, json: &mut Value, binary: &mut 
         {
             return Err("新动画通道身份或目标节点无效".into());
         }
-        let (input, output) = append_channel_accessors(document, json, binary, channel)?;
+        let (input, output) = append_channel_accessors(document, json, binary, channel, cancel)?;
         samplers.push(json!({"input": input, "output": output, "interpolation": channel.interpolation}));
         channels.push(json!({"sampler": index, "target": {"node": channel.node, "path": channel.path}}));
     }
@@ -569,7 +584,9 @@ fn encode_new_clip(document: &AnimationDocument, json: &mut Value, binary: &mut 
 
 fn append_channel_accessors(
     document: &AnimationDocument, json: &mut Value, binary: &mut Vec<u8>, channel: &Channel,
+    cancel: Option<&AtomicBool>,
 ) -> Result<(usize, usize), String> {
+    check_cancel(cancel)?;
     channel.validate()?;
     if channel.node >= array(json, "nodes").len() {
         return Err("通道目标节点已不存在".into());
@@ -585,9 +602,10 @@ fn append_channel_accessors(
         channel.dimensions()
     };
     let times: Vec<f32> = channel.keys.iter().map(|key| key.time).collect();
-    let input = append_accessor(json, binary, &times, 1, true)?;
+    let input = append_accessor_inner(json, binary, &times, 1, true, cancel)?;
     let mut values = Vec::new();
-    for key in &channel.keys {
+    for (index, key) in channel.keys.iter().enumerate() {
+        if index % 4096 == 0 { check_cancel(cancel)?; }
         if channel.interpolation == "CUBICSPLINE" {
             values.extend_from_slice(&key.in_tangent);
         }
@@ -603,7 +621,7 @@ fn append_channel_accessors(
             values.extend_from_slice(&key.out_tangent);
         }
     }
-    let output = append_accessor(json, binary, &values, output_dimensions, false)?;
+    let output = append_accessor_inner(json, binary, &values, output_dimensions, false, cancel)?;
     Ok((input, output))
 }
 
@@ -673,17 +691,36 @@ pub(super) fn encode_chunks(
     json: &Value,
     binary: &[u8],
 ) -> Result<Vec<u8>, String> {
-    encode_parts(chunks, json, std::iter::once(binary))
+    encode_parts(chunks, json, std::iter::once(binary), None)
+}
+
+/// serde 会分多次写出目录。单个内嵌 URI 也可能很大，按与 BIN 相同的粒度响应取消。
+struct JsonOutput<'a> {
+    bytes: Vec<u8>,
+    cancel: Option<&'a AtomicBool>,
+}
+
+impl std::io::Write for JsonOutput<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        check_cancel(self.cancel).map_err(std::io::Error::other)?;
+        let len = bytes.len().min(1024 * 1024);
+        self.bytes.extend_from_slice(&bytes[..len]);
+        Ok(len)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> { Ok(()) }
 }
 
 /// 保存时直接把冻结前缀和各个几何块写入同一 BIN，避免先分配一份临时的整模缓冲。
 pub(super) fn encode_parts<'a>(
-    chunks: &[Chunk], json: &Value, parts: impl Iterator<Item = &'a [u8]> + Clone,
+    chunks: &[Chunk], json: &Value, parts: impl Iterator<Item = &'a [u8]> + Clone, cancel: Option<&AtomicBool>,
 ) -> Result<Vec<u8>, String> {
+    check_cancel(cancel)?;
     #[cfg(test)]
     ENCODED_GLB_COUNT.with(|count| count.set(count.get() + 1));
-    let mut json_bytes =
-        serde_json::to_vec(json).map_err(|error| format!("动画 JSON 编码失败：{error}"))?;
+    let mut writer = JsonOutput { bytes: Vec::new(), cancel };
+    serde_json::to_writer(&mut writer, json).map_err(|error| format!("动画 JSON 编码失败：{error}"))?;
+    let mut json_bytes = writer.bytes;
     while json_bytes.len() % 4 != 0 {
         json_bytes.push(b' ');
     }
@@ -695,25 +732,29 @@ pub(super) fn encode_parts<'a>(
         && !chunks.iter().any(|chunk| chunk.kind == BIN_CHUNK);
     for chunk in chunks {
         if chunk.kind == BIN_CHUNK {
-            write_chunk(&mut output, BIN_CHUNK, parts.clone())?;
+            write_chunk(&mut output, BIN_CHUNK, parts.clone(), cancel)?;
             continue;
         }
         let bytes = if chunk.kind == JSON_CHUNK { json_bytes.as_slice() } else { &chunk.bytes };
-        write_chunk(&mut output, chunk.kind, std::iter::once(bytes))?;
+        write_chunk(&mut output, chunk.kind, std::iter::once(bytes), cancel)?;
         if needs_bin_chunk && chunk.kind == JSON_CHUNK {
             // 只有骨架的 GLB 可在创建首个动作时添加紧随 JSON 的 BIN。
-            write_chunk(&mut output, BIN_CHUNK, parts.clone())?;
+            write_chunk(&mut output, BIN_CHUNK, parts.clone(), cancel)?;
         }
     }
+    check_cancel(cancel)?;
     let length = u32::try_from(output.len()).map_err(|_| "GLB 文件超过 4 GiB")?;
     output[8..12].copy_from_slice(&length.to_le_bytes());
     Ok(output)
 }
 
 fn write_chunk<'a>(output: &mut Vec<u8>, kind: u32,
-    bytes: impl Iterator<Item = &'a [u8]> + Clone) -> Result<(), String> {
-    let length = bytes.clone().try_fold(0usize, |size, part| size.checked_add(part.len()))
-        .ok_or("GLB 数据块超过 4 GiB")?;
+    bytes: impl Iterator<Item = &'a [u8]> + Clone, cancel: Option<&AtomicBool>) -> Result<(), String> {
+    check_cancel(cancel)?;
+    let length = bytes.clone().try_fold(0usize, |size, part| {
+        check_cancel(cancel)?;
+        size.checked_add(part.len()).ok_or_else(|| "GLB 数据块超过 4 GiB".to_string())
+    })?;
     let padded_length = length
         .checked_add(3)
         .map(|length| length / 4 * 4)
@@ -722,7 +763,12 @@ fn write_chunk<'a>(output: &mut Vec<u8>, kind: u32,
     output.try_reserve_exact(padded_length as usize + 8).map_err(|_| "无法分配 GLB 输出缓冲")?;
     output.extend_from_slice(&padded_length.to_le_bytes());
     output.extend_from_slice(&kind.to_le_bytes());
-    for part in bytes { output.extend_from_slice(part); }
+    #[cfg(test)]
+    if kind == BIN_CHUNK && cancel.is_some() { cancel_during_geometry_write(); }
+    for block in bytes.flat_map(|part| part.chunks(1024 * 1024)) {
+        check_cancel(cancel)?;
+        output.extend_from_slice(block);
+    }
     while output.len() % 4 != 0 {
         output.push(0);
     }

@@ -484,6 +484,20 @@ impl References {
 
 pub(super) use feathrise_scene_content::SCENE_MOTION_MATERIAL_TRACKS_EXTRA as TRACKS;
 
+/// 场景按摆放 ID 保存的材质轨道不会出现在模型通道中，跨文件传递时不能静默丢弃。
+pub(in crate::data) fn check_transfer_metadata(kind: &str, value: &Value) -> Result<(), String> {
+    plain_kind(kind, value)?;
+    if kind == "animations" && let Some(tracks) = value["extras"].get(TRACKS) {
+        let nodes = material_targets(value)?;
+        if tracks.as_object().is_none_or(|table| table.len() != nodes.len())
+            || nodes.iter().any(|(key, node)| *key != format!("node:{node}"))
+        {
+            return Err("材质轨道含场景摆放或非标准节点编号，无法独立迁移".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn material_targets(clip: &Value) -> Result<Vec<(&str, usize)>, String> {
     let Some(tracks) = clip["extras"].get(TRACKS) else { return Ok(Vec::new()); };
     let tracks = tracks.as_object().ok_or("材质动画轨道表无效")?;

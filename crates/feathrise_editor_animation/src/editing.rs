@@ -1,6 +1,7 @@
 //! 框选、移动、复制和姿势插帧的后台事务；整组冲突检查通过后才发布一份新文档。
 
 pub(super) use super::types::{Clipboard, Command};
+pub(super) use super::composition::{clip_import_plan, prepare_clip_preview};
 use super::{data::*, resources::Edit, types::{KeySelection, PoseDraft, PoseProperty}};
 use bevy::prelude::*;
 use std::{collections::HashSet, path::PathBuf, sync::{Arc, atomic::AtomicBool}};
@@ -68,9 +69,11 @@ pub(super) fn build_with_selection(document: &AnimationDocument, command: Comman
             };
             return Ok(Edit::ClipSlot { position: document.clips.len(), snapshot, insert_forward: true });
         }
-        Command::ImportClips { source, rows, adapt, ticket } => {
-            let rows = source.tree_rows_checked(rows, || ticket.strong_count() == 0)?;
-            return super::composition::import_batch(document, source, &rows, *adapt, ticket);
+        Command::ImportClips { source, rows, adapt, ticket, plan, prepared } => {
+            // 跨文件预检已经解析过冻结选区。同文件普通粘贴仍在该后台命令中解析一次。
+            let local = plan.is_none().then(|| source.tree_rows_checked(rows, || ticket.strong_count() == 0)).transpose()?;
+            let rows = local.as_deref().unwrap_or(rows.as_ref());
+            return super::composition::import_with_plan(document, source, rows, *adapt, ticket, plan.as_deref(), prepared.as_ref());
         }
         Command::GenerateMotions { expected, request } => {
             if !std::ptr::eq(expected.as_ref(), document) { return Err("模型已换代，请重新打开动作生成面板".into()); }

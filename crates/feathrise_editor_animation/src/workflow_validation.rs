@@ -14,6 +14,9 @@ use feathrise_editor_ui::animation_timeline::panel::{self, Action, Host, PanelIn
 use serde_json::{Value, json};
 use std::path::Path;
 
+#[cfg(feature = "validation")]
+pub mod multi_source;
+
 /// 从实际落盘文档取片段姿态；验收复用与视口发布相同的采样、层级和静置值规则。
 #[cfg(feature = "validation")]
 pub fn pose_world_at(document: &AnimationDocument, clip: usize, time: f32) -> Option<Vec<Mat4>> {
@@ -68,6 +71,15 @@ fn enabled() -> bool {
 #[cfg(feature = "validation")]
 pub fn composition_button(world: &mut World, action: &str) -> Option<Entity> {
     enabled().then(|| super::composition::original_button(world,action)).flatten()
+}
+
+/// 只读取正式确认按钮使用的试播判据，避免验收把后台已备好的曲线当成已显示画面。
+#[cfg(feature = "validation")]
+pub fn clip_import_preview_published(world: &World) -> bool {
+    super::preview::check_clip_import_preview(
+        world.resource::<AnimationEditorState>(), world.resource::<AssetPreviewState>(),
+        world.get_resource::<super::preview::PreviewRuntime>(), world.get_resource::<super::resources::BindingState>(),
+    ).is_ok()
 }
 
 pub fn timeline_ruler(world: &mut World) -> Option<(Entity, f32)> {
