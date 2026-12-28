@@ -10,6 +10,7 @@ test-support = []
 validation = ["feathrise_editor_surface_model/validation"]
 
 [dependencies]
+feathrise_scene_queries = { workspace = true, features = ["author_view", "test_panel"] }
 bevy = { workspace = true }
 feathrise_editor_core = { workspace = true }
 feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }

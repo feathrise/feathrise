@@ -1,7 +1,7 @@
 //! 地面查询只借用 SDK 正式发布的同代快照。静态地形对象 BVH 只过滤空间候选，最终命中始终来自实际GLB/Clipmap/体素三角面。
 use bevy::prelude::*;
 use feathrise_scene_content::{SceneId, SceneTerrainObject, TerrainId};
-use feathrise_scene::{ClipmapGroundHit, TerrainGroundEpoch, TerrainObjectRaySnapshot, TerrainSurfaceVersion};
+use {feathrise_scene::{ClipmapGroundHit, TerrainGroundEpoch, TerrainSurfaceVersion}, feathrise_scene_queries::TerrainObjectRaySnapshot};
 use std::sync::Arc;
 
 pub type SurfaceInput = (Arc<SceneTerrainObject>, TerrainObjectRaySnapshot, TerrainSurfaceVersion);
@@ -259,9 +259,9 @@ impl TerrainGroundSnapshot {
             "unfiltered_hit":hit(self.ray_visible(origin,direction,&Default::default()))})
     }
     /// 根编辑器只捕获本场景的已采用对象；公共查询仍携带完整运行地址供异步结果核对。
-    pub fn object_surface(&self, id: &TerrainId) -> Option<feathrise_scene::paint_surface::PaintSurfaceSnapshot> {
+    pub fn object_surface(&self, id: &TerrainId) -> Option<feathrise_scene_queries::paint_surface::PaintSurfaceSnapshot> {
         let surface = &self.surfaces[*self.by_id.get(id)?];
-        Some(feathrise_scene::paint_surface::PaintSurfaceSnapshot {
+        Some(feathrise_scene_queries::paint_surface::PaintSurfaceSnapshot {
             instance_path: feathrise_scene_content::SceneInstancePath::root(self.scene_id.clone()).terrain(id.clone()),
             geometry_revision: surface.geometry_revision,
             geometry: surface.query.clone(),

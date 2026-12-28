@@ -108,7 +108,7 @@ pub(super) fn advance(state: &mut MeshSnapCursor, frame: CursorFrame, height: &d
 
 /// 独立对象按世界米制吸附，再沿冻结对象的真实连续表面补查；源姿态由同份查询处理。
 fn object_hit(
-    surface: &feathrise_scene::TerrainObjectRaySnapshot,
+    surface: &feathrise_scene_queries::TerrainObjectRaySnapshot,
     point: Vec3,
     snap: EditorTranslationSnap,
 ) -> ClipmapGroundHit {

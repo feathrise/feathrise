@@ -89,7 +89,7 @@ fn sync_probe(
     terrain: Res<TerrainPreviewState>,     // 正式拓扑Mesh的浅句柄。
     session: Res<EditorAuthoringSession>,
     pose: Option<Res<feathrise_scene::TerrainObjectTransformPreview>>,
-    queries: feathrise_scene::TerrainObjectQueries,
+    queries: feathrise_scene_queries::TerrainObjectQueries,
     active: Option<Res<ActiveDynamicScene>>, // 只有同一游戏场景才复用正式网格布局。
     runtime_mesh: Query<&Mesh3d, (With<feathrise_scene::DynamicSceneTerrainPrimitive>, Without<SceneInstanceOwner>)>, // 只有旧主地形使用唯一源后备。
     probes: Query<(Entity, &SurfacePreviewProbe, &Mesh3d)>, // 正常最多一个候选实体。

@@ -110,7 +110,7 @@ pub(crate) fn apply_selected_placement_relocation(
     mut snap_inputs: (Option<Res<feathrise_editor_core::EditorSettings>>, Option<Res<ButtonInput<KeyCode>>>,
         Option<ResMut<crate::viewport::snapping::MeshSnapCursor>>,
         Option<Res<crate::authoring::terrain_ground::TerrainGroundCursor>>,
-        Option<Res<crate::authoring::basic_shapes::BasicShapeState>>, feathrise_scene::TerrainObjectQueries,
+        Option<Res<crate::authoring::basic_shapes::BasicShapeState>>, feathrise_scene_queries::TerrainObjectQueries,
         Option<Res<crate::ui::file_manager::FileWriteReservations>>),
 ) {
     let clicked_in_viewport = mouse.just_pressed(MouseButton::Left)

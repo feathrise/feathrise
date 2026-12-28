@@ -24,7 +24,7 @@ pub(crate) struct MoveWorld<'w, 's> {
     pub(super) roots: PlacementRoots<'w, 's>,
     pub(super) group_roots: Query<'w, 's, (&'static Transform, Option<&'static ChildOf>)>,
     pub(super) paste_groups: Query<'w, 's, (), With<crate::authoring::placement_batch::PastePreviewGroup>>,
-    pub(super) terrain_queries: feathrise_scene::TerrainObjectQueries<'w, 's>,
+    pub(super) terrain_queries: feathrise_scene_queries::TerrainObjectQueries<'w, 's>,
     pub(super) terrain_instances: Query<'w, 's, (&'static feathrise_scene::SubsceneInstance,
         &'static feathrise_scene::TerrainObjectInstance, &'static feathrise_scene_core::residency::SceneSourceFrame)>,
     pub(super) active_batches: Query<'w, 's, (), With<feathrise_scene::SubsceneActive>>,

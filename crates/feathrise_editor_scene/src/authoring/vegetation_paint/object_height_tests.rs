@@ -2,7 +2,7 @@
 
 use crate::resources::SceneCursorHit;
 use super::*;
-use feathrise_scene::{ClipmapGroundHit, TerrainObjectRaySnapshot};
+use {feathrise_scene::ClipmapGroundHit, feathrise_scene_queries::TerrainObjectRaySnapshot};
 use feathrise_scene_core::residency::SceneSourceFrame;
 
 fn slope_camera_fixture() -> (App, SceneId, TerrainId, Vec3) {

@@ -4,7 +4,7 @@ use bevy::prelude::Vec3;
 use feathrise_editor_scene_model::io::{NewSceneTerrainMode, creation_input::{
     DEFAULT_BASE_HEIGHT, DEFAULT_HEIGHT_SCALE, SceneDimensions,
 }};
-use feathrise_scene::{ClipmapGroundHit, TerrainObjectRaySnapshot, runtime_test_support};
+use {feathrise_scene::{ClipmapGroundHit, runtime_test_support}, feathrise_scene_queries::TerrainObjectRaySnapshot};
 use feathrise_scene_content::{SceneId, TerrainId, TerrainObjectTransform};
 use feathrise_scene_core::residency::SceneSourceFrame;
 

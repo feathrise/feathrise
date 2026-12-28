@@ -419,7 +419,7 @@ fn queue_object_click_behind_hover(app: &mut App, control: bool) -> std::sync::m
 fn object_click_keeps_hover_but_cannot_place_behind_a_cold_height_page() {
     use crate::authoring::terrain_ground::{CursorGroundSnapshot, CursorRay, TerrainGroundCursor,
         TerrainGroundSnapshot, cursor_for_tests, cursor_validation_snapshot};
-    use feathrise_scene::{TerrainObjectRaySnapshot, runtime_test_support};
+    use {feathrise_scene::runtime_test_support, feathrise_scene_queries::TerrainObjectRaySnapshot};
     use feathrise_scene_content::{TerrainId, TerrainObjectTransform};
     use feathrise_scene_core::residency::SceneSourceFrame;
 

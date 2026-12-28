@@ -2,7 +2,7 @@
 
 use super::{resources::GeometryFixture, types::Domain};
 use bevy::{prelude::*, render::view::screenshot::{Screenshot, ScreenshotCaptured}, tasks::IoTaskPool};
-use feathrise_scene::{DynamicSceneRuntimePhase, DynamicSceneRuntimeStatus, TerrainObjectQueries, TerrainObjectResource};
+use {feathrise_scene::{DynamicSceneRuntimePhase, DynamicSceneRuntimeStatus, TerrainObjectResource}, feathrise_scene_queries::TerrainObjectQueries};
 use feathrise_environment::vegetation::blade::{GpuBladeDensityMap, GpuBladeGpuReadbackStats, GpuBladeReadbackConfig, GpuBladeRenderStats};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

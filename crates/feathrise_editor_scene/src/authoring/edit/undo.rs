@@ -89,7 +89,7 @@ pub(crate) fn apply_undo_redo(
         Option<ResMut<crate::authoring::vegetation_paint_scope::VegetationPaintState>>,
         (Option<Res<crate::authoring::resources::TerrainBrushStroke>>, Option<Res<crate::authoring::resources::VegetationBrushStroke>>,
             Option<Res<crate::authoring::sparse_terrain::SparseTerrainAuthoringState>>),
-        feathrise_scene::TerrainObjectQueries,
+        feathrise_scene_queries::TerrainObjectQueries,
         Local<deletion_preparation::HistoryDeletionPreparation>), // 删除准备Local并入领域组，保持Bevy系统顶层参数不超过16项。
     domain_state: (Option<Res<crate::game_authoring::scene_interaction::SceneInteractionState>>, Option<Res<crate::authoring::domain_documents::SceneDomainAdapter>>,
         Option<Res<crate::ui::vegetation_layers::VegetationBlankLayerAllocation>>,

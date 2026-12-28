@@ -66,7 +66,7 @@ pub(super) fn apply(
     action: Action, target: &PlacementTransformTarget, before: ScenePlacementRecord,
     commands: &mut Commands, server: &AssetServer, session: &mut EditorAuthoringSession,
     index: &PlacementInstanceIndex, roots: &PlacementRoots,
-    editor: &mut SceneEditorState, terrain: &feathrise_scene::TerrainObjectQueries,
+    editor: &mut SceneEditorState, terrain: &feathrise_scene_queries::TerrainObjectQueries,
 ) -> Result<(), String> {
     if before.terrain_patch.is_some() { return Err("三维地形请使用地形属性中的LOD设置".into()); }
     if selected(action, &before) { return Ok(()); } // 重复选择不重置自定义参数，也不制造历史。

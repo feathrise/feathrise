@@ -8,7 +8,7 @@ use crate::{
     ui::placement_instances::PlacementInstanceIndex,
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
-use feathrise_scene::{ScenePlacementInstance, TerrainObjectQueries};
+use {feathrise_scene::ScenePlacementInstance, feathrise_scene_queries::TerrainObjectQueries};
 use feathrise_scene_content::ScenePlacementRecord;
 use std::collections::BTreeMap;
 

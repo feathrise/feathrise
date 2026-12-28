@@ -8,8 +8,7 @@ use feathrise_environment::vegetation::{VegetationBladeLayer, blade::{
     GpuBladeDensityMap, GpuBladeGpuReadbackStats, GpuBladePatch, GpuBladeReadbackConfig,
     GpuBladeRenderStats, GpuBladeSourceRevision, GpuBladeVolumeSource,
 }};
-use feathrise_scene::{DynamicBladeDraft, DynamicVegetationPhase, DynamicVegetationStatus,
-    TerrainObjectQueries, TerrainObjectResource, VolumeSurfaceFields};
+use {feathrise_scene::{DynamicBladeDraft, DynamicVegetationPhase, DynamicVegetationStatus, TerrainObjectResource, VolumeSurfaceFields}, feathrise_scene_queries::TerrainObjectQueries};
 use std::{sync::Arc, time::{Duration, Instant}};
 
 pub(super) fn ready(world: &mut World, state: &mut GeometryFixture) -> Result<bool, String> {

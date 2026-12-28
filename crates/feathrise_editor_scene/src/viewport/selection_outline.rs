@@ -21,7 +21,7 @@ use bevy::{
 };
 use feathrise_author_tools::{AuthorTool, SelectionPreview};
 use feathrise_editor_core::EditorSettings;
-use feathrise_scene::{TerrainObjectQueries, author_view::SelectionOutline};
+use {feathrise_scene::author_view::SelectionOutline, feathrise_scene_queries::TerrainObjectQueries};
 
 pub(crate) use feathrise_editor_scene_model::selection::projection::{selection_color, outline_color, SelectionMeshes, Unavailable};
 mod node;

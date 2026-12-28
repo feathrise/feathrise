@@ -219,6 +219,7 @@ feathrise_grounding = { version = "0.2.0" } # 统一按 Avian 真实地形高度
 # 读取世界的组件库沿用原导入名。只有根宿主和需要真实插件的开发测试连接完整场景入口。
 feathrise_scene = { package = "feathrise_scene_world", version = "0.2.0" }
 feathrise_scene_facade = { package = "feathrise_scene", version = "0.2.0" }
+feathrise_scene_queries = { version = "0.2.0" }
 feathrise_environment = { version = "0.2.0" } # 统一聚合GPU叶片植被、树木及灌木岩石固定景观，消费者通过feature按需启用。
 feathrise_editor_core = { path = "crates/feathrise_editor_core" } # 编辑器跨功能标签、输入和预览契约。
 feathrise_editor_ui = { path = "crates/feathrise_editor_ui" } # 编辑器 UI 库：独立暖墨主题与作者控件。

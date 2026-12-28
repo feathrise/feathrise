@@ -2,7 +2,7 @@
 use super::{resources::GeometryFixture, types::Phase};
 use crate::authoring::{EditorAuthoringSession, terrain_ground::TerrainGroundCursor};
 use bevy::{ecs::system::RunSystemOnce, prelude::*, tasks::{AsyncComputeTaskPool, futures::check_ready}};
-use feathrise_scene::{TerrainObjectQueries, TerrainObjectRaySnapshot};
+use feathrise_scene_queries::{TerrainObjectQueries, TerrainObjectRaySnapshot};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, time::Duration};

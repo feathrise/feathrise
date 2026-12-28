@@ -1,6 +1,6 @@
 //! 索引按固定16上下文预算捕获，后台核对完整对象集合；迟到结果不获得当前作者修订信用。
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, futures::check_ready}};
-use feathrise_scene::TerrainObjectQueries;
+use feathrise_scene_queries::TerrainObjectQueries;
 use std::sync::Arc;
 use super::{resources::*, TerrainGroundSnapshot};
 use super::super::terrain_documents::TerrainBackend;

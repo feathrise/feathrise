@@ -12,6 +12,7 @@ validation = ["dep:feathrise_editor_environment", "feathrise_editor_environment/
 runtime_test_support = ["feathrise_editor_scene_model/runtime_test_support", "feathrise_editor_scene_queries/runtime_test_support"]
 
 [dependencies]
+feathrise_scene_queries = { workspace = true, features = ["author_view", "test_panel"] }
 feathrise_editor_environment = { workspace = true, optional = true }
 # 内置验收访问专用工具的实际控件，普通工作台只持有模型契约。
 feathrise_editor_weights = { workspace = true, optional = true }

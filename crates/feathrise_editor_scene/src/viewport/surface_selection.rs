@@ -119,7 +119,7 @@ pub(crate) fn sync_surface_selection_overlay(
     mut images: ResMut<Assets<Image>>,                                    // 完整小图登记。
     mut materials: ResMut<Assets<StandardMaterial>>,                      // 复用透明材质。
     mut source_and_entities: ParamSet<(
-        feathrise_scene::TerrainObjectQueries,
+        feathrise_scene_queries::TerrainObjectQueries,
         Query<(&mut Visibility, &mut Mesh3d, &mut Transform), With<SurfaceSelectionMesh>>,
     )>, // 几何读取与辅助实例写入分时借用。
 ) {

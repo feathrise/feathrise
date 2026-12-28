@@ -34,7 +34,7 @@ pub(crate) struct PlacementTransformRuntime<'w, 's> {
     asset_server: Res<'w, AssetServer>, // 缺根时补作者Scene0预览。
     clipmap_surface: Option<Res<'w, DynamicClipmapGroundSurface>>, // 跟随型Clipmap资产读取正式三角面。
     mesh_edit: Option<Res<'w, crate::authoring::mesh_edit::MeshEditState>>,
-    terrain_queries: feathrise_scene::TerrainObjectQueries<'w, 's>,
+    terrain_queries: feathrise_scene_queries::TerrainObjectQueries<'w, 's>,
     source_instances: Query<'w, 's, &'static feathrise_scene::SubsceneInstance>, // 松手也核对同Entity内的批次/代次变化。
     animation: Option<ResMut<'w, Workbench>>, // 场景动画可按原字段提交临时帧姿势。
 }
@@ -43,7 +43,7 @@ pub(crate) struct PlacementTransformRuntime<'w, 's> {
 fn patch_scrub_source(
     draft: &crate::authoring::EditorSceneDraft,
     record: &ScenePlacementRecord,
-    terrain_queries: &feathrise_scene::TerrainObjectQueries,
+    terrain_queries: &feathrise_scene_queries::TerrainObjectQueries,
     source_instances: &Query<&feathrise_scene::SubsceneInstance>,
 ) -> Result<Option<PlacementTransformPatchSource>, String> {
     if record.terrain_patch.is_none() { return Ok(None); }
@@ -63,7 +63,7 @@ fn patch_scrub_source(
 fn restore_patch_scrub_value(
     commands: &mut Commands, roots: &PlacementRoots<'_, '_>,
     editor: &mut SceneEditorState, session: &mut EditorAuthoringSession,
-    terrain_queries: &feathrise_scene::TerrainObjectQueries,
+    terrain_queries: &feathrise_scene_queries::TerrainObjectQueries,
     source_instances: &Query<&feathrise_scene::SubsceneInstance>,
     transaction: &PlacementTransformScrub, restore_dirty: bool,
 ) -> Result<bool, String> {
@@ -256,7 +256,7 @@ fn apply_exact_value(
     editor: &mut SceneEditorState,                           // dirty和状态栏。
     session: &mut EditorAuthoringSession,                  // 草稿、预览与历史。
     clipmap_surface: Option<&DynamicClipmapGroundSurface>, // Clipmap只共享当前正式曲面快照。
-    terrain_queries: &feathrise_scene::TerrainObjectQueries,
+    terrain_queries: &feathrise_scene_queries::TerrainObjectQueries,
     target: &PlacementTransformTarget,                     // 聚焦时冻结目标。
     field: PlacementTransformField,                        // 当前提交字段。
     value: f32,                                            // 共享 UI 控件已经解析并规范化的浮点值。
@@ -348,7 +348,7 @@ fn restore_scrub_value(
     editor: &mut SceneEditorState,          // 连续无净变化时恢复dirty门。
     session: &mut EditorAuthoringSession, // 当前草稿可能还含外部其他字段变化。
     clipmap_surface: Option<&DynamicClipmapGroundSurface>, // 恢复跟随位置时复用当前正式Clipmap曲面。
-    terrain_queries: &feathrise_scene::TerrainObjectQueries,
+    terrain_queries: &feathrise_scene_queries::TerrainObjectQueries,
     source_instances: &Query<&feathrise_scene::SubsceneInstance>,
     transaction: &PlacementTransformScrub,                 // 完整起点和最后owned标量。
     restore_dirty: bool, // 正常拖回起点可恢复旧dirty，异常冲突保持外部dirty。

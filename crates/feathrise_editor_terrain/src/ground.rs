@@ -3,7 +3,7 @@ use bevy::prelude::*;
 use feathrise_editor_scene_model::terrain::{GroundHit, GroundRay};
 use feathrise_editor_scene_queries::terrain::GroundTrace;
 use feathrise_editor_scene_queries::terrain_ground::TerrainGroundSnapshot;
-use feathrise_scene::{ClipmapGroundHit, TerrainObjectRaySnapshot};
+use {feathrise_scene::ClipmapGroundHit, feathrise_scene_queries::TerrainObjectRaySnapshot};
 use feathrise_scene_content::{ScenePortalRecord, TerrainId, TerrainObjectTransform};
 use std::collections::BTreeSet;
 

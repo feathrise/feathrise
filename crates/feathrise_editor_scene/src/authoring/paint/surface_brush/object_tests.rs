@@ -403,7 +403,7 @@ fn explicit_surface_waiting_press_cancels_after_release_or_any_author_target_cha
                     old.scene_id.clone(),
                     old.generation + 1,
                     [(target.clone().unwrap(), pose,
-                        feathrise_scene::TerrainObjectRaySnapshot::Mesh(
+                        feathrise_scene_queries::TerrainObjectRaySnapshot::Mesh(
                             avian3d::prelude::Collider::cuboid(64.0, 1.0, 64.0),
                             feathrise_scene_core::residency::SceneSourceFrame::from_transform(pose.as_transform())),
                         [1; 32])],
@@ -649,7 +649,7 @@ fn object_cursor_moving_hover_keeps_a_display_point_without_granting_brush_or_cl
 
 #[test]
 fn explicit_surface_continuous_drag_survives_unrelated_snapshot_adoption_as_one_history() {
-    use feathrise_scene::TerrainObjectRaySnapshot;
+    use feathrise_scene_queries::TerrainObjectRaySnapshot;
     use feathrise_scene_core::residency::SceneSourceFrame;
     let mut app = fixture();
     dense_surface(&mut app);
@@ -706,8 +706,8 @@ fn surface_slope_fixture() -> (App, feathrise_scene_content::SceneId, TerrainId,
 }
 
 fn install_surface_slope(app: &mut App, ground: feathrise_scene::ClipmapGroundSnapshot,
-    generation: u64, geometry: u8, blocker: Option<feathrise_scene::TerrainObjectRaySnapshot>) {
-    use feathrise_scene::TerrainObjectRaySnapshot;
+    generation: u64, geometry: u8, blocker: Option<feathrise_scene_queries::TerrainObjectRaySnapshot>) {
+    use feathrise_scene_queries::TerrainObjectRaySnapshot;
     use feathrise_scene_core::residency::SceneSourceFrame;
     let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
     let draft = session.draft.as_mut().unwrap();
@@ -761,7 +761,7 @@ fn explicit_surface_cold_press_survives_author_page_adoption_and_continuous_drag
 
 #[test]
 fn explicit_surface_cold_press_rejects_changed_target_new_occluder_and_unknown_occluder_pages() {
-    use feathrise_scene::{ClipmapGroundHit, TerrainObjectRaySnapshot};
+    use {feathrise_scene::ClipmapGroundHit, feathrise_scene_queries::TerrainObjectRaySnapshot};
     use feathrise_scene_core::residency::SceneSourceFrame;
     for variant in 0..3 {
         let (mut app, map, _, _) = surface_slope_fixture();

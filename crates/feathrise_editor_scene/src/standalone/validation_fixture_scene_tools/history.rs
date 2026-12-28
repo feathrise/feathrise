@@ -91,8 +91,8 @@ pub(super) fn diagnostic(world: &World, undo_before: usize) -> serde_json::Value
         let target = editor.terrain_canvas_target.as_ref()?;
         let query = ground.object_query(target)?;
         let page_revision = match query {
-            feathrise_scene::TerrainObjectRaySnapshot::Clipmap(snapshot, _) => snapshot.authoritative_page_revision(),
-            feathrise_scene::TerrainObjectRaySnapshot::Mesh(..) => None,
+            feathrise_scene_queries::TerrainObjectRaySnapshot::Clipmap(snapshot, _) => snapshot.authoritative_page_revision(),
+            feathrise_scene_queries::TerrainObjectRaySnapshot::Mesh(..) => None,
         };
         Some(serde_json::json!({"generation":ground.generation,"revision":ground.revision,"author_page_revision":page_revision}))
     });

@@ -1,6 +1,6 @@
 //! 独立小来源的真实三角面必须接住窄屏、宽屏和上下两面的原相机射线，且不与示例地面串用。
 use super::*;
-use feathrise_scene::TerrainObjectRaySnapshot;
+use feathrise_scene_queries::TerrainObjectRaySnapshot;
 use feathrise_scene_core::residency::SceneSourceFrame;
 
 fn plane(size: f32) -> avian3d::prelude::Collider {

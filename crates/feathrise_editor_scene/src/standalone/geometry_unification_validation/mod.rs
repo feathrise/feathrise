@@ -119,7 +119,7 @@ fn ready(world: &mut World, state: &GeometryFixture) -> bool {
             ground: feathrise_scene::TerrainObjectClipmapGround| {
                 sparse.current_height_snapshot(&session, &live, &ground).is_some()
             }).unwrap_or(false) { return false; }
-    world.run_system_once(move |queries: feathrise_scene::TerrainObjectQueries| queries.collision_is_ready(&scene, &id)).unwrap_or(false)
+    world.run_system_once(move |queries: feathrise_scene_queries::TerrainObjectQueries| queries.collision_is_ready(&scene, &id)).unwrap_or(false)
 }
 
 /// 超时仅记录固定槽身份，不遍历作者像素，也不降低原画布、修订和碰撞门槛。
@@ -135,7 +135,7 @@ fn wait_diagnostic(world: &mut World, state: &GeometryFixture) -> String {
         draft.terrain_ground.as_ref().is_some_and(|ground| id.as_ref().is_some_and(|id| ground.object_surface(id).is_some())),
         session.vegetation_compiled_revision, session.vegetation_revision, !draft.vegetation_author_dirty_layers.is_empty(),
         session.sparse_terrain_dirty, draft.terrain_documents.scoped_through, session.undo.len());
-    let collision = id.is_some_and(|id| world.run_system_once(move |queries: feathrise_scene::TerrainObjectQueries|
+    let collision = id.is_some_and(|id| world.run_system_once(move |queries: feathrise_scene_queries::TerrainObjectQueries|
         queries.collision_is_ready(&scene, &id)).unwrap_or(false));
     format!("{identity},collision_ready={collision}")
 }

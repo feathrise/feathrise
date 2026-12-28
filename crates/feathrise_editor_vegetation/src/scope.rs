@@ -7,7 +7,7 @@ use feathrise_editor_scene_queries::{scope::*, terrain_ground::TerrainGroundSnap
 use feathrise_editor_surface_model::vegetation::paint_density_neighborhood_with_flow;
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, IoTaskPool, Task}};
 use feathrise_scene_content::*;
-use feathrise_scene::{ClipmapGroundHit, paint_surface::PaintSurfaceSnapshot};
+use {feathrise_scene::ClipmapGroundHit, feathrise_scene_queries::paint_surface::PaintSurfaceSnapshot};
 use std::{collections::{BTreeMap, VecDeque}, sync::Arc};
 use crate::VEGETATION_COMPILER;
 

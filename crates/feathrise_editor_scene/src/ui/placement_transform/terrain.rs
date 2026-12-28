@@ -177,7 +177,7 @@ pub(super) fn apply(
     index: &PlacementInstanceIndex,
     roots: &PlacementRoots,
     editor: &mut SceneEditorState,
-    terrain_queries: &feathrise_scene::TerrainObjectQueries,
+    terrain_queries: &feathrise_scene_queries::TerrainObjectQueries,
     selected: Option<&feathrise_scene_content::TerrainId>,
 ) -> Result<(), String> {
     let draft = session.draft.as_ref().ok_or("场景作者草稿尚未就绪")?;

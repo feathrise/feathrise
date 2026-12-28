@@ -208,7 +208,7 @@ pub(crate) fn sync_visuals(
     root_index: Res<PlacementInstanceIndex>,
     roots: PlacementRoots,
     mut state: ResMut<CourtyardAuthoringState>,
-    terrain_queries: feathrise_scene::TerrainObjectQueries,
+    terrain_queries: feathrise_scene_queries::TerrainObjectQueries,
 ) {
     for _ in 0..VISUAL_SYNC_BUDGET_PER_FRAME {
         let Some(pending) = state.visual_sync.as_mut() else {

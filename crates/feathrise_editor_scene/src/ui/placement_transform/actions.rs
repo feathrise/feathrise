@@ -44,7 +44,7 @@ pub(crate) fn sync_placement_record_world_with_terrain(
     commands: &mut Commands, asset_server: &AssetServer, session: &mut EditorAuthoringSession,
     root_index: &PlacementInstanceIndex, roots: &PlacementRoots,
     record: &ScenePlacementRecord, world_bounds: Rect, visible: bool, spawn_when_missing: bool,
-    terrain_queries: &feathrise_scene::TerrainObjectQueries,
+    terrain_queries: &feathrise_scene_queries::TerrainObjectQueries,
 ) -> Result<usize, String> {
     sync_placement_record_world_impl(commands, asset_server, session, root_index, roots,
         record, world_bounds, visible, spawn_when_missing, Some(terrain_queries), false)
@@ -56,7 +56,7 @@ pub(crate) fn sync_placement_record_world_impl(
     commands: &mut Commands, asset_server: &AssetServer, session: &mut EditorAuthoringSession,
     root_index: &PlacementInstanceIndex, roots: &PlacementRoots,
     record: &ScenePlacementRecord, world_bounds: Rect, visible: bool, spawn_when_missing: bool,
-    terrain_queries: Option<&feathrise_scene::TerrainObjectQueries>,
+    terrain_queries: Option<&feathrise_scene_queries::TerrainObjectQueries>,
     refresh_surface: bool, // UV 改动可能保留同一 mesh 和材质编号，仍须重建该实例的可见表面。
 ) -> Result<usize, String> {
     if visible && !crate::authoring::placement_participation::participates(&record.editor) {
@@ -226,7 +226,7 @@ pub(crate) fn handle_placement_transform_actions(
     batch: Option<Res<crate::authoring::placement_batch::PlacementBatchState>>,
     selection: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
     mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
-    terrain_context: (feathrise_scene::TerrainObjectQueries, Option<Res<crate::ui::terrain_objects::TerrainObjectsEditorState>>, feathrise_editor_preset_workspace::collision::LayerSelection, Option<Res<crate::ui::file_manager::FileWriteReservations>>),
+    terrain_context: (feathrise_scene_queries::TerrainObjectQueries, Option<Res<crate::ui::terrain_objects::TerrainObjectsEditorState>>, feathrise_editor_preset_workspace::collision::LayerSelection, Option<Res<crate::ui::file_manager::FileWriteReservations>>),
 ) {
     if mesh_edit.as_ref().is_some_and(|state| state.active()) { return; } // 点边面会话冻结完整对象，不接收其他配方操作。
     let Some(action) = buttons.iter().find_map(|(interaction, button)| {

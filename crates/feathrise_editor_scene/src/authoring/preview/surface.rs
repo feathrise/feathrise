@@ -82,7 +82,7 @@ pub(crate) fn surface_canvas_mesh(
     session: &EditorAuthoringSession,
     _terrain: &TerrainPreviewState,
     _pose: Option<&feathrise_scene::TerrainObjectTransformPreview>,
-    queries: &feathrise_scene::TerrainObjectQueries,
+    queries: &feathrise_scene_queries::TerrainObjectQueries,
 ) -> Option<SurfaceCanvasMesh> {
     let draft = session.draft.as_ref()?;
     let id = canvas_id(session)?;
