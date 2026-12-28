@@ -338,6 +338,49 @@ fn mesh_change_during_material_wait_discards_only_its_cached_scene_bounds() {
 }
 
 #[test]
+fn material_sphere_return_rechecks_the_parked_mesh_after_its_asset_event() {
+    for failure in ["蒙皮", "已移除"] {
+        let mut app = primitive_preview_app();
+        let path = "gltf/return.glb";
+        let server = app.world().resource::<AssetServer>();
+        let original = server.add(static_triangle());
+        let temporary = server.add(static_triangle());
+        let material = server.add(StandardMaterial::default());
+        let choice = AssetPreviewPrimitiveChoice {
+            id: AssetPreviewPrimitiveId { mesh: 0, primitive: 0 }, material: None, requires_skinning: false,
+        };
+        app.insert_resource(waiting_primitive(path, AssetPreviewPrimitiveLoad {
+            generation: 2, choice, mesh: original.clone(), material, bounds: default(),
+        }));
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        let root = state.current_model_root().unwrap();
+        assert!(state.placement_target_for(path).is_ok());
+
+        // 模拟展示球临时借用单体。只更改原 Mesh，不触发整个 GLB 目录换代。
+        app.world_mut().entity_mut(root).insert(Mesh3d(temporary.clone()));
+        let mut meshes = app.world_mut().resource_mut::<Assets<Mesh>>();
+        if failure == "蒙皮" {
+            *meshes.get_mut(&original).unwrap() = skinned_mesh();
+        } else {
+            meshes.remove(original.id()).unwrap();
+        }
+        app.update();
+        app.update();
+        assert_eq!(app.world().get::<Mesh3d>(root).unwrap().0, temporary);
+
+        // 等资产通知消费完再经 Update 装回原句柄。本帧没有新的网格写入供事件系统触发复验。
+        app.add_systems(Update, move |mut commands: Commands| {
+            commands.entity(root).insert(Mesh3d(original.clone()));
+        });
+        app.update();
+        let state = app.world().resource::<AssetPreviewState>();
+        assert!(state.placement_target_for(path).unwrap_err().contains(failure));
+        assert!(state.current_model_root().is_none() && app.world().get_entity(root).is_err());
+    }
+}
+
+#[test]
 fn adopted_primitive_loses_placement_only_when_its_mesh_becomes_invalid() {
     let mut app = primitive_preview_app();
     let path = "gltf/current.glb";
@@ -783,20 +826,19 @@ fn initial_modified_events_are_drained_before_hot_reload_is_armed() {
     assert_eq!(model.catalog.phase, AssetPreviewCatalogPhase::Loading); // 新目录重新验证编号。
 }
 
-#[test]
-fn material_only_glb_publishes_a_stable_catalog_without_a_scene() {
-    use bevy::{asset::io::embedded::EmbeddedAssetRegistry, world_serialization::WorldAssetRoot};
+const LIBRARY_PATH: &str = "embedded://tiles.glb";
+
+// 纯资源库沿用正式 GLB 挂载、目录发布和预览轮询，不为测试虚构 Scene0。
+fn load_library(app: &mut App, bytes: Vec<u8>) {
+    use bevy::asset::io::embedded::EmbeddedAssetRegistry;
     use feathrise_editor_mesh_projection::test_glb;
 
-    let mut app = App::new();
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
-    test_glb::install_model_assets(&mut app, false);
-    // 从正式文件入口加载只有 Material0 的 GLB，不补节点、网格或空 Scene0。
+    test_glb::install_model_assets(app, false);
     let path = std::path::Path::new("tiles.glb");
-    let bytes = test_glb::glb(r#"{"asset":{"version":"2.0"},"materials":[{"name":"青瓦"}]}"#.parse().unwrap());
     app.world().resource::<EmbeddedAssetRegistry>().insert_asset(path.to_owned(), path, bytes);
     app.init_resource::<AssetPreviewNavigation>()
-        .insert_resource(AssetPreviewState { selected_path: Some("embedded://tiles.glb".into()), ..default() })
+        .insert_resource(AssetPreviewState { selected_path: Some(LIBRARY_PATH.into()), ..default() })
         .add_systems(Startup, |mut commands: Commands, server: Res<AssetServer>, mut state: ResMut<AssetPreviewState>| {
             crate::mount::start(&mut commands, &server, &mut state, None, None);
         })
@@ -810,9 +852,14 @@ fn material_only_glb_publishes_a_stable_catalog_without_a_scene() {
         app.update();
         let preview = app.world().resource::<AssetPreviewState>();
         if preview.model.as_ref().unwrap().hot_reload_armed { break; }
-        assert!(Instant::now() < deadline, "材质库目录未完成：{}", preview.status);
+        assert!(Instant::now() < deadline, "资源库目录未完成：{}", preview.status);
         std::thread::yield_now();
     }
+}
+
+fn assert_stable_library(app: &mut App) {
+    use bevy::world_serialization::WorldAssetRoot;
+
     let world = app.world();
     let preview = world.resource_ref::<AssetPreviewState>();
     let model = preview.model.as_ref().unwrap();
@@ -820,15 +867,69 @@ fn material_only_glb_publishes_a_stable_catalog_without_a_scene() {
     assert_eq!(catalog.phase, AssetPreviewCatalogPhase::Ready, "{}", catalog.status);
     let gltf = world.resource::<Assets<Gltf>>().get(&catalog.gltf).unwrap();
     assert!(gltf.scenes.is_empty() && gltf.meshes.is_empty() && catalog.choices.is_empty());
-    assert_eq!(catalog.material_indices.get(&gltf.materials[0].id()), Some(&0));
-    assert!(world.resource::<Assets<GltfMaterial>>().contains(gltf.materials[0].id()));
     assert!(matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Ready, .. }), "{}", preview.status);
     assert!(!model.scene_ready && world.get::<WorldAssetRoot>(preview.scene_root().unwrap()).is_none());
 
-    // 热更新基线建立后，轮询同一材质库不应每帧标脏预览资源。
+    // 热更新基线建立后，轮询同一资源库不应每帧标脏预览资源。
     let tick = preview.last_changed();
     app.update();
     assert_eq!(app.world().resource_ref::<AssetPreviewState>().last_changed(), tick);
+}
+
+#[test]
+fn material_only_glb_publishes_a_stable_catalog_without_a_scene() {
+    use feathrise_editor_mesh_projection::test_glb;
+
+    let mut app = App::new();
+    let bytes = test_glb::glb(r#"{"asset":{"version":"2.0"},"materials":[{"name":"青瓦"}]}"#.parse().unwrap());
+    load_library(&mut app, bytes);
+    let world = app.world();
+    let catalog = &world.resource::<AssetPreviewState>().model.as_ref().unwrap().catalog;
+    let gltf = world.resource::<Assets<Gltf>>().get(&catalog.gltf).unwrap();
+    assert_eq!(catalog.material_indices.get(&gltf.materials[0].id()), Some(&0));
+    assert!(world.resource::<Assets<GltfMaterial>>().contains(gltf.materials[0].id()));
+    assert_stable_library(&mut app);
+}
+
+#[test]
+fn texture_only_glb_needs_the_matching_document_before_publishing_a_stable_preview() {
+    use feathrise_editor_animation_model::{
+        data::AnimationDocument, host::AnimationHost, resources::{AnimationEditorState, Session},
+    };
+    use feathrise_editor_mesh_projection::test_glb;
+
+    let bytes = test_glb::glb(r#"{
+        "asset":{"version":"2.0"}, "textures":[{"source":0}],
+        "images":[{"uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="}]
+    }"#.parse().unwrap());
+    let host = AnimationHost { asset_root: "assets".into(), ..default() };
+    let target = host.asset_root().join(LIBRARY_PATH);
+    let other = host.asset_root().join("embedded://archive/tiles.glb");
+    let mut editor = AnimationEditorState::default();
+    // 同名同内容的两个文件只有路径不同。切签时不能用旧作者会话替新目录宣告纹理就绪。
+    for path in [&other, &target] {
+        let document = AnimationDocument::from_glb_bytes(path, bytes.clone()).unwrap();
+        editor.sessions.insert(path.clone(), Session::new(document));
+    }
+    editor.active = Some(other);
+    let mut app = App::new();
+    app.insert_resource(host).insert_resource(editor);
+    load_library(&mut app, bytes);
+    let preview = app.world().resource::<AssetPreviewState>();
+    let catalog = &preview.model.as_ref().unwrap().catalog;
+    assert_eq!(catalog.phase, AssetPreviewCatalogPhase::Ready, "{}", catalog.status);
+    assert!(app.world().resource::<Assets<Gltf>>().get(&catalog.gltf).unwrap().materials.is_empty());
+    assert!(matches!(preview.content, AssetPreviewContent::Model { phase: AssetPreviewPhase::Failed, .. }));
+    assert!(preview.status.contains("没有 Scene0"), "{}", preview.status);
+    let root = preview.scene_root().unwrap();
+
+    // 作者快照稍后就绪，复用已加载的根恢复，不重建场景或重复发布 Ready。
+    app.world_mut().resource_mut::<AnimationEditorState>().active = Some(target);
+    app.update();
+    let preview = app.world().resource::<AssetPreviewState>();
+    assert_eq!(preview.scene_root(), Some(root));
+    assert!(preview.status.contains("纹理库"), "{}", preview.status);
+    assert_stable_library(&mut app);
 }
 
 #[test]

@@ -18,10 +18,12 @@ use feathrise_editor_animation_model::{
     resources::{AnimationEditorState, BindingState, ModelEditOwner},
     types::EmbeddedNodeIndex,
 };
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 use feathrise_scene_core::mesh_asset_versions::{self, MeshVersions, WorldAssetVersions};
 
 use super::{model, subassets, types::*, weights::WeightEditor};
+
+mod material;
 
 #[derive(Clone)]
 struct Version {
@@ -32,7 +34,20 @@ struct Version {
     generation: u64,
     /// 后台任务开始时的实际 Scene0；同根下切换句柄也会使候选过期。
     scene: Handle<WorldAsset>,
-    primitive: Option<PrimitiveTarget>,
+    target: Target,
+}
+
+#[derive(Clone, PartialEq)]
+enum Target {
+    Scene,
+    Primitive(PrimitiveTarget),
+    Material(material::Selection),
+}
+
+// 三种目标共用一个计算槽和后台回收槽，只有当前目标能登记资源。
+enum Prepared {
+    Model(EncodedProjection),
+    Material(material::Prepared),
 }
 
 /// 单图元保持原实体和取景，只从新草稿一次换入网格与材质。材质号不能代替来源代次。
@@ -97,7 +112,7 @@ impl Version {
     fn matches(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.document, &other.document) && self.path == other.path
             && self.tab == other.tab && self.root == other.root && self.generation == other.generation
-            && self.scene == other.scene && self.primitive == other.primitive
+            && self.scene == other.scene && self.target == other.target
     }
 }
 
@@ -190,7 +205,7 @@ struct SourceWatch {
 struct RetiredProjection {
     data: Option<Data>,
     primitive: Option<RetiredMeshCandidate>,
-    bytes: Option<Vec<u8>>,
+    unused: Option<Prepared>,
     candidate: Option<Candidate>,
     model: Option<AssetPreviewModelSession>,
     content: Option<AssetPreviewContent>,
@@ -203,7 +218,7 @@ struct RetiredProjection {
 
 impl RetiredProjection {
     fn release(self) {
-        drop((self.data, self.primitive, self.bytes, self.candidate, self.model, self.content,
+        drop((self.data, self.primitive, self.unused, self.candidate, self.model, self.content,
             self.document, self.modeling_surface, self.modeling_failure, self.scans, self.version));
     }
 }
@@ -211,13 +226,16 @@ impl RetiredProjection {
 #[derive(Resource, Default)]
 pub(crate) struct DraftProjection {
     serial: u64,
-    task: Option<(Version, Task<Result<EncodedProjection, String>>)>,
+    task: Option<(Version, Task<Result<Prepared, String>>)>,
     candidate: Option<Candidate>,
     // 与 Scene0 共用 task 和退休槽。单体不要求文件存在场景，也不挂第二套相机或模型根。
     pending_primitive: Option<PrimitiveFile>,
     // 同一任务槽从编码到子资源就绪都保留起始句柄，首轮接管时也能识别其他入口换图。
     primitive_start: Option<(AssetId<Mesh>, AssetId<StandardMaterial>)>,
     visible_primitive: Option<VisiblePrimitive>,
+    pending_material: Option<material::File>,
+    visible_material: Option<material::File>,
+    material_cancel: Option<Arc<AtomicBool>>,
     world_watch: Option<WorldWatch>,
     active: Option<ActiveProjection>,
     source: Option<SourceWatch>,
@@ -277,7 +295,8 @@ pub(super) fn install(app: &mut App) {
         .add_systems(Update, prepare
             .after(super::loading::sync_asset_preview_selection)
             .after(super::surface_projection::prepare)
-            .after(AnimationSystems::Drive)
+            .after(super::gltf_tree::update)
+            .before(AnimationSystems::Preview)
             .in_set(crate::SceneEditorSystemSet::Tasks))
         .add_systems(PostUpdate, scan
             .after(VisibilitySystems::CalculateBounds)
@@ -319,7 +338,8 @@ fn watch_source(
         // 新订阅也须消费已排队的同句柄事件；文件比较会过滤属于自身保存的通知。
     }
     // 完整根升级不改变磁盘源，仍要消费同一帧已排队事件。
-    let projecting = projection.task.is_some() || projection.candidate.is_some() || projection.pending_primitive.is_some();
+    let projecting = projection.task.is_some() || projection.candidate.is_some()
+        || projection.pending_primitive.is_some() || projection.pending_material.is_some();
     let source = projection.source.as_mut().expect("已认领当前磁盘来源");
     let overflow = events.len() > 128;
     let changed = events.read().take(128).any(|event| match event {
@@ -372,33 +392,37 @@ fn mark_model_changed(editor: &mut AnimationEditorState, preview: &mut AssetPrev
 }
 
 fn wanted(preview: &AssetPreviewState, workspace: &AssetPreviewWorkspace,
-    editor: &AnimationEditorState, host: &AnimationHost, weights: Option<&WeightEditor>) -> Option<Version> {
+    editor: &AnimationEditorState, host: &AnimationHost, weights: Option<&WeightEditor>,
+    material: Option<material::Selection>) -> Option<Version> {
     let (tab, path) = workspace.model_document()
         .filter(|(id, path)| preview.selected_tab == Some(*id) && preview.selected_path.as_ref() == Some(*path))?;
     if preview.is_embedded() || preview.external_preview.is_some()
         || editor.active.as_deref() != Some(host.asset_root().join(path).as_path())
     { return None; }
-    let AssetPreviewContent::Model { handle: scene, phase: AssetPreviewPhase::Ready, .. } = &preview.content
-        else { return None; };
+    let AssetPreviewContent::Model { handle: scene, phase, .. } = &preview.content else { return None; };
+    // 纯材质库的目录和依赖也由公共加载器发布 Ready，不能吞掉场景或图元的真实错误。
+    if *phase != AssetPreviewPhase::Ready { return None; }
     // 工程动作可以来自另一份 GLB，完整画布始终投影当前模型作者会话。
     // 原图元发生真实冲突后，作者历史换版本不能绕过保护并自动用整根覆盖外部画面。
     let session = editor.sessions.get(editor.active.as_ref()?)
         .filter(|session| !session.source_changed && !session.mesh_visual_needs_proof()
             && !session.mesh_local_recovery)?;
     let (model, root) = preview.modeling_base()?;
-    let primitive = match model.target {
-        AssetPreviewModelTarget::Scene0 => None,
-        AssetPreviewModelTarget::Primitive(choice) => {
+    let target = match (material, model.target) {
+        (Some(selection), _) if !editor.busy() => Target::Material(selection),
+        (Some(_), _) | (None, AssetPreviewModelTarget::Material(_)) => return None,
+        (None, AssetPreviewModelTarget::Scene0) => Target::Scene,
+        (None, AssetPreviewModelTarget::Primitive(choice)) => {
             if model.selected_primitive?.id != choice { return None; }
             let slot = session.projected_material_slot(choice.mesh, choice.primitive)?;
-            Some(PrimitiveTarget { entity: model.primitive_root?, catalog: model.catalog.gltf.id(), choice, node: slot.node })
+            Target::Primitive(PrimitiveTarget { entity: model.primitive_root?, catalog: model.catalog.gltf.id(), choice, node: slot.node })
         }
     };
     let version = Version { document: session.document.clone(), path: path.clone(), tab,
-        root, generation: model.generation, scene: scene.clone(), primitive };
+        root, generation: model.generation, scene: scene.clone(), target };
     // 同版局部画面足以继续建模与对象操作。动画、调权需要用新 Scene0 实例化独立蒙皮容器，
     // 才在这里升级整根。其它文档、换根、换代和画面失效继续走原来的完整校验。
-    if preview.modeling_base_document(&version.document).is_some_and(|shown| !shown.complete_root)
+    if version.target == Target::Scene && preview.modeling_base_document(&version.document).is_some_and(|shown| !shown.complete_root)
         && !editor.preview_requested(preview) && !editor.in_place_rig_preview() && !host.weights_own_viewport
         && !weights.is_some_and(|weights| weights.opening_for(host.asset_root(), path, version.owner())) {
         return None;
@@ -456,6 +480,7 @@ pub(super) fn prepare(
     mut versions: ResMut<WorldAssetVersions>,
     instances: Query<(&WorldAssetRoot, &WorldInstance)>,
     mut projection: ResMut<DraftProjection>,
+    mut ball: material::Context,
 ) {
     let (server, registry, mut primitives) = assets;
     if projection.retire_task.as_mut().is_some_and(|task| check_ready(task).is_some()) {
@@ -473,11 +498,34 @@ pub(super) fn prepare(
     // 临时表面保持原节点和文档根，手势完成前不能采用新的完整根。
     if !surface.quiescent() || editor.mesh_geometry_transition.is_some()
         || mesh.as_deref().and_then(|mesh| mesh.native_surface_candidate()).is_some() { return; }
-    let wanted = wanted(&preview, &workspace, &editor, &host, weights.as_deref());
-    if let Some(visible) = &projection.visible_primitive
-        && let Some(old) = visible.file.version.primitive
-        && wanted.as_ref().and_then(|v| v.primitive) != Some(old)
+    let selection = ball.rows.selected(&preview, &workspace, &editor, &host);
+    if selection.is_none() && preview.model.as_ref().is_some_and(|model| model.material_return.is_some()) {
+        ball.restore(&mut commands, &mut preview, &primitives);
+        // 单图元的原句柄经 Commands 恢复，下一帧才允许 P1 校验已安装身份。
+        return;
+    }
+    let wanted = wanted(&preview, &workspace, &editor, &host, weights.as_deref(), selection);
+    if let Some(cancel) = &projection.material_cancel
+        && projection.task.as_ref().is_some_and(|(version, _)| wanted.as_ref().is_none_or(|v| !version.matches(v)))
     {
+        cancel.store(true, Ordering::Release);
+    }
+    if projection.pending_material.is_some() || projection.visible_material.is_some()
+        && preview.model.as_ref().is_none_or(|m| m.material_return.is_none())
+    {
+        ball.advance(&mut projection, &mut preview, wanted.as_ref(), &mut commands,
+            &server, &registry, &gltfs, &primitives);
+        return;
+    }
+    if let Some(visible) = &projection.visible_primitive
+        && let Target::Primitive(old) = &visible.file.version.target
+        && wanted.as_ref().is_none_or(|v| match &v.target {
+            Target::Material(row) => !row.retains(old),
+            _ => v.target != visible.file.version.target,
+        })
+        && preview.model.as_ref().is_none_or(|m| m.material_return.is_none() || m.primitive_root != Some(old.entity))
+    {
+        let old = *old;
         let visible = projection.visible_primitive.take().unwrap();
         if preview.model.as_ref().is_some_and(|m| m.primitive_root == Some(old.entity) && m.catalog.gltf.id() == old.catalog)
             && let Ok((mut mesh, mut material)) = primitives.get_mut(old.entity)
@@ -494,7 +542,7 @@ pub(super) fn prepare(
         if current && matches!(result, Ok(None)) { return; }
         let file = projection.pending_primitive.take().expect("已检查待接收图元");
         let start = projection.primitive_start.take();
-        let target = file.version.primitive.expect("单图元候选有明确落点");
+        let Target::Primitive(target) = &file.version.target else { unreachable!("单图元候选有明确落点") };
         match (result, primitives.get_mut(target.entity)) {
             (Ok(Some((mesh, material))), Ok((mut old_mesh, mut old_material))) => {
                 // 任务期间同一实体也可能被其他工具接管。旧候选既不能覆盖新画面，也不能逐帧重复投递。
@@ -587,15 +635,20 @@ pub(super) fn prepare(
     }
     if let Some(result) = projection.task.as_mut().and_then(|(_, task)| check_ready(task)) {
         let (version, _) = projection.task.take().expect("刚完成的草稿任务");
-        let source_current = version.primitive.is_some() || projection.world_watch.as_ref().is_some_and(|watch| !watch.stale);
-        if source_current && !retry && wanted.as_ref().is_some_and(|wanted| version.matches(wanted)) {
+        let source_current = version.target != Target::Scene || projection.world_watch.as_ref().is_some_and(|watch| !watch.stale);
+        let canceled = projection.material_cancel.take().is_some_and(|cancel| cancel.load(Ordering::Acquire));
+        if source_current && !retry && !canceled && wanted.as_ref().is_some_and(|wanted| version.matches(wanted)) {
             match result {
-                Ok(EncodedProjection { bytes, primitive: Some((id, material)) }) => {
+                Ok(Prepared::Material(ready)) => {
+                    projection.pending_material = Some(ready.register(version, &registry, &server));
+                    return;
+                }
+                Ok(Prepared::Model(EncodedProjection { bytes, primitive: Some((id, material)) })) => {
                     let asset = MeshCandidateAsset::register(&registry, &server, bytes);
                     projection.pending_primitive = Some(PrimitiveFile { version, asset, id, material });
                     return;
                 }
-                Ok(EncodedProjection { bytes, primitive: None }) => {
+                Ok(Prepared::Model(EncodedProjection { bytes, primitive: None })) => {
                     projection.serial = projection.serial.wrapping_add(1).max(1);
                     let uri = format!("embedded://feathrise/glb-draft/{}/model.glb", projection.serial);
                     let path = PathBuf::from(format!("feathrise/glb-draft/{}/model.glb", projection.serial));
@@ -608,12 +661,16 @@ pub(super) fn prepare(
                 }
                 Err(error) => {
                     warn!("GLB 草稿完整预览未采用：{error}");
-                    preview.status = format!("草稿预览未更新：{error}");
+                    if matches!(version.target, Target::Material(_)) {
+                        ball.failed(&mut commands, &mut preview, &primitives, &error);
+                    } else {
+                        preview.status = format!("草稿预览未更新：{error}");
+                    }
                     let old = hold_failed(&mut projection, version, &mut versions);
                     if old.is_some() { projection.retired = Some(RetiredProjection { version: old, ..default() }); }
                 }
             }
-        } else if let Ok(EncodedProjection { bytes, .. }) = result {
+        } else if let Ok(unused) = result {
             if !source_current && wanted.as_ref().is_some_and(|wanted| version.matches(wanted)) {
                 let old = hold_failed(&mut projection, version.clone(), &mut versions);
                 debug_assert!(old.is_none());
@@ -621,7 +678,7 @@ pub(super) fn prepare(
             } else if let Some(watch) = projection.world_watch.take() {
                 watch.release(&mut versions);
             }
-            projection.retired = Some(RetiredProjection { bytes: Some(bytes), version: Some(version), ..default() });
+            projection.retired = Some(RetiredProjection { unused: Some(unused), version: Some(version), ..default() });
         } else {
             if let Some(watch) = projection.world_watch.take() { watch.release(&mut versions); }
             projection.retired = Some(RetiredProjection { version: Some(version), ..default() });
@@ -655,27 +712,37 @@ pub(super) fn prepare(
     if projection.task.is_some() || projection.candidate.is_some()
         || projection.failed.as_ref().is_some_and(|failed| failed.matches(&version))
         || surface.blocks_document(&version.document, version.root, version.generation)
-        || preview.displayed_model_document(&version.document).is_some()
+        || version.target == Target::Scene && preview.displayed_model_document(&version.document).is_some()
     { return; }
-    if let Some(primitive) = version.primitive {
+    if let Target::Material(row) = &version.target {
+        if projection.visible_material.as_ref().is_some_and(|shown| shown.version.matches(&version)) { return; }
+        projection.primitive_start = material::displayed_pair(&preview, &primitives);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let task = row.prepare(&preview, &version.document, host.asset_root(), cancel.clone());
+        projection.material_cancel = Some(cancel);
+        projection.task = Some((version, task));
+        return;
+    }
+    let primitive = if let Target::Primitive(primitive) = &version.target {
         if projection.visible_primitive.as_ref().is_some_and(|shown| shown.file.version.matches(&version))
             || projection.visible_primitive.is_none() && !version.document.has_structure_draft()
                 && !version.document.has_material_draft() && preview.displayed_document.as_ref()
                     .is_none_or(|shown| Arc::ptr_eq(&shown.document, &version.document)) { return; }
         let Ok((mesh, material)) = primitives.get(primitive.entity) else { return; };
         projection.primitive_start = Some((mesh.0.id(), material.0.id()));
+        Some(*primitive)
     } else {
         if !versions.caught_up_notified(tick, &world_events) || !worlds.contains(version.scene.id()) { return; }
         let Ok((asset, instance)) = instances.get(version.root) else { return; };
         if asset.0 != version.scene { return; }
         let Some(watch) = WorldWatch::start(&mut versions, version.scene.id(), **instance, tick) else { return; };
         projection.world_watch = Some(watch);
-    }
+        None
+    };
     let document = version.document.clone();
-    let primitive = version.primitive;
     projection.task = Some((version, AsyncComputeTaskPool::get().spawn(async move {
         // 临时显示版本使用文档已有的冻结外链，作者文件本身仍保留原 URI。
-        checked_projection(document.encode_self_contained_preview()?, primitive)
+        checked_projection(document.encode_self_contained_preview()?, primitive).map(Prepared::Model)
     })));
 }
 
@@ -783,11 +850,13 @@ fn adopt(
     mut versions: ResMut<WorldAssetVersions>,
     instances: Query<(&WorldAssetRoot, &WorldInstance)>,
     mut projection: ResMut<DraftProjection>,
+    rows: material::Rows,
 ) {
     let Some(candidate) = projection.candidate.as_ref().filter(|candidate| candidate.reveal) else { return; };
     // 手势表面正在使用原节点时，不能让完整文档候选抢先替换该根。
     if projection.retired.is_some() || !surface.quiescent() { return; }
-    if wanted(&preview, &workspace, &editor, &host, weights.as_deref())
+    let selection = rows.selected(&preview, &workspace, &editor, &host);
+    if wanted(&preview, &workspace, &editor, &host, weights.as_deref(), selection)
         .is_none_or(|version| !candidate.version.matches(&version)) { return; }
     let Some(watch) = projection.world_watch.as_ref() else { return; };
     if !matches!(watch.status(&versions, &worlds, &world_events, worlds.last_changed()), WorldWatchStatus::Current)
@@ -885,17 +954,17 @@ mod tests {
             return_tab: PresetWorkspaceTab::Scene, view: default(), image: default(),
             framed: false, target: default(), audio_position: 0.0 }), central_active: true, ..default() };
         let host = AnimationHost::default();
-        let version = wanted(&preview, &workspace, &editor, &host, None).expect("动作播放也需更新模型画布");
+        let version = wanted(&preview, &workspace, &editor, &host, None, None).expect("动作播放也需更新模型画布");
         assert!(Arc::ptr_eq(&version.document, &target));
         assert!(!Arc::ptr_eq(&version.document, &motion_source));
         editor.failed = Some("model.glb".into());
         mark_model_changed(&mut editor, &mut preview, std::path::Path::new("model.glb"), true);
-        assert!(wanted(&preview, &workspace, &editor, &host, None).is_none());
+        assert!(wanted(&preview, &workspace, &editor, &host, None, None).is_none());
         assert!(editor.failed.is_none(), "新文件事件应允许失败后的下一次重验");
         assert!(!editor.sessions[std::path::Path::new("motion.glb")].source_changed);
     }
 
-    fn projection_app(complete_root: bool) -> (App, Arc<AnimationDocument>) {
+    pub(super) fn projection_app(complete_root: bool) -> (App, Arc<AnimationDocument>) {
         let mut app = App::new();
         app.add_plugins((MinimalPlugins, AssetPlugin::default(),
             bevy::world_serialization::WorldSerializationPlugin)).init_asset::<Gltf>();
@@ -936,7 +1005,7 @@ mod tests {
     fn material_import_on_an_unshared_primitive_publishes_one_ready_mesh_and_material_pair() {
         use feathrise_editor_animation_model::{data::{ContentItem, ContentKind, MaterialSlot}, resources::AnimationDocumentVersion};
         use feathrise_editor_mesh_projection::test_glb;
-        use std::{sync::atomic::AtomicBool, time::{Duration, Instant}};
+        use std::time::{Duration, Instant};
 
         let folder = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/scene").canonicalize().unwrap();
         let initial = AnimationDocument::load(&folder.join("probe.glb")).unwrap();
@@ -952,7 +1021,7 @@ mod tests {
         let (mut app, before) = projection_session(app, initial, true);
         let id = AssetPreviewPrimitiveId { mesh: 0, primitive: 0 };
         let slot = MaterialSlot { node: 0, primitive: 0 };
-        let current = |world: &World| wanted(world.resource(), world.resource(), world.resource(), world.resource(), None);
+        let current = |world: &World| wanted(world.resource(), world.resource(), world.resource(), world.resource(), None, None);
         // 先从真实目录取得无切线的单体。两份文件的材质均为 0，导入后网格仍是 0。
         let base = PrimitiveFile {
             version: current(app.world()).unwrap(), id, material: Some(0),
@@ -984,7 +1053,7 @@ mod tests {
         session.document = Arc::new(after);
         session.material_target = Some((AnimationDocumentVersion::capture(session), slot));
         let wanted = current(app.world()).unwrap();
-        assert!(wanted.primitive.is_some_and(|p| p.entity == entity && p.choice == id && p.node == slot.node));
+        assert!(matches!(&wanted.target, Target::Primitive(p) if p.entity == entity && p.choice == id && p.node == slot.node));
         app.add_systems(Update, prepare);
         loop {
             app.update();
@@ -1022,14 +1091,14 @@ mod tests {
                 app.world().resource::<Assets<StandardMaterial>>().reserve_handle());
             let entity = app.world_mut().spawn((Mesh3d(installed.0.clone()), MeshMaterial3d(installed.1.clone()))).id();
             let mut version = wanted(app.world().resource(), app.world().resource(), app.world().resource(),
-                app.world().resource(), None).unwrap();
+                app.world().resource(), None, None).unwrap();
             let id = AssetPreviewPrimitiveId { mesh: 0, primitive: 1 };
             let mut preview = app.world_mut().resource_mut::<AssetPreviewState>();
             let model = preview.model.as_mut().unwrap();
             model.primitive_root = Some(entity);
             model.target = AssetPreviewModelTarget::Primitive(id);
             model.selected_primitive = Some(AssetPreviewPrimitiveChoice { id, material: None, requires_skinning: false });
-            version.primitive = Some(PrimitiveTarget { entity, catalog: model.catalog.gltf.id(), choice: id, node: 0 });
+            version.target = Target::Primitive(PrimitiveTarget { entity, catalog: model.catalog.gltf.id(), choice: id, node: 0 });
             let asset = MeshCandidateAsset::File { gltf: default(), path: Arc::new("test/tiles.glb".into()) };
             app.world_mut().resource_mut::<DraftProjection>().visible_primitive = Some(VisiblePrimitive {
                 file: PrimitiveFile { version, asset, id, material: Some(1) },
@@ -1160,7 +1229,7 @@ mod tests {
                 versions.watch_caught_up(next_scene.id(), tick).unwrap())
         };
         let version = wanted(app.world().resource::<AssetPreviewState>(), app.world().resource::<AssetPreviewWorkspace>(),
-            app.world().resource::<AnimationEditorState>(), app.world().resource::<AnimationHost>(), None).unwrap();
+            app.world().resource::<AnimationEditorState>(), app.world().resource::<AnimationHost>(), None, None).unwrap();
         let model = AssetPreviewModelSession::new(version.generation, default());
         let next_root = app.world_mut().spawn((WorldAssetRoot(next_scene.clone()), Visibility::Hidden)).id();
         let content = app.world().resource::<WorldAssetVersions>().content_pair(next_scene.id(), next_scene.id()).unwrap();

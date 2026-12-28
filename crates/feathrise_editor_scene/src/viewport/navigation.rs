@@ -140,7 +140,9 @@ pub(crate) fn control_editor_viewport(
     if gate.blocked_for(next.drag.is_some())
         || next.drag.is_some_and(|drag| {
             !views.available(drag.host)
-                || (drag.host == ViewportHost::Asset && generation != drag.generation)
+                // 同一代模型也能在两次输入间换成材质球或恢复原目标。旧拖动不再属于新视角。
+                || (drag.host == ViewportHost::Asset && (generation != drag.generation
+                    || views.navigation.as_ref().is_none_or(|asset| asset.drag.is_none())))
                 || !canvases.get(drag.canvas).is_ok_and(|(_, canvas, node, _, _)| {
                     canvas.0 == drag.host && canvas_ready(node)
                 })

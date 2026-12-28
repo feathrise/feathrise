@@ -140,6 +140,14 @@ impl FileMediaReaders<'_> {
 }
 
 fn remember_view(entry: &mut ExpandedAssetPreview, state: &AssetPreviewState, navigation: &AssetPreviewNavigation) {
+    // 临时材质球随左树选择退出。停放标签应记住进入前的真实场景或图元。
+    if state.model.as_ref().is_some_and(|m| matches!(m.target, AssetPreviewModelTarget::Material(_))) {
+        let Some(previous) = state.mounted_material().filter(|p| p.owner.tab == entry.id) else { return; };
+        entry.remember(&previous.navigation);
+        entry.target = previous.primitive.as_ref().map_or(AssetPreviewModelTarget::Scene0,
+            |(choice, ..)| AssetPreviewModelTarget::Primitive(choice.id));
+        return;
+    }
     entry.remember(navigation);
     entry.target = state.model.as_ref().map_or(default(), |model| model.target);
 }

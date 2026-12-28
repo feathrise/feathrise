@@ -133,6 +133,7 @@ fn primitive_selection_is_preview_only_and_scene0_is_restorable() {
     let mut editor = SceneEditorState::default(); // 场景作者基线。
     editor.open = true; // F12已打开。
     editor.selected_asset = Some("models/tree.glb".to_owned()); // 与预览文件身份匹配。
+    editor.status = "已保存场景".into();
     app.insert_resource(editor); // 发布作者状态。
     let mut sidebar = SceneEditorSidebarState::default(); // 默认页签状态。
     sidebar.right = EditorRightSidebarTab::Assets; // 显示真实资产页。
@@ -156,6 +157,8 @@ fn primitive_selection_is_preview_only_and_scene0_is_restorable() {
             Some(choice)
         ); // 原材质身份同时冻结。
         assert!(preview.model.as_ref().unwrap().primitive_load.is_some()); // 同时最多一个在途组合。
+        assert_eq!(preview.status, "正在加载网格 2 的图元 1");
+        assert_eq!(app.world().resource::<SceneEditorState>().status, "已保存场景");
         assert!(preview.placement_target_for("models/tree.glb").is_err()); // 点选就绪前不能写入场景或建筑预设。
         assert!(preview.model_bounds.is_none()); // 不能暂用Scene0范围冒充单体居中。
         assert!(matches!(
@@ -182,11 +185,13 @@ fn primitive_selection_is_preview_only_and_scene0_is_restorable() {
         }
     }
     app.world_mut().resource_mut::<feathrise_editor_animation_model::request::GlbTreeSelection>().clear();
+    app.world_mut().resource_mut::<SceneEditorState>().status = "已复制资产路径".into();
     app.world_mut().spawn((
         AssetPreviewAction::PreviewSelected, // 文件主体的预览恢复完整场景。
         feathrise_editor_ui::EditorButtonClick::triggered(), UiInteraction::Pressed,           // 新按钮实体提供独立Changed边沿。
     ));
     app.update(); // 执行Scene0恢复并回收单体。
+    assert_eq!(app.world().resource::<SceneEditorState>().status, "已复制资产路径");
     let preview = app.world().resource::<AssetPreviewState>(); // 最终完整场景状态。
     assert_eq!(
         preview.model.as_ref().unwrap().target,

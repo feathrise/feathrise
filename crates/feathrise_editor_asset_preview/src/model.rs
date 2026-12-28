@@ -68,10 +68,7 @@ pub fn observe_asset_preview_world_ready(
     let target = model.target; // 首次加载期间作者可能已经选择单体。
     if was_ready {
         let gltf = model.catalog.gltf.clone(); // 根元数据句柄保持同一热更身份。
-        let primitive_root = model.primitive_root; // 旧单体绝不能跨Scene换代保留。
-        if let Some(root) = primitive_root {
-            commands.entity(root).try_despawn(); // 只回收当前会话唯一手工实体。
-        }
+        super::subassets::retire_single_preview(&mut commands, &state);
         let generation = state.allocate_model_generation(); // 所有旧Mesh/材质结果失效。
         let mut replacement = AssetPreviewModelSession::new(generation, gltf); // 重建候选、页码和目标。
         replacement.scene_ready = true; // 当前通知已经证明新Scene0实体完整生成。

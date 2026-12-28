@@ -176,6 +176,7 @@ pub enum AssetPreviewModelTarget {
     #[default]
     Scene0, // 文件选择后的安全默认值，明确只代表第零个Scene。
     Primitive(AssetPreviewPrimitiveId), // 只显示一个真实MeshN/PrimitiveN。
+    Material(usize), // 材质行的临时展示，无可写回的网格、节点或摆放身份。
 }
 
 /// 中央页只固定文件身份和轻量观察状态；图片句柄、模型树与RTT仍由唯一预览会话持有。
@@ -368,6 +369,21 @@ pub struct FailedModelingBase {
     pub error: String,
 }
 
+/// 材质球借用当前单体显示位置。原图元存在时只交换句柄，返回时恢复同一实体和相机。
+#[derive(Debug)]
+pub struct MaterialPreviewReturn {
+    pub owner: super::resources::ModelEditOwner,
+    pub index: usize,
+    // 借用的图元和临时球共用实体。连选或退场时必须仍是本次安装的整对句柄。
+    pub sphere: Entity,
+    pub installed: (AssetId<Mesh>, AssetId<StandardMaterial>),
+    pub navigation: AssetPreviewNavigation,
+    pub bounds: Option<AssetPreviewModelBounds>,
+    pub status: String,
+    pub phase: AssetPreviewPhase,
+    pub primitive: Option<(AssetPreviewPrimitiveChoice, Handle<Mesh>, Handle<StandardMaterial>)>,
+}
+
 /// GLB/GLTF文件会话把目录、目标和互斥预览实体绑定到同一代身份。
 #[derive(Debug)]
 pub struct AssetPreviewModelSession {
@@ -378,6 +394,7 @@ pub struct AssetPreviewModelSession {
     pub catalog: AssetPreviewModelCatalog,                       // 完整候选与真实材质关联。
     pub primitive_load: Option<AssetPreviewPrimitiveLoad>, // 同时最多一个单体加载/扫描。
     pub primitive_root: Option<Entity>,                    // 同时最多一个单体渲染实体。
+    pub material_return: Option<MaterialPreviewReturn>,
     pub scene_ready: bool, // WorldInstanceReady到达后才允许扫描或切回Scene0。
     pub scene_bounds: Option<AssetPreviewModelBounds>, // 切回Scene0复用，不重复扫描稳定层级。
     pub scene_mesh_count: usize,                       // 恢复Scene0时回显原完整网格数。
@@ -408,6 +425,7 @@ impl AssetPreviewModelSession {
             catalog: AssetPreviewModelCatalog::new(gltf), // 子目录与Scene0加载并行推进。
             primitive_load: None,    // 未明确点选时不加载单体副本。
             primitive_root: None,    // 默认只有Scene0根存在。
+            material_return: None,
             scene_ready: false,      // 必须等待实际World实例通知。
             scene_bounds: None,      // 第一次WorldReady后有界计算。
             scene_mesh_count: 0,     // 尚未完成Scene0扫描。
@@ -529,6 +547,16 @@ pub struct AssetPreviewState {
 }
 
 impl AssetPreviewState {
+    /// 同一实体可被其他标签或目标接管。连选、退场和停放视角只认本次展示。
+    pub fn mounted_material(&self) -> Option<&MaterialPreviewReturn> {
+        let (model, root) = self.modeling_base()?;
+        let previous = model.material_return.as_ref()?;
+        (self.selected_tab == Some(previous.owner.tab) && root == previous.owner.root
+            && model.generation == previous.owner.generation && model.primitive_root == Some(previous.sphere)
+            && model.target == AssetPreviewModelTarget::Material(previous.index)
+            && model.selected_primitive.is_none()).then_some(previous)
+    }
+
     /// 手势只替换原节点的图元表面，输入始终读取同一个节点实体和世界变换。
     pub fn modeling_base(&self) -> Option<(&AssetPreviewModelSession, Entity)> {
         Some((self.model.as_ref()?, self.scene_root()?))
@@ -685,7 +713,12 @@ impl AssetPreviewState {
             (AssetPreviewModelTarget::Primitive(_), _) => {
                 Err("当前图元与选择不一致，请重新选择图元或完整场景Scene0".to_owned())
             }
+            // 无场景的库退出展示球后只恢复目录。加载中的目录还不能用初始计数断定没有场景。
+            (AssetPreviewModelTarget::Scene0, _) if !model.scene_ready
+                && model.catalog.phase == AssetPreviewCatalogPhase::Ready && model.catalog.scene_count == 0 =>
+                Err("当前文件没有 Scene0，无法摆放完整场景".into()),
             (AssetPreviewModelTarget::Scene0, _) => Ok(ScenePlacementAssetTarget::Scene0),
+            (AssetPreviewModelTarget::Material(_), _) => Err("材质球只用于预览，不能作为场景对象摆放".into()),
         }
     }
 
@@ -701,7 +734,7 @@ impl AssetPreviewState {
     pub fn current_model_root(&self) -> Option<Entity> {
         match self.model.as_ref()?.target {
             AssetPreviewModelTarget::Scene0 => self.scene_root(), // 完整模式只显示Scene0。
-            AssetPreviewModelTarget::Primitive(_) => self.model.as_ref()?.primitive_root, // 单体模式只显示当前手工实体。
+            AssetPreviewModelTarget::Primitive(_) | AssetPreviewModelTarget::Material(_) => self.model.as_ref()?.primitive_root,
         }
     }
 

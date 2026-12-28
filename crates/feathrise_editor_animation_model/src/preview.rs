@@ -8,6 +8,10 @@ use super::{data::{AnimationDocument, PreviewJoint}, gizmo::GizmoCamera, media::
 impl AnimationEditorState {
     /// 独立模型关闭时间轴后显示静置网格。文件栏小预览和纯动作文件仍可直接预览动作。
     pub fn preview_requested(&self, preview: &AssetPreviewState) -> bool {
+        // 只暂停画布上的姿态和骨架投影。关闭材质预览后仍用原片段和播放头。
+        if preview.model.as_ref().is_some_and(|model| matches!(model.target, super::media::AssetPreviewModelTarget::Material(_))) {
+            return false;
+        }
         self.visible() && (self.timeline_shown() || preview.selected_tab.is_none()
             || preview.model.as_ref().is_none_or(|model| model.scene_mesh_count == 0))
     }

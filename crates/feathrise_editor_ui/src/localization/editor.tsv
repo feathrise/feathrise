@@ -53,8 +53,21 @@ glb.material.import_uv_format	目标图元的 UV 坐标 {set} 需要有效的 VE
 glb.material.import_uv_count	目标图元的 UV 坐标 {set} 数量与顶点不符	The target primitive needs one {set} coordinate per vertex.
 glb.material.import_uv_data	目标图元的 UV 数据 {set} 无效，{error}	The target primitive has invalid UV data for {set}. {error}
 glb.material.import_reference	材质纹理引用无效	Invalid material texture reference
-glb.material.library	材质库没有三维场景，可从左树拖出材质	This library has no 3D scene. Drag a material from the tree.
+glb.material.library	材质库没有三维场景，可单击材质预览或拖到图元槽	This library has no 3D scene. Click a material to preview it or drag it to a primitive slot.
 glb.material.primitive_ready	图元材质预览已更新	Primitive material preview updated
+glb.material.primitive_loading	正在加载网格 {mesh} 的图元 {primitive}	Loading primitive {primitive} of mesh {mesh}
+glb.material.sphere	材质球仅供预览，不写入 GLB	The material sphere is for preview only and is never saved to the GLB.
+glb.material.sphere_placement	材质球只用于预览，不能作为场景对象摆放	The material sphere is for preview only and cannot be placed in a scene.
+glb.material.restore_primitive	原图元预览已变化，请重新选择图元或完整场景	The primitive preview changed. Select the primitive or the full scene again.
+glb.material.sphere_changed	材质球未更新：等待期间原图元或材质已改变	The sphere preview could not update because the primitive or its material changed.
+glb.material.sphere_replaced	材质球未更新：展示球已退出或被其他工具接管	The sphere preview closed or another tool took control of it.
+glb.material.sphere_missing	材质球未更新：所选材质已失效	The selected material is no longer available for preview.
+glb.material.sphere_removed	材质球未更新：当前目录已没有所选材质	The selected material is no longer in the current catalog.
+glb.material.sphere_library	材质球未更新：已就绪的材质库已失效	The material library is no longer available for preview.
+glb.material.sphere_error	材质球未更新：{error}	The sphere preview could not update. {error}
+glb.material.draft_error	草稿预览未更新：{error}	The draft preview could not update. {error}
+glb.material.primitive_error	图元预览未更新：{error}	The primitive preview could not update. {error}
+glb.material.no_scene_placement	当前文件没有 Scene0，无法摆放完整场景	This file has no Scene0 to place.
 glb.material.dragging	拖到图元材质槽后松开	Drag onto a primitive slot and release
 glb.material.primitive	图元	Primitive
 glb.material.default	默认材质	Default material

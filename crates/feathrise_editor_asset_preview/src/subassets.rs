@@ -1,10 +1,8 @@
 //! GLB/GLTF子资产目录与单primitive预览加载；所有规模化工作都使用固定帧预算。
 
 use bevy::camera::primitives::Aabb; // 单体复用预计算边界或固定预算累计范围。
-use bevy::camera::visibility::{NoAutoAabb, RenderLayers}; // 禁止同步重扫顶点并隔离F12预览相机。
 use bevy::gltf::{Gltf, GltfMesh}; // 根与网格元数据提供真实primitive及材质关联。
 use bevy::prelude::*; // ECS、Assets、Mesh3d与StandardMaterial。
-use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER; // 与Scene0共用唯一隔离层。
 use feathrise_scene_content::mesh::has_complete_skinning_attributes;
 use feathrise_scene_core::mesh_asset_versions::{self, MeshAssetVersions, MeshVersions};
 
@@ -207,17 +205,14 @@ pub fn invalidate_model_hot_reload(
         return; // 当前模型身份没有变化。
     }
     let scene_root = state.scene_root(); // 在可变借用模型会话前冻结固定实体身份。
-    let (gltf, primitive_root, scene_was_ready) = {
+    let (gltf, scene_was_ready) = {
         let model = state.model.as_ref().expect("已确认存在模型会话"); // 当前模型仍在本系统内。
         (
             model.catalog.gltf.clone(), // 句柄沿用AssetServer热更身份。
-            model.primitive_root,       // 旧单体立即退出。
             model.scene_ready,          // 仅网格依赖换代时现有Scene实体仍可重新扫描。
         )
     };
-    if let Some(root) = primitive_root {
-        commands.entity(root).try_despawn(); // 旧Mesh或材质不能继续出现在离屏画面。
-    }
+    retire_single_preview(&mut commands, &state);
     if let Some(mut root) = scene_root.and_then(|root| scene_roots.get_mut(root).ok()) {
         *root = Visibility::Hidden; // 新Scene0后代重新隔离前绝不解除隐藏。
     }
@@ -288,22 +283,25 @@ pub(super) fn install_primitive_checks(app: &mut App) {
     mesh_asset_versions::install(app);
     app.add_systems(PreUpdate, revalidate_primitive_mesh
         .after(bevy::asset::AssetTrackingSystems).run_if(resource_changed::<Assets<Mesh>>))
+        // 展示球借用单体期间，原网格的热更事件可能早已消费。装回 Mesh3d 时也须在提取前复验。
         .add_systems(PostUpdate, revalidate_primitive_mesh
-            .after(bevy::asset::AssetEventSystems).run_if(on_message::<AssetEvent<Mesh>>))
+            .after(bevy::asset::AssetEventSystems).run_if(on_message::<AssetEvent<Mesh>>
+                .or_eager(any_match_filter::<(With<AssetPreviewPrimitiveRoot>, Changed<Mesh3d>)>)))
         // 分片前必须先收到当前帧的 Mesh 写入。新根在下一帧相机取景后才可见。
         .add_systems(PostUpdate, advance_primitive_preview.in_set(PreviewStage::Primitive)
             .after(mesh_asset_versions::collect).after(PreviewStage::Reveal).after(revalidate_primitive_mesh));
 }
 
 /// 同句柄替换 Mesh 不一定引发 GltfMesh 事件。只复验当前单体，目录纠正另保留一个可重试的弱身份。
-fn revalidate_primitive_mesh(
+pub fn revalidate_primitive_mesh(
     mut commands: Commands,
     meshes: Res<Assets<Mesh>>,
     roots: Query<&Mesh3d, With<AssetPreviewPrimitiveRoot>>,
     mut state: ResMut<AssetPreviewState>,
 ) {
     let Some(model) = state.model.as_ref() else { return; };
-    let root = model.primitive_root;
+    // 球体及被接管的展示实体由材质退场核对。提前清根会丢掉原场景和视角的恢复身份。
+    let root = model.primitive_root.filter(|_| !matches!(model.target, AssetPreviewModelTarget::Material(_)));
     // 恢复为静态只允许重试。若已切换到其他单体，只纠正目录，不干扰正在显示的对象。
     if let Some((blocked, mesh)) = model.catalog.rejected_skin
         && meshes.get(mesh).is_some_and(|mesh| matches!(has_complete_skinning_attributes(mesh), Ok(false)))
@@ -323,10 +321,10 @@ fn revalidate_primitive_mesh(
         None => Err("当前图元网格已移除，请重新选择图元或完整场景Scene0".into()),
     };
     if let Err(error) = result {
+        retire_single_preview(&mut commands, &state);
         let model = state.model.as_mut().unwrap();
         model.primitive_root = None;
         model.local_bounds.remove(&id);
-        commands.entity(root).try_despawn();
         fail_primitive(&mut state, error);
     }
 }
@@ -444,28 +442,11 @@ pub fn advance_primitive_preview(
         return fail_primitive(&mut state, "primitive边界无效，无法自动取景".into());
     }
     let aabb = Aabb::from_min_max(minimum, maximum); // 已完整计算的局部范围一次采用。
-    let root = commands
-        .spawn((
-            Name::new(format!(
-                "子资产预览_Mesh{}_Primitive{}",
-                load.choice.id.mesh, load.choice.id.primitive
-            )), // 可在ECS诊断中识别真实编号。
-            AssetPreviewPrimitiveRoot, // 与Scene0根互斥显示的唯一单体marker。
-            SceneEditorOwnedEntity,      // F12统一生命周期审计。
-            Mesh3d(load.mesh),         // 精确primitive Mesh句柄，不创建顶点副本。
-            MeshMaterial3d(load.material), // 精确原关联StandardMaterial。
-            Transform::IDENTITY,       // 单体使用网格局部坐标并由相机居中，不继承Scene节点变换。
-            aabb,                      // 固定预算得到的完整局部边界。
-            NoAutoAabb,                // 热更由本状态机换代，禁止Bevy同步重扫全部顶点。
-            Visibility::Hidden,        // 相机和实体命令完整落地一帧后才显示。
-            RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER), // 不进入场景或玩法相机。
-        ))
-        .id(); // 同时最多保留一个手工单体实体。
+    let root = commands.spawn(single_preview(Some(load.choice.id), load.mesh, load.material, aabb)).id();
     let size = maximum - minimum; // 状态栏只读取已采用范围。
+    retire_single_preview(&mut commands, &state);
     let model = state.model.as_mut().expect("当前模型仍存在"); // 同一代成功采用。
-    if let Some(old_root) = model.primitive_root.replace(root) {
-        commands.entity(old_root).try_despawn(); // 防御重复选择同帧，只保留最后一个实体。
-    }
+    model.primitive_root = Some(root);
     model.primitive_load = None; // 句柄已移交实体组件持有。
     state.model_bounds = Some(AssetPreviewModelBounds { minimum, maximum }); // 导航从新单体中心重新取景。
     if let AssetPreviewContent::Model { phase, .. } = &mut state.content {

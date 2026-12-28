@@ -1,6 +1,8 @@
 //! 单图元、完整场景和组合预览共享目标选择、子资源引用及顶点游标。
 pub use feathrise_editor_mesh_projection_model::subassets::asset_ready;
 use bevy::{camera::primitives::{Aabb, MeshAabb}, mesh::VertexAttributeValues, prelude::*};
+use bevy::camera::visibility::{NoAutoAabb, RenderLayers};
+use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER;
 use feathrise_editor_animation_model::media::*;
 pub const PRIMITIVE_VERTICES_PER_FRAME: usize = 16_384; // Scene0外孤立primitive也不会单帧遍历任意大网格。
 pub const HOT_RELOAD_EVENTS_PER_FRAME: usize = 128; // 超出事件预算时保守整代失效，不延迟重放旧编号。
@@ -66,6 +68,38 @@ pub fn advance_primitive_bounds(
     Ok((end == positions.len()).then_some((bounds.minimum, bounds.maximum))) // 完整顶点完成后才发布。
 }
 
+/// 图元与展示球共用唯一单体实体、预览层、固定边界和下一次 Reveal，不接入场景摆放。
+pub fn single_preview(id: Option<AssetPreviewPrimitiveId>, mesh: Handle<Mesh>, material: Handle<StandardMaterial>, bounds: Aabb) -> impl Bundle {
+    let name = id.map_or_else(|| Name::new("材质球"),
+        |id| Name::new(format!("子资产预览_Mesh{}_Primitive{}", id.mesh, id.primitive)));
+    (
+        name, AssetPreviewPrimitiveRoot, SceneEditorOwnedEntity,
+        Mesh3d(mesh), MeshMaterial3d(material), Transform::IDENTITY,
+        bounds, NoAutoAabb, Visibility::Hidden, RenderLayers::layer(SCENE_EDITOR_ASSET_PREVIEW_LAYER),
+    )
+}
+
+/// 单体离开画布时共用一处回收。球体可能被其他工具接管，须在延迟命令真正执行时复核。
+pub fn retire_single_preview(commands: &mut Commands, state: &AssetPreviewState) {
+    let Some(model) = state.model.as_ref() else { return; };
+    let Some(root) = model.primitive_root else { return; };
+    if model.material_return.is_none() && !matches!(model.target, AssetPreviewModelTarget::Material(_)) {
+        commands.entity(root).try_despawn(); // 普通图元仍沿用原来的互斥生命周期。
+        return;
+    }
+    let Some(previous) = state.mounted_material() else { return; };
+    let installed = previous.installed;
+    commands.queue(move |world: &mut World| {
+        if let Ok(entity) = world.get_entity(root)
+            && entity.contains::<AssetPreviewPrimitiveRoot>() && !entity.contains::<ChildOf>()
+            && entity.get::<Mesh3d>().is_some_and(|mesh| mesh.0.id() == installed.0)
+            && entity.get::<MeshMaterial3d<StandardMaterial>>().is_some_and(|material| material.0.id() == installed.1)
+        {
+            world.despawn(root);
+        }
+    });
+}
+
 /// 切回Scene0时优先复用同代缓存范围，否则从已经Ready的根重新有界扫描。
 pub fn show_scene0(
     commands: &mut Commands,                 // 回收最多一个单体实体。
@@ -76,13 +110,12 @@ pub fn show_scene0(
     let scene_root = state
         .scene_root() // Scene0根由文件选择生命周期创建。
         .ok_or_else(|| "当前模型Scene0根已失效，请重新选择文件".to_owned())?;
-    let (primitive_root, scene_ready, scene_bounds, mesh_count) = {
+    let (scene_ready, scene_bounds, mesh_count) = {
         let model = state
             .model
             .as_ref()
             .ok_or_else(|| "当前没有GLTF模型会话".to_owned())?;
         (
-            model.primitive_root,   // 旧单体必须先回收。
             model.scene_ready,      // 尚未收到WorldReady时不能扫描空层级。
             model.scene_bounds,     // 同代Scene0切回时无需重复遍历。
             model.scene_mesh_count, // 状态栏恢复原完整网格数。
@@ -91,11 +124,10 @@ pub fn show_scene0(
     let mut visibility = scene_roots
         .get_mut(scene_root) // 先验证恢复目标，失败时继续保留当前单体完整预览。
         .map_err(|_| "模型Scene0实体尚未就绪，请稍后重试".to_owned())?;
-    if let Some(root) = primitive_root {
-        commands.entity(root).try_despawn(); // 单体与Scene0不能同时出现在画面。
-    }
+    retire_single_preview(commands, state);
     let model = state.model.as_mut().expect("上方已确认模型会话存在");
     model.target = AssetPreviewModelTarget::Scene0; // 发布当前唯一显示目标。
+    model.material_return = None; // 显式选择真实目标后，材质行不能再恢复旧图元。
     model.selected_primitive = None; // Scene0没有单一关联材质。
     model.primitive_load = None; // 迟到Mesh或材质结果失去采用入口。
     model.primitive_root = None; // 后续Reveal只可能命中Scene0根。
@@ -144,7 +176,7 @@ pub fn show_primitive(
     let source = state.model.as_ref().and_then(|model| model.catalog.gltf.path())
         .map(ToString::to_string).or_else(|| state.selected_path.clone())
         .ok_or_else(|| "当前没有选中的GLB/GLTF文件".to_owned())?;
-    let (choice, generation, old_root) = {
+    let (choice, generation) = {
         let model = state
             .model
             .as_ref()
@@ -154,7 +186,7 @@ pub fn show_primitive(
         }
         let choice = model.catalog.primitive(id)
             .ok_or_else(|| "所选图元已从当前源文件移除".to_owned())?;
-        (choice, model.generation, model.primitive_root) // 所有在途结果冻结同一代。
+        (choice, model.generation) // 所有在途结果冻结同一代。
     };
     if choice.requires_skinning {
         // 目录已用真实Mesh顶点布局把蒙皮单体标成仅完整场景。
@@ -182,20 +214,19 @@ pub fn show_primitive(
     {
         *visibility = Visibility::Hidden; // 选择单体的同一帧先隐藏完整Scene0。
     }
-    if let Some(root) = old_root {
-        commands.entity(root).try_despawn(); // 同时最多存在一个手工单体实体。
-    }
+    retire_single_preview(commands, state);
     let mesh_path = primitive_reference(&source, choice.id); // 精确Bevy Mesh标签。
     let material_path = material_reference(&source, choice.material); // 原关联/std标签。
     let load = AssetPreviewPrimitiveLoad {
         generation,                                   // 文件或热更代不匹配时零副作用丢弃。
         choice,                                       // 目标与材质数字身份一起冻结。
-        mesh: server.load::<Mesh>(mesh_path.clone()), // 复用根加载缓存，不复制网格。
-        material: server.load::<StandardMaterial>(material_path.clone()), // 不使用统一白材质替代。
+        mesh: server.load::<Mesh>(mesh_path), // 复用根加载缓存，不复制网格。
+        material: server.load::<StandardMaterial>(material_path), // 不使用统一白材质替代。
         bounds: AssetPreviewPrimitiveBoundsScan::default(), // Scene0外网格从首顶点有界计算。
     };
     let model = state.model.as_mut().expect("上方已确认模型会话存在");
     model.target = AssetPreviewModelTarget::Primitive(choice.id); // 当前唯一显示目标切为单体。
+    model.material_return = None;
     model.selected_primitive = Some(choice); // UI和材质复制都保持O(1)。
     model.primitive_load = Some(load); // 同时只有一个在途Mesh/材质组合。
     model.primitive_root = None; // RevealPending必须等待新实体完整创建。
@@ -205,6 +236,7 @@ pub fn show_primitive(
     if let AssetPreviewContent::Model { phase, .. } = &mut state.content {
         *phase = AssetPreviewPhase::Loading; // 完整Mesh、材质和范围全部成功后再显示。
     }
-    state.status = format!("正在加载单体 {mesh_path} · 原材质 {material_path}"); // 明确真实采用目标。
+    // 草稿的 embedded:// 地址属于临时加载器，详情只显示左树中的真实编号。
+    state.status = format!("正在加载网格 {} 的图元 {}", choice.id.mesh, choice.id.primitive);
     Ok(()) // 不修改场景、预设或撤销历史。
 }

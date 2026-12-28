@@ -79,7 +79,7 @@ pub fn poll_asset_preview_loading(
             && let Some(gltf) = gltfs.get(&model.catalog.gltf)
             && gltf.scenes.is_empty() && gltf.meshes.is_empty() && gltf.animations.is_empty()
             && let Some(hint) = if !gltf.materials.is_empty() {
-                Some("材质库没有三维场景，可从左树拖出材质")
+                Some("材质库没有三维场景，可单击材质预览或拖到图元槽")
             } else {
                 animation.as_deref().and_then(|editor| editor.current()).filter(|session| {
                     !session.source_changed && state.selected_path.as_deref().zip(host.as_deref())
