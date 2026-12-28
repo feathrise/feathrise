@@ -19,7 +19,10 @@ use std::{
 pub(super) type CaptureTask = Mutex<mpsc::Receiver<Result<Option<Value>, String>>>;
 
 #[derive(Clone, Copy)]
-pub(super) enum Region { Help(URect), Statistics(URect), Uv(URect), NodePreview(URect), Weapons(URect) }
+pub(super) enum Region {
+    Help(URect), Statistics(URect), Button { glyphs: URect, interior: URect },
+    Uv(URect), NodePreview(URect), Weapons(URect),
+}
 
 pub(super) fn capture(
     world: &mut World,
@@ -46,6 +49,12 @@ pub(super) fn capture(
                 if width < 320 || height < 240 {
                     return Err("GPU 截图没有实际编辑器窗口尺寸".into());
                 }
+                // 按钮证据必须覆盖完整字形。截图尺寸可能在排版和 GPU 回读之间变化，不能只数剩下的亮点。
+                if let Some(Region::Button { glyphs, interior }) = check
+                    && (glyphs.min.cmpge(glyphs.max).any() || glyphs.min.cmplt(interior.min).any()
+                        || glyphs.max.cmpgt(interior.max).any() || interior.max.cmpgt(UVec2::new(width, height)).any()) {
+                    return Err(format!("动画副本字形 {glyphs:?} 或按钮内框 {interior:?} 不完整，截图 {width}×{height}"));
+                }
                 let clear = image.get_pixel(0, 0);
                 let varied = (0..height).step_by(13).flat_map(|y| (0..width).step_by(13).map(move |x| (x, y)))
                     .filter(|&(x, y)| image.get_pixel(x, y) != clear).take(64).count();
@@ -54,6 +63,7 @@ pub(super) fn capture(
                     let (region, key, background) = match check {
                         Region::Help(rect) => (rect, "help_text_pixels", 70),
                         Region::Statistics(rect) => (rect, "statistics_text_pixels", 70),
+                        Region::Button { interior, .. } => (interior, "button_text_pixels", 70),
                         Region::Uv(rect) => (rect, "uv_selected_pixels", 100),
                         Region::NodePreview(rect) => (rect, "node_gold_pixels", 100),
                         Region::Weapons(rect) => (rect, "weapon_cyan_pixels", 0),
@@ -69,7 +79,10 @@ pub(super) fn capture(
                             let brightest = r.max(g).max(b);
                             let dimmest = r.min(g).min(b);
                             light += u32::from(match check {
-                                Region::Help(_) | Region::Statistics(_) => dimmest > 100 && brightest - dimmest < 32,
+                                // 汉字笔画可能占字形框的大半。暗底按完整按钮内框计，亮字只能来自实际字形范围。
+                                Region::Button { glyphs, .. } if !(glyphs.min.x..glyphs.max.x).contains(&x)
+                                    || !(glyphs.min.y..glyphs.max.y).contains(&y) => false,
+                                Region::Help(_) | Region::Statistics(_) | Region::Button { .. } => dimmest > 100 && brightest - dimmest < 32,
                                 Region::Uv(_) => r > 160 && g > 100 && r.saturating_sub(g) > 20 && g.saturating_sub(b) > 20,
                                 Region::NodePreview(_) => r > 160 && r > g && g > b && b > 35,
                                 // 夹具的青钢贴图在中性网格上呈青色，排除角落的深蓝坐标轴。
@@ -94,6 +107,10 @@ pub(super) fn capture(
                 });
                 if let Some((key, pixels)) = measured {
                     proof[key] = json!(pixels);
+                }
+                if let Some(Region::Button { glyphs, interior }) = check {
+                    proof["bounds_px"] = json!([glyphs.min.to_array(), glyphs.max.to_array()]);
+                    proof["interior_px"] = json!([interior.min.to_array(), interior.max.to_array()]);
                 }
                 if let Some(Region::Statistics(rect)) = check {
                     // GPU 回执可能晚到几帧。记录送入像素核对的原矩形，供父进程对照当前排版。
