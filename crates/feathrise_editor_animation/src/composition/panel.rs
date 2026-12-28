@@ -4,7 +4,7 @@ use super::super::{
     context::AnimationContext,
     root_motion::slot as root_motion,
     request::open_clip,
-    data::{AnimationDocument, ContentKind, ContentSpan},
+    data::{AnimationDocument, ContentKind, ContentSpan, TextureSlot},
     resources::{AnimationDocumentVersion, AnimationEditorState, PendingAction, SelectionOutput, TaskResult, Work},
     types::Command,
 };
@@ -42,6 +42,8 @@ mod material_tests;
 mod output;
 #[cfg(test)]
 mod quality_tests;
+#[cfg(test)]
+mod texture_tests;
 mod transfer;
 mod view;
 use feathrise_editor_animation_model::retarget::contact::{ContactRequest, sockets};
@@ -87,6 +89,7 @@ enum Button {
     Cancel,
     Slots,
     Slot(usize),
+    Texture(usize, TextureSlot),
     SlotsPrevious,
     SlotsNext,
     Undo,
@@ -156,7 +159,7 @@ pub(crate) struct State {
     slot_controls: Option<(bool, bool, bool)>,
     writable: bool,
     slot_page: usize,
-    slot_hover: Option<usize>,
+    slot_hover: Option<Button>,
 }
 
 pub(crate) fn install(app: &mut App) {
@@ -258,9 +261,23 @@ pub(crate) fn original_button(world: &mut World, action: &str) -> Option<Entity>
         "export" => Button::Export,
         "confirm" => Button::Confirm,
         "slots" => Button::Slots,
-        "hovered-slot" => Button::Slot(world.resource::<State>().slot_hover?),
+        "hovered-slot" => world.resource::<State>().slot_hover?,
         "slot-first" => Button::Slot(0),
         "slot-second" => Button::Slot(1),
+        name if name.starts_with("texture-") => {
+            // 驱动先点选图元，再检查该页同一行的真实纹理落点。
+            let panel = world.get_resource::<State>()?;
+            let primitive = panel.active_slot.filter(|i| i / material::SLOTS == panel.slot_page)?;
+            let channel = match name {
+                "texture-base" => TextureSlot::BaseColor,
+                "texture-normal" => TextureSlot::Normal,
+                "texture-metal" => TextureSlot::MetallicRoughness,
+                "texture-occlusion" => TextureSlot::Occlusion,
+                "texture-emissive" => TextureSlot::Emissive,
+                _ => return None,
+            };
+            Button::Texture(primitive % material::SLOTS, channel)
+        }
         "slot-undo" => Button::Undo,
         "slot-redo" => Button::Redo,
         "slot-save" => Button::Save,
@@ -638,6 +655,8 @@ fn input(
                 state.status = error.into();
             }
         }
+        // 纹理槽仅接收正在拖动的纹理，点击或键盘触发绝不执行替换。
+        Button::Texture(..) => return,
         Button::Slots | Button::Slot(_) | Button::SlotsNext | Button::SlotsPrevious | Button::Undo | Button::Redo | Button::Save => {
             if previewing { return; }
             let context = contexts.p0();

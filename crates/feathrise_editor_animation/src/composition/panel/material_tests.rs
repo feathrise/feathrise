@@ -52,11 +52,14 @@ fn slots_display(app: &mut App) -> Display {
 }
 
 pub(super) fn slot_fixture(library: Value) -> (TemporaryDirectory, App) {
-    setup(library, false)
+    setup(library, |_, _| {})
 }
 
 /// 两个节点共用带 UV 的网格。第二页只有两个槽，确保落点取绝对图元号。
-fn setup(mut library: Value, local_alternative: bool) -> (TemporaryDirectory, App) {
+pub(super) fn setup(
+    mut library: Value,
+    prepare_target: impl FnOnce(&mut Value, &mut Glb<'_>),
+) -> (TemporaryDirectory, App) {
     let temp = TemporaryDirectory::new();
     let root = temp.0.canonicalize().unwrap();
     let mut probe = Glb::from_slice(include_bytes!("../../../../../tests/fixtures/scene/probe.glb")).unwrap();
@@ -66,9 +69,7 @@ fn setup(mut library: Value, local_alternative: bool) -> (TemporaryDirectory, Ap
     file["nodes"] = json!([{"mesh":0,"name":"客栈"},{"mesh":0,"name":"分店"}]);
     file["scenes"][0]["nodes"] = json!([0,1]);
     file["textures"] = json!([{"source":0,"name":"墙面"},{"source":0,"name":"屋顶","sampler":0}]);
-    if local_alternative {
-        file["materials"].as_array_mut().unwrap().push(json!({"name":"本地青瓦"}));
-    }
+    prepare_target(&mut file, &mut probe);
     fs::write(root.join("albedo.png"), include_bytes!("../../../../../tests/fixtures/scene/albedo.png")).unwrap();
     probe.json = serde_json::to_vec(&file).unwrap().into();
     fs::write(root.join(TARGET), probe.to_vec().unwrap()).unwrap();
@@ -134,7 +135,7 @@ fn press_selection(app: &mut App, item: ContentItem) -> &Copied {
     app.world().resource::<State>().drag.as_ref().unwrap()
 }
 
-fn press_row(app: &mut App, item: ContentItem) {
+pub(super) fn press_row(app: &mut App, item: ContentItem) {
     let drag = press_selection(app, item);
     assert!(matches!(&*drag.spans, [s] if (s.kind, s.first, s.last) == (item.kind, item.id, item.id)));
 }
@@ -254,7 +255,9 @@ fn local_material_release_requires_the_same_single_node_even_during_selection_pr
     use feathrise_editor_animation_model::media::SceneAnimationTarget;
 
     for change in ["unchanged", "scene", "other-node", "projecting"] {
-        let (_temp, mut app) = setup(json!({}), true);
+        let (_temp, mut app) = setup(json!({}), |file, _| {
+            file["materials"].as_array_mut().unwrap().push(json!({"name":"本地青瓦"}));
+        });
         if change == "scene" {
             // 原位工具持有自己的挂载号，后台同名文件标签不能替代它，也不能阻止同文件替换。
             let world = app.world_mut();
@@ -311,10 +314,21 @@ fn picking_the_other_inn_during_rig_preview_revokes_only_the_hosts_drop_target()
     check_drop_after_rig_preview(true);
 }
 
+pub(super) fn request_rig_preview(app: &mut App, motion: &str) {
+    use feathrise_editor_animation_model::{media::AssetPreviewModelSession, request::PreviewRigAnimation};
+    let root = app.world().resource::<AnimationHost>().asset_root.clone();
+    let host_tab = app.world().resource::<AssetPreviewState>().selected_tab.unwrap();
+    app.world_mut().resource_mut::<AssetPreviewState>().model = Some(AssetPreviewModelSession::new(7, default()));
+    let request = PreviewRigAnimation {
+        model_path: TARGET.into(), animation_path: motion.into(), clip_index: 0,
+        host_path: TARGET.into(), host_generation: 7, host_tab, asset_root: root.clone(), recheck_source: true,
+    };
+    crate::request::select(&mut app.world_mut().resource_mut::<AnimationEditorState>(), request, root.join(motion));
+}
+
 fn check_drop_after_rig_preview(select_other_inn: bool) {
     use crate::components::{AnimationAction, AnimationButton};
     use crate::data::tests::copied_objects::weapons;
-    use feathrise_editor_animation_model::{media::AssetPreviewModelSession, request::PreviewRigAnimation};
 
     let (_temp, mut app) = fixture();
     let root = app.world().resource::<AnimationHost>().asset_root.clone();
@@ -337,13 +351,7 @@ fn check_drop_after_rig_preview(select_other_inn: bool) {
         let session = app.world().resource::<AnimationEditorState>().current().unwrap();
         assert_eq!(session.projected_material_slot(0, slot.primitive), Some(slot));
     }
-    let host_tab = app.world().resource::<AssetPreviewState>().selected_tab.unwrap();
-    app.world_mut().resource_mut::<AssetPreviewState>().model = Some(AssetPreviewModelSession::new(7, default()));
-    let request = PreviewRigAnimation {
-        model_path: TARGET.into(), animation_path: motion.into(), clip_index: 0,
-        host_path: TARGET.into(), host_generation: 7, host_tab, asset_root: root.clone(), recheck_source: true,
-    };
-    crate::request::select(&mut app.world_mut().resource_mut::<AnimationEditorState>(), request, source.clone());
+    request_rig_preview(&mut app, motion);
     run_until_idle(&mut app);
     // 试播把作者历史指向动作源，面板和目录仍展示宿主。收起后迟到的选槽及折叠脉冲不能改动两侧记忆。
     for action in [None, Some(Button::Slot(0)), Some(Button::Slots)] {

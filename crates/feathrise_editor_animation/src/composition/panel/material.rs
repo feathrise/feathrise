@@ -1,4 +1,4 @@
-//! 所选对象的图元材质槽。本文件复用材质索引，其他标签只复制所拖材质和依赖。
+//! 所选对象的图元材质槽。本文件复用材质索引，其他标签只复制所拖材质或纹理及其依赖。
 
 use super::view::{button, wrap};
 use super::*;
@@ -6,6 +6,12 @@ use crate::{data::{ContentItem, MaterialSlot}, resources::Edit};
 use feathrise_editor_ui::localization::EditorLocale;
 
 pub(super) const SLOTS: usize = 3;
+pub(super) const OPEN_SLOTS: &str = "先选择含网格的对象并打开「替换材质槽」，再拖到对应槽位";
+
+pub(super) fn slot_hint(kind: ContentKind) -> &'static str {
+    if kind == ContentKind::Texture { "请将纹理拖到图元下的具体纹理槽" } else { "拖到图元材质槽后松开" }
+}
+
 #[derive(Component, Clone, Copy, Default)]
 pub(super) struct Details;
 #[derive(Component, Clone, Copy, Default)]
@@ -22,11 +28,21 @@ fn slot(i: usize) -> impl Scene {
         TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }] }
 }
 
+fn primitive(row: usize) -> impl Scene {
+    // 整行接收材质。纹理拖动时在每行下方展开对应通道，窄栏随原按钮组换行。
+    bsn! { ~{wrap()} Children [@slot(row)--
+        @button(Button::Texture(row, TextureSlot::BaseColor), "基础色")--
+        @button(Button::Texture(row, TextureSlot::Normal), "法线")--
+        @button(Button::Texture(row, TextureSlot::MetallicRoughness), "金属粗糙度")--
+        @button(Button::Texture(row, TextureSlot::Occlusion), "遮蔽")--
+        @button(Button::Texture(row, TextureSlot::Emissive), "自发光")] }
+}
+
 pub(super) fn scene() -> impl Scene {
     bsn! { Details Node { display: Display::None, width: percent(100), flex_direction: FlexDirection::Column, row_gap: px(2) }
     Children [Hint Text("") Pickable::IGNORE TextColor(colors::TEXT_PRIMARY)
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(metrics::FONT_CONTROL) }--
-        @slot(0)-- @slot(1)-- @slot(2)--
+        @primitive(0)-- @primitive(1)-- @primitive(2)--
         ~{wrap()} Children [@button(Button::SlotsPrevious,"上一组图元")-- @button(Button::SlotsNext,"下一组图元")--
             @button(Button::Undo,"撤销")-- @button(Button::Redo,"重做")-- @button(Button::Save,"保存 GLB")] ] }
 }
@@ -50,7 +66,7 @@ pub(super) fn restore_target(
     path: &Path,
 ) {
     if panel.selection_revision.is_some()
-        || !panel.drag.as_ref().is_some_and(|drag| drag.kind() == ContentKind::Material && drag.origin != path)
+        || !panel.drag.as_ref().is_some_and(|drag| drag.targets_slot() && drag.origin != path)
         || state.author_path() != Some(path) { return; }
     let Some(session) = state.current() else { return; };
     let Some((version, slot)) = &session.material_target else { return; };
@@ -140,23 +156,38 @@ pub(super) fn drop_external(
     panel: &mut State,
     state: &mut AnimationEditorState,
     source: Copied,
-    row: usize,
+    hit: Button,
 ) -> Result<(), String> {
+    let (row, channel) = match (source.kind(), hit) {
+        (ContentKind::Texture, Button::Texture(row, channel)) => (row, Some(channel)),
+        (ContentKind::Material, Button::Slot(row)) => (row, None),
+        _ => return Err(slot_hint(source.kind()).into()),
+    };
     if !panel.slots_open || panel.path.as_ref() == Some(&source.origin) {
-        return Err("请将材质拖到另一份 GLB 的图元槽".into());
+        return Err(if channel.is_some() {
+            "请将纹理拖到另一份 GLB 的纹理槽"
+        } else {
+            "请将材质拖到另一份 GLB 的图元槽"
+        }.into());
     }
     let slot = target_slot(panel, state, row)?;
     let session = state.current().ok_or("请选择目标 GLB")?;
-    if source.kind() != ContentKind::Material || !session.material_target.as_ref().is_some_and(|(version, shown)|
+    if !session.material_target.as_ref().is_some_and(|(version, shown)|
         version.matches(session) && shown.node == slot.node && shown.primitive / SLOTS == panel.slot_page)
     {
         return Err("所选对象或图元槽已改变".into());
     }
     panel.queue_transfer(state, source, true, move |source, spans, root, target, cancel| {
         let items = source.resolve_content_cancellable(spans, cancel)?;
-        let [item] = items.as_slice() else { return Err("请只拖入一种材质".into()); };
-        let snapshot = source.structure_snapshot()?;
-        target.import_material_slot(&snapshot, *item, slot, root, cancel)?;
+        let [item] = items.as_slice() else {
+            return Err(if channel.is_some() { "请只拖入一项纹理" } else { "请只拖入一种材质" }.into());
+        };
+        let snapshot = source.structure_snapshot_checked(Some(cancel))?;
+        if let Some(channel) = channel {
+            target.import_texture_slot(&snapshot, *item, slot, channel, root, cancel)?;
+        } else {
+            target.import_material_slot(&snapshot, *item, slot, root, cancel)?;
+        }
         Ok(true)
     })?;
     panel.active_slot = Some(slot.primitive);
@@ -213,11 +244,14 @@ pub(super) fn sync(
             .map_or_else(
                 || locale.editor_label("先选择含网格的对象").to_owned(),
                 |(_, name)| {
-                    let tip = if let Some(drag) = panel.drag.as_ref().filter(|d| d.kind() == ContentKind::Material) {
+                    let tip = if let Some(drag) = panel.drag.as_ref().filter(|d| d.targets_slot()) {
                         let external = panel.path.as_ref() != Some(&drag.origin);
                         match panel.slot_hover {
+                            // 悬停期间保持提示高度稳定，避免文字换行把实际落点推离指针。
+                            _ if drag.kind() == ContentKind::Texture && !external => "请将纹理拖到另一份 GLB 的纹理槽",
+                            _ if drag.kind() == ContentKind::Texture => "拖到图元下的纹理槽，只替换这一张贴图",
                             Some(_) if external => "松开以复制材质和贴图并替换此图元",
-                            Some(row)
+                            Some(Button::Slot(row))
                                 if panel
                                     .slot_node
                                     .and_then(|node| {
@@ -235,7 +269,7 @@ pub(super) fn sync(
                             None => "拖到图元材质槽后松开",
                         }
                     } else {
-                        "从当前文件或另一标签拖入材质"
+                        "拖入材质，或从另一标签拖入纹理"
                     };
                     format!("{name} · {}", locale.editor_label(tip))
                 },
@@ -252,10 +286,22 @@ pub(super) fn sync(
             .and_then(|m| doc.content_at(ContentKind::Material, m))
             .map(|(_, n)| n)
             .unwrap_or_else(|| locale.editor_label("默认材质").to_owned());
-        text.set_if_neq(Text::new(format!(
-            "{} {} · {name}",
-            locale.editor_label("图元"),
-            primitive + 1
-        )));
+        // 与左树共用网格内的原始图元号，跨页拖放也可直接对照。
+        text.set_if_neq(Text::new(format!("{} {primitive} · {name}", locale.editor_label("图元"))));
     }
+}
+
+#[test]
+fn slot_labels_match_the_tree_indices_across_pages_and_locales() {
+    use super::material_tests::{ROOF, click, slot_fixture};
+    let (_temp, mut app) = slot_fixture(serde_json::json!({}));
+    app.add_systems(Update, sync.after(super::sync));
+    let first = app.world_mut().spawn((SlotText(0), Text::default())).id();
+    let roof = app.world_mut().spawn((SlotText(1), Text::default())).id();
+    app.update();
+    let text = |app: &App, entity| app.world().get::<Text>(entity).unwrap().0.clone();
+    assert!(text(&app, roof).starts_with(&format!("图元 {} · ", ROOF.primitive)), "{}", text(&app, roof));
+    app.insert_resource(EditorLocale::English);
+    click(&mut app, Button::SlotsPrevious);
+    assert!(text(&app, first).starts_with("Primitive 0 · "), "{}", text(&app, first));
 }

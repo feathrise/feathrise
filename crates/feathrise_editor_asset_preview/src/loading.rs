@@ -3,7 +3,7 @@ use bevy::asset::{DependencyLoadState, LoadState, RecursiveDependencyLoadState};
 use bevy::gltf::Gltf;
 use bevy::prelude::*; // ECS、UI、相机、灯光与资产类型。
 use bevy::world_serialization::{WorldAsset, WorldAssetRoot}; // Scene0按需生成。
-use feathrise_editor_animation_model::media::*;
+use feathrise_editor_animation_model::{data::ContentKind, host::AnimationHost, media::*};
 use feathrise_editor_ui::image_preview::sample_compatible;
 /// Scene0本体或任一依赖失败时返回作者可读的确定原因。
 fn scene_load_failure(asset_server: &AssetServer, handle: &Handle<WorldAsset>) -> Option<String> {
@@ -44,6 +44,7 @@ pub fn poll_asset_preview_loading(
     retry: Option<Res<feathrise_editor_thumbnails_model::RetryPreview>>,
     previews: Option<Res<Assets<CompatiblePreviewTexture>>>,
     animation: Option<Res<feathrise_editor_animation_model::resources::AnimationEditorState>>,
+    host: Option<Res<AnimationHost>>,
     skeleton: Option<Res<feathrise_editor_animation_model::preview::PreviewRuntime>>,
     gltfs: Option<Res<Assets<Gltf>>>,
     mut state: ResMut<AssetPreviewState>,
@@ -73,15 +74,23 @@ pub fn poll_asset_preview_loading(
         && *handle == Handle::default()
         && let Some((model, gltfs)) = state.model.as_ref().zip(gltfs.as_deref())
         && model.catalog.gltf != Handle::default() {
-        // 纯材质库只等根和依赖，沿用真实目录。仅在加载或失败重试时改变状态。
+        // 纯资源库没有 Scene0。材质看已加载的根，独立纹理看同文件的作者快照。
         if previewing_scene && asset_server.is_loaded_with_dependencies(model.catalog.gltf.id())
             && let Some(gltf) = gltfs.get(&model.catalog.gltf)
             && gltf.scenes.is_empty() && gltf.meshes.is_empty() && gltf.animations.is_empty()
-            && !gltf.materials.is_empty()
+            && let Some(hint) = if !gltf.materials.is_empty() {
+                Some("材质库没有三维场景，可从左树拖出材质")
+            } else {
+                animation.as_deref().and_then(|editor| editor.current()).filter(|session| {
+                    !session.source_changed && state.selected_path.as_deref().zip(host.as_deref())
+                        .is_some_and(|(path, host)| host.asset_root().join(path) == session.document.source_path())
+                        && session.document.content_count(ContentKind::Texture) > 0
+                }).map(|_| "纹理库没有三维场景，可从左树拖出纹理")
+            }
         {
             if let AssetPreviewContent::Model { phase, .. } = &mut state.content {
                 *phase = AssetPreviewPhase::Ready;
-                state.status = "材质库没有三维场景，可从左树拖出材质".into();
+                state.status = hint.into();
             }
             return;
         }

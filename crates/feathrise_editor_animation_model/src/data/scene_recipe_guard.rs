@@ -86,6 +86,16 @@ mod tests {
             time, value: vec![time, 0.0, 0.0], in_tangent: Vec::new(), out_tangent: Vec::new(),
         }).collect()).unwrap();
         document.clips.push(clip);
+
+        // 源文件含未保存的动画。依赖检查合成快照时，在写入场景 BIN 的第一块取消，仍可重试保存。
+        use super::super::{ContentItem, ContentKind, writer::cancel_on_geometry_write};
+        use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+        let cancel = Arc::new(AtomicBool::new(false));
+        cancel_on_geometry_write(cancel.clone());
+        let item = ContentItem { kind: ContentKind::Animation, id: 0 };
+        let result = document.selection_dependencies(&[item], &cancel);
+        assert!(cancel.load(Ordering::Acquire), "来源快照没有传递取消信号");
+        assert!(result.is_err_and(|error| error.contains("取消")));
         let animated = document.encode().unwrap();
         assert_ne!(animated, original);
         assert_eq!(feathrise_scene_content::read_scene_placements(&animated, "scene.glb").unwrap().placements, scene.placements);

@@ -592,7 +592,7 @@ fn run_animation_edit(work: &Path, repository: &Path, target: &Path, control: &B
             command.env(option, "1");
         }
     }
-    if let Ok(mode) = std::env::var(material_import::MODE) && matches!(mode.as_str(), "1" | "default") {
+    if let Ok(mode) = std::env::var(material_import::MODE) && matches!(mode.as_str(), "1" | "default" | "texture") {
         return material_import::run(work, &root, target, control, steps, command, &mode);
     }
     let (project, observed) = run_author_window(&command, control, &root, &output)?;

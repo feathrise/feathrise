@@ -396,8 +396,8 @@ impl AnimationDocument {
         self.structure_snapshot_checked(None)
     }
 
-    /// 所选另存和跨文档复制需要先合入作者草稿，取消信号也要覆盖大块原始缓冲与新增关键帧。
-    pub(super) fn structure_snapshot_checked(&self, cancel: Option<&AtomicBool>) -> Result<Arc<super::GlbStructure>, String> {
+    /// 依赖检查、所选另存和跨文档复制共用作者草稿。传入任务的取消信号，覆盖大块原始缓冲与新增关键帧。
+    pub fn structure_snapshot_checked(&self, cancel: Option<&AtomicBool>) -> Result<Arc<super::GlbStructure>, String> {
         check_cancel(cancel)?;
         if self.read_only {
             return Err("仅支持保存独立 GLB 文件".into());

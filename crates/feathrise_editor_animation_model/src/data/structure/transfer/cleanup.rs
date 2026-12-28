@@ -32,8 +32,7 @@ impl AnimationDocument {
         let candidate = self.edit_structure_checked(StructureEdit::Cleanup, |draft| {
             active(cancel)?;
             // 根场景、私有块、实际扩展和资源引用由整份体检一次核对，另查声明及私有根字段。
-            extensions::check_cleanup_declarations(&draft.json)?;
-            check_root_fields(&draft.json)?;
+            draft.check_resource_root()?;
             let data = draft.resource_dependencies_in(root, cancel)?;
             if let Some(issue) = data.issues.first() {
                 return Err(format!("资源依赖不完整，已取消清理。{}", issue.reason));
@@ -152,6 +151,12 @@ fn remap_slot(slot: &mut Value, old: GlbResourceId, new: usize) -> Result<(), St
 }
 
 impl GlbStructure {
+    /// 资源清理与材质原位编辑共用根声明检查，具体扩展的引用由依赖表核对。
+    pub(in crate::data::structure) fn check_resource_root(&self) -> Result<(), String> {
+        extensions::check_cleanup_declarations(&self.json)?;
+        check_root_fields(&self.json)
+    }
+
     /// 材质右键菜单仍只清理材质。未挂接的网格也持有材质，其他表的完整性与此命令无关。
     pub fn clean_unused_materials(&mut self) -> Result<usize, String> {
         let count = list(&self.json, "materials")?.len();

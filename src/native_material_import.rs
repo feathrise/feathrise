@@ -13,7 +13,8 @@ fn encode(glb: &mut Glb<'_>, doc: Value) -> Result<Vec<u8>, String> {
     glb.to_vec().map_err(|e| e.to_string())
 }
 
-fn prepare(assets: &Path, default_slots: bool) -> Result<(Vec<u8>, Vec<u8>), String> {
+fn prepare(assets: &Path, mode: &str) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let default_slots = mode == "default";
     fixture::write_material_slots(assets)?;
     let panels = fs::read(assets.join("scene/material-slots.glb")).map_err(|e| e.to_string())?;
     let mut glb = Glb::from_slice(&panels).map_err(|e| e.to_string())?;
@@ -40,7 +41,6 @@ fn prepare(assets: &Path, default_slots: bool) -> Result<(Vec<u8>, Vec<u8>), Str
         primitive["attributes"]["NORMAL"] = json!(5);
         if default_slots { primitive.as_object_mut().unwrap().remove("material"); }
     }
-    let inn = encode(&mut glb, doc)?;
     // 两张 1×1 RGBA PNG。第 0 张分别由颜色、金粗两张纹理采样，法线贴图重用第 0 个采样器。
     const COLOR: &[u8] = &[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,13,73,68,65,84,120,156,99,80,110,152,255,31,0,4,78,2,66,236,7,34,80,0,0,0,0,73,69,78,68,174,66,96,130];
     const NORMAL: &[u8] = &[137,80,78,71,13,10,26,10,0,0,0,13,73,72,68,82,0,0,0,1,0,0,0,1,8,6,0,0,0,31,21,196,137,0,0,0,13,73,68,65,84,120,156,99,104,104,248,255,31,0,6,130,2,255,179,190,81,51,0,0,0,0,73,69,78,68,174,66,96,130];
@@ -48,7 +48,7 @@ fn prepare(assets: &Path, default_slots: bool) -> Result<(Vec<u8>, Vec<u8>), Str
     pixels.resize(pixels.len().next_multiple_of(4), 0);
     let offset = pixels.len();
     pixels.extend_from_slice(NORMAL);
-    let library = json!({
+    let mut library = json!({
         "asset":{"version":"2.0"},"buffers":[{"byteLength":pixels.len()}],
         "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":COLOR.len()},{"buffer":0,"byteOffset":offset,"byteLength":NORMAL.len()}],
         "images":[{"bufferView":0,"mimeType":"image/png"},{"bufferView":1,"mimeType":"image/png"}],
@@ -60,11 +60,44 @@ fn prepare(assets: &Path, default_slots: bool) -> Result<(Vec<u8>, Vec<u8>), Str
                 "baseColorTexture":{"index":0},"metallicRoughnessTexture":{"index":1}},
             "normalTexture":{"index":2,"scale":0.8}},{"name":"未选的黄铜"}]
     });
+    if mode == "texture" {
+        seed_texture_target(&mut doc, bin, &library, NORMAL);
+        // 单槽来源只有纹理、图像和采样器，不能借助另一项材质打开目录。
+        library.as_object_mut().unwrap().remove("materials");
+    }
+    let inn = encode(&mut glb, doc)?;
     glb.bin = Some(Cow::Owned(pixels));
     let source = encode(&mut glb, library)?;
     fixture::write_new(&assets.join(SOURCE), &source)?;
     fixture::write_new(&assets.join(TARGET), &inn)?;
     Ok((source, inn))
+}
+
+/// 旧漆色和来源法线故意使用相同 PNG，分别检查 sRGB、线性采样和跨文件导入后的独立编号。
+fn seed_texture_target(doc: &mut Value, bin: &mut Vec<u8>, library: &Value, paint: &[u8]) {
+    let offset = bin.len();
+    bin.extend_from_slice(paint);
+    let views = doc["bufferViews"].as_array_mut().unwrap();
+    let view = views.len();
+    views.push(json!({"buffer":0,"byteOffset":offset,"byteLength":bin.len()-offset}));
+    bin.resize(bin.len().next_multiple_of(4), 0);
+    doc["buffers"][0]["byteLength"] = json!(bin.len());
+    doc["images"] = json!([{"bufferView":view,"mimeType":"image/png"}]);
+    doc["samplers"] = library["samplers"].clone();
+    doc["textures"] = json!([library["textures"][0],library["textures"][1]]);
+    for primitive in doc["meshes"][0]["primitives"].as_array_mut().unwrap() {
+        primitive["attributes"]["TEXCOORD_1"] = json!(4);
+    }
+    doc["extensionsUsed"] = json!(["KHR_texture_transform"]);
+    doc["materials"][0] = json!({
+        "name":"客栈原漆","doubleSided":true,
+        "pbrMetallicRoughness":{"baseColorFactor":[0.9,0.8,0.7,1.0],"metallicFactor":0.32,"roughnessFactor":0.44,
+            "baseColorTexture":{"index":0,"texCoord":1,"extensions":{"KHR_texture_transform":{"offset":[0.25,0.125]}}},
+            "metallicRoughnessTexture":{"index":1}},
+        "occlusionTexture":{"index":1,"strength":0.57},
+        // 保持非零、各通道不同，避免蓝紫自发光盖过背光面的基础色差异。
+        "emissiveTexture":{"index":0},"emissiveFactor":[0.0008,0.0007,0.0006]
+    });
 }
 
 fn parse(bytes: &[u8]) -> Result<(Value, Vec<u8>), String> {
@@ -85,26 +118,44 @@ fn image<'a>(doc: &Value, bin: &'a [u8], texture: usize) -> Result<&'a [u8], Str
     bin.get(start..start.checked_add(count).ok_or("图片范围溢出")?).ok_or_else(|| "图片越界".into())
 }
 
-fn verify(source: &[u8], inn: &[u8], saved: &[u8]) -> Result<(), String> {
+fn verify(source: &[u8], inn: &[u8], saved: &[u8], texture: bool) -> Result<(), String> {
     let (library, pixels) = parse(source)?;
     let (old, geometry) = parse(inn)?;
     let (doc, bin) = parse(saved)?;
     let mut materials = old["materials"].as_array().cloned().unwrap_or_default();
     let mut roof = old["meshes"][0].clone();
     roof["primitives"][1]["material"] = json!(materials.len());
-    materials.push(library["materials"][0].clone());
+    if texture {
+        // 首笔隔离共享材质并加入法线，第二笔只改该副本的基础色索引。原 UV、变换和遮蔽强度逐字段比对。
+        let mut copy = materials[0].clone();
+        copy["normalTexture"] = json!({"index":2});
+        copy["pbrMetallicRoughness"]["baseColorTexture"]["index"] = json!(3);
+        materials.push(copy);
+        let samplers = &old["samplers"];
+        if doc["extensionsUsed"] != old["extensionsUsed"]
+            || doc["textures"] != json!([old["textures"][0],old["textures"][1],{"source":1,"sampler":2},{"source":2,"sampler":3}])
+            || doc["samplers"] != json!([samplers[0],samplers[1],library["samplers"][0],library["samplers"][0]])
+            || doc["images"].as_array().map(Vec::len) != Some(3) || doc["images"][0] != old["images"][0]
+            || image(&doc, &bin, 0)? != image(&old, &geometry, 0)?
+            || image(&doc, &bin, 2)? != image(&library, &pixels, 2)?
+            || image(&doc, &bin, 3)? != image(&library, &pixels, 0)?
+        { return Err("单槽替换改动了旧贴图，或没有仅带入指定的两张纹理及各自的采样器".into()); }
+    } else {
+        materials.push(library["materials"][0].clone());
+        if doc["textures"] != library["textures"] || doc["samplers"] != library["samplers"]
+            || doc["images"].as_array().map(Vec::len) != Some(2)
+        { return Err("整套材质的纹理、采样器或图像数量不符".into()); }
+        for i in 0..3 {
+            if image(&library, &pixels, i)? != image(&doc, &bin, i)? { return Err(format!("纹理 {i} 嵌入字节不符")); }
+        }
+    }
     let mut nodes = old["nodes"].clone();
     nodes[0]["mesh"] = json!(1);
     if doc["materials"] != json!(materials) || doc["nodes"] != nodes || doc["meshes"] != json!([old["meshes"][0],roof])
         || doc["scenes"] != old["scenes"] || doc["animations"] != old["animations"]
         || doc["accessors"] != old["accessors"] || !bin.starts_with(&geometry)
-        || doc["textures"] != library["textures"] || doc["samplers"] != library["samplers"]
-        || doc["images"].as_array().map(Vec::len) != Some(2)
         || doc["buffers"].as_array().map(Vec::len) != Some(1) || doc["buffers"][0].get("uri").is_some()
     { return Err("保存未保持目标图元隔离、原有动画几何或完整的材质依赖关系".into()); }
-    for i in 0..3 {
-        if image(&library, &pixels, i)? != image(&doc, &bin, i)? { return Err(format!("纹理 {i} 嵌入字节不符")); }
-    }
     Ok(())
 }
 
@@ -112,8 +163,8 @@ pub(super) fn run(work: &Path, root: &Path, target: &Path, control: &BuildContro
     mut command: Command, mode: &str) -> Result<(), String> {
     let assets = root.join("assets");
     let output = work.join("editor-1");
-    let default_slots = mode == "default";
-    let (source, inn) = prepare(&assets, default_slots)?;
+    let texture = mode == "texture";
+    let (source, inn) = prepare(&assets, mode)?;
     command.env(MODE, mode);
     let (_, observed) = run_author_window(&command, control, root, &output)?;
     let workflow = &observed["animation_edit"];
@@ -122,14 +173,18 @@ pub(super) fn run(work: &Path, root: &Path, target: &Path, control: &BuildContro
     let saved_path = assets.join(TARGET);
     let saved = fs::read(&saved_path).map_err(|e| e.to_string())?;
     let sha256 = digest(&saved);
+    let history = if texture { json!([0,1,0,1,2,1,2]) } else { json!([0,1,0,1,2,1,1]) };
+    let slots = if texture { 5 } else { 3 };
     if workflow["complete"] != true || workflow["animation_assets"]["passed"] != true
-        || first["history"] != json!([0,1,0,1,2,1,1]) || !first["request"].is_u64()
-        || first["sha256"] != sha256 || first["images"].as_array().map(Vec::len) != Some(3)
+        || first["history"] != history || !first["request"].is_u64()
+        || first["sha256"] != sha256 || first["images"].as_array().map(Vec::len) != Some(slots)
         || fs::read(&source_path).map_err(|e| e.to_string())? != source
     { return Err(format!("来源、历史、实际贴图或保存回执错误：{first}")); }
-    verify(&source, &inn, &saved)?;
-    let draft = read_author_screenshot(&output.join("material-import-draft.png"))?;
-    let branch = read_author_screenshot(&output.join("material-import-branch.png"))?;
+    verify(&source, &inn, &saved, texture)?;
+    let mut screenshots = Vec::new();
+    if texture { screenshots.push(read_author_screenshot(&output.join("texture-normal-draft.png"))?); }
+    screenshots.push(read_author_screenshot(&output.join("material-import-draft.png"))?);
+    if !texture { screenshots.push(read_author_screenshot(&output.join("material-import-branch.png"))?); }
 
     // 仅移动刚生成、已逐字节复核的来源。另一个进程没有同名文件或首进程的资源缓存。
     let detached = work.join("detached-material-source");
@@ -138,7 +193,7 @@ pub(super) fn run(work: &Path, root: &Path, target: &Path, control: &BuildContro
     let output = work.join("editor-reopen");
     let mut reopen = author_window_command(root, target, &output, true)?;
     reopen.env("NEW_EDITOR_NATIVE_SMOKE_SAVE", "1").env("NEW_EDITOR_NATIVE_SMOKE_AUTHOR_TOOLS", "1")
-        .env(ANIMATION_EDIT_VALIDATION,"1").env(MODE, if default_slots { "reopen-default" } else { "reopen" });
+        .env(ANIMATION_EDIT_VALIDATION,"1").env(MODE, if mode == "1" { "reopen".into() } else { format!("reopen-{mode}") });
     let (_, observed) = run_author_window(&reopen, control, root, &output)?;
     let workflow = &observed["animation_edit"];
     let second = &workflow["animation_assets"]["material_import"];
@@ -146,8 +201,8 @@ pub(super) fn run(work: &Path, root: &Path, target: &Path, control: &BuildContro
         || second["history"] != json!([0]) || second["images"] != first["images"]
         || source_path.try_exists().map_err(|e| e.to_string())? || fs::read(saved_path).map_err(|e| e.to_string())? != saved
     { return Err(format!("移开材质库后重开失败：{second}")); }
-    let clean = read_author_screenshot(&output.join("material-import-reopen.png"))?;
+    screenshots.push(read_author_screenshot(&output.join("material-import-reopen.png"))?);
     steps.push(json!({"stage":"glb_material_import","mode":mode,"sha256":sha256,"source_sha256":digest(&source),
-        "window":first,"reopened":second,"screenshots":[draft,branch,clean],"passed":true}));
+        "window":first,"reopened":second,"screenshots":screenshots,"passed":true}));
     Ok(())
 }

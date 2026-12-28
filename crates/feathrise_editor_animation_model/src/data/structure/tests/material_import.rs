@@ -5,6 +5,9 @@ use crate::data::{ContentItem, ContentKind, MaterialSlot};
 use crate::resources::Edit;
 use std::sync::atomic::AtomicBool;
 
+#[path = "texture_import.rs"]
+mod texture_import;
+
 const ROOF: MaterialSlot = MaterialSlot { node: 0, primitive: 1 };
 const TILE: ContentItem = ContentItem { kind: ContentKind::Material, id: 0 };
 

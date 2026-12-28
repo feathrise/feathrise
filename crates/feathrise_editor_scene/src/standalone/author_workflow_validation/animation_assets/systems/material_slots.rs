@@ -156,7 +156,7 @@ fn step(
         Step::Tree if click_tree_item(world, fixture, ContentKind::Node, 0)? => probe.step = Step::Slots,
         Step::Slots if click(world, fixture, "slots")? => probe.step = Step::Primitive,
         Step::Primitive if click(world, fixture, "slot-first")? => probe.step = Step::Materials,
-        Step::Materials if reveal_material(world, fixture, 1)? => probe.step = Step::Drag,
+        Step::Materials if reveal_resource(world, fixture, ContentKind::Material, 1)? => probe.step = Step::Drag,
         Step::Drag => {
             let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
             if probe.drag.is_some() {
@@ -260,18 +260,19 @@ fn step(
 }
 
 /// 同文件与跨文件用同一分组箭头进入，英文本地化下也定位真实行。
-pub(super) fn reveal_material(world: &mut World, fixture: &mut Fixture, index: usize) -> Result<bool, String> {
-    if tree_item(world, ContentKind::Material, index).is_some() && fixture.click.is_none() { return Ok(true); }
-    // 材质分组默认折叠，点分组自身的箭头，保留右侧原部件的材质槽。
+pub(super) fn reveal_resource(world: &mut World, fixture: &mut Fixture, kind: ContentKind, index: usize) -> Result<bool, String> {
+    if tree_item(world, kind, index).is_some() && fixture.click.is_none() { return Ok(true); }
+    // 材质和纹理分组默认折叠，点分组自身的箭头，保留右侧原部件的材质槽。
     use crate::ui::gltf_browser::SceneEditorGltfBrowserRowText;
     let group = world.query_filtered::<(Entity, &Text), With<SceneEditorGltfBrowserRowText>>()
         .iter(world).find_map(|(entity, label)| {
-            if label.as_str() != "材质" && label.as_str() != "Materials" { return None; }
+            if label.as_str() != kind.label() && !label.as_str().eq_ignore_ascii_case(kind.key()) { return None; }
             let caption = world.get::<ChildOf>(entity)?.parent();
             let row = world.get::<ChildOf>(caption)?.parent();
             crate::standalone::scene_format_validation::tree_branch_arrow(world, row)
         });
-    click_window_button(world, fixture, "ExpandMaterials", |_| group)?;
+    let action = if kind == ContentKind::Texture { "ExpandTextures" } else { "ExpandMaterials" };
+    click_window_button(world, fixture, action, |_| group)?;
     Ok(false)
 }
 

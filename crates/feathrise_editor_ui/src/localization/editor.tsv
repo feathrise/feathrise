@@ -95,10 +95,24 @@ glb.material.save	保存 GLB	Save GLB
 glb.material.previous	上一组图元	Previous Primitives
 glb.material.next	下一组图元	Next Primitives
 glb.material.choose_object	先选择含网格的对象	Select an object with a mesh
+glb.material.open_slots	先选择含网格的对象并打开「替换材质槽」，再拖到对应槽位	Select an object with a mesh, open Replace Material Slot, and drop on the matching slot
 glb.material.drag	点击图元，从材质列表拖入槽	Click a primitive, then drag a material onto its slot
 glb.material.release	松开以替换此图元材质	Release to replace this primitive's material
 glb.material.import_release	松开以复制材质和贴图并替换此图元	Release to copy the material and textures to this primitive
-glb.material.import_drag	从当前文件或另一标签拖入材质	Drag a material from this file or another tab
+glb.material.import_drag	拖入材质，或从另一标签拖入纹理	Drag a material here, or drag a texture from another tab
+glb.texture.base	基础色	Base Color
+glb.texture.normal	法线	Normal
+glb.texture.metal	金属粗糙度	Metallic-Roughness
+glb.texture.occlusion	遮蔽	Occlusion
+glb.texture.emissive	自发光	Emissive
+glb.texture.drag	拖到图元下的纹理槽，只替换这一张贴图	Drop on a slot below a primitive to replace just that texture
+glb.texture.slot	请将纹理拖到图元下的具体纹理槽	Drop the texture on a specific slot below a primitive
+glb.texture.import_slot	请将纹理拖到另一份 GLB 的纹理槽	Drop the texture on a texture slot in another GLB
+glb.texture.import_one	请只拖入一项纹理	Drag a single texture
+glb.texture.invalid_slot	所选图元的纹理槽格式无效	The selected primitive has an invalid texture slot
+glb.texture.animated	materials[{id}] 由动画指针驱动，无法保留动画并分离材质，已取消纹理替换	Texture replacement canceled. Splitting materials[{id}] would disconnect its animation pointer.
+glb.slot.dangling	导入会使原来的越界引用生效，已取消。{reason} 不存在	Import canceled because it would activate a previously invalid reference. {reason} does not exist.
+glb.texture.library	纹理库没有三维场景，可从左树拖出纹理	This texture library has no 3D scene. Drag a texture from the tree.
 glb.material.import_one	请只拖入一种材质	Drag a single material
 glb.material.import_slot	请将材质拖到另一份 GLB 的图元槽	Drop the material on a primitive slot in another GLB
 glb.material.import_changed	目标 GLB 已变化或正在处理其他操作	The target GLB has changed or is busy

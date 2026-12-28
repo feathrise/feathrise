@@ -1,11 +1,11 @@
-//! 自建工程实窗。按住同一材质行经过目标标签，直到真实图元按钮出现才松开。
+//! 自建工程实窗。按住材质或纹理行经过目标标签，直到真实图元或纹理槽出现才松开。
 
 mod branch;
 use super::*;
 use crate::standalone::validation_fixture as ui;
 use crate::ui::asset_preview::project_browser_validation::{evidence, project_point};
 use crate::ui::file_manager_validation::{DRAG_RELEASE_FRAME, move_cursor, pointer_drag};
-use bevy::{image::{ImageAddressMode, ImageFilterMode, ImageSampler}, math::DVec2, ui::RelativeCursorPosition};
+use bevy::{image::{ImageAddressMode, ImageFilterMode, ImageSampler}, math::DVec2, mesh::{UvChannel, VertexAttributeValues}, ui::RelativeCursorPosition};
 use feathrise_editor_animation_model::{
     data::MaterialSlot, request::{GlbContentDropTarget, GlbTreeSelection}, resources::AnimationDocumentVersion,
 };
@@ -23,7 +23,7 @@ enum Step {
     Roof,
     BackToLibrary,
     Library,
-    Materials,
+    Resources,
     Press,
     Hover,
     Release,
@@ -53,6 +53,7 @@ struct Probe {
     step: Step,
     reopen: bool,
     local: usize,
+    texture: bool,
     second: bool,
     rejecting: bool,
     expanding: bool,
@@ -67,12 +68,24 @@ struct Probe {
     receipt: Option<(u64, Task<String>)>,
 }
 
+impl Probe {
+    // 先让加载器为没有切线的屋顶生成切线。第二次只换基础色，保留刚加入的法线贴图。
+    fn drag_target(&self) -> (ContentKind, usize, &'static str) {
+        match (self.texture, self.second) {
+            (false, _) => (ContentKind::Material, 0, "slot-second"),
+            (true, false) => (ContentKind::Texture, 2, "texture-normal"),
+            (true, true) => (ContentKind::Texture, 0, "texture-base"),
+        }
+    }
+}
+
 pub(super) fn start_if_enabled(world: &mut World) -> Result<bool, String> {
     let mode = std::env::var("FEATHRISE_GLB_MATERIAL_IMPORT_VALIDATION").unwrap_or_default();
-    if !matches!(mode.as_str(), "1" | "default" | "reopen" | "reopen-default") { return Ok(false); }
+    if !matches!(mode.as_str(), "1" | "default" | "texture" | "reopen" | "reopen-default" | "reopen-texture") { return Ok(false); }
     world.insert_resource(Probe {
         reopen: mode.starts_with("reopen"),
         local: if mode.ends_with("default") { 0 } else { 2 },
+        texture: mode.ends_with("texture"),
         ..default()
     });
     reveal_asset(world, FILE)?;
@@ -84,13 +97,15 @@ pub(super) fn diagnostic(world: &mut World) -> Value {
     let over_tab = world.query::<(&GlbContentDropTarget, &RelativeCursorPosition, &InheritedVisibility)>()
         .iter(world).find_map(|(tab, cursor, visible)| (visible.get() && cursor.cursor_over()).then(|| tab.0.clone()));
     let hover = bridge::composition_button(world, "hovered-slot");
-    let slot = bridge::composition_button(world, "slot-second");
+    let (kind, id, channel) = world.resource::<Probe>().drag_target();
+    let slot = bridge::composition_button(world, channel);
     let cursor = slot.and_then(|e| world.get::<RelativeCursorPosition>(e)).is_some_and(|c| c.cursor_over());
     let author = world.resource::<AnimationEditorState>();
     let can_freeze = author.author_path().is_some_and(|path| author.can_freeze_transfer(path));
     let p = world.resource::<Probe>();
     json!({"step":format!("{:?}",p.step),"history":p.history,"frame":p.frame,"details":details,
         "origin":p.from.to_array(),"tab":p.tab.to_array(),"hovered_tab":over_tab,"can_freeze":can_freeze,
+        "resource":kind.key(),"id":id,"control":channel,
         "slot_cursor":cursor,"accepted_hover":hover.is_some() && hover == slot,"selection_revision":world.resource::<GlbTreeSelection>().revision,
         "projecting":world.resource::<GlbTreeSelection>().projecting,"drag":bridge::composition_drag_origin(world),
         "pressed":world.resource::<ButtonInput<MouseButton>>().pressed(MouseButton::Left)})
@@ -113,7 +128,7 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
         let before = p.step;
         match before {
             Step::Open if expanded_model_ready(world, FILE) && target(world, paths) => {
-                let count = usize::from(p.reopen);
+                let count = if p.reopen { 1 + usize::from(p.texture) } else { 0 };
                 if let Some(proof) = observe(world, p, 0, count)? {
                     if p.reopen {
                         p.images = proof;
@@ -139,31 +154,38 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
                 let author = world.resource::<AnimationEditorState>();
                 if !author.busy() && author.author_path() == Some(paths.assets.join(LIBRARY).as_path())
                     && let Some(session) = author.current()
-                    && session.document.material_name(0) == Some("青瓦") && !session.dirty()
+                    && !session.source_changed && !session.dirty()
+                    && (if p.texture {
+                        session.document.material_count() == 0 && session.document.content_count(ContentKind::Texture) == 3
+                            && session.document.content_count(ContentKind::Image) == 2
+                    } else { session.document.material_name(0) == Some("青瓦") })
                 {
                     if !p.source.get_or_insert_with(|| AnimationDocumentVersion::capture(session)).matches(session) {
                         return Err("再次切回时材质库草稿已改变".into());
                     }
-                    p.step = Step::Materials;
+                    p.step = Step::Resources;
                 }
             }
-            Step::Materials if ui::open_scene_tree(world)? && material_slots::reveal_material(world, fixture, 0)? => {
-                p.step = Step::Press;
+            Step::Resources if ui::open_scene_tree(world)? => {
+                let (kind, id, _) = p.drag_target();
+                if material_slots::reveal_resource(world, fixture, kind, id)? { p.step = Step::Press; }
             }
             Step::Press | Step::Hover | Step::Release => drag(world, fixture, paths, p)?,
             Step::Draft | Step::Restored | Step::Reapplied if target(world, paths) => {
                 let count = usize::from(p.second) + usize::from(before != Step::Restored);
                 if let Some(proof) = observe(world, p, count, count)? {
                     match before {
-                        Step::Draft if p.second => p.step = Step::Undo,
+                        Step::Draft if p.second && !p.texture => p.step = Step::Undo,
                         Step::Draft => {
                             p.images = proof;
                             p.step = Step::Screenshot;
                         }
-                        Step::Restored => p.step = if p.second { Step::Away } else { Step::Redo },
+                        // 整材质撤销第二笔后改选分店。单槽两笔都重做，最后同时保存法线和基础色。
+                        Step::Restored => p.step = if p.second && !p.texture { Step::Away } else { Step::Redo },
                         Step::Reapplied if proof != p.images => return Err("重做后的可见贴图与撤销前不符".into()),
+                        Step::Reapplied if p.second => p.step = Step::Save,
                         _ => {
-                            // 不重新展开面板或重选目标。直接回库，再从实际材质行拖入，撤销第二笔后保存第一笔。
+                            // 直接回库拖第二项，不能靠重新展开面板或重选目标刷新版本。
                             p.second = true;
                             p.frame = 0;
                             p.step = Step::BackToLibrary;
@@ -226,7 +248,10 @@ pub(super) fn advance(world: &mut World, fixture: &mut Fixture, paths: &Paths) -
         // 保留业务结果和输入轨迹。过渡步骤不占公共夹具的有界记录，避免挤掉第一次落点的截图证据。
         if before != p.step && matches!(before, Step::Draft | Step::Restored | Step::Reapplied
             | Step::Single | Step::Rejected | Step::Full | Step::Receipt) {
-            trace(fixture, json!({"kind":"material_import","step":format!("{before:?}"),"history":p.history}));
+            let mut entry = json!({"kind":"material_import","step":format!("{before:?}"),"history":p.history});
+            // 保存只携带最后一次结果。两笔单槽操作分别留下五张实际图片的回执，供独立复查。
+            if p.texture && before == Step::Draft { entry["images"] = p.images.clone(); }
+            trace(fixture, entry);
         }
         Ok(None)
     })
@@ -245,7 +270,10 @@ fn triangle_region(world: &mut World, entity: Entity, color: fn(u8, u8, u8) -> b
 
 /// 句柄就绪后各管线仍可能分帧出图。整根必须在同一张图上看到屋顶和其余三个未改图元。
 fn capture_roof(world: &mut World, fixture: &mut Fixture, p: &mut Probe) -> Result<bool, String> {
-    let original: fn(u8, u8, u8) -> bool = if p.local == 0 {
+    let original: fn(u8, u8, u8) -> bool = if p.texture {
+        // 首笔只加法线。四处原漆 [128,128,255] 都偏蓝紫，第二笔只有客栈屋顶换成青瓦。
+        |r, g, b| b.saturating_sub(r.max(g)) >= 3 && g.saturating_sub(r) < 3
+    } else if p.local == 0 {
         |r, g, b| r.min(g).min(b) > 0 && r.max(g).max(b) - r.min(g).min(b) < 12
     } else {
         |r, g, b| r / 2 > g.max(b)
@@ -258,21 +286,33 @@ fn capture_roof(world: &mut World, fixture: &mut Fixture, p: &mut Probe) -> Resu
         "material-import-branch.png"
     } else {
         let Some(rows) = material_slots::visible_primitives(world, FILE) else { return Ok(false); };
-        let roof: fn(u8, u8, u8) -> bool = |r, g, b| b >= g && g.saturating_sub(r) >= 3;
+        let normal_only = p.texture && !p.second && !p.reopen;
         for i in [1, 0, 2, 3] {
-            let color = if i == 1 { roof } else { original };
+            let color = if i == 1 && !normal_only { cyan_tile } else { original };
             let Some(check) = triangle_region(world, rows[i].0, color) else { return Ok(false); };
             checks.push(check);
         }
-        if p.reopen { "material-import-reopen.png" } else { "material-import-draft.png" }
+        if p.reopen { "material-import-reopen.png" }
+        else if normal_only { "texture-normal-draft.png" } else { "material-import-draft.png" }
     };
+    capture_material(world, fixture, &mut p.capture, name, checks)
+}
+
+fn cyan_tile(r: u8, g: u8, b: u8) -> bool {
+    b >= g && g.saturating_sub(r) >= 3
+}
+
+// 整根、单体和材质球共用同一个在途回读及证据格式。全部区域同时命中才留图。
+fn capture_material(world: &mut World, fixture: &mut Fixture, pending: &mut Option<evidence::CaptureTask>,
+    name: &str, checks: Vec<evidence::Region>) -> Result<bool, String> {
     let output = PathBuf::from(std::env::var_os("NEW_EDITOR_NATIVE_SMOKE_DIR").ok_or("材质截图缺少自有目录")?);
-    let Some(proof) = evidence::capture(world, &mut p.capture, &output.join(name), checks)? else { return Ok(false); };
+    let Some(proof) = evidence::capture(world, pending, &output.join(name), checks)? else { return Ok(false); };
     trace(fixture, json!({"kind":"material_pixels","file":name,"proof":proof}));
     Ok(true)
 }
 
 fn drag(world: &mut World, fixture: &mut Fixture, paths: &Paths, p: &mut Probe) -> Result<(), String> {
+    let (kind, id, channel) = p.drag_target();
     let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
     // 展开分组后，行池和标签会重新排版。按下前复核当前行，按住期间只移动到仍在屏幕上的客栈标签。
     let waiting_tab = p.step == Step::Hover && world.resource::<AssetPreviewWorkspace>().expanded.as_ref()
@@ -293,20 +333,21 @@ fn drag(world: &mut World, fixture: &mut Fixture, paths: &Paths, p: &mut Probe) 
             if !bridge::input_ready(world) || world.resource::<GlbTreeSelection>().projecting
                 || !crate::ui::asset_preview::gltf_tree::validation_tree_settled(world, &paths.assets.join(LIBRARY))
             { return Ok(()); }
-            let Some(row) = tree_item(world, ContentKind::Material, 0) else { return Ok(()); };
+            let Some(row) = tree_item(world, kind, id) else { return Ok(()); };
             let Some(origin) = crate::standalone::glb_tree_validation::caption_point(world, row) else { return Ok(()); };
             if origin != p.from || !world.get::<RelativeCursorPosition>(row).is_some_and(|cursor| cursor.cursor_over()) {
                 p.frame = 0; // pointer_drag 的第 0 帧只移动，不重复按键。
             }
             if p.frame == 1 {
-                trace(fixture, json!({"kind":"material_import_press","row":origin.to_array(),"tab":p.tab.to_array()}));
+                trace(fixture, json!({"kind":"material_import_press","resource":kind.key(),"id":id,
+                    "row":origin.to_array(),"tab":p.tab.to_array()}));
             }
             p.from = origin;
         }
         pointer_drag(world, window, p.from, p.tab, &mut p.frame);
         if p.frame == DRAG_RELEASE_FRAME {
             if bridge::composition_drag_origin(world) != Some(paths.assets.join(LIBRARY).as_path()) {
-                return Err(format!("材质行按下后未保留来源，位置 {:?}，{}", p.from, bridge::diagnostic(world)));
+                return Err(format!("{}行按下后未保留来源，位置 {:?}，{}", kind.label(), p.from, bridge::diagnostic(world)));
             }
             p.step = Step::Hover;
         }
@@ -322,7 +363,7 @@ fn drag(world: &mut World, fixture: &mut Fixture, paths: &Paths, p: &mut Probe) 
         if !target(world, paths) || world.resource::<GlbTreeSelection>().projecting
             || !crate::ui::asset_preview::gltf_tree::validation_tree_settled(world, &paths.assets.join(FILE))
         { return Ok(()); }
-        let Some(slot) = bridge::composition_button(world, "slot-second") else { return Ok(()); };
+        let Some(slot) = bridge::composition_button(world, channel) else { return Ok(()); };
         if !ui::ui_visible(world, slot) { ui::reveal_property_control(world, slot)?; return Ok(()); }
         let point = world.get::<UiGlobalTransform>(slot).ok_or("目标槽未排版")?.translation.as_dvec2();
         if std::mem::replace(&mut p.from, point) == point {
@@ -335,7 +376,7 @@ fn drag(world: &mut World, fixture: &mut Fixture, paths: &Paths, p: &mut Probe) 
             if bridge::composition_drag_origin(world) != Some(paths.assets.join(LIBRARY).as_path()) {
                 return Err(format!("松手前已丢失原始拖动，{}", bridge::diagnostic(world)));
             }
-            let Some(slot) = bridge::composition_button(world, "slot-second") else { return Ok(()); };
+            let Some(slot) = bridge::composition_button(world, channel) else { return Ok(()); };
             let point = world.get::<UiGlobalTransform>(slot).ok_or("松手前目标槽未排版")?.translation.as_dvec2();
             let cursor = world.get::<RelativeCursorPosition>(slot).is_some_and(|c| c.cursor_over());
             let hit = bridge::composition_button(world, "hovered-slot") == Some(slot);
@@ -343,7 +384,7 @@ fn drag(world: &mut World, fixture: &mut Fixture, paths: &Paths, p: &mut Probe) 
                 move_cursor(world, window, point);
                 return Ok(());
             }
-            trace(fixture, json!({"kind":"glb_drop","resource":"materials","id":0,"control":"slot-second","point":point.to_array()}));
+            trace(fixture, json!({"kind":"glb_drop","resource":kind.key(),"id":id,"control":channel,"point":point.to_array()}));
         }
         if pointer_drag(world, window, p.tab, p.from, &mut p.frame) { p.step = Step::Draft; }
     }
@@ -362,12 +403,17 @@ fn observe(world: &mut World, p: &mut Probe, expected_cursor: usize, imports: us
     }
     let cursor = session.cursor;
     let edits = usize::from(!p.reopen && p.step != Step::Open) + usize::from(p.second);
-    if session.history.len() != edits || session.document.material_count() != p.local + imports {
+    // 单槽首笔需要隔离实例共享的材质，第二笔应原位编辑已经独占的材质。
+    let added = if p.texture { imports.min(1) } else { imports };
+    if session.history.len() != edits || session.document.material_count() != p.local + added {
         return Err("跨文件替换没有形成独立的一笔历史或材质数量不符".into());
     }
+    if p.texture && (session.document.content_count(ContentKind::Texture) != 2 + imports
+        || session.document.content_count(ContentKind::Image) != 1 + imports)
+    { return Err("单槽历史没有连同对应贴图依赖一起撤销或重做".into()); }
     for i in 0..4 {
         let slot = MaterialSlot { node: i / 2, primitive: i % 2 };
-        let expected = if i == 1 && imports > 0 { Some(p.local + imports - 1) } else { (p.local != 0).then_some(0) };
+        let expected = if i == 1 && added > 0 { Some(p.local + added - 1) } else { (p.local != 0).then_some(0) };
         if session.document.slot_material(slot) != Some(expected) { return Err(format!("图元 {i} 材质槽不符")); }
     }
     let Some(primitives) = material_slots::visible_primitives(world, FILE) else { return Ok(None); };
@@ -377,19 +423,62 @@ fn observe(world: &mut World, p: &mut Probe, expected_cursor: usize, imports: us
     for (index, (_, mesh, handle)) in primitives.iter().enumerate() {
         let Some(material) = assets.get(handle) else { return Ok(None); };
         let Some(mesh) = meshes.get(mesh) else { return Ok(None); };
-        if imports > 0 && index == 1 {
-            if !mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT) { return Err("法线贴图未生成切线".into()); }
+        let roof = index == 1 && imports != 0;
+        let tangent = mesh.try_attribute_option(Mesh::ATTRIBUTE_TANGENT).map_err(|e| e.to_string())?;
+        if roof {
+            if !matches!(tangent, Some(VertexAttributeValues::Float32x4(values)) if values.len() == 3 && values.iter().all(|t|
+                Vec3::new(t[0], t[1], t[2]).is_normalized() && t[3].abs() == 1.0))
+            { return Err("屋顶法线贴图缺少有效切线".into()); }
+        } else if tangent.is_some() {
+            return Err(format!("图元 {index} 意外产生切线"));
+        }
+        if p.texture {
+            if !mesh.contains_attribute(Mesh::ATTRIBUTE_UV_1) { return Err("目标的第二套 UV 丢失".into()); }
+            let observed = inspect_slots(material, world.resource::<Assets<Image>>(), if roof { imports } else { 0 })
+                .map_err(|e| format!("图元 {index} 的单槽预览异常：{e}"))?;
+            if roof { proof = observed; }
+        } else if roof {
             proof = inspect_images(material, world.resource::<Assets<Image>>())?;
         } else {
             let color = if p.local == 0 { [1.;4] } else { [0.8,0.05,0.04,1.] };
             if !near_color(material.base_color.to_linear().to_f32_array(), color)
                 || material.base_color_texture.is_some() || material.metallic_roughness_texture.is_some()
-                || material.normal_map_texture.is_some() || mesh.contains_attribute(Mesh::ATTRIBUTE_TANGENT)
+                || material.normal_map_texture.is_some()
             { return Err(format!("非目标图元 {index} 的实际预览被改变")); }
         }
     }
     p.history.push(cursor);
     Ok(Some(proof))
+}
+
+fn inspect_slots(material: &StandardMaterial, images: &Assets<Image>, imports: usize) -> Result<Value, String> {
+    if !near_color(material.base_color.to_linear().to_f32_array(), [0.9,0.8,0.7,1.])
+        || !near_color(material.emissive.to_f32_array(), [0.0008,0.0007,0.0006,1.])
+        || (material.perceptual_roughness - 0.44).abs() > 1e-5 || (material.metallic - 0.32).abs() > 1e-5
+        || material.cull_mode.is_some() || !material.double_sided || material.base_color_channel != UvChannel::Uv1
+        || material.normal_map_channel != UvChannel::Uv0 || material.metallic_roughness_channel != UvChannel::Uv0
+        || material.occlusion_channel != UvChannel::Uv0 || material.emissive_channel != UvChannel::Uv0
+        || material.uv_transform.translation != Vec2::new(0.25, 0.125)
+    { return Err("原有漆色、发光、金粗、双面或纹理 UV 被改写".into()); }
+    let base = material.base_color_texture.as_ref().ok_or("基础色丢失")?;
+    let metal = material.metallic_roughness_texture.as_ref().ok_or("金粗丢失")?;
+    let emissive = material.emissive_texture.as_ref().ok_or("发光丢失")?;
+    let occlusion = material.occlusion_texture.as_ref().ok_or("遮蔽丢失")?;
+    // 未替换时基础色与发光共用旧纹理，金粗与遮蔽则始终共用另一张线性纹理。
+    if base == metal || (base == emissive) != (imports < 2) || occlusion != metal
+        || material.normal_map_texture.is_some() != (imports > 0)
+    { return Err("贴图句柄共享关系不符".into()); }
+    let old = [128,128,255,255];
+    let mut proof = vec![
+        inspect_image(images, base, true, true, if imports == 2 { [35,128,159,255] } else { old })?,
+        inspect_image(images, metal, false, false, old)?,
+        inspect_image(images, emissive, true, true, old)?,
+        inspect_image(images, occlusion, false, false, old)?,
+    ];
+    if let Some(normal) = &material.normal_map_texture {
+        proof.push(inspect_image(images, normal, false, true, [128,128,255,255])?);
+    }
+    Ok(Value::Array(proof))
 }
 
 fn inspect_images(material: &StandardMaterial, images: &Assets<Image>) -> Result<Value, String> {
@@ -407,15 +496,19 @@ fn inspect_images(material: &StandardMaterial, images: &Assets<Image>) -> Result
         (metal, false, false, [35,128,159,255]),
         (normal, false, true, [128,128,255,255]),
     ] {
-        let image = images.get(handle).ok_or("可见材质指向未就绪图片")?;
-        let ImageSampler::Descriptor(sampler) = &image.sampler else { return Err("青瓦未使用指定采样器".into()); };
-        let address = if repeat { ImageAddressMode::Repeat } else { ImageAddressMode::ClampToEdge };
-        let filter = if repeat { ImageFilterMode::Nearest } else { ImageFilterMode::Linear };
-        if image.texture_descriptor.format.is_srgb() != srgb || image.data.as_deref() != Some(rgba.as_slice())
-            || sampler.address_mode_u != address || sampler.address_mode_v != address
-            || sampler.mag_filter != filter || sampler.min_filter != filter
-        { return Err(format!("青瓦图像像素、颜色空间或采样器不符：{:?} {sampler:?}", image.texture_descriptor.format)); }
-        proof.push(json!({"srgb":srgb,"rgba":rgba,"address":format!("{address:?}"),"filter":format!("{filter:?}")}));
+        proof.push(inspect_image(images, handle, srgb, repeat, rgba)?);
     }
     Ok(Value::Array(proof))
+}
+
+fn inspect_image(images: &Assets<Image>, handle: &Handle<Image>, srgb: bool, repeat: bool, rgba: [u8;4]) -> Result<Value, String> {
+    let image = images.get(handle).ok_or("可见材质指向未就绪图片")?;
+    let ImageSampler::Descriptor(sampler) = &image.sampler else { return Err("未使用指定采样器".into()); };
+    let address = if repeat { ImageAddressMode::Repeat } else { ImageAddressMode::ClampToEdge };
+    let filter = if repeat { ImageFilterMode::Nearest } else { ImageFilterMode::Linear };
+    if image.texture_descriptor.format.is_srgb() != srgb || image.data.as_deref() != Some(rgba.as_slice())
+        || sampler.address_mode_u != address || sampler.address_mode_v != address
+        || sampler.mag_filter != filter || sampler.min_filter != filter
+    { return Err(format!("图像像素、颜色空间或采样器不符：{:?} {sampler:?}", image.texture_descriptor.format)); }
+    Ok(json!({"srgb":srgb,"rgba":rgba,"address":format!("{address:?}"),"filter":format!("{filter:?}")}))
 }

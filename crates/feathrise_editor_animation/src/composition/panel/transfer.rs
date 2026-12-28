@@ -12,6 +12,10 @@ impl Copied {
         self.kind
     }
 
+    pub(super) fn targets_slot(&self) -> bool {
+        matches!(self.kind(), ContentKind::Material | ContentKind::Texture)
+    }
+
     pub(super) fn live(&self, state: &AnimationEditorState, media: &AssetPreviewWorkspace) -> bool {
         media.tabs().any(|tab| Some(tab.id) == self.tab && self.root.join(&tab.path) == self.origin)
             && self.live_file(state).is_ok()
@@ -46,7 +50,7 @@ impl State {
         // 混选的首项可能是动画、材质或对象，只有明确选中骨架才是独立模型组合。
         let kind = if independent_rig { ContentKind::Node } else { first };
         if document.read_only
-            || (kind == ContentKind::Node && self.tab.is_none())
+            || (matches!(kind, ContentKind::Node | ContentKind::Texture) && self.tab.is_none())
         {
             return None;
         }
@@ -67,17 +71,18 @@ impl State {
         if selection.projecting || self.path.as_ref() != Some(&row.path) { return None; }
         let kind = row.item.kind;
         if selection.contains(&row.path, row.item) {
-            // 不可表达的分组仍会留下其余选中行。起拖不能将这种残缺选区降为单行材质。
+            // 不可表达的分组仍会留下其余选中行。起拖不能将残缺选区降为单行材质或纹理。
             if !selection.has_items() || !selection.matches_document(&row.path, self.shown.as_deref()?) { return None; }
-            if kind != ContentKind::Material || selection.includes(ContentKind::Skin) {
+            if !matches!(kind, ContentKind::Material | ContentKind::Texture) || selection.includes(ContentKind::Skin) {
                 return self.freeze(selection);
             }
         }
-        // 已选的显式骨架组从任一成员起拖都保持整组。组外的材质只取实际命中行。
+        // 显式骨架组从任一成员起拖都保持整组。普通材质或纹理只取命中行，图像不带采样器。
         let doc = self.shown.as_ref()?;
         let first = match kind {
             ContentKind::Animation if doc.clip_position(row.item.id).is_some() => row.item.id,
-            ContentKind::Material | ContentKind::Node | ContentKind::Skin if row.item.id < doc.content_count(kind) => row.item.id,
+            ContentKind::Material | ContentKind::Texture | ContentKind::Node | ContentKind::Skin
+                if row.item.id < doc.content_count(kind) => row.item.id,
             _ => return None,
         };
         self.snapshot(Arc::from([ContentSpan { kind, first, last: first }]), kind == ContentKind::Skin)
@@ -186,7 +191,7 @@ pub(super) fn copy_objects(source: &AnimationDocument, spans: &[ContentSpan], ro
         return Err("请选择要复制的模型节点".into());
     }
     let roots: Vec<_> = items.into_iter().map(|item| item.id).collect();
-    let snapshot = source.structure_snapshot()?;
+    let snapshot = source.structure_snapshot_checked(Some(cancel))?;
     // 独立模型视口显示场景 0。空文件也走相同入口，不改写已有文件的默认场景。
     target.copy_subtrees_from(&snapshot, &roots, GlbParent::Scene(0), root, cancel)?;
     Ok(true)

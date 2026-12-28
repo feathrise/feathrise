@@ -291,10 +291,17 @@ pub(super) fn sync(
             Button::Overwrite => (confirming, false),
             Button::Confirm => (!confirming, false),
             Button::Slots => (controls.is_some(), panel.slots_open),
-            Button::Slot(i) => {
+            Button::Slot(i) | Button::Texture(i, _) => {
                 let slot = panel.slot_page * material::SLOTS + i;
-                (current.zip(panel.slot_node).is_some_and(|(d,n)| slot < d.material_slot_count(n)),
-                    if panel.drag.as_ref().is_some_and(|c| c.kind() == ContentKind::Material) { panel.slot_hover == Some(i) } else { panel.active_slot == Some(slot) })
+                let drag = panel.drag.as_ref().filter(|source| source.targets_slot());
+                let texture = matches!(button, Button::Texture(..));
+                let show = panel.slots_open && controls.is_some()
+                    && current.zip(panel.slot_node).is_some_and(|(d,n)| slot < d.material_slot_count(n))
+                    && (!texture || writable && tab.is_some() && drag.is_some_and(|source|
+                        source.kind() == ContentKind::Texture && panel.path.as_ref() != Some(&source.origin)));
+                let active = if drag.is_some() { panel.slot_hover == Some(*button) }
+                    else { !texture && panel.active_slot == Some(slot) };
+                (show, active)
             }
             Button::SlotsPrevious => (panel.slot_page > 0, false),
             Button::SlotsNext => (current.zip(panel.slot_node).is_some_and(|(d,n)| (panel.slot_page + 1) * material::SLOTS < d.material_slot_count(n)), false),
@@ -345,10 +352,12 @@ pub(super) fn feedback(
     }
     for (mut text, mut node) in &mut lines {
         let hint = panel.drop_hint.as_ref().filter(|_| panel.drag.is_some());
+        let needs_slot = !panel.slots_open && !state.busy() && !state.in_place_rig_preview() && panel.drag.as_ref()
+            .is_some_and(|d| d.targets_slot() && panel.path.as_ref() != Some(&d.origin));
         // 空动画模型也必须看得见读取阶段记录的缺失外链和只读原因。
         let warning = panel.shown.as_ref().filter(|doc| doc.read_only).and_then(|doc| doc.warnings.first());
         let notice = panel.show_feedback && !state.status.is_empty();
-        let visible = panel.load_failed || panel.dependency_busy || hint.is_some() || warning.is_some() || notice;
+        let visible = panel.load_failed || panel.dependency_busy || hint.is_some() || needs_slot || warning.is_some() || notice;
         let display = if visible {
             Display::Flex
         } else {
@@ -363,6 +372,8 @@ pub(super) fn feedback(
             format!("{}\n{}", locale.text("animation.deps.unavailable"), locale.editor_notice(&state.status)).into()
         } else if panel.dependency_busy {
             locale.editor_notice("请等待当前动画任务完成")
+        } else if needs_slot && warning.is_none() {
+            locale.editor_notice(material::OPEN_SLOTS)
         } else if let Some(path) = hint {
             locale.format("animation.content.drop_here", &[("target", path.clone())]).into()
         } else if let (Some(warning), Some(path)) = (warning, &panel.path) {

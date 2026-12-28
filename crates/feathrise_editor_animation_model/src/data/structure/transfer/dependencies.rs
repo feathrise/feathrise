@@ -28,6 +28,8 @@ pub struct GlbDependency {
 #[derive(Debug)]
 pub struct GlbDependencyIssue {
     pub owner: GlbResourceId,
+    /// 越界引用保留原目标。追加资源时可检查旧引用是否会意外生效，无需解析诊断文案。
+    pub missing: Option<GlbResourceId>,
     pub reason: String,
 }
 
@@ -54,7 +56,7 @@ impl AnimationDocument {
         -> Result<GlbDependencies, String> {
         active(cancel)?;
         // 缺失外链图片时读取器会保留只读文档，检查应能报告具体 URI。
-        let snapshot = if self.read_only { self.source.structure.clone() } else { self.structure_snapshot()? };
+        let snapshot = if self.read_only { self.source.structure.clone() } else { self.structure_snapshot_checked(Some(cancel))? };
         let plan = Selection::read(self, &snapshot, selection, cancel)?;
         snapshot.dependencies(Some(&plan), root, cancel)
     }
@@ -70,20 +72,21 @@ impl GlbStructure {
         // 这些字段在资源表之外。读取器已验证首块是 JSON，定位到真实块号，不虚构场景或目录行。
         if !self.chunks.is_empty() && self.json.get("scene").is_some() {
             let issue = match index_field(&self.json, "scene") {
-                Ok(i) if report.get("scenes", i).is_none() => Some(format!("→ scenes[{i}] 不存在")),
-                Err(error) => Some(error),
+                Ok(i) if report.get("scenes", i).is_none() =>
+                    Some((Some(GlbResourceId { kind: "scenes", index: i }), format!("→ scenes[{i}] 不存在"))),
+                Err(error) => Some((None, error)),
                 _ => None,
             };
-            if let Some(reason) = issue {
+            if let Some((missing, reason)) = issue {
                 report.issues.push(GlbDependencyIssue {
-                    owner: GlbResourceId { kind: "chunks", index: 0 }, reason: format!("chunks[0] /scene {reason}"),
+                    owner: GlbResourceId { kind: "chunks", index: 0 }, missing, reason: format!("chunks[0] /scene {reason}"),
                 });
             }
         }
         // 根扩展可能不在声明表中。与清理预览共用这次检查，不能把未知的私有引用当成无使用者。
         if let Some(extensions) = self.json.get("extensions") {
             let mut problem = |field: String| report.issues.push(GlbDependencyIssue {
-                owner: GlbResourceId { kind: "chunks", index: 0 },
+                owner: GlbResourceId { kind: "chunks", index: 0 }, missing: None,
                 reason: format!("chunks[0] 无法核对 /extensions{field} 的资源引用"),
             });
             if let Some(fields) = extensions.as_object() {
@@ -107,14 +110,14 @@ impl GlbStructure {
             active(cancel)?;
             if name.as_str().is_some_and(super::super::extensions::known_extension) { continue; }
             report.issues.push(GlbDependencyIssue {
-                owner: GlbResourceId { kind: "extensionsRequired", index },
+                owner: GlbResourceId { kind: "extensionsRequired", index }, missing: None,
                 reason: format!("extensionsRequired[{index}] 无法检查必需扩展 {}", name.as_str().unwrap_or("（名称无效）")),
             });
         }
         for (index, chunk) in self.private_chunks() {
             active(cancel)?;
             report.issues.push(GlbDependencyIssue {
-                owner: GlbResourceId { kind: "chunks", index },
+                owner: GlbResourceId { kind: "chunks", index }, missing: None,
                 reason: format!("chunks[{index}] 无法检查私有数据块 0x{:08X} 的引用", chunk.kind),
             });
         }
@@ -127,7 +130,7 @@ impl GlbStructure {
         active(cancel)?;
         let mut result = GlbDependencies::default();
         if let Err(reason) = references::asset(&self.json) {
-            result.issues.push(GlbDependencyIssue { owner: GlbResourceId { kind: "asset", index: 0 }, reason });
+            result.issues.push(GlbDependencyIssue { owner: GlbResourceId { kind: "asset", index: 0 }, missing: None, reason });
         }
         let mut starts = HashMap::new();
         for kind in TABLES {
@@ -155,19 +158,19 @@ impl GlbStructure {
                 let relevant = selection.is_none() || row.included;
                 let carry = row.included && (kind != "nodes" || selection.is_some_and(|s| s.full_nodes.contains(&index)));
                 let describe = || format!("{kind}[{index}] {}", value["name"].as_str().unwrap_or_default());
-                let mut issue = |message: String| result.issues.push(GlbDependencyIssue {
-                    owner, reason: format!("{} {message}", describe()),
+                let mut issue = |missing, message: String| result.issues.push(GlbDependencyIssue {
+                    owner, missing, reason: format!("{} {message}", describe()),
                 });
                 let refs = References::read(kind, value, Some(&self.json), cancel)?;
                 // 未选网格也可能使用所选材质。未知字段不能证明“没有使用者”，仍保留所有可识别的边。
                 for error in refs.issues {
-                    issue(format!("引用检查不完整，{error}"));
+                    issue(None, format!("引用检查不完整，{error}"));
                 }
                 for (slot, (field, id)) in refs.fields.into_iter().enumerate() {
                     let target = starts[id.kind].checked_add(id.index).and_then(|i| result.resources.get_mut(i))
                         .filter(|target| target.id == id);
                     let Some(target) = target else {
-                        if relevant { issue(format!("{field} → {}[{}] 不存在", id.kind, id.index)); }
+                        if relevant { issue(Some(id), format!("{field} → {}[{}] 不存在", id.kind, id.index)); }
                         continue;
                     };
                     if carry && !refs.source_only.contains(&slot) && !matches!(id.kind, "nodes" | "skins") {
@@ -178,15 +181,15 @@ impl GlbStructure {
                 if !relevant { continue; }
                 if matches!(kind, "images" | "buffers") && let Some(uri) = value["uri"].as_str().filter(|s| !s.starts_with("data:"))
                     && let Err(error) = self.checked_external(uri, root) {
-                    issue(format!("/uri {uri} {error}"));
+                    issue(None, format!("/uri {uri} {error}"));
                 }
                 if kind == "accessors" && let Err(error) = self.validate_transfer_accessor(index, cancel) {
-                    issue(error);
+                    issue(None, error);
                 }
                 if kind == "bufferViews" && let Ok(buffer) = index_field(value, "buffer")
                     && object_at(&self.json, "buffers", buffer).is_ok()
                     && let Err(error) = self.view_bytes(value) {
-                    issue(error);
+                    issue(None, error);
                 }
             }
         }
