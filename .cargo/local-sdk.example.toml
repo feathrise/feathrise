@@ -34,6 +34,8 @@ feathrise_raytracing = { path = "../feathrise_runtime/crates/feathrise_raytracin
 feathrise_runtime = { path = "../feathrise_runtime" }
 feathrise_runtime_manifest = { path = "../feathrise_runtime/crates/feathrise_runtime_manifest" }
 feathrise_scene_world = { path = "../feathrise_runtime/crates/feathrise_scene_world" }
+feathrise_scene_model = { path = "../feathrise_runtime/crates/feathrise_scene_model" }
+feathrise_scene_placement = { path = "../feathrise_runtime/crates/feathrise_scene_placement" }
 feathrise_scene = { path = "../feathrise_runtime/crates/feathrise_scene" }
 feathrise_scene_core = { path = "../feathrise_runtime/crates/feathrise_scene_core" }
 feathrise_settings = { path = "../feathrise_runtime/crates/feathrise_settings" }
