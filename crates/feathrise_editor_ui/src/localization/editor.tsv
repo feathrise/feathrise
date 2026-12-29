@@ -1385,6 +1385,16 @@ scene.inspector	对象检查器	Object Inspector
 scene.choose_object	请先选择对象	Select an object first
 scene.no_selection	尚未选择	Nothing Selected
 scene.loading	正在加载场景…	Loading scene…
+scene.loading.opening	正在打开“{scene}”	Opening “{scene}”
+scene.loading.failed	无法打开“{scene}”	Could not open “{scene}”
+scene.loading.progress	{percent}% · {seconds}秒	{percent}% · {seconds} s
+scene.loading.failure_time	失败 · {seconds}秒	Failed · {seconds} s
+scene.loading.returning	返回中 · {seconds}秒	Returning · {seconds} s
+scene.loading.details	{percent}% · 已耗时 {seconds} 秒\n取消会保留草稿与其他标签；失败后可重试	{percent}% · {seconds} s elapsed\nCancel keeps drafts and other tabs open. You can retry after a failure.
+scene.loading.handoff	正在收口场景文档交接；草稿与其他标签会保留	Finishing the scene switch. Drafts and other tabs will be kept.
+scene.loading.retiring	正在返回空工作台并回收未完成场景；草稿与其他标签已保留	Returning to the empty workspace and unloading the incomplete scene. Drafts and other tabs are preserved.
+scene.loading.cancelled	已取消场景加载，草稿和其他标签已保留，可重新打开场景	Scene loading cancelled. Drafts and other tabs are preserved. You can reopen the scene.
+scene.loading.retrying	正在重新加载场景	Reloading the scene
 scene.empty	场景列表为空	No Scenes
 scene.open	进入场景	Open Scene
 scene.context	场景：{name}	Scene: {name}
@@ -1741,6 +1751,8 @@ status.tool.spacing	 · 间距 {value}m	 · Spacing {value} m
 status.tool.strength	 · 强度 {value}	 · Strength {value}
 inspector.open_scene	从左侧场景页选择并进入场景	Open a scene from Scenes
 inspector.open_scene_help	空世界仍可编辑全局预设；预设使用对应的独立预览。	Global presets can be edited in an empty world using their own previews.
+inspector.scene_loading	场景加载中	Loading scene…
+inspector.scene_load_failed	场景加载失败，请查看底栏详情	Scene load failed. See the status bar.
 inspector.scene_waiting	等待场景草稿	Waiting for scene draft
 inspector.scene_not_ready	当前场景的作者草稿尚未就绪	The current scene draft is still loading
 inspector.scene_wait_help	就绪前不显示其他场景的对象来源与属性。	Object sources and properties will appear when the scene is ready.

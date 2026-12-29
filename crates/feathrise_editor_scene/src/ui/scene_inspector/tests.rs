@@ -413,6 +413,49 @@ fn inspector_no_scene_loading_and_stale_scene_never_show_old_object_properties()
 }
 
 #[test]
+fn scene_overview_tracks_failure_retry_and_cancel_without_reusing_old_properties() {
+    use feathrise_editor_ui::localization::EditorLocale;
+    use feathrise_scene_core::state::{LoadingProgress, LoadingStage};
+
+    let (mut app, _) = page(1);
+    select(&mut app, true);
+    let before = author(&app);
+    app.world_mut().resource_mut::<SceneEditorState>().scene_transition_in_progress = true;
+    app.insert_resource(LoadingProgress::default());
+    let check = |app: &mut App, title: &str| {
+        app.update();
+        assert_eq!(text(app, SceneInspectorField::Name), title);
+        assert_eq!(properties_display(app), Display::None);
+        assert_scene_properties(app, None);
+        for field in [SceneInspectorField::Title, SceneInspectorField::Source, SceneInspectorField::Warning] {
+            assert!(text(app, field).is_empty());
+        }
+    };
+    check(&mut app, "场景加载中");
+    // 不换场景、草稿或选择，只更新正式进度，检查器也必须刷新。
+    let mut progress = app.world_mut().resource_mut::<LoadingProgress>();
+    progress.stage = LoadingStage::Failed;
+    progress.label = "内部原因：场景文件损坏".into();
+    check(&mut app, "场景加载失败，请查看底栏详情");
+    assert!(text(&mut app, SceneInspectorField::Hint).is_empty());
+    assert!(!text(&mut app, SceneInspectorField::Details).contains("内部原因"));
+    app.insert_resource(EditorLocale::English);
+    check(&mut app, "Scene load failed. See the status bar.");
+    app.world_mut().resource_mut::<LoadingProgress>().stage = LoadingStage::CriticalAssets;
+    check(&mut app, "Loading scene…");
+    app.world_mut().resource_mut::<crate::viewport::LayerCandidateState>().selected =
+        Some(crate::viewport::LayerTarget::TerrainObject("previous".into()));
+    check(&mut app, "Loading scene…");
+    // 取消后旧事务仍可残留一帧，不能盖住空场景。
+    app.world_mut().resource_mut::<LoadingProgress>().stage = LoadingStage::Failed;
+    let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+    editor.scene_transition_in_progress = false;
+    editor.selected_scene_id = None;
+    check(&mut app, "No Scene Loaded");
+    assert_eq!(author(&app), before);
+}
+
+#[test]
 fn inspector_invalid_structure_index_hides_fields_until_original_index_is_ready() {
     let (mut app, _) = page(1);
     select(&mut app, false);

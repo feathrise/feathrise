@@ -1,6 +1,7 @@
 //! 编辑器专属切换场景提示：底栏显示真实进度，完整诊断进入详情，正式就绪前隔离作者输入。
 
 use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_ui::localization::EditorLocale;
 use feathrise_editor_ui::InteractionButton;
 use feathrise_editor_ui::metrics as ui_metrics;
 use bevy::prelude::*;
@@ -18,6 +19,12 @@ use crate::components::{
 };
 use crate::resources::{SceneEditorState, SceneLoadingRecovery};
 
+/// 底栏和检查器只认正在切换的正式进度。取消后即使旧失败资源尚未释放，也不能继续报错。
+pub(super) fn loading_failed(editor: &SceneEditorState, progress: Option<&LoadingProgress>) -> bool {
+    editor.scene_transition_in_progress
+        && progress.is_some_and(|value| value.stage == LoadingStage::Failed)
+}
+
 /// 加载只占底栏一行；长名称裁切，完整阶段与失败原因由原详情窗口收集。
 pub(super) fn scene_loading_panel() -> impl Scene {
     bsn! {
@@ -33,7 +40,7 @@ pub(super) fn scene_loading_panel() -> impl Scene {
             ~{FocusPolicy::Pass}
             Children [
                 SceneEditorSceneLoadingTitle
-                Text("正在切换场景") @feathrise_editor_ui::localization::label_scene("正在切换场景")
+                Text("")
                 TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
                 TextColor(colors::TEXT_PRIMARY)
                 TextLayout::no_wrap()
@@ -53,7 +60,7 @@ pub(super) fn scene_loading_panel() -> impl Scene {
             ]
         --
             SceneEditorSceneLoadingPercent
-            Text("0% · 0秒") @feathrise_editor_ui::localization::label_scene("0% · 0秒")
+            Text("")
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
             TextColor(colors::TEXT_VALUE)
             TextLayout::no_wrap()
@@ -86,7 +93,7 @@ fn recovery_button(label: &'static str, action: SceneLoadingRecoveryButton) -> i
         BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL)
         BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [
-            Text(label)
+            Text(label) @feathrise_editor_ui::localization::label_scene(label)
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_CONTROL) }
             TextColor(colors::TEXT_PRIMARY)
             TextLayout::no_wrap()
@@ -133,6 +140,8 @@ pub(crate) fn sync_scene_loading(
     editor: Res<SceneEditorState>,
     progress: Option<Res<LoadingProgress>>,
     recovery: Option<Res<SceneLoadingRecovery>>,
+    locale: Option<Res<EditorLocale>>,
+    mut rendered: Local<Option<(EditorLocale, u64, bool, bool)>>,
     mut started: Local<(u64, Option<std::time::Instant>)>,
     mut nodes: Query<
         (
@@ -168,9 +177,7 @@ pub(crate) fn sync_scene_loading(
     if started.0 != epoch || !visible { *started = (epoch, None); }
     if visible { started.1.get_or_insert_with(std::time::Instant::now); }
     let recovering = recovery.as_ref().is_some_and(|state| state.request.is_some());
-    let failed = progress
-        .as_ref()
-        .is_some_and(|value| value.stage == LoadingStage::Failed);
+    let failed = loading_failed(&editor, progress.as_deref());
     let percent = progress.as_ref().map_or(0.0, |value| value.percent());
     for (mut node, panel, blocker, fill, interaction, focus_policy) in &mut nodes {
         if panel || blocker {
@@ -206,41 +213,45 @@ pub(crate) fn sync_scene_loading(
         }
     }
     if !visible {
+        *rendered = None;
         for (mut text, _, _, is_detail) in &mut texts {
             if is_detail && !text.is_empty() { text.clear(); }
         } // 结束后移除本次加载的详情源，避免旧失败原因残留在下一个场景。
         return;
     }
-    let title = progress.as_ref().map_or_else(
-        || "正在切换场景".to_owned(),
-        |value| {
-            format!(
-                "{}“{}”",
-                if failed {
-                    "无法打开"
-                } else {
-                    "正在打开"
-                },
-                value.target_display_name(ScenePhase::Active)
-            )
-        },
-    );
-    let stage_detail = if recovering || editor.pending_scene_transition.is_some() {
-        editor.status.as_str()
-    } else {
-        progress.as_ref().map_or(editor.status.as_str(), |value| value.label.as_str())
-    };
+    let locale = locale.as_deref().copied().unwrap_or_default();
     let elapsed = started.1.as_ref().map_or(0, |start| start.elapsed().as_secs());
-    let percent_text = if recovering {
-        format!("返回中 · {elapsed}秒")
-    } else if failed {
-        format!("失败 · {elapsed}秒")
-    } else {
-        format!("{percent:.0}% · {elapsed}秒")
-    };
-    let detail = format!(
-        "{title}\n{stage_detail}\n{percent:.0}% · 已耗时 {elapsed} 秒\n取消会保留草稿与其他标签；失败后可重试"
+    // 只在显示值可能变化或控件重建时生成标题和完整诊断，固定三行不遍历场景。
+    let frame = (locale, elapsed, recovering, progress.is_some());
+    if rendered.replace(frame) == Some(frame) && !editor.is_changed()
+        && !progress.as_ref().is_some_and(|value| value.is_changed())
+        && !texts.iter_mut().any(|(text, ..)| text.is_added())
+    {
+        return;
+    }
+    let title = progress.as_ref().map_or_else(
+        || locale.text("label.switching-scenes").to_owned(),
+        |value| locale.format(
+            if failed { "scene.loading.failed" } else { "scene.loading.opening" },
+            &[("scene", value.target_display_name(ScenePhase::Active).into())],
+        ),
     );
+    // 只本地化编辑器的已知回执，外部错误、文件路径和场景名必须原样显示。
+    let stage_detail = if let Some(value) = progress.as_ref().filter(|_| !recovering && editor.pending_scene_transition.is_none()) {
+        std::borrow::Cow::Borrowed(value.label.as_str())
+    } else {
+        locale.editor_notice(&editor.status)
+    };
+    let timing = [("percent", format!("{percent:.0}")), ("seconds", elapsed.to_string())];
+    let key = if recovering {
+        "scene.loading.returning"
+    } else if failed {
+        "scene.loading.failure_time"
+    } else {
+        "scene.loading.progress"
+    };
+    let percent_text = locale.format(key, &timing);
+    let detail = format!("{title}\n{stage_detail}\n{}", locale.format("scene.loading.details", &timing));
     // 固定三个文本、三个布局节点；稳定帧不扫描场景，不新建资产或后台任务。
     for (mut text, mut color, is_title, is_detail) in &mut texts {
         let value = if is_title {

@@ -140,7 +140,15 @@ fn loading_footer_stays_one_line_with_long_names_and_failure_details() {
         assert_eq!(world.get::<Node>(title_parent.parent()).unwrap().overflow, Overflow::clip_x());
         let clip_layout = world.get::<ComputedNode>(title_parent.parent()).unwrap();
         assert!(title_layout.size().x > clip_layout.size().x, "长标题应由独立父节点裁切，不换行挤高底栏或盖住恢复按钮");
-        for (button, computed) in world.query_filtered::<(&Node, &ComputedNode), With<SceneLoadingRecoveryButton>>().iter(world) {
+        let mut buttons = world.query::<(&SceneLoadingRecoveryButton, &Children, &Node, &ComputedNode)>();
+        assert_eq!(buttons.iter(world).count(), 2);
+        for (action, children, button, computed) in buttons.iter(world) {
+            let label = world.get::<feathrise_editor_ui::localization::LocalizedText>(children[0]).unwrap();
+            let expected = match action {
+                SceneLoadingRecoveryButton::Retry => "Retry",
+                SceneLoadingRecoveryButton::Cancel => "Cancel",
+            };
+            assert_eq!(label.render(EditorLocale::English).as_ref(), expected);
             assert_eq!(button.height, px(22));
             assert_eq!(button.flex_shrink, 0.0, "取消与重试始终保留完整命中区");
             assert!(computed.size().min_element() > 0.0 && computed.size().y <= panel_size.y + 1.0);
@@ -261,8 +269,33 @@ fn loading_workbench_shows_progress_and_releases_input_only_when_session_unlocks
     );
     assert!(app.world().get::<Text>(detail).unwrap().starts_with("无法打开“测试场景”\n地形资源加载失败\n"));
     assert!(app.world().get::<Text>(percent).unwrap().starts_with("失败 · "));
+    // 同一失败阶段只切换语言，不能保留中文控件或翻译作者数据。
+    app.insert_resource(EditorLocale::English);
+    app.update();
+    assert_eq!(app.world().get::<Text>(title).unwrap().as_str(), "Could not open “测试场景”");
+    let failure = app.world().get::<Text>(detail).unwrap().as_str();
+    assert!(failure.contains("\n地形资源加载失败\n0% · "));
+    assert!(failure.contains(" s elapsed\nCancel keeps drafts and other tabs open."));
+    assert!(app.world().get::<Text>(percent).unwrap().starts_with("Failed · "));
+    app.world_mut().resource_mut::<LoadingProgress>().stage = LoadingStage::Collision;
+    app.update();
+    assert_eq!(app.world().get::<Text>(title).unwrap().as_str(), "Opening “测试场景”");
+    assert!(app.world().get::<Text>(percent).unwrap().ends_with(" s"));
+    app.insert_resource(SceneLoadingRecovery {
+        request: Some(crate::resources::SceneLoadingRecoveryRequest {
+            scene_id: feathrise_scene_content::SceneId::parse("MAP").unwrap(), retry: false, returning: true,
+        }),
+        ..default()
+    });
+    app.world_mut().resource_mut::<SceneEditorState>().status =
+        "正在返回空工作台并回收未完成场景；草稿与其他标签已保留".into();
+    app.update();
+    assert!(app.world().get::<Text>(percent).unwrap().starts_with("Returning · "));
+    assert!(app.world().get::<Text>(detail).unwrap().contains("Returning to the empty workspace"));
+    app.world_mut().remove_resource::<SceneLoadingRecovery>();
     app.world_mut().remove_resource::<LoadingProgress>();
     app.update();
+    assert_eq!(app.world().get::<Text>(title).unwrap().as_str(), "Switching Scenes");
     assert_eq!(
         app.world().get::<Node>(panel).unwrap().display,
         Display::Flex

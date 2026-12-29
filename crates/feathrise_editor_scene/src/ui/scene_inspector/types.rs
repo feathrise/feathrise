@@ -43,7 +43,7 @@ pub(crate) struct SceneInspectorObservation {
     pub(super) structure_revision: u64,
     pub(super) saving: bool,
     pub(super) tool: EditorTool,
-    pub(super) loading: bool,
+    pub(super) loading_key: Option<&'static str>, // 同一场景可在加载、失败和重试间切换。
     pub(super) placement_id: Option<String>,
     pub(super) mesh: Option<EditorGltfMeshSelection>,
     pub(super) record_index: Option<usize>,

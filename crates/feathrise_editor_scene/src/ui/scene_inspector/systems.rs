@@ -25,7 +25,7 @@ pub(super) fn section_for(target: Option<&LayerTarget>) -> Option<InspectorSecti
 }
 
 pub(crate) fn sync_scene_inspector(
-    editor: Res<SceneEditorState>,
+    (editor, progress): (Res<SceneEditorState>, Option<Res<feathrise_scene_core::state::LoadingProgress>>),
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     session: Res<EditorAuthoringSession>,
     browser: Res<EditorGltfBrowserState>,
@@ -48,6 +48,13 @@ pub(crate) fn sync_scene_inspector(
     if !editor.open {
         return;
     }
+    let loading_key = editor.scene_transition_in_progress.then(|| {
+        if crate::ui::scene_loading::loading_failed(&editor, progress.as_deref()) {
+            "inspector.scene_load_failed"
+        } else {
+            "inspector.scene_loading"
+        }
+    });
     let draft = session.draft.as_ref().filter(|draft| {
         editor.selected_scene_id.as_ref() == Some(&draft.scene_id) && !editor.scene_transition_in_progress
     }); // 旧草稿和新图同名实例不得在检查器中串用。
@@ -56,7 +63,7 @@ pub(crate) fn sync_scene_inspector(
     let author_category = draft.and_then(|draft| browser.selected_author_category(&draft.scene_id));
     // 动画是当前属性对象，旧地形/选集不再占用右栏，姿势目标原样留给时间轴。
     let target = selection.0.as_deref().and_then(|state| state.selected.as_ref())
-        .filter(|_| !animation && author_category.is_none());
+        .filter(|_| draft.is_some() && !animation && author_category.is_none());
     let main_glb = target.is_none() && draft.is_some_and(|draft| {
         draft.placement_glb_hash.is_some() && browser.is_main_glb_selected(&draft.scene_id)
     });
@@ -85,7 +92,8 @@ pub(crate) fn sync_scene_inspector(
     // 写入范围取自原变换目标，不能根据显示坐标系、可见网格或文件扩展名推测。
     let source_node = record.is_some() && crate::ui::scene_source_glb::selected_record(&browser, &editor, &session).is_some();
     let assets = inspector.1.as_deref().is_some_and(|state| state.right == crate::ui::sidebars::EditorRightSidebarTab::Assets);
-    let file = inspector.0.as_deref().and_then(|inspector| inspector.file_node());
+    // 切图时旧文件行或网格选区仍可能保留，不能压掉概览或显示上一场景的来源。
+    let file = inspector.0.as_deref().filter(|_| loading_key.is_none()).and_then(|inspector| inspector.file_node());
     let file_node = file.map(|(tab, index, _, animation)| (tab, index, animation));
     let editing_state = mesh_edit.as_deref().filter(|state| match file {
         Some((Some(tab), index, path, _)) => state.edits_file_node(tab, index, path),
@@ -97,7 +105,7 @@ pub(crate) fn sync_scene_inspector(
     });
     let editing = editing_state.map(|state| (state.display_kind(), state.selected_count()));
     let native_mesh = editing_state.and_then(|state| state.native_mesh_parts());
-    let file_item = browser.selected_file_item();
+    let file_item = loading_key.is_none() && browser.selected_file_item();
     let draft_scene_id = session.draft.as_ref().map(|draft| &draft.scene_id);
     let relocation_armed = transform.relocation_armed();
     let unchanged = previous.as_ref().is_some_and(|old| {
@@ -112,7 +120,7 @@ pub(crate) fn sync_scene_inspector(
             && old.structure_revision == session.placement_structure_revision
             && old.saving == session.saving
             && old.tool == editor.tool
-            && old.loading == editor.scene_transition_in_progress
+            && old.loading_key == loading_key
             && old.placement_id.as_ref() == browser.selected_placement_id.as_ref()
             && old.mesh.as_ref() == browser.selection.as_ref()
             && old.record_index == record_index
@@ -144,7 +152,7 @@ pub(crate) fn sync_scene_inspector(
         structure_revision: session.placement_structure_revision,
         saving: session.saving,
         tool: editor.tool,
-        loading: editor.scene_transition_in_progress,
+        loading_key,
         placement_id: browser.selected_placement_id.clone(),
         mesh: browser.selection.clone(),
         record_index,
@@ -177,12 +185,9 @@ pub(crate) fn sync_scene_inspector(
         }
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
-    let (name, details, hint) = if editor.scene_transition_in_progress {
-        (
-            "场景加载中".to_owned(),
-            "等待当前场景及作者草稿就绪".to_owned(),
-            "加载期间不显示旧场景对象属性；进度与失败原因沿用原加载反馈。".to_owned(),
-        )
+    let (name, details, hint) = if let Some(key) = loading_key {
+        // 原因和重试、取消入口只在底栏。检查器不再上报一条重复的全局诊断。
+        (locale.text(key).to_owned(), locale.text("inspector.scene_wait_help").to_owned(), String::new())
     } else if let Some(draft) = draft {
         if let Some(name) = animation_name {
             (name.to_owned(), format!("{}  {}", locale.text("label.type"), locale.editor_label("场景动画")), String::new())

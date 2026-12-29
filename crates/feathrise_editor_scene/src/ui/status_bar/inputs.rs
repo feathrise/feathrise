@@ -50,8 +50,7 @@ impl StatusInputs<'_> {
     }
 
     pub(super) fn loading_failed(&self) -> bool {
-        self.editor.scene_transition_in_progress
-            && self.loading.as_ref().is_some_and(|progress| progress.stage == feathrise_scene_core::state::LoadingStage::Failed)
+        crate::ui::scene_loading::loading_failed(&self.editor, self.loading.as_deref())
     }
 
     pub(super) fn preset_failures(
