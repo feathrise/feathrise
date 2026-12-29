@@ -415,28 +415,3 @@ impl GlbTreeSelection {
         doc.tree_rows_checked(&self.frozen_spans_in(path, doc), || false).unwrap_or_default().into()
     }
 }
-
-impl AnimationDocument {
-    /// 将树上的稳定动画编号映射到同一冻结草稿。逆序和稀疏编号只二分区间端点。
-    pub fn tree_rows_checked(&self, frozen: &[ContentSpan], cancelled: impl Fn() -> bool)
-        -> Result<Vec<ContentSpan>,String>
-    {
-        let mut rows = Vec::with_capacity(frozen.len());
-        for s in frozen {
-            if cancelled() { return Err("已取消选区解析".into()); }
-            if s.first > s.last { return Err("来源内容已改变，请重新选择".into()); }
-            let span = if s.kind == ContentKind::Animation {
-                let position = |id| self.clip_position(id).ok_or("所选动画已变化，请重新选择");
-                let a = position(s.first)?;
-                let b = if s.first == s.last { a } else { position(s.last)? };
-                ContentSpan { first: a.min(b), last: a.max(b), ..*s }
-            } else {
-                if s.last >= self.content_count(s.kind) { return Err("来源内容已改变，请重新选择".into()); }
-                *s
-            };
-            rows.push(span);
-        }
-        if cancelled() { return Err("已取消选区解析".into()); }
-        Ok(rows)
-    }
-}

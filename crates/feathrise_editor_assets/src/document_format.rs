@@ -1,4 +1,4 @@
-//! 资产浏览、文档IO与预览共享的文本格式白名单；不能按内容猜测并开放任意文件编辑。
+//! 资产浏览、缩略图与预览共用文件分类和文本格式白名单，不能按内容猜测并开放任意文件编辑。
 
 use std::path::Path;
 
@@ -48,9 +48,56 @@ pub fn document_format(path: &str) -> Option<DocumentFormat> {
     })
 }
 
+/// 文件扩展名决定的可视预览方式。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AssetPreviewFileKind {
+    Image,       // 常见二维纹理；解码后还会复验是否为平面视图。
+    Model,       // GLB或GLTF的Scene0。
+    Audio,       // 白名单音频只用于试听，不进入场景摆放协议。
+    Document,    // 白名单UTF-8文档、源码与配置，支持分页预览和显式编辑。
+    Data,        // 二进制作者数据仅显示格式说明，不把内容误作图像或文字。
+    Unsupported, // 其他当前没有专用预览器的文件。
+}
+
+/// 图片与模型优先使用专用预览；其余文件按共享文本白名单决定入口。
+pub fn preview_file_kind(path: &str) -> AssetPreviewFileKind {
+    let extension = path
+        .rsplit_once('.')
+        .map(|(_, extension)| extension)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "png" | "jpg" | "jpeg" | "ktx2" => AssetPreviewFileKind::Image,
+        "glb" | "gltf" => AssetPreviewFileKind::Model,
+        "ogg" | "wav" | "mp3" | "flac" => AssetPreviewFileKind::Audio,
+        _ if document_format(path).is_some() => AssetPreviewFileKind::Document,
+        "r16" | "bin" => AssetPreviewFileKind::Data,
+        _ => AssetPreviewFileKind::Unsupported,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_kind_keeps_specialized_formats_and_uses_the_document_whitelist() {
+        use AssetPreviewFileKind::*;
+        for (path, expected) in [
+            ("纹理/墙面.KTX2", Image),
+            ("角色/动作.GLB", Model),
+            ("目录.gltf/角色.gLtF", Model),
+            ("声音/脚步.FlAc", Audio),
+            ("说明/README", Document),
+            ("脚本/角色.RS", Document),
+            ("说明.md.bin", Data),
+            ("纹理/地形.R16", Data),
+            ("目录.glb/unknown", Unsupported),
+            ("文档.md.exe", Unsupported),
+        ] {
+            assert_eq!(preview_file_kind(path), expected, "{path}");
+        }
+    }
 
     #[test]
     fn asset_document_formats_accept_common_sources_configs_and_named_text_files() {

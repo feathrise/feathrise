@@ -1,5 +1,6 @@
 //! 图片导航数学及缩略图与动画测试所需的公共三维取景入口。
 
+#[cfg(test)]
 use bevy::camera::Projection;
 use bevy::prelude::*;
 
@@ -35,53 +36,7 @@ pub fn image_pan_after_zoom(pan: Vec2, cursor: Vec2, old_zoom: f32, new_zoom: f3
     cursor - (cursor - pan) * (new_zoom / old_zoom)
 }
 
-/// 静态缩略图和离屏验收沿用相同的公共取景与投影，不维护第二套模型相机。
-pub fn apply_model_preview_frame(
-    minimum: Vec3,
-    maximum: Vec3,
-    aspect_ratio: f32,
-    mut view: AssetPreviewView,
-    transform: &mut Transform,
-    projection: &mut Projection,
-) {
-    let center = minimum.midpoint(maximum);
-    let half = (maximum - minimum).abs() * 0.5;
-    let aspect = if aspect_ratio.is_finite() && aspect_ratio > 0.0 { aspect_ratio } else { 1.0 };
-    let size = UVec2::new((aspect * 1024.0).max(1.0) as u32, 1024);
-    view.set_bounds(center, half);
-    view.frame(center, half, size);
-    view.apply(aspect, transform, projection);
-}
-
-pub fn frame_thumbnail_camera(minimum: Vec3, maximum: Vec3, flat: bool, transform: &mut Transform, projection: &mut Projection) {
-    let mut view = AssetPreviewView::default();
-    if flat {
-        view.yaw = 0.0;
-        view.pitch = 0.0;
-    }
-    apply_model_preview_frame(minimum, maximum, 1.0, view, transform, projection);
-}
-
-/// 将一个局部Aabb八角经过完整世界仿射后加入联合范围。
-pub fn include_transformed_aabb(
-    minimum: &mut Vec3,
-    maximum: &mut Vec3,
-    transform: &GlobalTransform,
-    aabb: &bevy::camera::primitives::Aabb,
-) {
-    let center = Vec3::from(aabb.center);
-    let half = Vec3::from(aabb.half_extents);
-    let affine = transform.affine(); // 非均匀缩放和父级旋转都必须参与实际取景。
-    for x in [-1.0, 1.0] {
-        for y in [-1.0, 1.0] {
-            for z in [-1.0, 1.0] {
-                let corner = affine.transform_point3(center + half * Vec3::new(x, y, z));
-                *minimum = minimum.min(corner);
-                *maximum = maximum.max(corner);
-            }
-        }
-    }
-}
+pub use feathrise_editor_core::viewport::{apply_model_preview_frame, frame_thumbnail_camera, include_transformed_aabb};
 
 #[cfg(test)]
 #[path = "view_math_tests.rs"]

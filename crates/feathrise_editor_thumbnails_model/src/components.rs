@@ -62,6 +62,6 @@ pub struct PresetLodThumbnail(pub usize);
 /// 每轮装配都附着在插件分配的隐藏根。退役移除标记，旧根的部件无法投递到后一轮任务。
 #[derive(Component)]
 pub struct ThumbnailAssembly {
-    pub key: feathrise_editor_animation_model::media::EmbeddedModelKey,
+    pub key: feathrise_editor_core::viewport::EmbeddedModelKey,
     pub step: Option<Result<crate::LodPart, String>>,
 }

@@ -8,7 +8,6 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 feathrise_cinematic = { workspace = true }
 bevy = { workspace = true }
-feathrise_editor_animation_model = { workspace = true }
 feathrise_editor_assets = { workspace = true }
 feathrise_editor_project_browser_model = { workspace = true }
 feathrise_scene_content = { workspace = true }

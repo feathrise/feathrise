@@ -3,7 +3,7 @@
 use super::{components::RenderReceipt, types::*};
 use bevy::prelude::*;
 use feathrise_editor_thumbnails_model::ThumbnailCache;
-use feathrise_editor_animation_model::media::CompatiblePreviewTexture;
+use feathrise_editor_core::viewport::CompatiblePreviewTexture;
 use bevy::tasks::Task;
 use bevy::world_serialization::WorldAsset;
 use std::{

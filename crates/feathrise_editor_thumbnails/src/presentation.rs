@@ -2,8 +2,7 @@
 
 use bevy::{prelude::*, ui::InteractionDisabled};
 use feathrise_editor_ui::{UiInteraction, colors, localization::EditorLocale, metrics as ui_metrics};
-use feathrise_editor_animation_model::media::{preview_file_kind, AssetPreviewFileKind};
-use feathrise_editor_assets::{document_format, DocumentFormat};
+use feathrise_editor_assets::{AssetPreviewFileKind, DocumentFormat, document_format, preview_file_kind};
 use feathrise_editor_core::{AssetBrowserViewMode, EditorSettings};
 use feathrise_scene_content::SceneAssetKind;
 use feathrise_editor_thumbnails_model::*;

@@ -4,7 +4,7 @@ use super::{
     resources::{ThumbnailJob, ThumbnailState},
     types::{JobPhase, ThumbnailResult},
 };
-use feathrise_editor_animation_model::media::EmbeddedModelKey;
+use feathrise_editor_core::viewport::EmbeddedModelKey;
 use feathrise_editor_thumbnails_model::{
     PresetLodThumbnail, PresetWorkspaceEditorPage, ThumbnailAssembly, ThumbnailCache,
 };

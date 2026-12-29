@@ -2,7 +2,7 @@
 
 pub mod assembly;
 pub mod constants;
-pub mod data;
+pub use feathrise_editor_glb_edit::data;
 pub mod edit_mode;
 pub mod gizmo;
 pub mod host;
@@ -13,8 +13,12 @@ pub mod preview;
 pub mod request;
 pub mod resources;
 pub mod retarget;
-pub mod rig;
+pub use feathrise_editor_glb_edit::rig;
 pub mod skeleton;
 pub mod surface;
 pub mod types;
 pub mod view_math;
+
+// 依赖会话的用例放在会话一侧，纯文档测试不反向载入编辑器。
+#[cfg(test)]
+mod document_tests;

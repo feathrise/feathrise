@@ -371,7 +371,7 @@ fn cancelled_epoch_and_timeout_do_not_publish_ready_receipts() {
 
 #[test]
 fn lod_assembly_waits_for_all_parts_and_rejects_receipts_after_owner_change() {
-    use feathrise_editor_animation_model::media::EmbeddedModelKey;
+    use feathrise_editor_core::viewport::EmbeddedModelKey;
     use feathrise_editor_thumbnails_model::{LodPart, ThumbnailAssembly, ThumbnailLodOwner};
 
     let mut app = App::new();

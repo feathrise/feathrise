@@ -1,0 +1,11 @@
+# 动画曲线与姿势的公共数据层，不持有 GLB 文档和编辑会话。
+[package]
+name = "feathrise_editor_animation_data"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_scene_content = { workspace = true }
