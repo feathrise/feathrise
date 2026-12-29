@@ -268,26 +268,28 @@ async fn prepare(
     physics: Option<Vec3>,
     lods: Arc<[VolumeDisplayLod]>,
 ) -> Result<JobOutput, String> {
+    let origin = Vec3::from_array(record.translation);
     let extent = source.extent();
-    let resident_window = feathrise_scene::StreamedVolumeResident {
-        center: (Vec3::from_array(source.focus) / extent)
-            .floor()
-            .as_ivec3()
-            .to_array(),
-        lod_signature: feathrise_scene::volume_lod_signature(&lods),
-        physics_center: physics.map(|p| {
-            ((p - Vec3::from_array(record.translation)) / extent)
-                .floor()
-                .as_ivec3()
-                .to_array()
-        }),
+    let block = |p: Vec3| (p / extent).floor().as_ivec3().to_array();
+    // 采用后流送端从地形坐标的落笔点扣除记录原点。非整数原点可能使往返跨块，
+    // 仅此时让实际加载窗口和回执跟随流送选块，不改作者源、落笔点或最近层选择。
+    let local = Vec3::from_array(source.focus);
+    let display = (local + origin) - origin;
+    let center = block(display);
+    let focus = if block(local) == center {
+        local
+    } else {
+        display
     };
-    let mut foci = vec![source.focus];
-    if let Some(p) = physics {
-        let p = (p - Vec3::from_array(record.translation)).to_array();
-        if p != source.focus {
-            foci.push(p);
-        }
+    let physics = physics.map(|point| point - origin);
+    let resident_window = feathrise_scene::StreamedVolumeResident {
+        center,
+        lod_signature: feathrise_scene::volume_lod_signature(&lods),
+        physics_center: physics.map(block),
+    };
+    let mut foci = vec![focus.to_array()];
+    if let Some(point) = physics.filter(|point| *point != focus) {
+        foci.push(point.to_array());
     }
     let resident: feathrise_scene::VolumeDisplayBuild =
         feathrise_scene_terrain::volume::build_volume_display(objects, &source, &foci, lods).await?;

@@ -299,6 +299,122 @@ fn volume_invalid_cutout_leaves_preview_files_revision_and_history_unchanged() {
 }
 
 #[test]
+fn volume_history_restores_physics_focus_once_in_the_owning_terrain() {
+    use crate::authoring::volume_sculpt::{lifecycle, test_terrain_canvas};
+    use bevy::ecs::system::RunSystemOnce;
+    use feathrise_editor_volume_sculpt::VOLUME_SCULPT_TOOLS;
+    use feathrise_scene::TerrainVolumeStreamControl;
+
+    let (mut session, mut state, mut editor) = fixture();
+    let draft = session.draft.as_mut().unwrap();
+    test_terrain_canvas(draft, 0);
+    let terrain = &mut Arc::make_mut(draft.manifest.terrains.as_mut().unwrap())[1];
+    terrain.transform.translation = [35., -7., 21.];
+    terrain.transform.yaw_degrees = 63.;
+    terrain.transform.pitch_degrees = 12.;
+    terrain.transform.scale = [2., 0.5, 3.];
+    let pose = terrain.transform.as_transform();
+    let id = terrain.id.clone();
+    test_terrain_canvas(draft, 1);
+    // 用真实恢复生成两个稳定的内容路径，重做才能复核撤销后草稿里的同一条记录。
+    let version = |height| {
+        let mut value = snapshot(volume_from_heights(16, 0.5, vec![height; 17 * 17]).unwrap());
+        value.record.terrain_patch.as_mut().unwrap().terrain_id = Some(id.clone());
+        value.record.translation = [1., 2., 1.];
+        let JobOutput::Prepared(p) = jobs::restore(value, draft.terrain_folder().into()).unwrap()
+        else {
+            panic!()
+        };
+        p.snapshot
+    };
+    let (before, after) = (version(4.), version(3.));
+    draft.placements.placements.push(before.record.clone());
+    let stroke = state.stroke.as_mut().unwrap();
+    stroke.before = Some(before.clone());
+    stroke.new_region = false;
+    stroke.released = true;
+
+    // 只在同步派发边界记录参数，仍由原恢复任务准备源和网格。摆放偏移由下游处理。
+    thread_local! {
+        static FOCUS: std::cell::Cell<Option<Option<Vec3>>> = const { std::cell::Cell::new(None) };
+    }
+    let mut tools = VOLUME_SCULPT_TOOLS;
+    tools.restore = |snapshot, folder, physics, lods| {
+        assert!(FOCUS.replace(Some(physics)).is_none());
+        (VOLUME_SCULPT_TOOLS.restore)(snapshot, folder, physics, lods)
+    };
+    let mut app = App::new();
+    app.add_plugins(MinimalPlugins)
+        .insert_resource(tools)
+        .init_resource::<TerrainVolumePreviewRequest>()
+        .init_resource::<TerrainVolumeStreamControl>()
+        .init_resource::<crate::authoring::WaterFileHandoff>()
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>();
+    let world = app.world_mut();
+    let root = world.spawn_empty().id();
+    let edit = pending(&session, Some(after.clone()), root);
+    adopt(&mut state, &mut session, &mut editor, edit).unwrap();
+    state.finish_stroke();
+
+    for (undoing, local) in [
+        (true, Some(Vec3::new(3., 4., 5.))),
+        (false, Some(Vec3::new(6., 2., 3.))),
+        (true, None),
+    ] {
+        let focus = local.map(|p| pose.transform_point(p));
+        world
+            .resource_mut::<TerrainVolumeStreamControl>()
+            .physics_focus = focus;
+        editor.undo_requested = undoing;
+        editor.redo_requested = !undoing;
+        world.insert_resource(editor);
+        world.insert_resource(session);
+        world.insert_resource(state);
+        if undoing && focus.is_some() {
+            // 等待流送的撤销遇到临时拖动姿态时，保留意图，不派发错误坐标的恢复任务。
+            use crate::ui::terrain_objects::TerrainObjectsEditorState;
+            world.init_resource::<TerrainObjectsEditorState>();
+            world
+                .resource_mut::<TerrainObjectsEditorState>()
+                .transforming = true;
+            world.run_system_once(lifecycle::history).unwrap();
+            assert!(world.resource::<SceneEditorState>().undo_requested);
+            assert!(world.resource::<VolumeAuthoringState>().work.is_none());
+            world
+                .resource_mut::<TerrainObjectsEditorState>()
+                .transforming = false;
+        }
+        world.run_system_once(lifecycle::history).unwrap();
+        assert_eq!(
+            world.resource::<TerrainVolumeStreamControl>().physics_focus,
+            focus
+        );
+        let received = FOCUS.take().expect("必须派发历史恢复");
+        match local {
+            Some(point) => assert!(received.unwrap().abs_diff_eq(point, 1e-4)),
+            None => assert!(received.is_none()),
+        }
+        editor = world.remove_resource::<SceneEditorState>().unwrap();
+        session = world.remove_resource::<EditorAuthoringSession>().unwrap();
+        state = world.remove_resource::<VolumeAuthoringState>().unwrap();
+        let work = state.work.take().unwrap();
+        let JobOutput::Prepared(result) = bevy::tasks::block_on(work.task).unwrap() else {
+            panic!()
+        };
+        let expected = if undoing { &before } else { &after };
+        assert!(Arc::ptr_eq(&result.snapshot.source, &expected.source));
+        let mut restored = pending(&session, Some(result.snapshot), root);
+        restored.bytes = Some(result.bytes);
+        restored.history = work.history;
+        adopt(&mut state, &mut session, &mut editor, restored).unwrap();
+        assert_eq!(
+            (session.undo.len(), session.redo.len()),
+            if undoing { (0, 1) } else { (1, 0) }
+        );
+    }
+}
+
+#[test]
 fn volume_undo_after_terrain_refocus_rejects_wrong_owner_and_rebuilds_partial_index() {
     use crate::authoring::volume_sculpt::test_terrain_canvas;
     let (mut session, mut state, mut editor) = fixture();

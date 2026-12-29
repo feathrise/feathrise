@@ -436,7 +436,8 @@ pub(super) fn brush(
         bounds: super::lifecycle::scene_bounds(&session).expect("上方已确认活动草稿"),
         next_index: draft.placements.placements.len(),
         ground: snapshot,
-        physics: stream.physics_focus,
+        // 普通笔触和空间路径共用世界坐标的玩家焦点。先转入地形源坐标，预览再减去体积记录原点。
+        physics: stream.physics_focus.map(|point| draft.terrain_point(point)),
         lods: stream.display_lods.clone(),
     };
     // 新区域真正建种子才向当前会话领号，等缺页、重开和续段不会消耗作者身份。

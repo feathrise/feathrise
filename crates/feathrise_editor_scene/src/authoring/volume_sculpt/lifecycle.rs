@@ -88,10 +88,12 @@ pub(super) fn history(
     files: Option<Res<FileWriteReservations>>,
     tools: Res<VolumeSculptTools>,
 ) {
-    if state.busy()
+    if !(editor.undo_requested || editor.redo_requested)
+        || state.busy()
         || stream.native_busy
         || session.saving
-        || !(editor.undo_requested || editor.redo_requested)
+        // 等流送的历史请求可能撞上地形拖动。与普通历史共用忙碌门，只在画布姿态稳定后恢复。
+        || terrain_selection.as_ref().is_some_and(|state| state.busy())
     {
         return;
     }
@@ -177,7 +179,8 @@ pub(super) fn history(
             return;
         }
         let folder = draft.terrain_folder().to_owned();
-        let physics = stream.physics_focus;
+        // 撤销和重做可能先切回所属地形。用已核对的当前画布转换玩家焦点，体积原点仍由预览扣除。
+        let physics = stream.physics_focus.map(|point| draft.terrain_point(point));
         let lods = stream.display_lods.clone();
         state.work = Some(Work {
             task: (tools.restore)(snapshot, folder, physics, lods),
