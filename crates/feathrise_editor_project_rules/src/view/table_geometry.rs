@@ -56,7 +56,7 @@ fn rules_table_cells_measure_at_their_actual_column_width() {
         .world_mut()
         .resource_mut::<Assets<Font>>()
         .add(Font::from_bytes(
-            feathrise_runtime::app::default_font::DEFAULT_FONT_BYTES.to_vec(),
+            feathrise_font::BYTES.to_vec(),
         ));
     app.world_mut().spawn((
         Camera2d,

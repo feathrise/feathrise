@@ -12,7 +12,7 @@ use bevy::{
     input::mouse::{AccumulatedMouseMotion, MouseWheel},
     prelude::*,
 };
-use feathrise_runtime::project::author_preview::wire;
+use feathrise_editor_protocol::author_preview as wire;
 use feathrise_editor_core::{ProjectBuildProfile, ProjectLaunchSettings};
 use feathrise_plugin_api::{RuntimePreview, Timeline};
 use std::{

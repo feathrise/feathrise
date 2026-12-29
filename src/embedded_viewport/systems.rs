@@ -711,6 +711,9 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
                             runtime.waiting_mode = None;
                             runtime.mode_started = None;
                             status.playing = mode == Mode::Playing;
+                            if mode == Mode::Editing {
+                                runtime.pending_edit = false;
+                            }
                             // 回执先到时旧心跳仍可能留在观测值中；等待下一条心跳建立本模式基线。
                             status.observed_mode = None;
                             status.applied_revision = status.applied_revision.max(revision);
@@ -745,6 +748,11 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
                         code,
                         message,
                     } => {
+                        // 只有工程明确恢复了原玩法窗口，才允许在同一会话重新返回。旧回执不能释放新请求。
+                        let restored = code == feathrise_editor_protocol::RETURN_REJECTED_PLAYING;
+                        if restored && runtime.waiting_mode != Some((request_id, Mode::Editing)) {
+                            continue;
+                        }
                         let error = format!("{code}：{message}");
                         if runtime.cinematic.fail(request_id) { feedback(world, &error); continue; }
                         if runtime.waiting_mode.is_some_and(|(id, _)| id == request_id) {
@@ -758,6 +766,13 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
                             }
                             runtime.waiting_mode = None;
                             runtime.mode_started = None;
+                            if restored && status.playing && !runtime.close_return_requested
+                                && !runtime.exit_requested && runtime.code_apply.is_none()
+                            {
+                                // 返回失败只反馈本次操作。保留独立故障，也不误清同号的快照。
+                                feedback(world, &error);
+                                continue;
+                            }
                         }
                         if runtime.snapshot_in_flight == Some(request_id) {
                             runtime.snapshot_in_flight = None;
@@ -770,7 +785,9 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
                     Message::RequestMode { mode } => {
                         if mode == Mode::Editing {
                             runtime.pending_play = false;
-                            runtime.pending_edit = true;
+                            // F12 可能已先发出返回。合并同向请求，保留进玩法途中或邮箱满时的首次返回。
+                            runtime.pending_edit = runtime.waiting_mode
+                                .map_or(status.playing, |(_, target)| target == Mode::Playing);
                         } else if !status.playing && runtime.hotpatch.flight.is_none() {
                             if let Some(reason) = play_blocker(world) {
                                 feedback(world, &reason);
