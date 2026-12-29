@@ -119,6 +119,9 @@ fn reject_original_game_packages(names: &BTreeSet<String>) -> Result<(), String>
         "rpg_world_content", "rpg_item_core", "rpg_production_core", "rpg_faction",
         "rpg_economy_model", "rpg_narrative_model", "rpg_content_id",
         "rpg_constants", "rpg_map_content", "rpg_state",
+        // 数据、菜单和预览都可单独接入，不能只靠原装配包的名字识别私有依赖。
+        "rpg_content_model", "rpg_map_model", "rpg_menu_ui", "rpg_game_scene",
+        "rpg_game_interaction", "rpg_project_player", "rpg_project_preview",
     ] {
         if names.contains(name) {
             return Err(format!("正式工程依赖错误地包含原项目私有包{name}"));
@@ -232,14 +235,18 @@ mod tests {
 
     #[test]
     fn generated_project_rejects_original_game_settings_theme_and_pak() {
-        let clean = BTreeSet::from(["feathrise_runtime".into(), "feathrise_ui_widgets".into()]);
+        let clean = BTreeSet::from([
+            "feathrise_runtime".into(), "feathrise_ui_widgets".into(), "rpg_menu_ui_custom".into(),
+        ]);
         assert!(reject_original_game_packages(&clean).is_ok());
         for private in ["rpg_settings", "rpg_ui_core", "rpg_asset_pack", "rpg_i18n", "rpg_menu", "rpg_camera", "rpg_camera_core", "rpg_input_gate",
             "rpg_character", "rpg_character_model", "rpg_character_state",
             "rpg_combat_core", "rpg_combat_model", "rpg_combat_runtime",
             "rpg_world_content", "rpg_item_core", "rpg_production_core", "rpg_faction",
             "rpg_economy_model", "rpg_narrative_model", "rpg_content_id",
-            "rpg_constants", "rpg_map_content", "rpg_state"] {
+            "rpg_constants", "rpg_map_content", "rpg_state",
+            "rpg_content_model", "rpg_map_model", "rpg_menu_ui", "rpg_game_scene",
+            "rpg_game_interaction", "rpg_project_player", "rpg_project_preview"] {
             let mut names = clean.clone();
             names.insert(private.into());
             assert!(reject_original_game_packages(&names).unwrap_err().contains(private));
