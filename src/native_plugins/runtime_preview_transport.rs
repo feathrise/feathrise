@@ -1,6 +1,6 @@
 //! 预览专用管道的唯一读写线程；固定容量反压，退出必须核对真实线程结束。
 use async_channel::{Receiver, Sender, TryRecvError, TrySendError};
-use feathrise_runtime::project::author_preview::wire::{self, Packet};
+use feathrise_editor_protocol::author_preview::{self as wire, Packet};
 use std::{
     fs::File,
     thread::{self, JoinHandle},

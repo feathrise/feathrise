@@ -24,6 +24,48 @@ fn play_confirmation_rechecks_declared_runtime_packages_including_aliases() {
     packages::check_runtime_dependencies(fixture.project(), &[]).unwrap();
 }
 
+#[test]
+fn runtime_dependencies_count_raw_descriptor_bytes_and_keep_cargo_limit() {
+    use feathrise_project::{DESCRIPTOR_FILE_NAME, DESCRIPTOR_MAX_BYTES, LEGACY_DESCRIPTOR_FILE_NAME};
+
+    let fixture = Fixture::new();
+    let required = ["example_runtime".to_owned()];
+    let check = || packages::check_runtime_dependencies(fixture.project(), &required);
+    // 先留有效的旧清单，正式清单超限时也不能回退。单个 BOM 计入文件长度。
+    for (name, source, limit) in [
+        ("Cargo.toml", "[dependencies]\nexample_runtime='1'\n", 256 * 1024),
+        (LEGACY_DESCRIPTOR_FILE_NAME, "\u{feff}{\"cargo_manifest\":\"Cargo.toml\"}", DESCRIPTOR_MAX_BYTES),
+        (DESCRIPTOR_FILE_NAME, "\u{feff}cargo_manifest = 'Cargo.toml'\n", DESCRIPTOR_MAX_BYTES),
+    ] {
+        let path = fixture.project().join(name);
+        let mut bytes = source.as_bytes().to_vec();
+        bytes.resize(limit + 1, b' ');
+        fs::write(&path, &bytes[..limit]).unwrap();
+        check().unwrap();
+        fs::write(&path, &bytes).unwrap();
+        let error = check().unwrap_err();
+        assert!(error.contains(&limit.to_string()), "{name}: {error}");
+        assert!(fixture.catalog(PluginScope::Project).warnings.contains(&error));
+        fs::write(&path, &bytes[..limit]).unwrap();
+    }
+}
+
+#[test]
+fn legacy_plugin_json_keeps_its_own_read_limit() {
+    let fixture = Fixture::new();
+    let path = legacy_package(&fixture).join("plugin.json");
+    let mut bytes = fs::read(&path).unwrap();
+    bytes.resize(128 * 1024, b' ');
+    fs::write(&path, &bytes).unwrap();
+    assert_eq!(fixture.catalog(PluginScope::Project).entries[0].id, "fixture.legacy");
+    bytes.push(b' ');
+    fs::write(&path, &bytes).unwrap();
+    // 超限后仍显示待迁移的目录，但不采用其中的插件 ID。
+    let catalog = fixture.catalog(PluginScope::Project);
+    assert!(catalog.entries[0].legacy);
+    assert_eq!(catalog.entries[0].id, "old-package");
+}
+
 fn legacy_package(fixture: &Fixture) -> PathBuf {
     let legacy = fixture.project().join("plugins/old-package");
     fs::create_dir_all(&legacy).unwrap();

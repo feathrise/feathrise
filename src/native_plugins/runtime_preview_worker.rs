@@ -1,7 +1,7 @@
 //! 真实工程预览的后台所有者：复用普通构建、核对当前EXE SHA、独占Job并确认全部线程退出。
 use super::{Event, Request, transport::Transport};
 use crate::{build_process::BuildControl, native_process::JobProcess, project::Project};
-use feathrise_runtime::project::author_preview::wire::Packet;
+use feathrise_editor_protocol::author_preview::Packet;
 use feathrise_editor_core::ProjectBuildProfile;
 use sha2::{Digest, Sha256};
 use std::{
@@ -335,7 +335,7 @@ pub(super) fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use feathrise_runtime::project::author_preview::wire;
+    use feathrise_editor_protocol::author_preview as wire;
     use std::io::Cursor;
 
     fn packet(message: &str, revision: u64, kind: &str) -> Packet {

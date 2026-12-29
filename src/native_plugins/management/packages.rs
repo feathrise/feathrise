@@ -1552,7 +1552,8 @@ pub(in crate::native_plugins) fn check_runtime_dependencies(root: &Path, require
 fn project_dependencies(root: &Path) -> Result<BTreeSet<String>, String> {
     let relative = if let Some(name) = crate::project::find_descriptor_name(root)? {
         let descriptor = checked_child(root, Path::new(name), true)?;
-        let bytes = read_limited(&descriptor, MAX_JSON)?;
+        // 工程清单和打开工程时共用原始字节上限，插件自身的 JSON 预算独立。
+        let bytes = read_limited(&descriptor, feathrise_project::DESCRIPTOR_MAX_BYTES)?;
         let value: serde_json::Value = feathrise_project::parse_descriptor(name, &bytes)?;
         value
             .get("cargo_manifest")

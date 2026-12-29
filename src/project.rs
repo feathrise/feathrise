@@ -62,17 +62,7 @@ struct ProjectManifest {
     startup_scene: Option<context::SceneSelection>,
 }
 
-/// 同一工程只有一个生效清单。旧名称仅用于首次打开时迁移。
-pub(crate) fn find_descriptor_name(root: &Path) -> Result<Option<&'static str>, String> {
-    for name in DESCRIPTOR_NAMES {
-        match std::fs::symlink_metadata(root.join(name)) {
-            Ok(_) => return Ok(Some(name)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
-            Err(error) => return Err(format!("工程清单不可读：{error}")),
-        }
-    }
-    Ok(None)
-}
+pub(crate) use feathrise_project::find_descriptor_name;
 
 pub(crate) fn descriptor_name(root: &Path) -> Result<&'static str, String> {
     find_descriptor_name(root)?.ok_or_else(|| "工程根缺少 feathrise.toml 清单".into())
@@ -354,6 +344,26 @@ mod tests {
             project.manifest,
             fixture.0.join("Cargo.toml").canonicalize().unwrap()
         );
+    }
+
+    #[test]
+    fn editor_rejects_a_second_bom_without_rewriting_the_manifest() {
+        for name in [TOML_DESCRIPTOR, LEGACY_DESCRIPTOR] {
+            let fixture = Fixture::new();
+            if name == LEGACY_DESCRIPTOR {
+                fixture.write_legacy_manifest(LEGACY_SDK_ABI, "Cargo.toml");
+            }
+            let path = fixture.0.join(name);
+            let original = fs::read(&path).unwrap();
+            let bom = "\u{feff}".as_bytes();
+            let invalid = [bom, bom, &original].concat();
+            fs::write(&path, &invalid).unwrap();
+            assert!(open_for_editor(&fixture.0).is_err(), "{name}");
+            assert_eq!(fs::read(&path).unwrap(), invalid);
+
+            fs::write(&path, [bom, &original].concat()).unwrap();
+            assert_eq!(open_for_editor(&path).unwrap(), open(&fixture.0).unwrap());
+        }
     }
 
     #[test]

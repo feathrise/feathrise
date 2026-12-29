@@ -105,10 +105,86 @@ fn take_mode(fixture: &Fixture, expected: Mode) -> u64 {
     request_id
 }
 
-fn acknowledge_mode(fixture: &Fixture, request_id: u64, mode: Mode) {
-    fixture.events.send(Event::Protocol(Envelope::new(identity(), request_id, Message::ModeApplied {
+fn acknowledge_mode(fixture: &Fixture, sequence: u64, request_id: u64, mode: Mode) {
+    fixture.events.send(Event::Protocol(Envelope::new(identity(), sequence, Message::ModeApplied {
         request_id, mode, revision: 0, world_id: 55,
     }))).unwrap();
+}
+
+fn reject_return(fixture: &Fixture, sequence: u64, request_id: u64) {
+    fixture.events.send(Event::Protocol(Envelope::new(identity(), sequence, Message::Failure {
+        request_id, code: feathrise_editor_protocol::RETURN_REJECTED_PLAYING.into(),
+        message: "交接失败，原玩法窗口已恢复".into(),
+    }))).unwrap();
+}
+
+fn request_return(fixture: &Fixture, sequence: u64) {
+    fixture.events.send(Event::Protocol(Envelope::new(identity(), sequence, Message::RequestMode {
+        mode: Mode::Editing,
+    }))).unwrap();
+}
+
+#[test]
+fn restored_window_can_return_and_play_again_without_restarting_the_session() {
+    let mut fixture = fixture();
+    fixture.world.resource_mut::<EmbeddedStatus>().pid = 0;
+    publish_f12(&mut fixture, true);
+    fixture.schedule.run(&mut fixture.world);
+    let first = take_mode(&fixture, Mode::Editing);
+    // 作者按 F12 后，游戏收到 SetMode 前也可能按 X。不能给同一次返回又排一个请求。
+    request_return(&fixture, 1);
+    fixture.schedule.run(&mut fixture.world);
+    assert!(!fixture.world.non_send::<Runtime>().pending_edit);
+    reject_return(&fixture, 2, first);
+    fixture.schedule.run(&mut fixture.world);
+    let status = fixture.world.resource::<EmbeddedStatus>();
+    assert!(status.playing && status.error.is_none());
+    assert!(!fixture.world.resource::<EmbeddedAuthorInput>().blocked());
+    assert!(fixture.commands.try_recv().is_err());
+
+    // 再按游戏工具条返回。旧失败不能释放本次等待，只有匹配的模式回执才交还编辑。
+    request_return(&fixture, 3);
+    fixture.schedule.run(&mut fixture.world);
+    let retry = take_mode(&fixture, Mode::Editing);
+    assert_ne!(first, retry);
+    reject_return(&fixture, 4, first);
+    fixture.schedule.run(&mut fixture.world);
+    assert_eq!(fixture.world.non_send::<Runtime>().waiting_mode, Some((retry, Mode::Editing)));
+    request_return(&fixture, 5);
+    acknowledge_mode(&fixture, 6, retry, Mode::Editing);
+    fixture.schedule.run(&mut fixture.world);
+    assert!(!fixture.world.resource::<EmbeddedStatus>().playing);
+    assert!(fixture.commands.try_recv().is_err());
+    publish_f12(&mut fixture, false);
+    fixture.schedule.run(&mut fixture.world);
+    let play = take_mode(&fixture, Mode::Playing);
+    acknowledge_mode(&fixture, 7, play, Mode::Playing);
+    fixture.schedule.run(&mut fixture.world);
+    let status = fixture.world.resource::<EmbeddedStatus>();
+    assert!(status.playing && status.error.is_none() && !fixture.control.is_cancelled());
+    assert_eq!((status.world_id, status.starts, status.completed), (55, 0, 0));
+    assert_eq!(fixture.world.non_send::<Runtime>().identity.as_ref(), Some(&identity()));
+    assert_draft_preserved(&fixture.world);
+    finish_worker(&mut fixture);
+}
+
+#[test]
+fn restored_window_does_not_clear_an_independent_failure_or_prevent_close() {
+    let mut fixture = fixture();
+    publish_f12(&mut fixture, true);
+    fixture.schedule.run(&mut fixture.world);
+    let id = take_mode(&fixture, Mode::Editing);
+    fixture.world.resource_mut::<EmbeddedStatus>().error = Some("独立故障".into());
+    reject_return(&fixture, 1, id);
+    fixture.schedule.run(&mut fixture.world);
+    assert_eq!(fixture.world.resource::<EmbeddedStatus>().error.as_deref(), Some("独立故障"));
+    assert!(!crate::embedded_viewport::return_to_edit_before_close(&mut fixture.world));
+    fixture.schedule.run(&mut fixture.world);
+    reject_return(&fixture, 2, take_mode(&fixture, Mode::Editing));
+    fixture.schedule.run(&mut fixture.world);
+    assert!(fixture.control.is_cancelled());
+    assert_draft_preserved(&fixture.world);
+    finish_worker(&mut fixture);
 }
 
 #[test]
@@ -143,7 +219,7 @@ fn f12_stop_only_is_consumed_during_and_on_ack_of_return_to_editing() {
     fixture.schedule.run(&mut fixture.world);
     assert!(!fixture.world.non_send::<Runtime>().pending_edit);
     publish_f12(&mut fixture, true);
-    acknowledge_mode(&fixture, id, Mode::Editing);
+    acknowledge_mode(&fixture, id, id, Mode::Editing);
     fixture.schedule.run(&mut fixture.world);
     let runtime = fixture.world.non_send::<Runtime>();
     assert!(runtime.waiting_mode.is_none() && !runtime.pending_play && !runtime.pending_edit);
@@ -167,7 +243,7 @@ fn fresh_f12_can_play_and_return_on_the_same_worker_after_real_mode_acknowledgem
         fixture.schedule.run(&mut fixture.world);
         let id = take_mode(&fixture, mode);
         assert_eq!(fixture.world.resource::<EmbeddedStatus>().playing, stop_only);
-        acknowledge_mode(&fixture, id, mode);
+        acknowledge_mode(&fixture, id, id, mode);
         fixture.schedule.run(&mut fixture.world);
         let status = fixture.world.resource::<EmbeddedStatus>();
         assert!(status.active && status.ready && status.world_id == 55);
@@ -226,7 +302,7 @@ fn healthy_editing_ack_and_cancel_clear_close_budget_without_stopping_world() {
     let request_id = take_mode(&fixture, Mode::Editing);
     // 同一帧先采用可靠ACK，再检查过期时钟；健康的成功返回不能被迟到超时误杀。
     fixture.world.non_send_mut::<Runtime>().close_return_started = Some(Instant::now() - Duration::from_secs(6));
-    acknowledge_mode(&fixture, request_id, Mode::Editing);
+    acknowledge_mode(&fixture, request_id, request_id, Mode::Editing);
     fixture.schedule.run(&mut fixture.world);
     assert!(crate::embedded_viewport::return_to_edit_before_close(&mut fixture.world));
     assert!(!crate::native_project_close::authorize_exit(&mut fixture.world, true));
