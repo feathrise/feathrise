@@ -49,7 +49,7 @@ mod handoff_helpers; // 水域文件事件代次基线保持独立小型纯辅�
 mod output_paths; // 水输出与场景全部其他权威/引用资产在首写入前统一检查碰撞。
 mod placement_handoff; // 摆放内容变化检测后的正式发布、严格新修订门和原样失败重建。
 mod portal_handoff; // 传送图立即发布并在正式新Ready修订前保留作者预览。
-use feathrise_editor_scene_model::source_glbs::scene_native_merge; // 主场景原生网格候选与摆放草稿共用一次保存。
+use feathrise_editor_scene_glb::scene_native_merge; // 主场景原生网格候选与摆放草稿共用一次保存。
 mod start; // 保存请求门与单一IO任务启动独立于完成采用路径。
 mod surface_publish; // 地表定义与权重只按后台真实变化证据定向发布。
 pub(crate) mod transaction; // 场景与全局派生目录共享跨文件stage、原子发布和失败逆序回滚。

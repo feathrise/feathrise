@@ -13,5 +13,5 @@ test-support = ["feathrise_editor_scene_model/test-support"]
 bevy = { workspace = true }
 feathrise_editor_core = { workspace = true }
 feathrise_editor_scene_model = { workspace = true }
-feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_animation_data = { workspace = true }
 feathrise_editor_ui = { workspace = true }

@@ -1,5 +1,11 @@
 //! 场景保留联合保存和选中对象适配，草稿身份由场景模型共享，后台编辑由源文件插件提供。
 pub(crate) use feathrise_editor_scene_model::source_glbs::*;
+pub(crate) use feathrise_editor_scene_glb::{append_primitive, read_node_async};
+pub(crate) use feathrise_editor_scene_files::{SourceGlbSave, freeze_baseline_async, source_path};
+#[cfg(test)]
+pub(crate) use feathrise_editor_scene_glb::{read_mesh, read_node};
+#[cfg(test)]
+pub(crate) use feathrise_editor_scene_files::{freeze_bytes, freeze_source};
 pub(crate) mod deletion;
 pub(crate) mod surface;
 
@@ -101,7 +107,7 @@ mod integration_tests {
             let cancel = AtomicBool::new(false);
             let next = NativeChange::Positions(vec![change].into()).edit_document(
                 &scene.document, scene.node, expected_mesh, &cancel).unwrap().unwrap();
-            let prepared = bevy::tasks::block_on(scene.commit_document(&root, &cancel, next, surface::MeshCommitKind::Geometry)).unwrap();
+            let prepared = bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &root, &cancel, next, surface::MeshCommitKind::Geometry)).unwrap();
             (prepared, moved)
         };
         let (prepared, moved) = move_first(&draft, &target, Vec3::Z * 0.25);

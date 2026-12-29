@@ -284,7 +284,6 @@ fn project_save_rechecks_inactive_glb_transfer_before_launch() {
 #[test]
 fn scene_glb_delete_holds_animation_writes_until_physical_receipt() {
     use crate::{
-        authoring::source_glbs::deletion::GlbDeletion,
         ui::{asset_preview::{AnimationEditorState, DocumentState, animation::project_close}, file_manager::FileWriteReservations},
     };
     use feathrise_editor_animation_model::{assembly::AnimationOperations, data::tests::test_document, resources::Session};
@@ -295,7 +294,7 @@ fn scene_glb_delete_holds_animation_writes_until_physical_receipt() {
         app.add_plugins(feathrise_editor_source_glb::SourceGlbPlugin);
         let source = root.join("disposable.glb");
         std::fs::write(&source, b"frozen source for the permanent GLB deletion transaction").unwrap();
-        let deletion = GlbDeletion::capture(root, "removed-placement".into(), "disposable.glb".into()).unwrap();
+        let deletion = feathrise_editor_scene_files::capture_deletion(root, "removed-placement".into(), "disposable.glb".into()).unwrap();
         {
             let mut author = app.world_mut().resource_mut::<EditorAuthoringSession>();
             std::sync::Arc::make_mut(&mut author.draft.as_mut().unwrap().glb_deletions)

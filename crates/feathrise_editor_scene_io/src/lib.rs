@@ -3,6 +3,7 @@ mod create;
 mod delete;
 mod global;
 mod load;
+mod main_glb;
 mod preflight;
 mod private_roots;
 mod publish;
@@ -18,6 +19,7 @@ pub struct SceneIoPlugin;
 pub const SCENE_IO: SceneIo = SceneIo {
     create: create::create_scene,
     load: |request| Box::pin(load::load_scene(request)),
+    read_main_scene_glb: |path, relative| Box::pin(main_glb::read_main_scene_glb(path, relative)),
     check_references: save::check_references,
     prepare_water: preflight::prepare_water_files,
     commit: save::commit,

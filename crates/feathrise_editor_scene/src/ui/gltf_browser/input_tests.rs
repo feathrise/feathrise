@@ -1,5 +1,6 @@
 //! 场景树真实输入回归，验证类型图标和箭头开合、名称选择。
 
+use feathrise_editor_scene_glb::motion::SceneMotionGlb;
 use crate::ui::gltf_browser::mounted::MountedRow;
 use super::super::{EditorGltfBrowserEntry, EditorGltfMeshSelection};
 use super::*;

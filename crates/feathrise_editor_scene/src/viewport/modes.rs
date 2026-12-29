@@ -40,6 +40,15 @@ pub(crate) fn validation_press_mode(world: &mut World, mode: ViewportMode) -> Re
     Ok(entity)
 }
 #[cfg(test)]
+pub(crate) fn install_mesh_menu_test(app: &mut App) {
+    use crate::authoring::mesh_edit::MeshEditInput;
+    app.init_resource::<mesh_edit_ui::MeshAdvancedMenuState>()
+        .add_systems(Update, (mesh_edit_ui::input, ui::mesh_tool_input).chain()
+            .in_set(SceneEditorSystemSet::Input).before(MeshEditInput))
+        .add_systems(Update, mesh_edit_ui::style.after(MeshEditInput));
+}
+
+#[cfg(test)]
 pub fn install_snapshot_controls(app: &mut App) {
     // 工作台会在渲染插件完成初始化后挂载控件，共用网格插件的操作表即可。
     app.insert_resource(feathrise_editor_mesh::OPERATIONS)

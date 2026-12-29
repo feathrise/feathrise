@@ -96,6 +96,7 @@ pub(super) struct NativeContext<'w, 's> {
     scene_tabs: Option<ResMut<'w, crate::ui::scene_documents::SceneDocuments>>,
 }
 
+const RETRY_OBJECT: &str = "网格操作未执行，请在画面同步后重试";
 const WAIT_CANVAS: &str = "正在等待 GLB 画布与草稿同步";
 const WAIT_ENTRY: &str = "正在准备网格，Tab 或 Esc 取消";
 const WAIT_NODE: &str = "正在等待选中节点与 GLB 草稿同步，Esc 取消等待";
@@ -217,6 +218,8 @@ fn native_write_blocker(writes: Option<&FileWriteReservations>, origin: &NativeO
 pub(super) struct Controls<'w, 's> {
     operations: Res<'w, MeshOperations>,
     dispatcher: Res<'w, MeshSessionOps>,
+    // 只暂存标记意图。弱引用不会延长旧网格的寿命，重读同号节点也不会继承点击。
+    waiting_mark: Local<'s, Option<std::sync::Weak<super::native_source::NativeSource>>>,
     keyboard: ResMut<'w, ButtonInput<KeyCode>>,
     pointer: feathrise_editor_ui::CanvasPointer<'w, 's>,
     uv_pointer: super::uv_input::Pointer<'w, 's>,
@@ -253,7 +256,8 @@ pub(super) fn handle_input(
 fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<MeshEditState>)>,
     editor: &mut SceneEditorState, mut session: ResMut<EditorAuthoringSession>, controls: Controls,
     owners: &mut ParamSet<(MeshEditExternalOwners, NativeContext)>, mut world: EditWorld) {
-    let Controls { operations, dispatcher, mut keyboard, pointer, uv_pointer, viewport, mode, batch, selection, guard, standalone, writes } = controls;
+    let Controls { operations, dispatcher, mut waiting_mark, mut keyboard, pointer, uv_pointer, viewport, mode, batch, selection, guard, standalone, writes } = controls;
+    let previous_mark = waiting_mark.take(); // 任何中途退出、失焦或换代都撤销旧意图。
     // 公共对象上下文也只读编辑模式状态；先提取常量大小的身份/门，再取得状态写权，避免读写冲突。
     let mouse = &*pointer.buttons;
     let (external_owns_mouse, menu_or_navigation) = {
@@ -640,6 +644,22 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         editor.status = "已取消等待，返回对象模式".into();
         return;
     }
+    // 菜单松手只有一帧。仅同一来源等待资产通知时续接，不能借同帧 G/R/S 的手势许可执行对象命令。
+    let mark = MeshEditAction::Object(ObjectAction::MarkOperand);
+    if request == Some(mark) || request.is_none() && previous_mark.is_some() {
+        let clicked = request.take().is_some();
+        if !protected && !cancel && !state.moving() && !mouse.just_pressed(MouseButton::Middle)
+            && !mouse.any_pressed([MouseButton::Middle, MouseButton::Right])
+            && let Some(current) = native_frame.filter(|f| !f.busy && state.matches_frame(f))
+            && let Some(source) = state.surface_source()
+            && (clicked || keyboard.get_just_pressed().next().is_none() && mouse.get_just_pressed().next().is_none()
+                && previous_mark.is_some_and(|old| old.ptr_eq(&Arc::downgrade(source)))) {
+            if current.waiting() {
+                *waiting_mark = Some(Arc::downgrade(source));
+            }
+            request = Some(mark);
+        }
+    }
     let intent = if protected { active::Intent::default() } else { (operations.input.read)(request, &keyboard, modified) };
     let requested_transform = intent.requested_transform;
     if state.waiting_pick.is_some() {
@@ -672,7 +692,7 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
         pointer_while_waiting = starting_while_waiting && requested_pointer;
         let waiting_gesture = frame.waiting() && (state.movement.is_some() || starting_while_waiting
             || surface_release && state.matches_frame(frame) && !frame.busy);
-        if !frame.ready() && !waiting_gesture {
+        if !frame.ready() && (!waiting_gesture || matches!(request, Some(MeshEditAction::Object(_)))) {
             // 进入阶段的后台网格读取不能被就绪门取消；换代后先认领新目标，再等待显示票据。
             if state.movement.is_some() { world.preview(None).cancel_move(&mut state); }
             if let Some(selection) = state.box_selection.take() { state.selected = selection.before; }
@@ -684,6 +704,15 @@ fn route(frame: SessionFrame, inputs: &mut ParamSet<(MoveInputContext, ResMut<Me
             if matches!(frame.projection, Projection::Failed(_)) {
                 state.waiting_pick = None;
                 state.cancel_surface_input();
+            } else if waiting_mark.is_none() && matches!(request, Some(MeshEditAction::Object(_))) {
+                // 只有同版标记允许续接，其他对象命令必须由用户重试。
+                editor.status = RETRY_OBJECT.into();
+                return;
+            } else if request.is_none() && frame.waiting() && state.matches_frame(frame)
+                && matches!(editor.status.as_str(), RETRY_OBJECT | super::objects::MARKED_B)
+            {
+                // 无关资源刷新不能把刚给出的操作回执换成通用提示。
+                return;
             }
             editor.status = frame.projection_message().into();
             return;

@@ -1,9 +1,12 @@
 //! 场景创建、复制、删除和拖动复用归类文件的乐观并发校验与回滚。
 use std::{io::ErrorKind, path::{Path, PathBuf}};
 use feathrise_editor_assets::files::atomic_write;
+use feathrise_editor_scene_model::browser::{
+    constants::SCENE_FOLDER_ASSET_PATH,
+    folders::{assign_scene_to_folder, decode_folder_document, encode_folder_document},
+    types::{SceneFolderDocument, SceneFolderFileSnapshot, SceneFolderWriteFailure},
+};
 use feathrise_scene_content::SceneId;
-use super::{constants::SCENE_FOLDER_ASSET_PATH, folders::{assign_scene_to_folder, decode_folder_document, encode_folder_document},
-    types::{SceneFolderDocument, SceneFolderFileSnapshot, SceneFolderWriteFailure}};
 
 /// 返回编辑器归类文件的绝对作者路径。
 pub fn folder_file_path(asset_root: &Path) -> PathBuf {
@@ -153,7 +156,7 @@ mod tests {
     use std::collections::BTreeMap; // 构造最小归属文档。
 
     use super::*; // 直接验证磁盘并发门与跨事务回滚。
-    use super::super::types::SceneFolderRecord; // 测试目标文件夹记录。
+    use feathrise_editor_scene_model::browser::{folders::move_folder, types::SceneFolderRecord};
 
     /// 在独立临时assets根创建归类事务测试目录。
     fn temporary_asset_root(label: &str) -> PathBuf {
@@ -204,7 +207,7 @@ mod tests {
         let original = encode_folder_document(&document).unwrap();
         std::fs::write(&path, &original).unwrap();
         assert!(
-            super::super::folders::move_folder(&mut document, "FOLDER-1", Some("FOLDER-3"))
+            move_folder(&mut document, "FOLDER-1", Some("FOLDER-3"))
                 .unwrap()
         );
         let saved = write_document_if_unchanged(&root, Some(original), document.clone()).unwrap();
@@ -263,5 +266,28 @@ mod tests {
         mutation.rollback().expect("后续场景事务失败时应恢复");
         assert_eq!(std::fs::read(&path).expect("旧文件恢复"), original); // 回滚恢复精确原字节。
         std::fs::remove_dir_all(&root).expect("应清理测试目录"); // 仅删除本测试唯一目录。
+    }
+
+    #[test]
+    fn assignment_removal_preserves_a_later_external_write_on_rollback() {
+        let root = temporary_asset_root("remove-rollback");
+        let path = folder_file_path(&root);
+        let scene = SceneId::parse("HN-01").unwrap();
+        assert!(prepare_scene_assignment_removal(&root, &scene).unwrap().is_none());
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut document = folder_document();
+        assign_scene_to_folder(&mut document, &scene, Some("FOLDER-1")).unwrap();
+        std::fs::write(&path, encode_folder_document(&document).unwrap()).unwrap();
+
+        let mutation = prepare_scene_assignment_removal(&root, &scene).unwrap().unwrap();
+        mutation.publish_checked().unwrap();
+        let mut external = std::fs::read(&path).unwrap();
+        assert!(!decode_folder_document(&external).unwrap().scene_folders.contains_key(scene.as_str()));
+        // 同一份合法文档只改空白，回滚也必须保留后来者的精确字节。
+        external.push(b'\n');
+        std::fs::write(&path, &external).unwrap();
+        assert!(mutation.rollback().is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), external);
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

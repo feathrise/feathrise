@@ -5,7 +5,11 @@
 use crate::ui::gltf_browser::mounted::MountedRow;
 mod cache; // 展开需求驱动的Scene0强句柄、有界轮询和热更缓存。
 mod cinematic_files;
-pub(crate) use feathrise_editor_scene_model::tree::content; // 场景引用和独立标签共用的 GLB 文件目录与稳定资源身份。
+// 场景引用、独立标签与属性面板共用目录。文件库只接管读盘，模型继续持有索引和行身份。
+pub(crate) mod content {
+    pub(crate) use feathrise_editor_scene_files::content::*;
+    pub(crate) use feathrise_editor_scene_model::tree::content::*;
+}
 pub(crate) mod mounted;
 pub(crate) use feathrise_editor_scene_model::tree::main_file;
 mod demand; // 作者历史结构观察和展开实例到唯一资产路径的纯需求计算。

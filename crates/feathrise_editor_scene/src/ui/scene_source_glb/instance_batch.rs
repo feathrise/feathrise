@@ -169,7 +169,7 @@ mod tests {
         let scene = open_node_fixture(&fixture.0, &baseline, &target).unwrap();
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let next = NativeChange::Positions(edits).edit_document(&scene.document, scene.node, mesh, &cancel).unwrap().unwrap();
-        let geometry = bevy::tasks::block_on(scene.commit_document(&fixture.0, &cancel, next, MeshCommitKind::Geometry)).unwrap().after;
+        let geometry = bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &fixture.0, &cancel, next, MeshCommitKind::Geometry)).unwrap().after;
 
         assert!(compatible_draft(&baseline, "scene.glb", &file_hash, &content_hash));
         assert!(compatible_draft(&geometry, "scene.glb", &file_hash, &content_hash));

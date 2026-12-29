@@ -28,6 +28,7 @@ pub(in crate::authoring::blender_mesh) fn adopt_model_save(
     inspection.owners.push(Owner { slot, path: relative.clone(), main_file: true });
     inspection.verify_owners(world)?;
     // 权威的模型回执已经落盘。按场景原读取协议重建摆放、目录与动画，并复核相同源字节。
+    let read_main_scene_glb = world.resource::<SceneIo>().read_main_scene_glb;
     let running = IoTaskPool::get().spawn(async move {
         let (expected, saved) = AsyncComputeTaskPool::get().spawn(async move { (bytes_hash(&saved), saved) }).await;
         if expected == baseline {

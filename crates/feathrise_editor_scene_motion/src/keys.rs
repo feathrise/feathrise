@@ -2,7 +2,7 @@
 
 use bevy::math::Quat;
 use bevy::{prelude::App, tasks::AsyncComputeTaskPool};
-use feathrise_editor_animation_model::{data::key_edit::{self, Change}, types::KeySelection};
+use feathrise_editor_animation_data::data::{key_edit::{self, Change}, KeySelection};
 use feathrise_editor_scene_model::motion::{SceneMotionDocument, SceneMotionKey, SceneMotionTrack, keys::*};
 use std::{collections::BTreeMap, sync::Arc};
 

@@ -104,7 +104,7 @@ pub(in super::super) enum Stage {
     Light(Case, lights::Step),
     WindZone(wind_zone::Step),
     RootVisible(Case), ExpandSource(u8), Mode(ViewportMode), Undo(Case), Restored(Case),
-    PickDirectory(u8, u8), PickFile(u8), ConfirmFile(u8),
+    PickDirectory(u8, u8), PickFile(Option<(Entity, bool)>), ConfirmFile(u8),
     MoveMesh(u8), MeshMoved, MeshRestored, MeshRedone, MeshReset,
     MotionLayout, MotionScreenshot, SelectParent(u8),
 }
@@ -376,21 +376,35 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, cube: &str, revision
         Stage::PickDirectory(press, frame) => {
             let Some((id, directory)) = ready_picker(world) else { return Ok(false); };
             if directory.ends_with("scene") {
-                Stage::PickFile(0)
+                Stage::PickFile(None)
             } else {
                 let Some(row) = picker_row(world, id, "scene") else { return Ok(false); };
                 if let Some(next) = click_control(world, row, frame)? { Stage::PickDirectory(press, next) }
                 else if press == 0 { Stage::PickDirectory(1, 0) }
-                else { Stage::PickFile(0) }
+                else { Stage::PickFile(None) }
             }
         }
-        Stage::PickFile(frame) => {
+        Stage::PickFile(mut click) => {
             let Some((id, _)) = ready_picker(world) else { return Ok(false); };
             let Some(row) = picker_row(world, id, chosen_glb::asset_path()) else { return Ok(false); };
-            click_control(world, row, frame)?.map_or(Stage::ConfirmFile(0), Stage::PickFile)
+            // 目录切换会重用文件行。与天空贴图选择共用真实悬停、按下、释放，不能靠帧数推断选中。
+            let (window, _) = pointer_context(world, row)?;
+            if crate::ui::file_manager_validation::click(world, &mut click, window, Some(row)) {
+                Stage::ConfirmFile(0)
+            } else { Stage::PickFile(click) }
         }
         Stage::ConfirmFile(frame) => {
             let Some((id, _)) = ready_picker(world) else { return Ok(false); };
+            if frame == 0 {
+                let files = world.resource::<FileManagerState>();
+                let window = files.active(id).ok_or("GLB 选择窗口已关闭")?;
+                let sessions = world.resource::<feathrise_editor_file_manager_model::browser::BrowserSessions>();
+                if sessions.picker_glb(window) != Some(chosen_glb::asset_path()) {
+                    let session = sessions.sessions.get(&id);
+                    return Err(format!("选择 GLB 后路径不匹配，目录版本 {}，列表 {:?}，选中 {:?}，路径 {:?}",
+                        window.revision, session.map(|s| (s.applied, s.assets)), window.selected_picker_index(), sessions.picker_glb(window)));
+                }
+            }
             let Some(button) = world.query::<(Entity, &FileManagerButton)>().iter(world).find_map(|(entity, button)| {
                 (button.window == Some(id) && button.action == FileAction::ChooseClip && ui_visible(world, entity)
                     && world.get::<bevy::ui::InteractionDisabled>(entity).is_none()).then_some(entity)

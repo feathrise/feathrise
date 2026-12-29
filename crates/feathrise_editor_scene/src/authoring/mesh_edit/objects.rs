@@ -9,6 +9,8 @@ use feathrise_editor_scene_model::{source_glbs::SourceGlbIdentity, tree::TreeIte
 use feathrise_editor_ui::localization::EditorLocale;
 use std::sync::{Arc, Weak, atomic::AtomicBool};
 
+pub(super) const MARKED_B: &str = "已标记 B，按 Tab 返回对象模式，再进入同一文档中的网格 A";
+
 enum Owner {
     File { binding: TreeItemBinding, document: Weak<AnimationDocument> },
     Scene { edits: SourceGlbIdentity, revision: u64, index: usize, id: String, hash: String, main: bool },
@@ -92,7 +94,7 @@ impl MeshEditState {
             ClearOperand => { self.operand = None; return Ok("已清除 B".into()); }
             MarkOperand => {
                 self.operand = Some(Operand::mark(self)?);
-                return Ok("已标记 B，按 Tab 返回对象模式，再进入同一文档中的网格 A".into());
+                return Ok(MARKED_B.into());
             }
             _ => {}
         }
@@ -120,7 +122,7 @@ impl MeshEditState {
             let result = if let Some(b) = other {
                 let prepared = match &change {
                     Some(MainMeshChange::Consume { record, .. }) =>
-                        Some(scene.as_ref().ok_or("场景文档已变化")?.with_operand(record, cancel)?),
+                        Some(feathrise_editor_scene_glb::surface::with_operand(scene.as_deref().ok_or("场景文档已变化")?, record, cancel)?),
                     _ => None,
                 };
                 let (document, b) = prepared.as_ref().map_or((document, b), |(doc, index)| (doc.as_ref(), *index));

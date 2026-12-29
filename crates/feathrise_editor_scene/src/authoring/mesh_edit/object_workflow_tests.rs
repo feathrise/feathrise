@@ -2,8 +2,13 @@
 use super::*;
 use crate::authoring::save::batch::{MainGlbDraft, prepare_main_glb_write};
 use crate::ui::gltf_browser::EditorGltfBrowserState;
+use crate::ui::asset_preview::AssetPreviewState;
+use crate::ui::mesh_display::Projection;
 use feathrise_scene_glb::read_scene_placements;
 use MeshEditAction::Object;
+
+#[path = "object_menu_tests.rs"]
+mod menu;
 
 fn records(app: &App) -> &[ScenePlacementRecord] {
     &app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements.placements
@@ -157,10 +162,28 @@ fn select(app: &mut App, node: Entity, index: usize) {
     fixture::step(app, node, Vec2::ZERO);
     run_mesh_action(app, node, MeshEditAction::Toggle);
     assert!(app.world().resource::<MeshEditState>().active(), "{index} {}", app.world().resource::<SceneEditorState>().status);
+    wait_for_surface(app, node, index, deadline);
+}
+
+fn projection(state: &MeshEditState, preview: &AssetPreviewState) -> Projection {
+    let base = state.projection_base().expect("当前实例应有投影来源");
+    Projection::surface(Some(preview), &base.document, base.node, base.entity, base.world, true, true)
+}
+
+fn wait_for_surface(app: &mut App, node: Entity, index: usize, deadline: std::time::Instant) {
+    // 内置对象的工作网格可能先于画面就绪。与正式菜单输入一样，等待所选实例的同版表面。
+    loop {
+        match projection(app.world().resource(), app.world().resource()) {
+            Projection::Ready => break,
+            Projection::Failed(error) => panic!("对象 {index} 投影失败：{error}"),
+            _ => assert!(std::time::Instant::now() < deadline, "对象 {index} 的表面投影未就绪"),
+        }
+        fixture::step(app, node, Vec2::ZERO);
+    }
 }
 
 /// 两个新建的立方体都未落盘，独立展开时节点号相同。B 排在 A 之前，消费后 A 的下标会改变。
-fn pair() -> (App, Entity) {
+fn pair_scene() -> (App, Entity) {
     let (mut app, _, node) = app();
     install_history(&mut app);
     let map = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
@@ -177,8 +200,15 @@ fn pair() -> (App, Entity) {
         session.draft.as_mut().unwrap().placements.placements.push(item);
     }
     app.world_mut().resource_mut::<EditorAuthoringSession>().placement_structure_revision += 1;
+    (app, node)
+}
+
+fn pair() -> (App, Entity) {
+    let (mut app, node) = pair_scene();
     select(&mut app, node, 1);
     run_mesh_action(&mut app, node, Object(ObjectAction::MarkOperand));
+    assert!(app.world().resource::<MeshEditState>().object_action_available(ObjectAction::ClearOperand),
+        "未能标记 B：{}", app.world().resource::<SceneEditorState>().status);
     assert!(!app.world().resource::<MeshEditState>().object_action_available(ObjectAction::Join));
     run_mesh_action(&mut app, node, MeshEditAction::Toggle);
     assert!(!app.world().resource::<MeshEditState>().active());

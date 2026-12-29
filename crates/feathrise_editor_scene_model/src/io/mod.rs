@@ -20,6 +20,7 @@ use std::{path::Path, sync::atomic::AtomicBool};
 #[derive(Resource, Clone, Copy)]
 pub struct SceneIo {
     pub load: load::LoadScene,
+    pub read_main_scene_glb: main_glb::ReadMainSceneGlb,
     pub check_references: save::CheckReferences,
     pub prepare_water: save::WaterPreflight,
     pub commit: fn(save::SaveBatch<'_, '_>) -> Result<(), save::DraftSaveError>,

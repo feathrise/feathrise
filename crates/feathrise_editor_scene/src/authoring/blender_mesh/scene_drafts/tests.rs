@@ -1,8 +1,10 @@
 //! 场景 GLB 交接只处理目标作者版本，覆盖实际写盘、停放草稿、主摆放和过期确认。
 
+use feathrise_editor_scene_glb::motion::SceneMotionGlb;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bevy::tasks::{TaskPool, block_on};
+use feathrise_editor_scene_io::SCENE_IO;
 use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
 
 use crate::{
@@ -60,7 +62,7 @@ impl Fixture {
         std::fs::create_dir(path.parent().unwrap()).unwrap();
         let original = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
         std::fs::write(&path, &original).unwrap();
-        let disk = block_on(read_main_scene_glb(path, relative.clone())).unwrap();
+        let disk = block_on((SCENE_IO.read_main_scene_glb)(path, relative.clone())).unwrap();
         draft.source_glb_edits = SourceGlbEdits::for_scene(relative, disk.digest.clone(), disk.external)
             .with_placement_basis(disk.placement_basis);
         draft.placement_glb_hash = Some(disk.digest);
@@ -169,7 +171,7 @@ fn blender_final_main_export_waits_for_another_source_edit_and_keeps_its_history
     saved.placements[0].translation[0] += 2.0;
     let bytes = write_scene_placements_glb(&saved, &relative, None).unwrap();
     std::fs::write(&path, &bytes).unwrap();
-    let mut file = block_on(read_main_scene_glb(path, relative.clone())).unwrap();
+    let mut file = block_on((SCENE_IO.read_main_scene_glb)(path, relative.clone())).unwrap();
     block_on(file.prepare_adoption());
     let mut file = Some(file);
     let mut world = World::new();
@@ -238,6 +240,7 @@ fn cancelled_parked_main_save_waits_for_the_receipt_and_unlocks_only_its_documen
             draft: Some(draft), ..default()
         }));
         let mut world = World::new();
+        world.insert_resource(SCENE_IO);
         world.insert_resource(documents);
         world.insert_resource(SceneEditorState { open: true, ..default() });
         world.insert_resource(EditorAuthoringSession::default());
@@ -278,6 +281,7 @@ fn model_tab_save_refreshes_the_open_main_scene_from_its_exact_disk_receipt() {
     let relative = draft.placements_path();
     let path = fixture.0.join(&relative);
     let mut world = World::new();
+    world.insert_resource(SCENE_IO);
     world.insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() });
     let mut scene = inspect(&world, &fixture.0, &path).unwrap();
     wait(|| scene.poll(&world));
@@ -342,6 +346,7 @@ fn both_open_commands_reconcile_a_previously_saved_model_tab() {
     let mut documents = DocumentState::default();
     documents.set_asset_root_for_tests(fixture.0.clone());
     let mut app = App::new();
+    app.insert_resource(SCENE_IO);
     app.add_plugins(MinimalPlugins).init_resource::<SceneEditorNumericScrubMouseGuard>()
         .init_resource::<AssetPreviewWorkspace>().insert_resource(AssetPreviewState {
             selected_path: Some(relative.clone()), ..default()
@@ -479,6 +484,28 @@ fn a_written_receipt_keeps_a_newer_draft_of_the_same_file() {
 }
 
 #[test]
+fn failed_injected_main_read_keeps_the_scene_draft_and_file() {
+    let fixture = Fixture::new();
+    let (draft, original) = fixture.main_scene(Vec::new());
+    let path = fixture.0.join(draft.placements_path());
+    let digest = draft.placement_glb_hash.clone();
+    let mut world = World::new();
+    let mut io = SCENE_IO;
+    io.read_main_scene_glb = |_, _| Box::pin(async { Err("主场景读取注入失败".into()) });
+    world.insert_resource(io);
+    world.insert_resource(SceneEditorState { dirty: true, ..default() });
+    world.insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() });
+
+    let mut inspection = inspect(&world, &fixture.0, &path).unwrap();
+    let error = wait(|| inspection.poll(&world).map(Ok)).unwrap_err();
+    assert_eq!(error, "主场景读取注入失败");
+    let session = world.resource::<EditorAuthoringSession>();
+    assert!(!session.saving && world.resource::<SceneEditorState>().dirty);
+    assert_eq!(session.draft.as_ref().unwrap().placement_glb_hash, digest);
+    assert_eq!(std::fs::read(path).unwrap(), original);
+}
+
+#[test]
 fn a_saved_model_receipt_distinguishes_scene_edits_even_after_history_was_trimmed() {
     let fixture = Fixture::new();
     let (mut draft, _) = fixture.main_scene(vec![crate::viewport::placement_move::interaction_tests::record()]);
@@ -490,6 +517,7 @@ fn a_saved_model_receipt_distinguishes_scene_edits_even_after_history_was_trimme
     std::fs::write(&path, &saved).unwrap();
     draft.environment_dirty = true;
     let mut world = World::new();
+    world.insert_resource(SCENE_IO);
     world.insert_resource(SceneEditorState { dirty: true, ..default() });
     world.insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() });
     let inspect_saved = |world: &World| {
@@ -518,10 +546,11 @@ fn main_placement_discard_preserves_other_gltf_and_rejects_a_stale_confirmation(
     let other = fixture.stage(&source, "other.glb", "未保存的另一模型");
     draft.source_glb_edits = other.clone();
     let original_removed = fixture.model("removed.glb");
-    let deletion = source_glbs::deletion::GlbDeletion::capture(&fixture.0, "removed".into(), "removed.glb".into()).unwrap();
+    let deletion = feathrise_editor_scene_files::capture_deletion(&fixture.0, "removed".into(), "removed.glb".into()).unwrap();
     Arc::make_mut(&mut draft.glb_deletions).insert("removed".into(), deletion);
     let pending_files = draft.glb_deletions.clone();
     let mut world = World::new();
+    world.insert_resource(SCENE_IO);
     world.insert_resource(SceneEditorState { dirty: true, ..default() });
     world.insert_resource(EditorAuthoringSession {
         draft: Some(draft), undo: vec![source_command(source, other.clone())].into(), ..default()
@@ -546,6 +575,20 @@ fn main_placement_discard_preserves_other_gltf_and_rejects_a_stale_confirmation(
         before
     });
     assert!(clean.verify(&world).is_err());
+    // 确认窗打开后等长改写磁盘，放弃不能用盘点时的旧版清掉当前草稿。
+    let mut stale = inspect(&world, &fixture.0, &path).unwrap();
+    wait(|| stale.poll(&world));
+    let mut changed = original.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    std::fs::write(&path, &changed).unwrap();
+    let mut failed = resolve(&mut world, stale, false).unwrap();
+    let reply = wait(|| failed.poll(&mut world, |_| Ok(())).map(Ok));
+    assert!(reply.is_err_and(|error| error.contains("等待确认时已变化")));
+    assert_eq!(std::fs::read(&path).unwrap(), changed);
+    let session = world.resource::<EditorAuthoringSession>();
+    assert!(!session.saving && session.undo.len() == 3);
+    assert_ne!(session.draft.as_ref().unwrap().placements.placements[0], original_record);
+    std::fs::write(&path, &original).unwrap();
     let mut dirty = inspect(&world, &fixture.0, &path).unwrap();
     wait(|| dirty.poll(&world));
     assert!(dirty.has_drafts(), "同一个主 GLB 内的摆放变更必须进入交接确认");
@@ -638,6 +681,7 @@ fn failed_runtime_candidate_restores_the_preview_asset_and_keeps_author_history(
     let edited = draft.placements.placements[0].clone();
 
     let mut app = App::new();
+    app.insert_resource(SCENE_IO);
     app.add_plugins((MinimalPlugins, AssetPlugin::default())).init_asset::<ScenePlacementsAsset>()
         .add_message::<AssetEvent<SceneManifestAsset>>().add_message::<AssetLoadFailedEvent<SceneManifestAsset>>()
         .add_message::<AssetEvent<SceneWaterAsset>>().add_message::<AssetLoadFailedEvent<SceneWaterAsset>>()

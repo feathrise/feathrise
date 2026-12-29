@@ -8,7 +8,7 @@ pub(super) use super::files::PreparedLaunch;
 use super::files::{BlenderIo, BlenderProcess, DirectPoll, Export, Finished, Launch, LaunchGate, LaunchSource, MainSceneProcess, PublishedMesh};
 use adoption::{Author, Reload, adopt_direct, adopt_mesh};
 use crate::{
-    authoring::{EditorSceneDraft, blender_mesh::scene_drafts::HistoryPreparation, load::{MainSceneGlb, read_main_scene_glb}},
+    authoring::{EditorSceneDraft, blender_mesh::scene_drafts::HistoryPreparation, load::MainSceneGlb},
     resources::SceneEditorState,
     ui::file_manager::{FileManagerState, extend_blender},
     workbench::WorkbenchModel,
@@ -18,6 +18,7 @@ use bevy::{
     tasks::{IoTaskPool, Task, futures::check_ready}, world_serialization::WorldAsset,
 };
 use feathrise_editor_core::EditorSettings;
+use feathrise_editor_scene_model::io::SceneIo;
 use feathrise_scene_content::{SceneId, ScenePlacementRecord};
 use std::{path::Path, sync::Arc, time::{Duration, Instant}};
 use targets::{PlacementState, TargetKind};
@@ -320,6 +321,7 @@ impl Job {
                     if let Some(main) = &self.target.main {
                         let source = self.target.root().join(&main.relative);
                         let relative = main.relative.clone();
+                        let read_main_scene_glb = world.resource::<SceneIo>().read_main_scene_glb;
                         Some(Phase::ReadMain(IoTaskPool::get().spawn(async move {
                             let result = async {
                                 let mut file = read_main_scene_glb(source, relative).await?;

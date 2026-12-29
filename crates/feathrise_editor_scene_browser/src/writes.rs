@@ -1,10 +1,10 @@
 //! 输入阶段只冻结目标；目录插件持有批量去重、编码和单项磁盘写入的后台执行过程。
 use std::collections::BTreeSet;
 use bevy::{prelude::*, tasks::{IoTaskPool, AsyncComputeTaskPool}};
+use feathrise_editor_scene_files::transaction::write_snapshot_if_unchanged;
 use feathrise_editor_scene_model::browser::{
     folders::{batch_target_allowed, decode_folder_document, encode_folder_document},
     resources::{SceneFolderPersistence, SceneFolderWriteTask},
-    transaction::write_snapshot_if_unchanged,
     types::{SceneBrowserDropTarget, SceneBrowserEntry, SceneBrowserItem, SceneFolderBatchPhase,
         SceneFolderDocument, SceneFolderFileSnapshot},
 };

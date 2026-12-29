@@ -32,7 +32,7 @@ impl MeshEditState {
             let Some((next, change)) = edit(&document, node, &cancel)? else { return Ok(Prepared::Commit(None)); };
             if cancel.load(Ordering::Acquire) { return Err("已取消网格修改".into()); }
             let commit = if let Some(scene) = scene {
-                DocumentCommit::Scene(Box::new(scene.commit_mesh_edit(&root, &cancel, next, kind, change).await?))
+                DocumentCommit::Scene(Box::new(feathrise_editor_scene_glb::surface::commit_mesh_edit(&scene, &root, &cancel, next, kind, change).await?))
             } else {
                 DocumentCommit::File { after: next, kind }
             };

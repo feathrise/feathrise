@@ -4,6 +4,7 @@ use feathrise_editor_ui::UiInteraction;
 use super::*;
 use bevy::tasks::AsyncComputeTaskPool;
 use feathrise_editor_scene_browser::{prepare_batch, start_writes};
+use feathrise_editor_scene_files::transaction::folder_file_path;
 use feathrise_editor_scene_model::browser::{
     constants::SCENE_FOLDER_MAX_DEPTH, folders::{decode_folder_document, encode_folder_document, folder_by_id},
     types::{SceneBrowserEntry, SceneFolderDocument},
@@ -218,7 +219,7 @@ fn batch_snapshot_round_trips_through_the_original_checked_atomic_writer() {
             .unwrap()
             .as_nanos()
     ));
-    let path = feathrise_editor_scene_model::browser::transaction::folder_file_path(&root);
+    let path = folder_file_path(&root);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     let original = document();
     let bytes = encode_folder_document(&original).unwrap();
@@ -479,7 +480,7 @@ fn mixed_drop_survives_the_real_shared_mouse_release_guard_and_saves_the_whole_b
                 .unwrap()
                 .as_nanos()
         ));
-        let path = feathrise_editor_scene_model::browser::transaction::folder_file_path(&root);
+        let path = folder_file_path(&root);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         let original = document();
         let baseline = encode_folder_document(&original).unwrap();
@@ -677,7 +678,7 @@ fn an_external_numeric_scrub_still_cancels_preparation_during_own_release() {
 #[test]
 fn queued_folder_write_publishes_exact_bytes_and_rolls_back_a_changed_baseline() {
     use super::super::persistence::{begin_scene_folder_save, poll_scene_folder_save};
-    use feathrise_editor_scene_model::browser::{resources::SceneFolderWriteTask, transaction::folder_file_path};
+    use feathrise_editor_scene_model::browser::resources::SceneFolderWriteTask;
     let root = std::env::temp_dir().join(format!(
         "map-browser-single-{}-{}", std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos(),

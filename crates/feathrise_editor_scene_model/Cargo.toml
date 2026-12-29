@@ -22,7 +22,6 @@ feathrise_editor_core = { workspace = true }
 feathrise_editor_surface_model = { workspace = true }
 feathrise_scene_core = { workspace = true }
 feathrise_scene_content = { workspace = true }
-feathrise_scene_glb = { workspace = true }
 sha2 = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

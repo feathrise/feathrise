@@ -7,12 +7,10 @@ use feathrise_editor_assets::{
     files::{atomic_write, atomic_write_json, decode_scene_catalog},
     ktx2::encode_surface_maps,
 };
-use feathrise_editor_scene_model::{
-    browser::transaction::prepare_scene_assignment_mutation,
-    io::{
-        CreatedScene, NewSceneTerrainMode, SceneCreationRequest, creation_input::*,
-        vegetation_defaults::empty_vegetation_authoring, water_defaults::default_water_asset,
-    },
+use feathrise_editor_scene_files::transaction::prepare_scene_assignment_mutation;
+use feathrise_editor_scene_model::io::{
+    CreatedScene, NewSceneTerrainMode, SceneCreationRequest, creation_input::*,
+    vegetation_defaults::empty_vegetation_authoring, water_defaults::default_water_asset,
 };
 use feathrise_scene_content::{
     GENERATED_SCENE_ID_PREFIX, SCENE_BOUNDARIES_FILE_NAME, SCENE_CATALOG_ASSET_PATH,

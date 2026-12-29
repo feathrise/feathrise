@@ -1,5 +1,6 @@
 //! 验证独立场景的正式文件、引用、动画、取消和回滚契约。
 
+use feathrise_editor_scene_glb::motion::SceneMotionGlb;
 use super::{CopiedScene, SCENE_FOLDER_ASSET_PATH, copy_scene};
 use crate::authoring::scene_motion::{
     MotionRegion, MotionRegionAction, SceneMotionDocument, SceneMotionKey, SceneMotionPlayback, SceneMotionTrack,

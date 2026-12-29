@@ -240,7 +240,7 @@ impl DraftFixture {
         let scene = open_node_fixture(&folder, &fixture.edits, &target).unwrap();
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let next = change.edit_document(&scene.document, scene.node, mesh, &cancel).unwrap().unwrap();
-        fixture.edits = bevy::tasks::block_on(scene.commit_document(&folder, &cancel, next, MeshCommitKind::Geometry)).unwrap().after;
+        fixture.edits = bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &folder, &cancel, next, MeshCommitKind::Geometry)).unwrap().after;
         let edited = fixture.edits.version(&name).unwrap();
         assert_eq!(
             edited

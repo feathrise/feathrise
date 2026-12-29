@@ -44,27 +44,10 @@ pub struct LoadedScene {
     pub surface_indices: Option<Arc<Vec<u8>>>,
 }
 
-/// 地表、植被、静水、积水和独立地形文档共享原始数值源的字节校验。
-pub fn read_exact_bytes(path: &Path, expected: usize, label: &str) -> Result<Vec<u8>, String> {
-    let bytes = std::fs::read(path)
-        .map_err(|error| format!("读取{label}{}失败：{error}", path.display()))?;
-    if bytes.len() != expected {
-        return Err(format!(
-            "{label}{}为{}字节，期望{}字节",
-            path.display(),
-            bytes.len(),
-            expected
-        ));
-    }
-    Ok(bytes)
-}
-
-/// 密度和高度都必须沿用线性采样与原始 CPU 数据。
-pub fn decode_png(path: &Path, label: &str) -> Result<Image, String> {
-    let encoded = std::fs::read(path)
-        .map_err(|error| format!("读取{label}{}失败：{error}", path.display()))?;
+/// 只解码已读入的字节。密度和高度沿用线性采样与原始 CPU 数据。
+pub fn decode_png(encoded: &[u8], path: &Path, label: &str) -> Result<Image, String> {
     Image::from_buffer(
-        &encoded,
+        encoded,
         ImageType::Extension("png"),
         CompressedImageFormats::NONE,
         false, // 密度和高度都是线性数值，禁止sRGB转换。

@@ -12,7 +12,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom},
     sync::atomic::AtomicBool,
 };
 
@@ -74,20 +74,7 @@ pub(super) fn copy(
             document["nodes"][index]["extras"][GEOMETRY_HASH] = Value::String(next);
         }
     }
-    let json = serde_json::to_vec(&document).map_err(|error| error.to_string())?;
-    let padded = json.len().next_multiple_of(4);
-    let size = u32::try_from(20 + padded as u64 + tail).map_err(|_| "副本超出 GLB v2 长度范围")?;
-    let mut write = || -> std::io::Result<()> {
-        output.write_all(b"glTF")?;
-        output.write_all(&2u32.to_le_bytes())?;
-        output.write_all(&size.to_le_bytes())?;
-        output.write_all(&(padded as u32).to_le_bytes())?;
-        output.write_all(b"JSON")?;
-        output.write_all(&json)?;
-        output.write_all(&b"   "[..padded - json.len()])?;
-        Ok(())
-    };
-    write().map_err(|error| error.to_string())?;
+    glb_metadata::write_json_prefix(output, &document, tail)?;
     filesystem::stream(input, output, tail, cancelled)
 }
 

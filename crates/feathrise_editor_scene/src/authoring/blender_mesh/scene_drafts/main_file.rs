@@ -3,6 +3,8 @@
 use std::{path::PathBuf, sync::Arc};
 
 use bevy::prelude::*;
+use feathrise_editor_scene_files::{check_scene_file, verify_placement_glb_hash};
+use feathrise_editor_scene_model::io::main_glb::ReadMainSceneGlb;
 use feathrise_scene_content::{
     ActiveDynamicScene, ContentAuthorLock, SceneAuthorPreview, SceneContentRegistry, SceneId, SceneManifestAsset,
     ScenePlacementsAsset, authoring_io::file_hash,
@@ -12,11 +14,11 @@ use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared
 use crate::{
     authoring::{
         EditorAuthoringSession,
-        load::{MainSceneGlb, read_main_scene_glb},
+        load::MainSceneGlb,
         placement_deletion::{self, PreparedPlacementDeletions},
         placement_folders::PlacementFolders,
         resources::PlacementPreviewHandoffSnapshot,
-        save::batch::{MainGlbDraft, prepare_main_glb_write, validate_placements_by_source, verify_placement_glb_hash},
+        save::batch::{MainGlbDraft, prepare_main_glb_write, validate_placements_by_source},
         scene_motion::SceneMotionDocument,
         source_glbs::{SourceGlbEdits, SourceGlbSave},
         water_handoff::{WaterFileHandoff, schedule_placement_preview_cleanup},
@@ -36,7 +38,9 @@ pub(super) struct SaveMain {
 }
 
 impl SaveMain {
-    pub(super) async fn save(self, root: PathBuf) -> Result<MainSceneGlb, String> {
+    pub(super) async fn save(
+        self, root: PathBuf, read_main_scene_glb: ReadMainSceneGlb,
+    ) -> Result<MainSceneGlb, String> {
         let CheckedMain { owner, relative, basis, desired, .. } = self.main;
         let path = root.join(&relative);
         let expected = &basis.digest;
@@ -62,10 +66,8 @@ impl SaveMain {
             })?;
             if let Some(bytes) = bytes {
                 commit_prepared_writes_checked(vec![PreparedWrite::new(path.clone(), bytes)], |_, path| {
-                    verify_placement_glb_hash(expected, &file_hash(path)?)?;
-                    self.edits.check_scene_external(&relative)?;
                     if let Some(frozen) = &frozen { frozen.check_source(path)?; }
-                    Ok(())
+                    check_scene_file(&self.edits, &relative, path, expected)
                 }).map_err(|error| error.message().to_owned())?;
             }
             digest.unwrap_or_else(|| expected.clone())

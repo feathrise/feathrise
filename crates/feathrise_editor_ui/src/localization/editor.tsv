@@ -2686,7 +2686,10 @@ mesh.edit.source_pending	网格来源尚未就绪	Wait for the source mesh to be
 mesh.edit.document	网格文档尚未就绪	Wait for the mesh document to be ready.
 mesh.edit.scene	场景文档尚未就绪	Wait for the scene document to be ready.
 mesh.edit.scene_changed	场景文档已变化	The scene document has changed.
-mesh.parts.marked	已标记 B，按 Tab 返回对象模式，再进入同一文档中的网格 A	Marked B. Press Tab to return to Object Mode, then edit mesh A in the same document.
+mesh.edit.hint	编辑模式 · 1 点 / 2 边 / 3 面 · A 全选 · Tab 返回对象	Edit · 1 Vertex / 2 Edge / 3 Face · A All · Tab Object
+mesh.parts.retry	网格操作未执行，请在画面同步后重试	View updating. Retry the mesh action.
+mesh.parts.wait	正在等待 GLB 画布与草稿同步	Waiting for the GLB view to match the draft.
+mesh.parts.marked	已标记 B，按 Tab 返回对象模式，再进入同一文档中的网格 A	Marked B. Press Tab, then edit A in this file.
 mesh.parts.cleared	已清除 B	Cleared B.
 mesh.parts.reselect	请在同一文档中重新标记另一个网格为 B	Mark a different mesh as B in this document.
 mesh.parts.select_b	请选择另一可编辑的网格作为 B	Select a different editable mesh as B.
@@ -2811,7 +2814,7 @@ label.mesh-spacing-sub	间距 −	Spacing −
 label.mesh-spacing-add	间距 +	Spacing +
 label.mesh-segments-sub	段数 −	Seg −
 label.mesh-segments-add	段数 +	Seg +
-label.modeling-mirror-mod	镜像	X Mirror X
+label.modeling-mirror-mod	镜像 X	Mirror X
 label.modeling-level-up	细分 +	Subdiv +
 label.modeling-level-down	细分 −	Subdiv −
 label.modeling-base	编辑基础	Edit Base
@@ -2985,3 +2988,7 @@ animation.rig.control_in_file	控制器属于当前 GLB，不能随子树移出�
 animation.rig.chain_changed	操作会改变第 {index} 条约束实际驱动的骨骼，请先移除该约束，调整骨架后重新设置	This would change which bones constraint {index} drives. Remove the constraint, edit the skeleton, then set it up again.
 animation.rig.sample_missing	约束采样的节点已不存在	A node required to sample the constraint no longer exists.
 animation.rig.knee_axis	膝盖方向与腿轴重合，请调整步幅或抬脚高度	The knee direction aligns with the leg axis. Adjust the stride length or foot lift.
+collision.layer.selected	碰撞层　{name}	Layer: {name}
+collision.layer.world	默认环境	World
+collision.layer.missing	层已缺失	Missing
+collision.layer.manage	管理工程碰撞层…	Manage Layers…

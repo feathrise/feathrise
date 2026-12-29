@@ -185,11 +185,13 @@ pub struct Choices(pub Location);
 pub struct Caption(pub Location);
 /// 创建和属性面板都让开关与层选择共用一行。展开的选项留在下拉按钮下方。
 pub fn selector_row(location: Location, toggle: impl Scene) -> impl Scene {
+    // 创建按钮显示网格或盒碰撞及开关状态，需在一行容纳英文和按钮内边距。
+    let toggle_width = if location == Location::Creation { 116 } else { 74 };
     bsn! {
         Node { width: percent(100), min_width: px(0), align_items: AlignItems::FlexStart,
             column_gap: px(4), flex_shrink: 0.0 }
         Children [
-            Node { width: px(74), flex_shrink: 0.0 } Children [@toggle]--
+            Node { width: px(toggle_width), flex_shrink: 0.0 } Children [@toggle]--
             @control(location)
         ]
     }
@@ -199,13 +201,16 @@ fn control(location: Location) -> impl Scene {
     bsn! { ~{location} Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0),
         flex_direction: FlexDirection::Column, row_gap: px(2) }
     Children [
-        InteractionButton ~{ToggleMenu(Menu::Layer(location))} Node { height: px(26), align_items: AlignItems::Center,
-            column_gap: px(4), padding: UiRect::horizontal(px(6)) }
+        InteractionButton ~{ToggleMenu(Menu::Layer(location))} Node { height: px(26), min_width: px(0),
+            align_items: AlignItems::Center, column_gap: px(4), padding: UiRect::horizontal(px(4)) }
         BackgroundColor(feathrise_editor_ui::colors::BUTTON_DEV_SMALL_NORMAL)
         Children [
-            ~{Caption(location)} Text("碰撞层") TextLayout::no_wrap() Pickable::IGNORE
-            TextFont { font: bevy::text::FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)), font_size: px(13) }
-            Node { flex_shrink: 1.0, min_width: px(0), overflow: Overflow::clip() }--
+            // 由文字父容器裁掉过长的自定义层名，保留右侧下拉箭头。
+            Node { min_width: px(0), overflow: Overflow::clip_x() } Pickable::IGNORE
+            Children [
+                ~{Caption(location)} Text("碰撞层") TextLayout::no_wrap() Pickable::IGNORE
+                TextFont { font: bevy::text::FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)), font_size: px(13) }
+            ]--
             Text("▼") TextLayout::no_wrap() Pickable::IGNORE
             TextFont { font: bevy::text::FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(feathrise_editor_core::FONT_PATH)), font_size: px(11) }
             Node { flex_shrink: 0.0 }

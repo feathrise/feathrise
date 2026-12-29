@@ -4,13 +4,14 @@ use std::{path::{Path, PathBuf}, sync::Arc};
 
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready}};
 use feathrise_editor_project_browser_model::file_operations::platform_path;
+use feathrise_editor_scene_model::io::SceneIo;
 use feathrise_scene_content::{ContentAuthorLock, SceneId, ScenePlacementsAsset, authoring_io::bytes_hash};
 use feathrise_scene_save::authoring_transaction::commit_prepared_writes_checked;
 
 use crate::{authoring::{
     AuthoringRetirement, EditorAuthoringSession, EditorSceneDraft,
     files::asset_path_collision_key,
-    load::{MainSceneGlb, read_main_scene_glb},
+    load::MainSceneGlb,
     placement_deletion::PreparedPlacementDeletions,
     resources::PlacementPreviewHandoffSnapshot,
     save::PlacementSaveCapture,
@@ -308,6 +309,7 @@ impl Inspection {
             let receipt = self.model_receipt.clone();
             let folders = draft.object_folders.clone();
             let edited = draft.motion.dirty || draft.source_glb_edits.version(&capture.path).is_some();
+            let read_main_scene_glb = world.resource::<SceneIo>().read_main_scene_glb;
             self.checking_main = Some(IoTaskPool::get().spawn(async move {
                 let mut basis = read_main_scene_glb(path, capture.path.clone()).await?;
                 AsyncComputeTaskPool::get().spawn(async move {
@@ -395,12 +397,13 @@ pub(super) fn resolve(world: &mut World, mut inspection: Inspection, save: bool)
         }
         if let Some(main) = inspection.main.take() {
             let draft = main.owner.session(world).and_then(|session| session.draft.as_ref()).unwrap();
+            let read_main_scene_glb = world.resource::<SceneIo>().read_main_scene_glb;
             let job = main_file::SaveMain {
                 main, folders: draft.object_folders.clone(), edits: draft.source_glb_edits.clone(),
                 motion: draft.motion.clone(), manifest: draft.manifest.clone(),
             };
             Some(IoTaskPool::get().spawn(async move {
-                let result = job.save(root).await?;
+                let result = job.save(root, read_main_scene_glb).await?;
                 Ok((Some(result.digest.clone()), Some(result), None))
             }))
         } else {
@@ -416,20 +419,22 @@ pub(super) fn resolve(world: &mut World, mut inspection: Inspection, save: bool)
         let deletions = (!session.placement_deletions.is_empty()).then(|| session.placement_deletions.source());
         Some(IoTaskPool::get().spawn(async move {
             let path = root.join(&main.relative);
-            if !feathrise_editor_animation_model::data::file_matches_bytes(&path, &main.basis.bytes)
-                .map_err(|error| format!("校验主场景 GLB 失败：{error}"))? {
-                return Err("主场景 GLB 在等待确认时已变化，请重新打开".into());
-            }
-            main.basis.external.check_disk()?;
-            AsyncComputeTaskPool::get().spawn(async move {
+            let (basis, restored) = AsyncComputeTaskPool::get().spawn(async move {
                 let records = &main.basis.placements.placements;
                 if records.iter().any(|record| pending_glbs.contains_key(&record.id)) {
                     return Err("放弃主场景会恢复另一份待删除 GLB 的摆放，请先保存完整场景或撤销对应删除".to_owned());
                 }
                 // 只归还正式文件中重新出现的摆放，仍在别处等待删除的模型保留原票据和文档身份。
                 let restored = deletions.map(|source| source.prepare(std::iter::empty(), records.iter().map(|record| record.id.as_str())));
-                Ok((None, Some(main.basis), restored))
-            }).await
+                Ok((main.basis, restored))
+            }).await?;
+            // 放弃也会用盘点时的主文件替换草稿，等恢复计划和外链查完再核正文。
+            basis.external.check_disk()?;
+            if !feathrise_editor_animation_model::data::file_matches_bytes(&path, &basis.bytes)
+                .map_err(|error| format!("校验主场景 GLB 失败：{error}"))? {
+                return Err("主场景 GLB 在等待确认时已变化，请重新打开".into());
+            }
+            Ok((None, Some(basis), restored))
         }))
     } else { None };
     Ok(Pending::new(world, inspection, running, save, previews))

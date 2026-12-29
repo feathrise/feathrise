@@ -30,20 +30,13 @@ pub fn encode_density_png(density: &[u8], resolution: [u32; 2]) -> Result<Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bevy::{asset::RenderAssetUsages, image::{CompressedImageFormats, ImageSampler, ImageType}, prelude::Image};
+    use crate::io::load::decode_png;
+    use std::path::Path;
 
     #[test]
     fn density_png_round_trip_keeps_r8_values() {
         let encoded = encode_density_png(&[0, 32, 128, 255], [2, 2]).unwrap();
-        let image = Image::from_buffer(
-            &encoded,
-            ImageType::Extension("png"),
-            CompressedImageFormats::NONE,
-            false,
-            ImageSampler::nearest(),
-            RenderAssetUsages::MAIN_WORLD,
-        )
-        .unwrap();
+        let image = decode_png(&encoded, Path::new("density.png"), "植被密度PNG").unwrap();
         let red = image
             .data
             .unwrap()

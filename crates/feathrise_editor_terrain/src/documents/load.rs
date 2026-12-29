@@ -1,6 +1,8 @@
 //! 私有画布与作者源在IO池读取，几何派生在CPU池完成；失败不交换正在编辑的对象。
-use feathrise_editor_assets::files::{safe_asset_path, safe_scene_private_asset_path, workspace_asset_root};
-use feathrise_editor_scene_model::{io::load::read_exact_bytes, terrain::{TerrainCanvas, TerrainDocumentIdentity}};
+use feathrise_editor_assets::files::{
+    read_exact_bytes, safe_asset_path, safe_scene_private_asset_path, workspace_asset_root,
+};
+use feathrise_editor_scene_model::terrain::{TerrainCanvas, TerrainDocumentIdentity};
 use feathrise_scene_content::*;
 use std::{path::Path, sync::Arc};
 

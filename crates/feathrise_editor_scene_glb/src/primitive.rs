@@ -1,6 +1,9 @@
 //! 复用内置网格编码器构造标准几何，再移植到引用 GLB 的现有场景。
 
-use super::{GlbParent, GlbStructure, SourceMeshProperties, Vec3};
+use crate::mesh_properties;
+use bevy::prelude::Vec3;
+use feathrise_editor_glb_edit::data::{GlbParent, GlbStructure};
+use feathrise_editor_scene_model::source_glbs::SourceMeshProperties;
 use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget, ScenePlacementRecord, ScenePlacementsAsset};
 use feathrise_scene_glb::write_scene_placements_glb;
 
@@ -45,12 +48,30 @@ pub fn add(
     seed.clear_node_extras(node.index)?;
     seed.set_author_topology(node.index, &geometry)?;
     let index = seed.transfer_node_to(node.index, document, parent)?;
-    SourceMeshProperties { collision: Some(collision), ..Default::default() }.write(document, index)
+    let properties = SourceMeshProperties { collision: Some(collision), ..Default::default() };
+    mesh_properties::write(properties, document, index)
 }
 
 /// 创建工具和源节点应写入相同的名称。
 pub fn mesh_label(target: &ScenePlacementAssetTarget) -> &'static str {
-    if matches!(target, feathrise_scene_content::ScenePlacementAssetTarget::EditableMesh { geometry, .. } if geometry.is_open()) {
+    if matches!(target, ScenePlacementAssetTarget::EditableMesh { geometry, .. } if geometry.is_open()) {
         "平面"
     } else { "立方体" }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scene_reference_is_rejected_before_primitive_insertion() {
+        let mut document = GlbStructure::from_bytes(&primitive_glb(Vec::new()).unwrap()).unwrap();
+        let before = document.encode().unwrap();
+        let scene = ScenePlacementAssetTarget::Scene {
+            collision: false,
+            animation_controller: None,
+        };
+        assert!(add(&mut document, GlbParent::Scene(0), scene, Vec3::ZERO).is_err());
+        assert_eq!(document.encode().unwrap(), before);
+    }
 }

@@ -18,10 +18,24 @@ pub struct GlbExternalSnapshot {
     digest: String,
 }
 
+/// 只在同一次原件校验中借给调用方，防止把可编辑草稿和另一版本的外链拼在一起。
+pub struct CapturedGlb {
+    document: AnimationDocument,
+    external: GlbExternalSnapshot,
+}
+
+impl CapturedGlb {
+    pub fn document(&self) -> &AnimationDocument { &self.document }
+    pub fn external(&self) -> &GlbExternalSnapshot { &self.external }
+}
+
 impl GlbExternalSnapshot {
     /// 计算池识别引用并校验文档，IO 池只读取外链；调用方另核对主文件身份。
     pub async fn capture_async(path: &Path, bytes: Arc<Vec<u8>>) -> Result<Self, String> {
-        let input = bytes.clone();
+        Self::capture_with_document(path, bytes, |_| Ok(())).await.map(|(external, ())| external)
+    }
+
+    async fn freeze_inputs(path: &Path, input: Arc<Vec<u8>>) -> Result<Self, String> {
         let uris = AsyncComputeTaskPool::get_or_init(TaskPool::new)
             .spawn(async move { external_uris(&input) }).await?;
         let path = path.to_owned();
@@ -34,20 +48,28 @@ impl GlbExternalSnapshot {
             let digest = snapshot_digest(&entries);
             Self { path, entries, digest }
         }).await;
-        let check = snapshot.clone();
         IoTaskPool::get_or_init(TaskPool::new).spawn(async move {
-            for entry in check.entries.iter() {
-                entry.check_capture(&check.path)?;
+            for entry in snapshot.entries.iter() {
+                entry.check_capture(&snapshot.path)?;
             }
-            Ok::<_, String>(())
-        }).await?;
-        // 使用同一冻结版本在计算池检查完整文档，避免 I/O worker 解码动画曲线。
+            Ok(snapshot)
+        }).await
+    }
+
+    /// 在校验原件的同一个计算任务中读取场景，避免再次复制并解码整份 GLB。
+    pub async fn capture_with_document<T: Send + 'static>(
+        path: &Path, bytes: Arc<Vec<u8>>,
+        read: impl FnOnce(&CapturedGlb) -> Result<T, String> + Send + 'static,
+    ) -> Result<(Self, T), String> {
+        let snapshot = Self::freeze_inputs(path, bytes.clone()).await?;
         AsyncComputeTaskPool::get_or_init(TaskPool::new).spawn(async move {
             let document = snapshot.open_document(bytes.as_ref().clone())?;
             if !document.source.external_complete {
                 return Err("GLB 外部资源未完整冻结，不能建立保存事务".into());
             }
-            Ok(snapshot)
+            let source = CapturedGlb { document, external: snapshot };
+            let result = read(&source)?;
+            Ok((source.external, result))
         }).await
     }
 

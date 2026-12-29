@@ -14,6 +14,25 @@ pub mod identity;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0); // 只用于临时文件唯一后缀。
 
+/// 原始数值和 PNG 文件在 IO 任务读取，业务名称与路径随错误一起返回。
+pub fn read_source_bytes(path: &Path, label: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(path).map_err(|error| format!("读取{label}{}失败：{error}", path.display()))
+}
+
+/// 地表、植被、静水、积水和独立地形文档共享原始数值源的字节校验。
+pub fn read_exact_bytes(path: &Path, expected: usize, label: &str) -> Result<Vec<u8>, String> {
+    let bytes = read_source_bytes(path, label)?;
+    if bytes.len() != expected {
+        return Err(format!(
+            "{label}{}为{}字节，期望{}字节",
+            path.display(),
+            bytes.len(),
+            expected
+        ));
+    }
+    Ok(bytes)
+}
+
 /// 外链整文件和 GLB 目录都按块复核冻结字节。调用方限定读取范围，按需包裹 CancelRead。
 pub fn reader_matches_bytes(mut reader: impl Read, expected: &[u8]) -> io::Result<bool> {
     let mut remaining = expected;
@@ -207,6 +226,31 @@ pub fn atomic_create(path: &Path, bytes: &[u8], before_publish: impl FnOnce() ->
 
 pub use feathrise_scene_content::authoring_io::{bytes_hash, file_hash as destination_hash};
 
+/// 同路径同字节的工程副本也不能互换票据。规范位置和摘要都从磁盘捕获。
+#[derive(Clone, PartialEq, Eq)]
+pub struct AssetFileSnapshot {
+    relative: String,
+    canonical: PathBuf,
+    digest: String,
+}
+
+impl AssetFileSnapshot {
+    pub fn capture(root: &Path, relative: String) -> Result<Self, String> {
+        let path = safe_asset_path(root, &relative)?;
+        let canonical = path.canonicalize().map_err(|error| format!("无法打开源文件 {relative}：{error}"))?;
+        let digest = destination_hash(&canonical)?;
+        if digest == "missing" { return Err(format!("源文件已不存在：{relative}")); }
+        // 大文件流式读取期间，工程根或中间目录可能已经改指另一份文件。
+        if path.canonicalize().ok().as_ref() != Some(&canonical) {
+            return Err(format!("读取期间源文件路径已变化：{relative}"));
+        }
+        Ok(Self { relative, canonical, digest })
+    }
+
+    pub fn relative(&self) -> &str { &self.relative }
+    pub fn heap_bytes(&self) -> usize { self.relative.capacity() + self.canonical.capacity() + self.digest.capacity() }
+}
+
 /// 副本由作者确认覆盖时，在正式事务最终发布前再次核验作者看到的磁盘版本。
 pub fn replace_confirmed(path: &Path, bytes: &[u8], baseline: &str, before_publish: impl Fn() -> Result<(), String>) -> Result<(), String> {
     replace_confirmed_with_source(path, bytes, baseline, || Ok(()), before_publish)
@@ -316,6 +360,22 @@ mod tests {
         assert_eq!(fs::read_dir(&root).unwrap().count(), 1, "不得遗留暂存或备份文件");
         fs::remove_file(path).unwrap();
         fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn raw_sources_require_the_exact_length_and_report_the_file() {
+        with_target(|path| {
+            let missing = read_exact_bytes(path, 3, "地表权重").unwrap_err();
+            assert!(missing.starts_with(&format!("读取地表权重{}失败：", path.display())));
+            fs::write(path, [0, 127, 255]).unwrap();
+            assert_eq!(read_exact_bytes(path, 3, "地表权重").unwrap(), [0, 127, 255]);
+            for expected in [2, 4] {
+                assert_eq!(
+                    read_exact_bytes(path, expected, "地表权重").unwrap_err(),
+                    format!("地表权重{}为3字节，期望{expected}字节", path.display()),
+                );
+            }
+        });
     }
 
     #[test]

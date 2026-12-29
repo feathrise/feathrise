@@ -10,7 +10,9 @@ bevy = { workspace = true }
 feathrise_editor_core = { workspace = true }
 feathrise_editor_ui = { workspace = true }
 feathrise_editor_scene_model = { workspace = true }
-feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_scene_files = { workspace = true }
+feathrise_editor_scene_glb = { workspace = true }
+feathrise_editor_glb_edit = { workspace = true }
 feathrise_scene_content = { workspace = true }
 feathrise_scene_glb = { workspace = true }
 feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }

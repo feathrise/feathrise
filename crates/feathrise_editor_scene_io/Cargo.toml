@@ -7,6 +7,8 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 bevy = { workspace = true }
 feathrise_editor_scene_model = { workspace = true }
+feathrise_editor_scene_files = { workspace = true }
+feathrise_editor_scene_glb = { workspace = true }
 feathrise_scene_content = { workspace = true }
 feathrise_scene_glb = { workspace = true }
 feathrise_scene_save = { workspace = true }
@@ -14,10 +16,13 @@ feathrise_scene_terrain = { workspace = true }
 feathrise_scene_water = { workspace = true }
 feathrise_editor_assets = { workspace = true }
 feathrise_editor_file_access = { workspace = true }
-feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_glb_edit = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }
 
 [features]
 test-support = []
+
+[dev-dependencies]
+feathrise_editor_glb_edit = { workspace = true, features = ["runtime_test_support"] }

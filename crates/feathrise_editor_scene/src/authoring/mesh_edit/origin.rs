@@ -3,7 +3,7 @@ use super::{MeshEditState, jobs::CommitGuard, selection::SelectionTransfer};
 use crate::{authoring::{EditorAuthoringSession, source_glbs::surface::MainMeshChange}, ui::asset_preview::DocumentState};
 use bevy::math::Vec3;
 use feathrise_editor_animation_model::resources::MeshCommitKind;
-use feathrise_editor_scene_model::source_glbs::{SourceMeshHeight, SourceMeshProperties};
+use feathrise_editor_scene_model::source_glbs::SourceMeshHeight;
 use std::sync::Arc;
 
 impl MeshEditState {
@@ -24,7 +24,7 @@ impl MeshEditState {
         let transfer = SelectionTransfer::Reload(mesh, self.kind, self.selected.clone());
         self.queue_document_edit(session, documents.ok_or("工程文件尚未就绪")?,
             MeshCommitKind::Surface, transfer, move |document, node, cancel| {
-                let properties = document.inspect_structure(|glb| SourceMeshProperties::read(glb, node))?;
+                let properties = document.inspect_structure(|glb| feathrise_editor_scene_glb::mesh_properties::read(glb, node))?;
                 if matches!(properties.height, Some(SourceMeshHeight::FollowTerrain { .. } | SourceMeshHeight::SnapToGround)) {
                     return Err("请先将网格设为固定高度，再设置原点".into());
                 }

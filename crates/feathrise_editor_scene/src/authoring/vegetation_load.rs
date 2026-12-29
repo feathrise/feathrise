@@ -3,9 +3,8 @@
 use std::path::Path; // 受限assets根与作者相对路径拼接。
 use std::sync::Arc; // 正式基线和一对一作者迁移共享像素直到首次落笔。
 
-use super::files::safe_asset_path; // 所有作者路径必须留在assets根。
+use super::files::{read_exact_bytes, safe_asset_path}; // 所有作者路径必须留在assets根。
 use super::image_io::{is_png_path, read_density_png}; // HN-01既有正式源继续支持PNG。
-use super::load::read_exact_bytes; // 裸R8使用统一长度校验与诊断。
 use super::resources::EditorSceneDraft; // 完整结果直接写入尚未发布的后台草稿。
 
 /// 未登记的旧Clipmap只在IO任务读取标准私有文件；任何坏文件都不能被空白草稿覆盖。

@@ -2,17 +2,19 @@
 use std::sync::Arc;
 
 use bevy::tasks::AsyncComputeTaskPool;
-use feathrise_editor_assets::files::{safe_asset_path, safe_scene_private_asset_path};
+use feathrise_editor_assets::files::{read_exact_bytes, safe_asset_path, safe_scene_private_asset_path};
 use feathrise_editor_scene_model::{
     io::{
-        load::{LoadedScene, SceneLoadRequest, read_exact_bytes},
-        main_glb::{MainSceneGlb, read_main_scene_glb},
+        load::{LoadedScene, SceneLoadRequest},
+        main_glb::MainSceneGlb,
     },
     placement_folders,
     source_glbs::SourceGlbEdits,
 };
 use feathrise_scene_content::SceneTerrainKind;
 use feathrise_scene_glb::read_scene_placements;
+
+use crate::main_glb::read_main_scene_glb;
 
 mod height;
 

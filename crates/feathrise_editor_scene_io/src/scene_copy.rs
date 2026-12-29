@@ -8,11 +8,9 @@ mod glb;
 use super::create::{ensure_unique_scene_name, next_scene_id};
 use content::{CopyPaths, SCENE_CHARACTERS_FILE, same_path};
 use feathrise_editor_assets::files::{atomic_write_json, decode_scene_catalog, safe_asset_path};
+use feathrise_editor_scene_files::transaction::prepare_scene_assignment_mutation;
 use feathrise_editor_scene_model::{
-    browser::{
-        constants::SCENE_FOLDER_ASSET_PATH, folders::decode_folder_document,
-        transaction::prepare_scene_assignment_mutation,
-    },
+    browser::{constants::SCENE_FOLDER_ASSET_PATH, folders::decode_folder_document},
     io::{
         CopiedScene,
         creation_input::{normalize_display_name, scene_directory_name},

@@ -1,21 +1,13 @@
-//! 主场景 GLB 动画的作者投影。变换通道沿用标准 GLB，材质曲线与游戏共用。
+//! 主场景的作者动画、变换曲线与材质轨道。场景 GLB 库在后台读写同一份草稿。
 
 use bevy::math::{EulerRot, Quat, Vec3};
-use feathrise_editor_animation_model::data::{AnimationDocument, Channel, Clip, Keyframe};
-use feathrise_scene_content::{SceneMotionMaterialTrack, ScenePlacementsAsset, authoring_io::bytes_hash};
+use feathrise_editor_animation_model::data::{Channel, Keyframe};
+use feathrise_scene_content::SceneMotionMaterialTrack;
 pub use feathrise_scene_content::SceneMotionKey;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use std::{collections::{BTreeMap, HashSet}, path::Path, sync::Arc};
+use std::{collections::{BTreeMap, HashSet}, sync::Arc};
 
 pub const OWNER: &str = "feathrise_scene_animation";
-const SCENE_ID: &str = "feathrise_scene_id";
-const DURATION: &str = "feathrise_duration";
-const PLAYBACK: &str = "feathrise_playback";
-const AUTO_PLAY: &str = "feathrise_autoplay";
-const TRIGGERS: &str = "feathrise_motion_triggers";
-const COLLIDER: &str = "feathrise_motion_collider";
 pub const DEFAULT_SCENE_ANIMATION_NAME: &str = "场景动画";
 pub const SCENE_ANIMATION_DRAFT_EXTRA: &str = "feathrise_scene_animation_draft";
 
@@ -27,19 +19,6 @@ pub struct SceneMotionTiming {
     pub playback: SceneMotionPlayback,
     /// 进入工程预览或游戏后是否开始。编辑时间轴的播放始终由作者控制。
     pub auto_play: bool,
-}
-
-#[derive(Serialize, Deserialize)]
-struct EmptySceneAnimation {
-    #[serde(default)]
-    id: Option<String>,
-    name: String,
-    #[serde(flatten)]
-    timing: SceneMotionTiming,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    regions: Vec<MotionRegion>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    feathrise_material_tracks: feathrise_scene_content::SceneMotionMaterialTracks,
 }
 
 /// 作者数据以主场景的局部米保存，进入与离开分别选择运行时播放指令。
@@ -130,7 +109,7 @@ impl SceneMotionTrack {
         }
     }
 
-    fn linear_curve(path: &str, keys: &[SceneMotionKey]) -> Channel {
+    pub fn linear_curve(path: &str, keys: &[SceneMotionKey]) -> Channel {
         Channel::transform(path, keys.iter().map(|&key| Self::keyframe(path, key)).collect())
     }
 
@@ -235,123 +214,26 @@ pub use document::SceneMotionDocument;
 pub use document::SceneTreeClip;
 pub use document::SceneMotionClipChange;
 
+pub use document::{SceneClip, SceneMotionInput, valid_clip_text};
+
+/// 原始片段的稳定指纹。目录只取原槽号，保存时按同一份身份核对经过重排的节点。
 #[derive(Clone, PartialEq, Eq)]
-struct EditableClip {
-    source_index: usize,
-    name: Option<Arc<str>>,
-    owned: bool,
-    samplers: [u8; 32],
-    channels: Arc<[(Option<String>, [u8; 32])]>,
+pub struct EditableClip {
+    pub source_index: usize,
+    pub name: Option<Arc<str>>,
+    pub owned: bool,
+    pub samplers: [u8; 32],
+    pub channels: Arc<[(Option<String>, [u8; 32])]>,
 }
 
-impl EditableClip {
-    fn read<'a>(json: &Value, source_index: usize, placement: impl Fn(usize) -> Option<&'a str>) -> Self {
-        let clip = &json["animations"][source_index];
-        let channels = clip["channels"].as_array().into_iter().flatten().filter_map(|channel| {
-            // 摆放写入只重绑节点索引并移除失效通道。用稳定 ID 和原采样器校验仍是同一片段。
-            let mut normalized = channel.clone();
-            let id = match normalized.get_mut("target")?.as_object_mut()?.remove("node") {
-                Some(node) => Some(placement(usize::try_from(node.as_u64()?).ok()?)?.to_owned()),
-                None => None,
-            };
-            Some((id, Sha256::digest(normalized.to_string()).into()))
-        }).collect();
-        Self {
-            source_index,
-            name: clip["name"].as_str().map(Arc::from),
-            owned: clip["extras"][OWNER].as_bool() == Some(true),
-            samplers: Sha256::digest(clip["samplers"].to_string()).into(),
-            channels,
-        }
-    }
-
-    fn rebind<'a>(
-        &self, json: &Value, placement: impl Fn(usize) -> Option<&'a str> + Copy, ids: &HashSet<&str>,
-    ) -> Option<Self> {
-        let kept = self.channels.iter().filter(|(id, _)| id.as_deref().is_none_or(|id| ids.contains(id)));
-        if kept.clone().next().is_none() { return None; }
-        let clips = json["animations"].as_array()?;
-        clips.iter().enumerate()
-            .filter(|(_, entry)| entry["name"].as_str() == self.name.as_deref())
-            .map(|(index, _)| Self::read(json, index, placement)).find(|candidate| {
-                candidate.owned == self.owned && candidate.samplers == self.samplers
-                    && candidate.channels.iter().eq(kept.clone())
-            })
-    }
-}
-
-fn scene_marker(json: &Value, scene_id: &str) -> Option<usize> {
-    let default = usize::try_from(json["scene"].as_u64().unwrap_or(0)).ok()?;
-    json["scenes"][default]["nodes"].as_array()?.iter()
-        .filter_map(|index| usize::try_from(index.as_u64()?).ok())
-        .find(|&index| json["nodes"][index]["extras"][SCENE_ID].as_str() == Some(scene_id))
-}
-
-fn read_empty_clip(json: &Value, scene_id: &str) -> Option<EmptySceneAnimation> {
-    let entry = json["nodes"].get(scene_marker(json, scene_id)?)?
-        .get("extras")?.get(SCENE_ANIMATION_DRAFT_EXTRA)?;
-    let empty = EmptySceneAnimation::deserialize(entry).ok()?;
-    let duration = empty.timing.duration_seconds;
-    (!empty.name.trim().is_empty() && duration.is_finite() && duration > 0.0).then_some(empty)
-}
-
-fn default_scene(json: &Value) -> usize {
-    json["scene"].as_u64().and_then(|n| usize::try_from(n).ok()).unwrap_or(0)
-}
-
-fn placement_nodes(json: &Value, ids: &HashSet<&str>) -> BTreeMap<usize, String> {
-    let indices = |list: &Value| list.as_array().into_iter().flatten()
-        .filter_map(|i| usize::try_from(i.as_u64()?).ok()).collect::<Vec<_>>();
-    let mut pending = indices(&json["scenes"][default_scene(json)]["nodes"]);
-    let mut result = BTreeMap::new();
-    let mut seen = HashSet::new();
-    while let Some(index) = pending.pop() {
-        if !seen.insert(index) { continue; }
-        let node = &json["nodes"][index];
-        pending.extend(indices(&node["children"]));
-        let light = node["extensions"]["KHR_lights_punctual"]["light"].as_u64()
-            .and_then(|i| usize::try_from(i).ok()).and_then(|i| json["extensions"]["KHR_lights_punctual"]["lights"][i]["type"].as_str());
-        // SDK 只把默认场景中的具名网格、可识别灯具或有显式身份的节点读成摆放。
-        // 同名空节点、骨骼以及其他场景中复用的节点仍保留原 GLB 身份。
-        let id = node["extras"]["feathrise_id"].as_str().map(str::to_owned).or_else(|| {
-            let name = node["name"].as_str().filter(|name| !name.is_empty())?;
-            (node["mesh"].is_u64() || matches!(light, Some("point" | "spot")))
-                .then(|| format!("glb-{}", bytes_hash(name.as_bytes())))
-        });
-        if let Some(id) = id.filter(|id| ids.contains(id.as_str())) { result.insert(index, id); }
-    }
-    result
-}
-
-fn owned_clip(glb: &AnimationDocument) -> Option<&Clip> {
-    glb.clips.iter().find(|clip| glb.clip_extra(clip.source_index, OWNER).and_then(Value::as_bool) == Some(true))
-}
-
-fn active_clip<'a>(glb: &'a AnimationDocument, nodes: &BTreeMap<usize, String>) -> Option<&'a Clip> {
-    let owned = owned_clip(glb);
-    // 删除最后一键后仍以场景根标记为准，重开时保留空的时间轴。
-    if owned.is_some() || (0..glb.nodes.len()).any(|node| {
-        glb.node_extra(node, SCENE_ID).and_then(Value::as_str).is_some()
-            && glb.node_extra(node, OWNER).and_then(Value::as_bool) == Some(true)
-    }) {
-        return owned;
-    }
-    glb.clips.iter().find(|clip| clip.channels.iter().any(|channel|
-        nodes.contains_key(&channel.node) && matches!(channel.path.as_str(), "translation" | "rotation" | "scale")))
-}
-
-fn project_channel(channel: &Channel) -> Vec<SceneMotionKey> {
+/// 时间轴改速、裁剪和读入统一按原通道投影，完整四元数与切线仍在曲线上。
+pub fn project_channel(channel: &Channel) -> Vec<SceneMotionKey> {
     channel.keys.iter().filter_map(|key| {
         let value = if channel.path == "rotation" {
             degrees(Quat::from_array(key.value.as_slice().try_into().ok()?).normalize())
         } else { key.value.as_slice().try_into().ok()? };
         Some(SceneMotionKey { time: key.time, value })
     }).collect()
-}
-
-fn refresh_geometry_hash(json: &mut Value, bin: &[u8], marker: usize) {
-    let digest = feathrise_editor_animation_model::data::GlbStructure::scene_geometry_hash(json, bin);
-    json["nodes"][marker]["extras"]["feathrise_geometry_hash"] = json!(digest);
 }
 
 impl feathrise_editor_animation_model::assembly::SceneCurveTrack for SceneMotionTrack {
