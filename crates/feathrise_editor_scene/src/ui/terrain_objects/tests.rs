@@ -192,7 +192,7 @@ fn non_divisible_clipmap_creation_in_empty_container_adopts_the_full_background_
     assert_eq!(height.spec.world_max, object.world_max);
     assert!(height.tiles.is_empty() && height.mip_tiles.is_empty(), "新网格保持隐式零高，不生成整图作者块");
     compile_display_lod_plan(&height.spec, object.terrain.display_lods.as_ref().unwrap()).unwrap();
-    feathrise_scene::validate_layered_collision_settings(&height.spec, &object.terrain.collision_lods).unwrap();
+    feathrise_scene_facade::validate_layered_collision_settings(&height.spec, &object.terrain.collision_lods).unwrap();
     for path in [object.terrain.height_path.as_ref().unwrap(), object.surface_path.as_ref().unwrap(),
         object.vegetation_path.as_ref().unwrap(), object.water_path.as_ref().unwrap()] {
         let target = root.join(path);
@@ -266,7 +266,7 @@ fn native_lod_app(voxel: bool) -> App {
             let object = &draft.manifest.terrains.as_ref().unwrap()[0];
             let spec = SparseHeightSpec::new(object.world_min, object.world_max, 0.25, object.terrain.base_height, object.terrain.height_scale).unwrap();
             compile_display_lod_plan(&spec, object.terrain.display_lods.as_ref().unwrap()).unwrap();
-            feathrise_scene::validate_layered_collision_settings(&spec, &object.terrain.collision_lods).unwrap();
+            feathrise_scene_facade::validate_layered_collision_settings(&spec, &object.terrain.collision_lods).unwrap();
         }
     }
     select_first(&mut app);

@@ -31,7 +31,7 @@ fn continuous_page(kind: SceneTerrainKind) -> (App, Entity, Entity) {
             let spec = SparseHeightSpec::new(object.world_min, object.world_max, 0.25, -8.0, 16.0)
                 .unwrap();
             compile_display_lod_plan(&spec, object.terrain.display_lods.as_ref().unwrap()).unwrap();
-            feathrise_scene::validate_layered_collision_settings(&spec, &object.terrain.collision_lods)
+            feathrise_scene_facade::validate_layered_collision_settings(&spec, &object.terrain.collision_lods)
                 .unwrap();
         }
         validate_terrain_objects(&draft.manifest).unwrap();

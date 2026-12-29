@@ -256,7 +256,10 @@ pub(super) fn create_scene(
                 DEFAULT_BASE_HEIGHT,
                 DEFAULT_HEIGHT_SCALE,
             )?; // 后台再次核验冻结请求。
-            feathrise_scene::validate_layered_collision_settings(&spec, &request.collision_lods)?; // 不信任仅前台校验。
+            feathrise_scene_terrain::layered::validate_layered_collision_settings(
+                &spec,
+                &request.collision_lods,
+            )?; // 不信任仅前台校验。
             manifest
                 .terrain
                 .collision_lods
@@ -403,14 +406,14 @@ mod tests {
         );
     }
 
-    #[test]
-    fn new_scene_uses_named_directory_and_keeps_registered_id_and_existing_files() {
-        struct Fixture(std::path::PathBuf);
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    fn catalog_fixture() -> Fixture {
         let time = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -428,6 +431,61 @@ mod tests {
             "schema_version": SCENE_SCHEMA_VERSION,
             "scenes": [{"id":"SCENE-legacy","display_name":"旧場景","folder":"scenes/SCENE-legacy","published":true}]
         })).unwrap();
+        fixture
+    }
+
+    #[test]
+    fn sparse_creation_checks_the_runtime_budget_before_publishing_without_an_app() {
+        let fixture = catalog_fixture();
+        let root = &fixture.0;
+        let catalog = root.join(SCENE_CATALOG_ASSET_PATH);
+        let before = std::fs::read(&catalog).unwrap();
+        // 两份请求的半径、倍率都合法。大图超过完整单元预算，小图应裁到真实边界后发布。
+        let request = |size: &str| {
+            let mut request = validated_creation_request(
+                "碰撞规划",
+                size,
+                size,
+                "1",
+                NewSceneTerrainMode::SparseClipmap,
+            )
+            .unwrap();
+            let half = request.width_meters * 0.5;
+            let spec = SparseHeightSpec::new(
+                [-half; 2],
+                [half; 2],
+                1.,
+                DEFAULT_BASE_HEIGHT,
+                DEFAULT_HEIGHT_SCALE,
+            )
+            .unwrap();
+            request.collision_lods = vec![feathrise_scene_content::SceneCollisionLod {
+                max_distance_meters: 1e30,
+                spacing_multiplier: 1,
+            }];
+            request.display_lods =
+                Some(feathrise_scene_content::default_display_lods_for_spec(&spec).unwrap());
+            request
+        };
+        let error = create_scene(root, request("2048")).err().unwrap();
+        assert!(error.contains("碰撞") && error.contains("预算"), "{error}");
+        assert_eq!(std::fs::read(&catalog).unwrap(), before);
+        assert!(!root.join("scenes/碰撞规划").exists());
+
+        let valid = request("64");
+        let expected = valid.collision_lods.clone();
+        let created = create_scene(root, valid).unwrap();
+        let path = root.join(created.folder).join(SCENE_MANIFEST_FILE_NAME);
+        let saved: SceneManifestAsset =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(saved.terrain.collision_lods, expected);
+    }
+
+    #[test]
+    fn new_scene_uses_named_directory_and_keeps_registered_id_and_existing_files() {
+        let fixture = catalog_fixture();
+        let root = &fixture.0;
+        let catalog_path = root.join(SCENE_CATALOG_ASSET_PATH);
         let original = std::fs::read(&catalog_path).unwrap();
         let existing = root.join("scenes/既有目录");
         std::fs::create_dir(&existing).unwrap();
