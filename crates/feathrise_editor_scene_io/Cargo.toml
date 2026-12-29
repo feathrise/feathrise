@@ -5,12 +5,12 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
 bevy = { workspace = true }
 feathrise_editor_scene_model = { workspace = true }
 feathrise_scene_content = { workspace = true }
 feathrise_scene_glb = { workspace = true }
 feathrise_scene_save = { workspace = true }
+feathrise_scene_terrain = { workspace = true }
 feathrise_scene_water = { workspace = true }
 feathrise_editor_assets = { workspace = true }
 feathrise_editor_file_access = { workspace = true }

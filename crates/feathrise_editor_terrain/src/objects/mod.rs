@@ -179,7 +179,7 @@ pub(super) fn prepare(
             if let Some(lods) = &projected.terrain.display_lods {
                 compile_display_lod_plan(&spec, lods)?;
             }
-            feathrise_scene::validate_layered_collision_settings(
+            feathrise_scene_terrain::layered::validate_layered_collision_settings(
                 &spec,
                 &projected.terrain.collision_lods,
             )?;

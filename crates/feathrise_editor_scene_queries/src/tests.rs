@@ -37,7 +37,7 @@ fn centimeter_scene_dimensions_are_accepted_by_runtime_collision() {
             DEFAULT_BASE_HEIGHT, DEFAULT_HEIGHT_SCALE,
         ).unwrap();
         let collision = feathrise_scene_content::default_collision_lods_for_resolution(dims.terrain_height_resolution);
-        feathrise_scene::validate_layered_collision_settings(&spec, &collision).unwrap();
+        feathrise_scene_terrain::layered::validate_layered_collision_settings(&spec, &collision).unwrap();
     }
 }
 

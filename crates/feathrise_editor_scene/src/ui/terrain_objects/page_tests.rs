@@ -424,7 +424,7 @@ fn configure_native(app: &mut App, kind: SceneTerrainKind, layers: usize) {
         }).collect());
         let spec = SparseHeightSpec::new(object.world_min, object.world_max, 0.25, -8.0, 16.0).unwrap();
         compile_display_lod_plan(&spec, object.terrain.display_lods.as_ref().unwrap()).unwrap();
-        feathrise_scene::validate_layered_collision_settings(&spec, &object.terrain.collision_lods).unwrap();
+        feathrise_scene_facade::validate_layered_collision_settings(&spec, &object.terrain.collision_lods).unwrap();
     }
     validate_terrain_objects(&draft.manifest).unwrap();
 }
