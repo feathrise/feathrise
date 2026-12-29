@@ -133,7 +133,7 @@ pub struct RecordIndex {
 pub struct NativeFieldInput {
     pub stroke: u64,
     pub brush: feathrise_terrain::volume::sparse::paged::VolumeFieldBrush,
-    pub query: feathrise_scene_queries::paint_surface::PaintSurfaceSnapshot,
+    pub query: crate::terrain_ground::PaintSurface,
     pub ray: (Vec3, Vec3),
 }
 

@@ -101,6 +101,19 @@ mod tests {
     }
 
     #[test]
+    fn scene_plugin_can_precede_terrain_editor_plugin() {
+        use feathrise_editor_terrain::TerrainEditorPlugin;
+
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, AssetPlugin::default()));
+        app.add_plugins(EditorAuthoringPlugins.build().disable::<TerrainEditorPlugin>());
+        assert!(app.is_plugin_added::<SceneEditorPlugin>());
+        assert!(!app.is_plugin_added::<TerrainEditorPlugin>());
+        app.add_plugins(TerrainEditorPlugin);
+        assert!(app.is_plugin_added::<TerrainEditorPlugin>());
+    }
+
+    #[test]
     fn both_hosts_use_the_same_schedule_with_an_optional_domain_after_project_services() {
         assert!(!authoring_default_plugins().enabled::<bevy::ui_widgets::MenuPlugin>());
         for with_domain in [false, true] {

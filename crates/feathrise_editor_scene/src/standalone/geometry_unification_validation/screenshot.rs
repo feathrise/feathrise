@@ -2,7 +2,7 @@
 
 use super::{resources::GeometryFixture, types::Domain};
 use bevy::{prelude::*, render::view::screenshot::{Screenshot, ScreenshotCaptured}, tasks::IoTaskPool};
-use {feathrise_scene::{DynamicSceneRuntimePhase, DynamicSceneRuntimeStatus, TerrainObjectResource}, feathrise_scene_queries::TerrainObjectQueries};
+use feathrise_scene::{DynamicSceneRuntimePhase, DynamicSceneRuntimeStatus, TerrainObjectResource, TerrainQuerySources};
 use feathrise_environment::vegetation::blade::{GpuBladeDensityMap, GpuBladeGpuReadbackStats, GpuBladeReadbackConfig, GpuBladeRenderStats};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -57,7 +57,7 @@ pub(super) fn runtime_ready(world: &mut World, state: &mut GeometryFixture) -> R
     if state.domain == Domain::HeightVegetation && !height_vegetation_ready(world, state)? { return Ok(false); }
     let voxel = matches!(state.domain, Domain::Voxel | Domain::VoxelUnderside);
     if voxel && !volume::ready(world, state)? { return Ok(false); }
-    world.run_system_once(move |queries: TerrainObjectQueries, runtimes: TerrainObjectResource<DynamicSceneRuntimeStatus>| {
+    world.run_system_once(move |queries: TerrainQuerySources, runtimes: TerrainObjectResource<DynamicSceneRuntimeStatus>| {
         let Some(instance) = queries.instance(&scene, &terrain) else { return false; };
         // 原生体素由voxel_objects共同采用显示/字段/碰撞，不属于Clipmap洞口的volume_stream窗口。
         queries.render_mesh(&scene, &terrain).is_some() && (!voxel || runtimes.for_saved_object(&scene, &terrain)

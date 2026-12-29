@@ -18,7 +18,7 @@ pub enum SnapSurface {
         mesh: Arc<feathrise_terrain::TerrainMeshInput>,
         index: Arc<feathrise_terrain::TerrainEditingIndex>,
     },
-    Object(feathrise_scene_queries::TerrainObjectRaySnapshot),
+    Object(feathrise_scene::TerrainQueryGeometry),
 }
 
 /// 当前作者地形采样器仅在启动真实高度场补查时冻结。无目标时不复制草稿或分配回调。

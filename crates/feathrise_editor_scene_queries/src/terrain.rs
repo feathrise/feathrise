@@ -40,6 +40,7 @@ pub struct GroundTrace {
 
 #[derive(Resource, Clone, Copy)]
 pub struct TerrainTools {
+    pub ground: &'static crate::terrain_ground::GroundOperations,
     pub height: HeightWorker,
     pub trace: fn(&TerrainGroundSnapshot, &BTreeSet<TerrainId>, GroundRay) -> GroundTrace,
     pub follow_portals: fn(&TerrainGroundSnapshot, &mut [ScenePortalRecord]) -> Result<(), String>,

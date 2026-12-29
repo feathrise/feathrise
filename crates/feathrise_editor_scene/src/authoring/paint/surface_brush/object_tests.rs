@@ -403,7 +403,7 @@ fn explicit_surface_waiting_press_cancels_after_release_or_any_author_target_cha
                     old.scene_id.clone(),
                     old.generation + 1,
                     [(target.clone().unwrap(), pose,
-                        feathrise_scene_queries::TerrainObjectRaySnapshot::Mesh(
+                        feathrise_scene::TerrainQueryGeometry::Mesh(
                             avian3d::prelude::Collider::cuboid(64.0, 1.0, 64.0),
                             feathrise_scene_core::residency::SceneSourceFrame::from_transform(pose.as_transform())),
                         [1; 32])],
@@ -649,7 +649,7 @@ fn object_cursor_moving_hover_keeps_a_display_point_without_granting_brush_or_cl
 
 #[test]
 fn explicit_surface_continuous_drag_survives_unrelated_snapshot_adoption_as_one_history() {
-    use feathrise_scene_queries::TerrainObjectRaySnapshot;
+    use feathrise_scene::TerrainQueryGeometry;
     use feathrise_scene_core::residency::SceneSourceFrame;
     let mut app = fixture();
     dense_surface(&mut app);
@@ -665,7 +665,7 @@ fn explicit_surface_continuous_drag_survives_unrelated_snapshot_adoption_as_one_
     let adopted = TerrainGroundSnapshot::test_queries(map, 10, [
         (id, pose, query, [0; 32]),
         (TerrainId::parse("unrelated-surface").unwrap(), sibling_pose,
-            TerrainObjectRaySnapshot::Mesh(avian3d::prelude::Collider::cuboid(2., 1., 2.),
+            TerrainQueryGeometry::Mesh(avian3d::prelude::Collider::cuboid(2., 1., 2.),
                 SceneSourceFrame::from_transform(sibling_pose.as_transform())), [8; 32]),
     ]);
     app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().terrain_ground = Some(adopted);
@@ -706,16 +706,16 @@ fn surface_slope_fixture() -> (App, feathrise_scene_content::SceneId, TerrainId,
 }
 
 fn install_surface_slope(app: &mut App, ground: feathrise_scene::ClipmapGroundSnapshot,
-    generation: u64, geometry: u8, blocker: Option<feathrise_scene_queries::TerrainObjectRaySnapshot>) {
-    use feathrise_scene_queries::TerrainObjectRaySnapshot;
+    generation: u64, geometry: u8, blocker: Option<feathrise_scene::TerrainQueryGeometry>) {
+    use feathrise_scene::TerrainQueryGeometry;
     use feathrise_scene_core::residency::SceneSourceFrame;
     let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
     let draft = session.draft.as_mut().unwrap();
     let object = &draft.terrain_documents.active.as_ref().unwrap().definition;
     let mut sources = vec![(object.id.clone(), object.transform,
-        TerrainObjectRaySnapshot::Clipmap(ground, SceneSourceFrame::from_transform(object.transform.as_transform())), [geometry; 32])];
+        TerrainQueryGeometry::Clipmap(ground, SceneSourceFrame::from_transform(object.transform.as_transform())), [geometry; 32])];
     if let Some(query) = blocker {
-        let frame = match &query { TerrainObjectRaySnapshot::Mesh(_, frame) | TerrainObjectRaySnapshot::Clipmap(_, frame) => frame };
+        let frame = match &query { TerrainQueryGeometry::Mesh(_, frame) | TerrainQueryGeometry::Clipmap(_, frame) => frame };
         let pose = TerrainObjectTransform { translation: frame.source_to_world.w_axis.truncate().to_array(), ..default() };
         sources.push((TerrainId::parse("surface-blocker").unwrap(), pose, query, [9; 32]));
     }
@@ -761,7 +761,7 @@ fn explicit_surface_cold_press_survives_author_page_adoption_and_continuous_drag
 
 #[test]
 fn explicit_surface_cold_press_rejects_changed_target_new_occluder_and_unknown_occluder_pages() {
-    use {feathrise_scene::ClipmapGroundHit, feathrise_scene_queries::TerrainObjectRaySnapshot};
+    use feathrise_scene::{ClipmapGroundHit, TerrainQueryGeometry};
     use feathrise_scene_core::residency::SceneSourceFrame;
     for variant in 0..3 {
         let (mut app, map, _, _) = surface_slope_fixture();
@@ -771,13 +771,13 @@ fn explicit_surface_cold_press_rejects_changed_target_new_occluder_and_unknown_o
             0 => None,
             1 => {
                 let visible = adopted.ray_surface(ray.origin, ray.direction, 1_000_000.).unwrap().0;
-                Some(TerrainObjectRaySnapshot::Mesh(avian3d::prelude::Collider::cuboid(4., 1., 4.),
+                Some(TerrainQueryGeometry::Mesh(avian3d::prelude::Collider::cuboid(4., 1., 4.),
                     SceneSourceFrame::from_transform(Transform::from_translation(ray.origin.lerp(visible, 0.5)))))
             }
             _ => {
                 let mut unknown = feathrise_scene::runtime_test_support::clipmap_height_query_fixture(map, 0);
                 unknown.ready = false; // 故障夹具保留真实范围但尚无可查询显示页，不能视作没有遮挡。
-                Some(TerrainObjectRaySnapshot::Clipmap(unknown,
+                Some(TerrainQueryGeometry::Clipmap(unknown,
                     SceneSourceFrame::from_transform(Transform::from_xyz(0., 20., 0.))))
             }
         };

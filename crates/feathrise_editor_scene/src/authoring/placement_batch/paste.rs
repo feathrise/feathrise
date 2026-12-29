@@ -400,9 +400,7 @@ fn object_hit_with_target(
     if snapped.xz() == point.xz() {
         return (ClipmapGroundHit::Hit(point), target);
     }
-    let hit = ground.object_query(&id).map_or(ClipmapGroundHit::Miss, |query| {
-        query.sample_support_along_surface(point, snapped.xz())
-    }); // 只允许命中的同对象、同姿态和同连续表面，不跳到其他岛或上层。
+    let hit = ground.follow_surface(&id, point, snapped.xz()); // 同对象、同姿态和同连续表面，不跳到其他岛或上层。
     (hit, target)
 }
 

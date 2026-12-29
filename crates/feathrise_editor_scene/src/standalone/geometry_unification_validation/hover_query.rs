@@ -2,8 +2,8 @@
 use super::{resources::GeometryFixture, types::Phase};
 use crate::authoring::{EditorAuthoringSession, terrain_ground::TerrainGroundCursor};
 use bevy::{ecs::system::RunSystemOnce, prelude::*, tasks::{AsyncComputeTaskPool, futures::check_ready}};
-use feathrise_scene_queries::{TerrainObjectQueries, TerrainObjectRaySnapshot};
-use serde_json::{Value, json};
+use feathrise_scene::{TerrainQuerySources, TerrainQueryGeometry};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 use std::{path::PathBuf, time::Duration};
 
@@ -23,9 +23,9 @@ pub(super) fn poll(world: &mut World, state: &mut GeometryFixture) {
     let Some(ground) = world.resource::<EditorAuthoringSession>().draft.as_ref().and_then(|draft| draft.terrain_ground.clone()) else { return; };
     let hidden = world.resource::<crate::resources::SceneEditorState>().terrain_hidden.clone();
     let scene_for_query = scene.clone(); let target_for_query = target.clone();
-    let actual = world.run_system_once(move |queries: TerrainObjectQueries| {
+    let actual = world.run_system_once(move |queries: TerrainQuerySources| {
         let entity = queries.instance(&scene_for_query, &target_for_query)?;
-        let (definition, query, version) = queries.snapshot_versioned(entity, &scene_for_query)?;
+        let (definition, query, version) = queries.capture_versioned(entity, &scene_for_query)?;
         Some((entity, definition, query, version.geometry_revision(),
             queries.voxel_diagnostic_snapshot(&scene_for_query, &target_for_query)))
     }).ok().flatten();
@@ -37,14 +37,14 @@ pub(super) fn poll(world: &mut World, state: &mut GeometryFixture) {
         let trace = ground.validation_ray_trace(&target, ray.origin, ray.direction, &hidden);
         let mut report = json!({"scene":scene.as_str(),"terrain":target.as_str(),"domain":domain,
             "ray":{"origin":ray.origin.to_array(),"direction":ray.direction.to_array(),"epoch":ray.epoch},
-            "ground":trace,"indexed_query":indexed.as_ref().map(|query| query_report(query,ray.origin,ray.direction))});
+            "ground":trace,"indexed_query":indexed.as_ref().map(|query| ground.validation_query_report(query,ray.origin,ray.direction))});
         if let Some((instance, definition, query, version, voxel)) = actual {
             report["instance"] = json!(instance.to_bits()); report["definition"] = json!(definition.as_ref());
-            report["geometry_revision"] = json!(version); report["runtime_query"] = query_report(&query,ray.origin,ray.direction);
+            report["geometry_revision"] = json!(version); report["runtime_query"] = ground.validation_query_report(&query,ray.origin,ray.direction);
             if let Some((shape, frame, identity)) = voxel {
                 report["voxel_identity"] = identity;
-                let direct = TerrainObjectRaySnapshot::Mesh(shape.clone(),frame);
-                report["display_query"] = query_report(&direct,ray.origin,ray.direction);
+                let direct = TerrainQueryGeometry::Mesh(shape.clone(),frame);
+                report["display_query"] = ground.validation_query_report(&direct,ray.origin,ray.direction);
                 if let Some(mesh) = shape.shape().as_trimesh() {
                     let bytes = mesh.vertices().len().saturating_mul(12).saturating_add(mesh.indices().len().saturating_mul(12));
                     if bytes > 32 * 1024 * 1024 { return Err("实际显示三角取证超过32MiB固定预算".into()); }
@@ -74,17 +74,4 @@ pub(super) fn poll(world: &mut World, state: &mut GeometryFixture) {
         }
         Ok(report)
     }));
-}
-
-fn query_report(query: &TerrainObjectRaySnapshot, origin: Vec3, direction: Vec3) -> Value {
-    let (variant, frame) = match query {
-        TerrainObjectRaySnapshot::Clipmap(_,frame) => ("clipmap",frame),
-        TerrainObjectRaySnapshot::Mesh(_,frame) => ("mesh",frame),
-    };
-    json!({"variant":variant,"source_to_world":frame.source_to_world.to_cols_array(),
-        "world_to_source":frame.world_to_source.to_cols_array(),"local_origin":frame.to_local(origin).to_array(),
-        "local_direction":frame.world_to_source.transform_vector3(direction).to_array(),
-        "bounds":query.mesh_bounds().map(|(min,max)|json!({"min":min.to_array(),"max":max.to_array()})),
-        "ray":query.ray(origin,direction).map(|point|point.to_array()),
-        "surface":query.ray_surface(origin,direction,1_000_000.).map(|(point,normal)|json!({"point":point.to_array(),"normal":normal.to_array()}))})
 }

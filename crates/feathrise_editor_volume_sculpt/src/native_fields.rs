@@ -49,7 +49,9 @@ pub(crate) async fn edit_fields(
     let matrix = object.transform.as_transform().to_matrix();
     let inverse = matrix.inverse();
     let mut brush = input.brush;
-    let query = input.query.clone();
+    // 只在任务入口恢复一次 SDK 绘制快照，字段逐点射线保持直接调用。
+    let surface = feathrise_scene_queries::paint_surface::PaintSurfaceSnapshot::from(input.query);
+    let query = surface.clone();
     let ray = input.ray;
     let to = Vec3::from_array(brush.to);
     let normal = AsyncComputeTaskPool::get()
@@ -82,7 +84,7 @@ pub(crate) async fn edit_fields(
         .spawn(async move { load_field_window(&fields_root, &io_previous, &io_brush) })
         .await?;
     let compute_previous = previous.clone();
-    let query = input.query;
+    let query = surface;
     let delta = AsyncComputeTaskPool::get()
         .spawn(async move {
             prepare_field_paint(

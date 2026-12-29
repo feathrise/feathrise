@@ -38,6 +38,7 @@ fn scene(count: usize) -> (App, Vec<Entity>) {
         .insert_resource(SceneResidencyActivity { enabled: true, active: Some(ResidentSceneToken(1)), ..default() })
         .init_resource::<TerrainObjectsEditorState>()
         .init_resource::<TerrainGroundCapture>()
+        .add_plugins(feathrise_editor_terrain::TerrainEditorPlugin)
         .init_resource::<super::TerrainGroundCursor>()
         .configure_sets(Update, crate::SceneEditorSystemSet::Tasks.run_if(crate::scene_residency::document_active))
         .add_systems(Update, systems::capture.in_set(crate::SceneEditorSystemSet::Tasks))
@@ -72,6 +73,53 @@ fn poll_build(app: &mut App) {
 }
 
 #[test]
+fn late_terrain_tools_revoke_in_flight_and_published_ground() {
+    use feathrise_editor_scene_queries::{terrain::TerrainTools, terrain_ground::GroundOperations};
+    use feathrise_scene_queries::TerrainObjectRaySnapshot;
+
+    static FIRST: GroundOperations = GroundOperations::new::<TerrainObjectRaySnapshot>();
+    static NEXT: GroundOperations = GroundOperations::new::<TerrainObjectRaySnapshot>();
+    let (mut app, _) = scene(1);
+    let tools = app.world_mut().remove_resource::<TerrainTools>().unwrap();
+    app.update();
+    assert!(published(&app).is_none());
+    assert!(app.world().resource::<TerrainGroundCapture>().work.is_none());
+
+    app.insert_resource(TerrainTools { ground: &FIRST, ..tools });
+    app.update();
+    // 在任务交回前换表，旧结果不能借用新后端的采用权。
+    app.insert_resource(TerrainTools { ground: &NEXT, ..tools });
+    poll_build(&mut app);
+    assert!(published(&app).is_none());
+    app.update();
+    poll_build(&mut app);
+    let old = published(&app).unwrap().clone();
+    assert!(old.uses_solver(&NEXT));
+    assert_eq!(old.versions.len(), 1);
+
+    // 撤下已采用的同版表，重新安装也不能复活旧点击。
+    app.world_mut().remove_resource::<TerrainTools>();
+    app.update();
+    assert!(published(&app).is_none());
+    app.insert_resource(TerrainTools { ground: &NEXT, ..tools });
+    app.update();
+    poll_build(&mut app);
+    let current = published(&app).unwrap();
+    assert!(!old.same_ground(current));
+    assert_eq!(current.generation, old.generation.wrapping_add(1));
+
+    // 不经历空槽直接换表，旧点击也必须在后台结果返回前就失去采用权。
+    let click = CursorGroundSnapshot::capture(current);
+    app.insert_resource(TerrainTools { ground: &FIRST, ..tools });
+    app.update();
+    assert!(published(&app).is_none());
+    poll_build(&mut app);
+    let fresh = published(&app).unwrap();
+    assert!(fresh.uses_solver(&FIRST));
+    assert!(click != CursorGroundSnapshot::capture(fresh));
+}
+
+#[test]
 fn empty_active_scene_publishes_a_complete_index_without_inventing_a_floor() {
     let (mut app, _) = scene(0);
     app.update();
@@ -83,7 +131,7 @@ fn empty_active_scene_publishes_a_complete_index_without_inventing_a_floor() {
 
 #[test]
 fn review_never_publishes_a_partial_index_or_a_changed_last_surface() {
-    for change in ["pose", "ready", "generation"] {
+    for change in ["pose", "ready", "generation", "solver"] {
         let (mut app, _) = scene(17);
         app.update();
         let state = app.world().resource::<TerrainGroundCapture>();
@@ -98,6 +146,12 @@ fn review_never_publishes_a_partial_index_or_a_changed_last_surface() {
         match change {
             "pose" => { app.world_mut().entity_mut(last).insert(SceneSourceFrame::from_transform(Transform::from_xyz(1., 0., 0.))); }
             "ready" => app.world_mut().resource_mut::<Surfaces>().values.get_mut(&last).unwrap().snapshot.as_mut().unwrap().ready = false,
+            "solver" => {
+                // 后台结果已经返回，但最后一个地形尚未复核，换表须撤销整批。
+                use feathrise_editor_scene_queries::{terrain::TerrainTools, terrain_ground::GroundOperations};
+                static NEXT: GroundOperations = GroundOperations::new::<feathrise_scene_queries::TerrainObjectRaySnapshot>();
+                app.world_mut().resource_mut::<TerrainTools>().ground = &NEXT;
+            }
             _ => app.world_mut().get_mut::<SubsceneInstance>(last).unwrap().generation += 1,
         }
         app.update();
@@ -229,4 +283,66 @@ fn paging_and_cold_authority_adoption_keep_only_the_content_ticket() {
     poll_build(&mut app);
     assert!(released.upgrade().is_none(), "排队点击不应保留旧查询页");
     assert!(ticket == CursorGroundSnapshot::capture(published(&app).unwrap()));
+}
+
+#[test]
+fn bound_placement_uses_only_its_published_terrain_while_the_other_page_is_cold() {
+    use crate::authoring::{PlacementTerrainSampler, reconcile_record_with_terrain};
+    use feathrise_editor_scene_model::placement::grounding::binding_pose;
+    use feathrise_scene_content::ScenePlacementHeightMode;
+
+    // 让两个重叠实例走采集、后台建索引及复核发布。仅第二块地形的权威页尚未返回。
+    let (mut app, roots) = scene(2);
+    let map = app.world().resource::<SceneEditorState>().selected_scene_id.clone().unwrap();
+    let ready = TerrainId::parse("ground-0").unwrap();
+    let waiting = TerrainId::parse("ground-1").unwrap();
+    let (cold, adopt) = runtime_test_support::cold_clipmap_height_query_fixture(map, 1);
+    app.world_mut().resource_mut::<Surfaces>().values.get_mut(&roots[1]).unwrap().snapshot = Some(cold);
+    app.update();
+    poll_build(&mut app);
+
+    let sampler = |app: &App| {
+        let session = app.world().resource::<EditorAuthoringSession>();
+        PlacementTerrainSampler::from_sources(
+            session.draft.as_ref().unwrap(),
+            None,
+            session.terrain_revision,
+        )
+        .unwrap()
+    };
+    let original = published(&app).unwrap().clone();
+    assert_eq!(original.support_status(47., 31., Some(64.)), ClipmapGroundHit::WaitingForHeight);
+    let ClipmapGroundHit::Hit(point) = original.support_on(&ready, 47., 31., 64.) else {
+        panic!("已就绪地形不能被另一地形的缺页阻塞");
+    };
+    let next = Vec2::new(47.25, 31.);
+    let along = original.follow_surface(&ready, point, next);
+    assert!(matches!(along, ClipmapGroundHit::Hit(_)));
+    assert_eq!(along, original.support_on(&ready, next.x, next.y, 64.));
+
+    let mut record = crate::viewport::placement_move::interaction_tests::record();
+    record.height_mode = ScenePlacementHeightMode::FollowTerrain;
+    record.translation = [47., 64., 31.];
+    record.terrain_offset = 0.25;
+    record.terrain_binding = Some(original.bind(&ready, binding_pose(&record)).unwrap());
+    let mut blocked = record.clone();
+    blocked.terrain_binding = Some(original.bind(&waiting, binding_pose(&blocked)).unwrap());
+    let before = blocked.clone();
+    let old = sampler(&app);
+    assert!(reconcile_record_with_terrain(&mut record, &old).unwrap());
+    assert_eq!(record.translation[1], point.y + record.terrain_offset);
+    assert_eq!(record.terrain_binding.as_ref().unwrap().terrain_id, ready);
+    assert!(reconcile_record_with_terrain(&mut blocked, &old).is_err());
+    assert_eq!(blocked, before, "缺页不能借用重叠地形或修改原记录");
+
+    // 只推进作者页，地形内容与实例不变。已排队的旧查询也不能偷偷切换到新页。
+    app.world_mut().resource_mut::<Surfaces>().values.get_mut(&roots[1]).unwrap().snapshot =
+        Some(adopt());
+    app.update();
+    poll_build(&mut app);
+    assert!(reconcile_record_with_terrain(&mut blocked, &old).is_err());
+    assert_eq!(blocked, before);
+    assert!(reconcile_record_with_terrain(&mut blocked, &sampler(&app)).unwrap());
+    assert_eq!(blocked.translation, record.translation);
+    assert_eq!(blocked.terrain_binding.as_ref().unwrap().terrain_id, waiting);
 }

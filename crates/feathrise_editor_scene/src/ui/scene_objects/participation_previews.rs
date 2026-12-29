@@ -8,7 +8,7 @@ use crate::{
     ui::placement_instances::PlacementInstanceIndex,
 };
 use bevy::{ecs::system::SystemParam, prelude::*};
-use {feathrise_scene::ScenePlacementInstance, feathrise_scene_queries::TerrainObjectQueries};
+use feathrise_scene::{ScenePlacementInstance, TerrainQuerySources};
 use feathrise_scene_content::ScenePlacementRecord;
 use std::collections::BTreeMap;
 
@@ -23,7 +23,7 @@ pub(super) struct ParticipationPreviews<'w, 's> {
     assets: Option<Res<'w, AssetServer>>,
     instances: Option<Res<'w, PlacementInstanceIndex>>,
     roots: Query<'w, 's, (&'static ScenePlacementInstance, Has<EditorPlacedAsset>)>,
-    terrain: TerrainObjectQueries<'w, 's>,
+    terrain: TerrainQuerySources<'w, 's>,
     visibility: ResMut<'w, ObjectVisibilityState>,
 }
 

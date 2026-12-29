@@ -65,7 +65,7 @@ fn install_patch_terrain(app: &mut App, map: &feathrise_scene_content::SceneId,
     let world = app.world_mut();
     let parents = feathrise_scene::runtime_test_support::install_active_terrain_instances(world, map, objects);
     let owner = map.clone();
-    let epoch = world.run_system_once(move |queries: feathrise_scene_queries::TerrainObjectQueries|
+    let epoch = world.run_system_once(move |queries: feathrise_scene::TerrainQuerySources|
         queries.ground_epoch(&owner)).unwrap().unwrap();
     let mut ground = TerrainGroundSnapshot::test_meshes(map.clone(), objects, relocation_collider());
     Arc::get_mut(&mut ground).unwrap().epoch = epoch;
@@ -204,7 +204,7 @@ fn terrain_patch_relocation_rejects_retired_source_after_real_click_freezes() {
     use bevy::ecs::system::RunSystemOnce;
 
     fn runtime_parents(app: &mut App) -> (Option<Entity>, Option<Entity>) {
-        app.world_mut().run_system_once(|session: Res<EditorAuthoringSession>, queries: feathrise_scene_queries::TerrainObjectQueries| {
+        app.world_mut().run_system_once(|session: Res<EditorAuthoringSession>, queries: feathrise_scene::TerrainQuerySources| {
             let draft = session.draft.as_ref().unwrap();
             let objects = draft.manifest.terrains.as_ref().unwrap();
             (queries.instance(&draft.scene_id, &objects[0].id), queries.instance(&draft.scene_id, &objects[1].id))

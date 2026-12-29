@@ -6,7 +6,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-feathrise_scene_queries = { workspace = true }
+feathrise_scene_queries = { workspace = true, optional = true }
 bevy = { workspace = true }
 feathrise_editor_core = { workspace = true }
 feathrise_editor_domain_api = { workspace = true }
@@ -22,8 +22,9 @@ avian3d = { workspace = true, optional = true }
 [features]
 validation = []
 test-support = []
-runtime_test_support = ["dep:avian3d"]
+runtime_test_support = ["dep:avian3d", "dep:feathrise_scene_queries"]
 
 [dev-dependencies]
+feathrise_scene_queries = { workspace = true }
 avian3d = { workspace = true }
 feathrise_scene = { workspace = true, features = ["runtime_test_support"] }

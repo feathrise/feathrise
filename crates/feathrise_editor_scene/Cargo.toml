@@ -12,7 +12,6 @@ validation = ["dep:feathrise_editor_environment", "feathrise_editor_environment/
 runtime_test_support = ["feathrise_editor_scene_model/runtime_test_support", "feathrise_editor_scene_queries/runtime_test_support"]
 
 [dependencies]
-feathrise_scene_queries = { workspace = true, features = ["author_view", "test_panel"] }
 feathrise_editor_environment = { workspace = true, optional = true }
 # 内置验收访问专用工具的实际控件，普通工作台只持有模型契约。
 feathrise_editor_weights = { workspace = true, optional = true }
@@ -67,6 +66,7 @@ sha2 = { workspace = true } # 保存前后比较terrain.glb精确摘要，阻止
 regex = "=1.13.1" # 复用已锁定引擎，仅后台处理转义后的字面查询、Unicode大小写及全词边界。
 
 [dev-dependencies]
+feathrise_scene_queries = { workspace = true, features = ["author_view", "test_panel"] }
 feathrise_scene_content_facade = { workspace = true } # 目录热更新测试安装真实加载器，普通编辑只依赖共享数据。
 feathrise_scene_facade = { workspace = true } # 裸 World 和完整插件测试沿用原入口。
 feathrise_editor_embedded_preview = { workspace = true, features = ["test-support"] }

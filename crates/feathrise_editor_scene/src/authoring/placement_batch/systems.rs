@@ -38,7 +38,7 @@ pub(crate) struct BatchEnvironment<'w, 's> {
     pub(super) buildings: Option<Res<'w, crate::authoring::buildings::BuildingAuthoringState>>,
     pub(super) registry: Option<Res<'w, BuildingPresetRegistry>>,
     pub(super) clipmap: Option<Res<'w, feathrise_scene::DynamicClipmapGroundSurface>>,
-    pub(super) terrain_queries: feathrise_scene_queries::TerrainObjectQueries<'w, 's>,
+    pub(super) terrain_queries: feathrise_scene::TerrainQuerySources<'w, 's>,
     animation: crate::ui::asset_preview::animation::AnimatedPlacement<'w>,
     pub(super) external_file_authors: crate::ui::file_manager::ExternalFileAuthors<'w>,
     pub(super) file_writes: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,

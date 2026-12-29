@@ -1,6 +1,6 @@
 //! 索引按固定16上下文预算捕获，后台核对完整对象集合；迟到结果不获得当前作者修订信用。
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, futures::check_ready}};
-use feathrise_scene_queries::TerrainObjectQueries;
+use feathrise_scene::TerrainQuerySources;
 use std::sync::Arc;
 use super::{resources::*, TerrainGroundSnapshot};
 use super::super::terrain_documents::TerrainBackend;
@@ -63,19 +63,24 @@ pub(crate) fn suspend(
 
 pub(crate) fn capture(
     editor: Res<SceneEditorState>, mut session: ResMut<EditorAuthoringSession>,
-    mut state: ResMut<TerrainGroundCapture>, queries: TerrainObjectQueries,
+    mut state: ResMut<TerrainGroundCapture>, queries: TerrainQuerySources, backend: TerrainBackend,
     transform: Res<crate::ui::terrain_objects::TerrainObjectsEditorState>, mut retire: Retirement,
 ) {
     let revision = session.terrain_revision;
     let draft = session.draft.as_ref().filter(|_| editor.open);
+    let solver = backend.ground();
     let epoch = draft.filter(|draft| draft.manifest.terrains.is_some())
         .and_then(|draft| queries.ground_epoch(&draft.scene_id));
+    if epoch.is_some() && solver.is_none() {
+        bevy::log::warn_once!("地形查询后端尚未就绪，等待 TerrainEditorPlugin 安装后再采集地面索引");
+    }
     if state.retired.as_ref().is_some_and(|(map, _)| draft.is_none_or(|draft| map != &draft.scene_id)) {
         state.retired = None;
     }
     if let Some(draft) = draft
         && let Some(old) = draft.terrain_ground.as_ref()
         && (old.scene_id != draft.scene_id || Some(old.epoch) != epoch
+            || solver.is_none_or(|solver| !old.uses_solver(solver))
             || draft.manifest.terrains.as_ref().is_none_or(|objects| !old.uses_manifest(objects)))
     {
         withdraw(&mut state, &mut session, &mut retire);
@@ -83,11 +88,11 @@ pub(crate) fn capture(
 
     let source = session.draft.as_ref().filter(|_| !transform.preparing() && !transform.transforming
         && !editor.scene_transition_in_progress && editor.pending_scene_transition.is_none())
-        .and_then(|draft| Some((draft, draft.manifest.terrains.as_ref()?, epoch?)));
+        .and_then(|draft| Some((draft, draft.manifest.terrains.as_ref()?, epoch?, solver?)));
     // 采集、等待、分帧复核共用首次冻结的身份。切换过一帧也永久撤销本次采用权。
-    if state.capture.as_ref().is_some_and(|capture| source.is_none_or(|(draft, objects, epoch)|
+    if state.capture.as_ref().is_some_and(|capture| source.is_none_or(|(draft, objects, epoch, solver)|
         capture.scene_id != draft.scene_id || capture.revision != revision || capture.epoch != epoch
-            || !Arc::ptr_eq(&capture.objects, objects))) {
+            || !std::ptr::eq(capture.solver, solver) || !Arc::ptr_eq(&capture.objects, objects))) {
         revoke(&mut state, &mut retire);
     }
     if let Some(task) = state.work.as_mut() {
@@ -105,9 +110,9 @@ pub(crate) fn capture(
         }
         capture.review = Some((snapshot, 0));
     }
-    let Some((draft, objects, epoch)) = source else { return; };
+    let Some((draft, objects, epoch, solver)) = source else { return; };
     let capture = state.capture.get_or_insert_with(|| Capture {
-        scene_id: draft.scene_id.clone(), revision, objects: objects.clone(), epoch,
+        solver, scene_id: draft.scene_id.clone(), revision, objects: objects.clone(), epoch,
         cursor: None, inputs: Vec::new(), review: None,
     });
     if let Some((snapshot, checked)) = &mut capture.review {
@@ -137,7 +142,7 @@ pub(crate) fn capture(
             let retired = state.retired.as_ref().filter(|(owner, _)| current.is_none() && owner == &map)
                 .map(|(_, generation)| *generation);
             state.work = Some(AsyncComputeTaskPool::get().spawn(async move {
-                let mut ground = TerrainGroundSnapshot::refresh(current, map, revision, objects, inputs, epoch)?;
+                let mut ground = TerrainGroundSnapshot::refresh(solver, current, map, revision, objects, inputs, epoch)?;
                 if let Some(previous) = retired {
                     Arc::get_mut(&mut ground).expect("无旧快照时仅后台持有新索引").generation = previous.wrapping_add(1);
                 }
@@ -146,7 +151,7 @@ pub(crate) fn capture(
             return;
         };
         capture.cursor = Some(entity);
-        if let Some(input) = queries.snapshot_versioned(entity, &draft.scene_id) {
+        if let Some(input) = queries.capture_versioned(entity, &draft.scene_id) {
             capture.inputs.push(input);
         }
     }
@@ -165,7 +170,7 @@ pub(super) fn cursor(mut editor: ResMut<SceneEditorState>,
     ),
     keys: Option<Res<ButtonInput<KeyCode>>>, mouse: Option<Res<ButtonInput<MouseButton>>>,
     lod: crate::authoring::mesh_lod::MeshLodInputGate,
-    backend: TerrainBackend, queries: TerrainObjectQueries, mut retire: Retirement,
+    backend: TerrainBackend, queries: TerrainQuerySources, mut retire: Retirement,
     windows: Query<&Window, With<bevy::window::PrimaryWindow>>) {
     let current = session.draft.as_ref().and_then(|draft| draft.terrain_ground.clone()
         .filter(|ground| ground.scene_id == draft.scene_id && ground.revision == session.terrain_revision

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use super::index::{SurfaceInput, TerrainGroundSnapshot};
 use feathrise_editor_scene_queries::terrain::GroundTrace;
 pub(super) struct Capture {
+    pub solver: &'static super::index::GroundOperations,
     pub scene_id: SceneId, pub revision: u64, pub objects: Arc<[SceneTerrainObject]>,
     pub epoch: TerrainGroundEpoch,
     pub cursor: Option<Entity>, pub inputs: Vec<SurfaceInput>,

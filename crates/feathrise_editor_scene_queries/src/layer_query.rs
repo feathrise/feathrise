@@ -4,7 +4,7 @@ use feathrise_editor_domain_api::scene_interaction::SceneInteractionSnapshot;
 use bevy::{ecs::system::SystemParam, prelude::*, tasks::Task};
 use feathrise_editor_scene_model::selection::{gameplay, query::{Canvas, Identity, LayerCandidate, PlacementViewportHit}};
 use feathrise_editor_surface_model::vegetation::VegetationCompiler;
-use {feathrise_scene::{ClipmapGroundHit, ClipmapGroundSnapshot, DynamicClipmapGroundSurface, TerrainGroundEpoch}, feathrise_scene_queries::TerrainObjectQueries};
+use feathrise_scene::{ClipmapGroundHit, ClipmapGroundSnapshot, DynamicClipmapGroundSurface, TerrainGroundEpoch, TerrainQuerySources};
 use feathrise_scene_content::{SceneId, SceneManifestAsset, SceneTerrainKind, SceneTerrainObject, TerrainId};
 use std::{collections::BTreeSet, sync::{Arc, Weak}};
 
@@ -66,7 +66,7 @@ impl GroundStamp {
 
 #[derive(SystemParam)]
 pub struct PickGround<'w, 's> {
-    objects: TerrainObjectQueries<'w, 's>,
+    objects: TerrainQuerySources<'w, 's>,
     root: Option<Res<'w, DynamicClipmapGroundSurface>>,
 }
 

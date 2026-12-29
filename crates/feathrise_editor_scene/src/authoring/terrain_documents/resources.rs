@@ -215,6 +215,11 @@ fn vegetation_compile_pending(session: &super::super::EditorAuthoringSession) ->
 pub(crate) struct TerrainBackend<'w>(Option<bevy::prelude::Res<'w, TerrainTools>>);
 
 impl TerrainBackend<'_> {
+    /// 采集可以早于地形插件启动。只认当前 App 已安装的表，缺失时保留等待状态。
+    pub(crate) fn ground(&self) -> Option<&'static feathrise_editor_scene_queries::terrain_ground::GroundOperations> {
+        self.0.as_deref().map(|tools| tools.ground)
+    }
+
     pub(crate) fn tools(&self) -> TerrainTools {
         #[cfg(test)]
         if self.0.is_none() {

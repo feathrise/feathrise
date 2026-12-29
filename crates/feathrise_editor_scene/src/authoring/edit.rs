@@ -281,7 +281,7 @@ pub(super) fn placement_record_bounds_by_source(
 pub(crate) fn attach_patch_preview(
     commands: &mut Commands,
     draft: &super::resources::EditorSceneDraft,
-    terrain_queries: &feathrise_scene_queries::TerrainObjectQueries,
+    terrain_queries: &feathrise_scene::TerrainQuerySources,
     root: Entity,
     record: &ScenePlacementRecord,
 ) -> Result<(), String> {
@@ -297,7 +297,7 @@ pub(crate) fn attach_patch_preview(
 
 pub(crate) fn patch_preview_parent(
     draft: &super::resources::EditorSceneDraft,
-    terrain_queries: &feathrise_scene_queries::TerrainObjectQueries,
+    terrain_queries: &feathrise_scene::TerrainQuerySources,
     record: &ScenePlacementRecord,
 ) -> Result<Option<Entity>, String> {
     let Some(id) = patch_preview_source(draft, record)? else { return Ok(None); };

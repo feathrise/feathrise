@@ -14,6 +14,7 @@ use feathrise_editor_scene_queries::terrain::TerrainTools;
 pub use sculpt::edit;
 
 pub const TERRAIN_TOOLS: TerrainTools = TerrainTools {
+    ground: &feathrise_editor_scene_queries::terrain_ground::GroundOperations::new::<feathrise_scene_queries::TerrainObjectRaySnapshot>(),
     height: height::start,
     trace: ground::trace,
     follow_portals: ground::follow_portals,

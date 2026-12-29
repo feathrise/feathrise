@@ -4,9 +4,28 @@ use bevy::prelude::Vec3;
 use feathrise_editor_scene_model::io::{NewSceneTerrainMode, creation_input::{
     DEFAULT_BASE_HEIGHT, DEFAULT_HEIGHT_SCALE, SceneDimensions,
 }};
-use {feathrise_scene::{ClipmapGroundHit, runtime_test_support}, feathrise_scene_queries::TerrainObjectRaySnapshot};
+use feathrise_scene::{ClipmapGroundHit, TerrainQueryGeometry, runtime_test_support};
 use feathrise_scene_content::{SceneId, TerrainId, TerrainObjectTransform};
 use feathrise_scene_core::residency::SceneSourceFrame;
+
+#[test]
+fn same_manifest_with_a_new_solver_invalidates_old_ground_tickets() {
+    use crate::terrain_ground::GroundOperations;
+    use feathrise_scene_queries::TerrainObjectRaySnapshot;
+
+    static FIRST: GroundOperations = GroundOperations::new::<TerrainObjectRaySnapshot>();
+    static NEXT: GroundOperations = GroundOperations::new::<TerrainObjectRaySnapshot>();
+    let map = SceneId::parse("MAP-ground").unwrap();
+    let objects: std::sync::Arc<[feathrise_scene_content::SceneTerrainObject]> = Default::default();
+    let refresh = |solver, old| TerrainGroundSnapshot::refresh(
+        solver, old, map.clone(), 1, objects.clone(), Vec::new(), Default::default(),
+    ).unwrap();
+    let before = refresh(&FIRST, None);
+    let current = refresh(&NEXT, Some(before.clone()));
+    assert!(current.uses_solver(&NEXT));
+    assert!(!current.same_ground(&before));
+    assert_eq!(current.generation, before.generation.wrapping_add(1));
+}
 
 #[test]
 fn centimeter_scene_dimensions_are_accepted_by_runtime_collision() {
@@ -29,15 +48,20 @@ fn ground_support_waits_for_the_author_page_before_binding_a_layer() {
     let pose = TerrainObjectTransform::default();
     let frame = SceneSourceFrame::from_transform(pose.as_transform());
     let snapshot = |generation, ground| TerrainGroundSnapshot::test_queries(
-        scene.clone(), generation, [(id.clone(), pose, TerrainObjectRaySnapshot::Clipmap(ground, frame), [5; 32])],
+        scene.clone(), generation, [(id.clone(), pose, TerrainQueryGeometry::Clipmap(ground, frame), [5; 32])],
     );
     let (cold, adopt) = runtime_test_support::cold_clipmap_height_query_fixture(scene.clone(), 0);
     let pending = snapshot(1, cold);
     assert_eq!(pending.support_status(22., 12., None), ClipmapGroundHit::WaitingForHeight);
     assert!(pending.support_identity(22., 12., None).is_err());
+    assert_eq!(pending.support_with::<feathrise_scene_queries::TerrainObjectRaySnapshot>(22., 12., None, None),
+        Err(ClipmapGroundHit::WaitingForHeight));
     // 由真实查询发出的页请求驱动发布；新快照不得回填旧任务持有的冷页。
     let ready = snapshot(2, adopt());
     let ClipmapGroundHit::Hit(point) = ready.support_status(22., 12., None) else { panic!("正式页未能提供承托"); };
+    assert_eq!(ready.support_on(&id, 22., 12., point.y + 1.), ClipmapGroundHit::Hit(point));
+    assert_eq!(pending.support_on(&id, 22., 12., point.y + 1.), ClipmapGroundHit::WaitingForHeight);
+    assert_eq!(ready.support_on(&TerrainId::parse("removed").unwrap(), 22., 12., point.y + 1.), ClipmapGroundHit::Miss);
     assert_eq!(ready.support_identity(22., 12., None).unwrap(), Some((id, point.y)));
     assert_eq!(ready.support_status(-20., 12., None), ClipmapGroundHit::Miss);
     assert_eq!(ready.support_status(f32::NAN, 12., None), ClipmapGroundHit::Failed);
@@ -55,13 +79,16 @@ fn formal_ray_waits_for_cold_foreground_even_if_hover_can_see_rear_ground() {
     let surface = |id, y, ground| {
         let pose = TerrainObjectTransform { translation: [0., y, 0.], ..Default::default() };
         let frame = SceneSourceFrame::from_transform(pose.as_transform());
-        (id, pose, TerrainObjectRaySnapshot::Clipmap(ground, frame), [1; 32])
+        (id, pose, TerrainQueryGeometry::Clipmap(ground, frame), [1; 32])
     };
     let snapshot = TerrainGroundSnapshot::test_queries(map, 1, [
         surface(back.clone(), 0., ready), surface(front.clone(), 3., cold),
     ]);
     let origin = Vec3::new(47., 64., 31.);
     let visible = Default::default();
+    // 光标和逐像素刷草共用同一求解，前景缺页不得让后层进入正式写入。
+    assert_eq!(snapshot.visibility_with::<feathrise_scene_queries::TerrainObjectRaySnapshot>(origin, Vec3::NEG_Y, &visible),
+        snapshot.ray_visibility(origin, Vec3::NEG_Y, &visible));
     let rear = snapshot.ray_visible(origin, Vec3::NEG_Y, &visible).unwrap();
     assert_eq!(rear.0, back);
     let click = |hidden: &_| snapshot.ray_visible_checked(origin, Vec3::NEG_Y, hidden);

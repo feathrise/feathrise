@@ -13,15 +13,17 @@ pub(crate) fn trace(
     hidden: &BTreeSet<TerrainId>,
     ray: GroundRay,
 ) -> GroundTrace {
-    let (visible, complete) = ground.ray_visibility(ray.origin, ray.direction, hidden);
+    let (visible, complete) = ground.visibility_with::<TerrainObjectRaySnapshot>(ray.origin, ray.direction, hidden);
     // 冷页时保留悬停，遮挡候选未完成前禁止向下层写入。
     let paint_visible = ray.paint.is_some() && complete.is_ok();
     let Some((terrain, point)) = visible else { return GroundTrace { visible: None, complete }; };
     let lower_layer = ground.support(point.x, point.z, None).is_none_or(|top| (top - point.y).abs() > 0.01);
-    let volume_surface = ground.object_query(&terrain).is_some_and(|query|
+    // 命中分类、落笔和笔画连续性只冻结一次同一对象，避免重复克隆碰撞体或高度页。
+    let query = ground.object_query(&terrain).map(TerrainObjectRaySnapshot::from);
+    let volume_surface = query.as_ref().is_some_and(|query|
         query.ray_hit_is_three_dimensional(ray.origin, ray.direction, point));
-    let paint_point = paint_visible.then(|| author_point(ground, &terrain, point, volume_surface)).flatten();
-    let paint_from = paint_point.and_then(|point| connected_from(ground, hidden, &terrain, point, &ray));
+    let paint_point = query.as_ref().filter(|_| paint_visible).and_then(|query| author_point(query, point, volume_surface));
+    let paint_from = paint_point.and_then(|point| connected_from(ground, query.as_ref()?, hidden, &terrain, point, &ray));
     GroundTrace {
         visible: Some(GroundHit { terrain, point, lower_layer, volume_surface, paint_point, paint_from }),
         complete,
@@ -29,12 +31,11 @@ pub(crate) fn trace(
 }
 
 fn author_point(
-    ground: &TerrainGroundSnapshot,
-    terrain: &TerrainId,
+    query: &TerrainObjectRaySnapshot,
     point: Vec3,
     volume_surface: bool,
 ) -> Option<Vec3> {
-    match ground.object_query(terrain)? {
+    match query {
         TerrainObjectRaySnapshot::Clipmap(snapshot, frame) => {
             // 只用这次真实最近面的来源，后方贴得很近的洞面也不能拿走高度面的二维资格。
             if volume_surface {
@@ -52,6 +53,7 @@ fn author_point(
 
 fn connected_from(
     ground: &TerrainGroundSnapshot,
+    query: &TerrainObjectRaySnapshot,
     hidden: &BTreeSet<TerrainId>,
     terrain: &TerrainId,
     point: Vec3,
@@ -60,7 +62,6 @@ fn connected_from(
     let (owner, previous) = ray.previous.as_ref()?;
     if owner != terrain { return None; }
     let previous = *previous;
-    let query = ground.object_query(terrain)?;
     // 沿原真实承托层追踪完整线段；缺页、洞口、网格空隙和另一层都不能借两个端点补线。
     let ClipmapGroundHit::Hit(target) = query.sample_support_along_surface(previous, point.xz())
     else {

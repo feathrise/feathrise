@@ -419,7 +419,7 @@ fn queue_object_click_behind_hover(app: &mut App, control: bool) -> std::sync::m
 fn object_click_keeps_hover_but_cannot_place_behind_a_cold_height_page() {
     use crate::authoring::terrain_ground::{CursorGroundSnapshot, CursorRay, TerrainGroundCursor,
         TerrainGroundSnapshot, cursor_for_tests, cursor_validation_snapshot};
-    use {feathrise_scene::runtime_test_support, feathrise_scene_queries::TerrainObjectRaySnapshot};
+    use feathrise_scene::{runtime_test_support, TerrainQueryGeometry};
     use feathrise_scene_content::{TerrainId, TerrainObjectTransform};
     use feathrise_scene_core::residency::SceneSourceFrame;
 
@@ -432,7 +432,7 @@ fn object_click_keeps_hover_but_cannot_place_behind_a_cold_height_page() {
         let layer = |id, y, snapshot| {
             let pose = TerrainObjectTransform { translation: [0., y, 0.], ..default() };
             let frame = SceneSourceFrame::from_transform(pose.as_transform());
-            (id, pose, TerrainObjectRaySnapshot::Clipmap(snapshot, frame), [1; 32])
+            (id, pose, TerrainQueryGeometry::Clipmap(snapshot, frame), [1; 32])
         };
         let mut layers = vec![layer(TerrainId::parse("front").unwrap(), 3., cold)];
         if rear_visible { layers.push(layer(back, 0., ready)); }

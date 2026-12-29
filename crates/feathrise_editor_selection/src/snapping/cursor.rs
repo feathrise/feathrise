@@ -80,7 +80,7 @@ pub(super) fn advance(state: &mut MeshSnapCursor, frame: CursorFrame, height: &d
                     && point[2] <= bounds[3]
             });
             let hit = match source {
-                SnapSurface::Object(query) => object_hit(&query, point, key.snap),
+                SnapSurface::Object(query) => object_hit(&query.into(), point, key.snap),
                 SnapSurface::Legacy { mesh, index } if inside =>
                     surface::mesh_hit(&mesh, &index, point, key.snap, sampler.as_deref()),
                 SnapSurface::Legacy { .. } => ClipmapGroundHit::Miss,

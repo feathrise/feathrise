@@ -118,7 +118,7 @@ pub(crate) fn draw_surface_stroke_trail(
     mut images: ResMut<Assets<Image>>, // 在原Image局部写入，绝不深拷贝整图。
     mut materials: ResMut<Assets<StandardMaterial>>, // 仅首次创建透明材质。
     mut source_and_entities: ParamSet<(
-        feathrise_scene_queries::TerrainObjectQueries,
+        feathrise_scene::TerrainQuerySources,
         Query<(&mut Visibility, &mut Mesh3d, &mut Transform), With<SurfaceStrokeOverlay>>,
     )>, // 正式源只读与辅助实体写入分时借用，不能靠不相交的假定规避B0001。
 ) {

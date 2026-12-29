@@ -21,7 +21,7 @@ use bevy::{
 };
 use feathrise_author_tools::{AuthorTool, SelectionPreview};
 use feathrise_editor_core::EditorSettings;
-use {feathrise_scene::author_view::SelectionOutline, feathrise_scene_queries::TerrainObjectQueries};
+use {feathrise_scene::author_view::SelectionOutline, feathrise_scene::TerrainQuerySources};
 
 pub(crate) use feathrise_editor_scene_model::selection::projection::{selection_color, outline_color, SelectionMeshes, Unavailable};
 mod node;
@@ -64,7 +64,7 @@ struct SceneSelection<'w, 's> {
     placements: Res<'w, SelectedPlacementViewportState>,
     walls: Res<'w, WallOutline>,
     terrain_selection: Res<'w, TerrainObjectsEditorState>,
-    terrain: TerrainObjectQueries<'w, 's>,
+    terrain: TerrainQuerySources<'w, 's>,
 }
 
 impl SceneSelection<'_, '_> {

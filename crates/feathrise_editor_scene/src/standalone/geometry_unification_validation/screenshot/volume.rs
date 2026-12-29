@@ -8,7 +8,7 @@ use feathrise_environment::vegetation::{VegetationBladeLayer, blade::{
     GpuBladeDensityMap, GpuBladeGpuReadbackStats, GpuBladePatch, GpuBladeReadbackConfig,
     GpuBladeRenderStats, GpuBladeSourceRevision, GpuBladeVolumeSource,
 }};
-use {feathrise_scene::{DynamicBladeDraft, DynamicVegetationPhase, DynamicVegetationStatus, TerrainObjectResource, VolumeSurfaceFields}, feathrise_scene_queries::TerrainObjectQueries};
+use feathrise_scene::{DynamicBladeDraft, DynamicVegetationPhase, DynamicVegetationStatus, TerrainObjectResource, VolumeSurfaceFields, TerrainQuerySources};
 use std::{sync::Arc, time::{Duration, Instant}};
 
 pub(super) fn ready(world: &mut World, state: &mut GeometryFixture) -> Result<bool, String> {
@@ -19,7 +19,7 @@ pub(super) fn ready(world: &mut World, state: &mut GeometryFixture) -> Result<bo
         Domain::VoxelUnderside => state.proof.underside_vegetation_output_layer.as_ref(),
         _ => return Err("体素GPU门不能验证其他截图目标".into()),
     }.cloned().ok_or("体素GPU截图缺少真实种植层")?;
-    let mut access = SystemState::<(TerrainObjectResource<DynamicVegetationStatus>, TerrainObjectQueries)>::new(world);
+    let mut access = SystemState::<(TerrainObjectResource<DynamicVegetationStatus>, TerrainQuerySources)>::new(world);
     let Ok((statuses, queries)) = access.get(world) else { return Ok(false); };
     let Some((instance, status)) = statuses.for_saved_object(&scene, &terrain) else { return Ok(false); };
     let Some((active, _, frame)) = queries.instance_source(&scene, &terrain) else { return Ok(false); };

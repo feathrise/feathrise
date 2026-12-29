@@ -2,7 +2,7 @@
 
 use crate::resources::SceneCursorHit;
 use super::*;
-use {feathrise_scene::ClipmapGroundHit, feathrise_scene_queries::TerrainObjectRaySnapshot};
+use feathrise_scene::{ClipmapGroundHit, TerrainQueryGeometry};
 use feathrise_scene_core::residency::SceneSourceFrame;
 
 fn slope_camera_fixture() -> (App, SceneId, TerrainId, Vec3) {
@@ -46,13 +46,13 @@ fn install_slope_ground(
     let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
     let draft = session.draft.as_mut().unwrap();
     let pose = draft.terrain_documents.active.as_ref().unwrap().definition.transform;
-    let query = TerrainObjectRaySnapshot::Clipmap(ground, SceneSourceFrame::from_transform(pose.as_transform()));
+    let query = TerrainQueryGeometry::Clipmap(ground, SceneSourceFrame::from_transform(pose.as_transform()));
     let mut sources = vec![(id.clone(), pose, query, [geometry_revision; 32])];
     if let Some(position) = sibling_position {
         let sibling = TerrainId::parse("sibling-clipmap").unwrap();
         let pose = TerrainObjectTransform { translation: position.to_array(), ..default() };
         let solid = avian3d::prelude::Collider::cuboid(4., 1., 4.);
-        let query = TerrainObjectRaySnapshot::Mesh(solid, SceneSourceFrame::from_transform(pose.as_transform()));
+        let query = TerrainQueryGeometry::Mesh(solid, SceneSourceFrame::from_transform(pose.as_transform()));
         sources.push((sibling, pose, query, [8; 32]));
     }
     draft.terrain_ground = Some(TerrainGroundSnapshot::test_queries(draft.scene_id.clone(), generation, sources));

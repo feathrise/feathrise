@@ -145,7 +145,7 @@ fn terrain_patch_preview_parent_waits_for_the_complete_author_source_frame() {
     let parent = feathrise_scene::runtime_test_support::install_active_terrain_instances(
         app.world_mut(), &map, &[object.clone()],
     )[0];
-    let resolve = |session: Res<EditorAuthoringSession>, queries: feathrise_scene_queries::TerrainObjectQueries| {
+    let resolve = |session: Res<EditorAuthoringSession>, queries: feathrise_scene::TerrainQuerySources| {
         let draft = session.draft.as_ref().unwrap();
         crate::authoring::patch_preview_parent(draft, &queries, &draft.placements.placements[0])
     };
