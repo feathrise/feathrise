@@ -6,7 +6,8 @@ const UNIT: Triangle = [DVec2::ZERO, DVec2::X, DVec2::Y];
 #[test]
 fn humanoid_reopens_in_the_common_modeler_without_open_edges_or_overlapping_uvs() {
     use feathrise_editor_animation_model::data::{GlbStructure, HumanoidPose, HumanoidSpec};
-    use feathrise_scene_content::{SceneId, ScenePlacementsAsset, write_scene_placements_glb};
+    use feathrise_scene_content::{SceneId, ScenePlacementsAsset};
+    use feathrise_scene_glb::write_scene_placements_glb;
     let seed = ScenePlacementsAsset { scene_id: SceneId::parse("humanoid").unwrap(), ..default() };
     let blank = write_scene_placements_glb(&seed, "person.glb", None).unwrap();
     for pose in [HumanoidPose::T, HumanoidPose::A] {

@@ -5,7 +5,7 @@ use feathrise_editor_scene_model::browser::{
     folders::normalize_scene_name, resources::SceneFolderPersistence,
     types::{EditedScene, SceneEditRequest, SceneEditTarget, SceneEditTask},
 };
-use feathrise_scene_content::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
+use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 use feathrise_scene_content::{
     SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, SceneCatalogEntry, SceneManifestAsset,
 };

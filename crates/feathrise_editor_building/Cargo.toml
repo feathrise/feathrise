@@ -10,6 +10,10 @@ feathrise_editor_scene_model = { workspace = true }
 feathrise_terrain = { workspace = true }
 bevy = { workspace = true }
 feathrise_scene_content = { workspace = true }
+feathrise_scene_glb = { workspace = true }
 feathrise_editor_assets = { workspace = true }
 serde_json = { workspace = true }
 feathrise_editor_building_model = { workspace = true }
+
+[dev-dependencies]
+feathrise_scene_save = { workspace = true }

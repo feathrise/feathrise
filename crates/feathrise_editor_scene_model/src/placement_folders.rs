@@ -247,7 +247,7 @@ mod tests {
 
     #[test]
     fn folders_round_trip_without_changing_gltf_placement_and_legacy_identities() {
-        use feathrise_scene_content::{read_scene_placements, write_scene_placements_glb};
+        use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
         // 无成员的声明依然需要落盘并重开。
         let source = ScenePlacementsAsset {
             scene_id: feathrise_scene_content::SceneId("TEST-FOLDERS".to_owned()),

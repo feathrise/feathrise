@@ -7,7 +7,8 @@ mod tests;
 
 use super::{Control, filesystem as files};
 use feathrise_editor_project_browser_model::file_operations::*;
-use feathrise_scene_content::{ContentAuthorLock, authoring_io::file_hash, authoring_transaction::{PreparedWrite, commit_prepared_writes_checked}};
+use feathrise_scene_content::{ContentAuthorLock, authoring_io::file_hash};
+use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 use std::{collections::{BTreeMap, HashSet}, fs, path::{Path, PathBuf}, sync::Arc};
 
 type Moves = BTreeMap<PathBuf, PathBuf>;

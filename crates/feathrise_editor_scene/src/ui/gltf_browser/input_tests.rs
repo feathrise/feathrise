@@ -39,7 +39,7 @@ fn placement_arrows_and_icons_expand_while_names_select() {
         draft.placement_glb_hash = Some("测试主场景".into());
         draft.placements.placements = vec![record("主模型", ""), record("分组模型", "摆放组")];
         let path = draft.placements_path();
-        let bytes = feathrise_scene_content::write_scene_placements_glb(&draft.placements, &path, None).unwrap();
+        let bytes = feathrise_scene_glb::write_scene_placements_glb(&draft.placements, &path, None).unwrap();
         let path = std::path::Path::new(&path);
         let standard = AnimationDocument::from_glb_bytes(path, bytes).unwrap();
         let mut foreign = Clip { name: "导入动画".into(), source_index: 0, channels: Vec::new(), events: Default::default() };

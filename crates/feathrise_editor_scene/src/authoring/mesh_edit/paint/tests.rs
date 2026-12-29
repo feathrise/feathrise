@@ -7,7 +7,8 @@ use std::sync::atomic::AtomicBool;
 
 pub(in crate::authoring::mesh_edit) fn unwrapped_boxes()
     -> Result<(GlbStructure, feathrise_scene_content::ScenePlacementsAsset), String> {
-    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, write_scene_placements_glb};
+    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset};
+    use feathrise_scene_glb::write_scene_placements_glb;
     use feathrise_editor_animation_model::data::MeshSurfaceEdit;
     use serde_json::json;
     let boxes = ["box", "neighbor"].into_iter().map(|id| json!({
@@ -28,7 +29,7 @@ pub(in crate::authoring::mesh_edit) fn unwrapped_boxes()
 
 #[test]
 fn scene_surface_brush_reuses_owned_png_across_both_triangles_of_a_quad() -> Result<(), String> {
-    use feathrise_scene_content::read_scene_placements;
+    use feathrise_scene_glb::read_scene_placements;
     let ops = feathrise_editor_mesh::OPERATIONS.surface;
     let cancel = AtomicBool::new(false);
     let (mut scene, original) = unwrapped_boxes()?;

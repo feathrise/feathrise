@@ -119,7 +119,8 @@ fn missing_assets_json_escapes_use_decoded_path_and_original_string_range() {
 
 #[test]
 fn missing_animation_assets_offer_relink_only_for_formal_bindings() {
-    use feathrise_scene_content::{ScenePlacementsAsset, write_scene_placements_glb};
+    use feathrise_scene_content::ScenePlacementsAsset;
+    use feathrise_scene_glb::write_scene_placements_glb;
     use serde_json::json;
 
     let fixture = Fixture::new();

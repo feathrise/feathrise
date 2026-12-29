@@ -52,6 +52,8 @@ feathrise_environment = { workspace = true, features = ["full"] }
 feathrise_fps_display = { workspace = true } # F3与F4共用唯一非持久化逐档LOD状态，避免两块面板互相覆盖。
 feathrise_grounding = { workspace = true }
 feathrise_scene_content = { workspace = true }
+feathrise_scene_glb = { workspace = true }
+feathrise_scene_save = { workspace = true }
 feathrise_terrain = { workspace = true } # 编辑器直接编辑GLB顶点并复用运行时高度派生与白模编码。
 feathrise_portal = { workspace = true }
 feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] } # 直接使用作者视口查询和临时地形着色，独立编译不依赖宿主隐式启用特性。

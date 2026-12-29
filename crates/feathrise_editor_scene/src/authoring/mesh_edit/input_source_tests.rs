@@ -184,8 +184,8 @@ fn recipe_file_enters_native_geometry_before_any_gesture_and_keeps_submillimeter
     use feathrise_editor_mesh_model::ElementTransform;
     use feathrise_editor_mesh::OPERATIONS;
     use feathrise_editor_animation_model::data::{AnimationDocument, GlbStructure};
-    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, ScenePlacementAssetTarget,
-        read_scene_placements, write_scene_placements_glb};
+    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, ScenePlacementAssetTarget};
+    use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
     let scene: ScenePlacementsAsset = serde_json::from_value(serde_json::json!({
         "scene_id":"SCENE-native-edit","schema_version":SCENE_SCHEMA_VERSION,
         "placements":[{"id":"cube","asset_target":ScenePlacementAssetTarget::DEFAULT_CUBOID,

@@ -176,7 +176,7 @@ impl GlbStructure {
         if let Some(marker) = self.scene_marker()? {
             // 材质专用命令沿用旧行为。原本已失效的场景摘要保持原值，不能借清理认领外部更改。
             if self.trusted_geometry(marker)? { next.refresh_cleanup_hash(marker)?; }
-            feathrise_scene_content::verify_scene_author_geometry_preserved(&self.encode()?, &next.encode()?)?;
+            feathrise_scene_glb::verify_scene_author_geometry_preserved(&self.encode()?, &next.encode()?)?;
         }
         *self = next;
         Ok(removed)

@@ -312,7 +312,8 @@ fn cleanup_rejects_external_image_or_bin_outside_the_asset_root() {
 
 #[test]
 fn cleanup_preserves_a_trusted_scene_recipe_and_rejects_renumbering_its_authored_mesh() {
-    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, read_scene_placements, write_scene_placements_glb};
+    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset};
+    use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
     let scene: ScenePlacementsAsset = serde_json::from_value(json!({
         "schema_version": SCENE_SCHEMA_VERSION, "scene_id":"SCENE-cleanup", "placements":[{
             "id":"box", "asset_target":{"kind":"cuboid","size_mm":[1000,1000,1000],

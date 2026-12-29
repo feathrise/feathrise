@@ -424,7 +424,8 @@ mod tests {
 
     #[test]
     fn geometry_receipt_only_accepts_a_verified_scene_author_hash() {
-        use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION, write_scene_placements_glb};
+        use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION};
+        use feathrise_scene_glb::write_scene_placements_glb;
         let placements = ["author", "native"].into_iter().map(|id| json!({
             "id": id, "asset_target": {"kind":"cuboid", "size_mm":[1000,1000,1000],
                 "color_srgb":[128,128,128], "roughness_milli":500, "collision":true},
@@ -439,7 +440,7 @@ mod tests {
         original.set_node_extra(2, "feathrise_builtin_mesh", None).unwrap();
         original.json["nodes"][2]["mesh"] = original.json["nodes"][1]["mesh"].clone();
         let before = original.encode().unwrap();
-        assert!(feathrise_scene_content::read_scene_placements(&before, "scene.glb").unwrap()
+        assert!(feathrise_scene_glb::read_scene_placements(&before, "scene.glb").unwrap()
             .placements.iter().any(|record| record.asset_target.is_builtin_mesh()));
         let mesh = original.node(2).unwrap().mesh.unwrap();
         let (positions, indices) = original.primitive_geometry(2, 0).unwrap();
@@ -448,14 +449,14 @@ mod tests {
             primitive: 0, expected_positions: &positions, expected_indices: &indices, positions: &moved,
         }]).unwrap());
         let unbound = original.encode().unwrap();
-        let after = feathrise_scene_content::rebind_scene_native_geometry_hash(&before, &unbound, 2).unwrap().unwrap();
+        let after = feathrise_scene_glb::rebind_scene_native_geometry_hash(&before, &unbound, 2).unwrap().unwrap();
         let previous = GlbStructure::from_bytes(&before).unwrap();
         crate::data::writer::take_glb_encodes();
         previous.finish_mesh_geometry_change(&mut original, 2).unwrap();
         previous.verify_mesh_geometry_change(&original, 2).unwrap();
         assert_eq!(crate::data::writer::take_glb_encodes(), 0);
         assert_eq!(original.json, GlbStructure::from_bytes(&after).unwrap().json);
-        feathrise_scene_content::verify_scene_author_geometry_preserved(&before, &original.encode().unwrap()).unwrap();
+        feathrise_scene_glb::verify_scene_author_geometry_preserved(&before, &original.encode().unwrap()).unwrap();
         GlbStructure::verify_mesh_geometry_transition(&before, &after, 2).unwrap();
 
         for (path, value) in [
@@ -479,7 +480,8 @@ mod tests {
     fn geometry_receipt_replays_only_the_selected_author_geometry() {
         use crate::data::AnimationDocument;
         use crate::resources::Edit;
-        use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION, write_scene_placements_glb};
+        use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION};
+        use feathrise_scene_glb::write_scene_placements_glb;
         let placements = ["a", "b"].into_iter().map(|id| json!({
                 "id": id, "asset_target": {"kind":"cuboid", "size_mm":[1000,1000,1000],
                     "color_srgb":[100,120,140], "roughness_milli":500, "collision":true},

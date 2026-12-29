@@ -6,7 +6,8 @@ use crate::{authoring::{EditorAuthoringSession, source_glbs::{self, NativeChange
     ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget},
     viewport::placement_move::interaction_tests as fixture};
 use feathrise_editor_animation_model::data::GlbStructure;
-use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION, write_scene_placements_glb};
+use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION};
+use feathrise_scene_glb::write_scene_placements_glb;
 use serde_json::json;
 
 impl SceneProjection {

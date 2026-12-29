@@ -23,6 +23,7 @@ use feathrise_scene_content::{
     SceneVegetationAsset, SparseHeightDocument, SparseHeightSpec,
     sparse_height_manifest_asset_path,
 }; // 新建文件严格复用运行时资产契约。 // 后台任务只返回轻量成功身份。
+use feathrise_scene_save::SparseHeightSave as _;
 /// 保留可手动绘制的完整尺寸画布，但新图不产生任何隐含材质贡献。
 fn empty_new_scene_surface_sources() -> (Vec<u8>, Vec<u8>) {
     let surface_texels =
@@ -276,7 +277,7 @@ pub(super) fn create_scene(
                 portals: Vec::new(),
             },
         )?;
-        let placement_glb = feathrise_scene_content::write_scene_placements_glb(
+        let placement_glb = feathrise_scene_glb::write_scene_placements_glb(
             &ScenePlacementsAsset {
                 schema_version: SCENE_SCHEMA_VERSION,
                 scene_id: scene_id.clone(),
@@ -470,7 +471,7 @@ mod tests {
         let path = entry.placements_path();
         let glb = std::fs::read(root.join(&path)).unwrap();
         assert_eq!(
-            feathrise_scene_content::read_scene_placements(&glb, &path)
+            feathrise_scene_glb::read_scene_placements(&glb, &path)
                 .unwrap()
                 .scene_id,
             scene.scene_id

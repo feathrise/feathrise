@@ -15,7 +15,8 @@ mod integration_tests {
     use super::*;
     use bevy::prelude::Vec3;
     use feathrise_editor_animation_model::data::GlbStructure;
-    use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION, write_scene_placements_glb};
+    use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION};
+    use feathrise_scene_glb::write_scene_placements_glb;
     use serde_json::json;
     use std::{collections::BTreeSet, path::PathBuf, sync::{Arc, atomic::AtomicBool}};
 
@@ -122,12 +123,12 @@ mod integration_tests {
         let published = GlbStructure::from_bytes(&both).unwrap();
         assert_eq!(published.primitive_geometry(1, 0).unwrap().0, changed);
         assert_eq!(published.primitive_geometry(2, 0).unwrap().0, moved);
-        assert!(feathrise_scene_content::read_scene_author_mesh_node(&both, 1).unwrap().is_none());
+        assert!(feathrise_scene_glb::read_scene_author_mesh_node(&both, 1).unwrap().is_none());
 
         let updated = &next.version(&relative).unwrap().encoded_bytes().unwrap();
         assert!(Arc::ptr_eq(updated, &next.version(&relative).unwrap().preview_bytes().unwrap()));
-        let before = feathrise_scene_content::read_scene_placements(&original, "scene.glb").unwrap();
-        let after = feathrise_scene_content::read_scene_placements(updated, "scene.glb").unwrap();
+        let before = feathrise_scene_glb::read_scene_placements(&original, "scene.glb").unwrap();
+        let after = feathrise_scene_glb::read_scene_placements(updated, "scene.glb").unwrap();
         assert_eq!(before.placements[0], after.placements[0]);
         assert!(after.placements[0].asset_target.is_builtin_mesh());
         assert_eq!(GlbStructure::from_bytes(updated).unwrap().primitive_geometry(2, 0).unwrap().0, moved);

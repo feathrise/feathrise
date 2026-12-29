@@ -14,6 +14,7 @@ feathrise_editor_scene_model = { workspace = true }
 feathrise_editor_ui = { workspace = true }
 feathrise_editor_preset_workspace = { workspace = true }
 feathrise_scene_content = { workspace = true }
+feathrise_scene_glb = { workspace = true }
 serde_json = { workspace = true }
 
 [features]

@@ -8,6 +8,7 @@ license = "MIT OR Apache-2.0"
 [dependencies]
 feathrise_editor_core = { workspace = true }
 feathrise_scene_content = { workspace = true }
+feathrise_scene_save = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

@@ -11,7 +11,8 @@ use feathrise_editor_scene_model::{
     placement_folders,
     source_glbs::SourceGlbEdits,
 };
-use feathrise_scene_content::{SceneTerrainKind, read_scene_placements};
+use feathrise_scene_content::SceneTerrainKind;
+use feathrise_scene_glb::read_scene_placements;
 
 mod height;
 

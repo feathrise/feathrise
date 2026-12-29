@@ -1,7 +1,8 @@
 //! 主场景的对象级建模。来源文件保留原节点供联合保存核验，摆放变动和几何共用一次历史。
 
 use super::*;
-use feathrise_scene_content::{ScenePlacementRecord, ScenePlacementsAsset, read_scene_placements, replace_scene_author_placements};
+use feathrise_scene_content::{ScenePlacementRecord, ScenePlacementsAsset};
+use feathrise_scene_glb::{read_scene_placements, replace_scene_author_placements};
 
 /// 仅主场景需要同时修改摆放。外链和文件标签直接由同一份 GLB 管理节点。
 pub enum MainMeshChange {

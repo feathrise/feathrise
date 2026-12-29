@@ -1,9 +1,8 @@
 //! 复用内置网格编码器构造标准几何，再移植到引用 GLB 的现有场景。
 
 use super::{GlbParent, GlbStructure, SourceMeshProperties, Vec3};
-use feathrise_scene_content::{
-    SceneId, ScenePlacementAssetTarget, ScenePlacementRecord, ScenePlacementsAsset, write_scene_placements_glb,
-};
+use feathrise_scene_content::{SceneId, ScenePlacementAssetTarget, ScenePlacementRecord, ScenePlacementsAsset};
+use feathrise_scene_glb::write_scene_placements_glb;
 
 // 临时几何也会经过场景作者配方校验，必须有合法的场景标识。移植时只复制网格节点。
 pub fn primitive_glb(placements: Vec<ScenePlacementRecord>) -> Result<Vec<u8>, String> {

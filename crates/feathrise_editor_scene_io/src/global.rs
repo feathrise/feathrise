@@ -2,10 +2,8 @@
 
 use feathrise_editor_assets::files::workspace_asset_root;
 use feathrise_editor_scene_model::io::save::DraftSaveError;
-use feathrise_scene_content::{
-    WORLD_ENVIRONMENT_ASSET_PATH, WorldEnvironmentAsset,
-    authoring_transaction::{PreparedWrite, commit_prepared_writes},
-};
+use feathrise_scene_content::{WORLD_ENVIRONMENT_ASSET_PATH, WorldEnvironmentAsset};
+use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes};
 
 /// 只修改全局配置时使用单文件原子事务，不构建或预检任何场景派生内容。
 pub(super) fn save_global_environment(asset: &WorldEnvironmentAsset) -> Result<(), DraftSaveError> {

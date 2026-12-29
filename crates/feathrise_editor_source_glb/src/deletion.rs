@@ -3,7 +3,8 @@ use feathrise_editor_assets::files::{asset_path_collision_key, read_scene_catalo
     read_scene_manifest_for_reference_check, safe_asset_path};
 use feathrise_editor_project_browser_model::file_operations::platform_path;
 use feathrise_editor_scene_model::source_glbs::deletion::*;
-use feathrise_scene_content::{SceneId, ScenePlacementRecord, read_scene_placements};
+use feathrise_scene_content::{SceneId, ScenePlacementRecord};
+use feathrise_scene_glb::read_scene_placements;
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}};
 
 pub fn backend() -> GlbDeletionBackend { GlbDeletionBackend { index, preflight, finish } }

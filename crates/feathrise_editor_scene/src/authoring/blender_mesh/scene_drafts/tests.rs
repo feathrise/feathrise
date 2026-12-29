@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bevy::tasks::{TaskPool, block_on};
-use feathrise_scene_content::{read_scene_placements, write_scene_placements_glb};
+use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
 
 use crate::{
     authoring::{

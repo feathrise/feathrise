@@ -1,6 +1,7 @@
 //! 示例工程的一块正式Clipmap高度地形和空作者画布；不生成独立GLB高度网格。
 
 use feathrise_scene_content::*;
+use feathrise_scene_save::SparseHeightSave as _;
 use std::{fs, io::Write, path::Path};
 
 pub const SAMPLE_TERRAIN_FOLDER: &str = "scenes/M1-SAMPLE/terrains/starter-ground";

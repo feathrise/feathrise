@@ -315,7 +315,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
 
     let tmp = SaveTransactionTestDirectory::new();
     let path = tmp.path.join("model.glb");
-    let blank = feathrise_scene_content::write_scene_placements_glb(
+    let blank = feathrise_scene_glb::write_scene_placements_glb(
         &ScenePlacementsAsset::default(), "", None,
     ).unwrap();
     let mut document = GlbStructure::from_bytes(&blank).unwrap();
@@ -500,7 +500,7 @@ fn source_glb_mesh_transaction_preserves_valid_scene_author_recipes() {
     sibling.id = "untouched".into();
     sibling.translation[0] = 3.0;
     scene.placements.push(sibling.clone());
-    let bytes = feathrise_scene_content::write_scene_placements_glb(&scene, "model.glb", None).unwrap();
+    let bytes = feathrise_scene_glb::write_scene_placements_glb(&scene, "model.glb", None).unwrap();
     std::fs::write(tmp.path.join("model.glb"), &bytes).unwrap();
     let document = GlbStructure::from_bytes(&bytes).unwrap();
     let node = document.children(GlbParent::Scene(0)).unwrap().into_iter()
@@ -538,7 +538,7 @@ fn source_glb_mesh_transaction_preserves_valid_scene_author_recipes() {
     super::transaction::commit_prepared_writes_checked(std::mem::take(&mut batch.writes), |_, path| batch.check_source(path))
         .unwrap_or_else(|error| panic!("{}", error.message()));
     let saved = std::fs::read(tmp.path.join("model.glb")).unwrap();
-    let actual = feathrise_scene_content::read_scene_placements(&saved, "model.glb").unwrap();
+    let actual = feathrise_scene_glb::read_scene_placements(&saved, "model.glb").unwrap();
     assert_eq!(actual.placements[0].id, "box");
     assert!(!actual.placements[0].asset_target.is_builtin_mesh());
     assert_eq!(actual.placements[1], sibling);

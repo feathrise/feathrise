@@ -3,6 +3,7 @@ use std::path::PathBuf; // 每项测试独占临时资产根。
 use std::sync::atomic::{AtomicU64, Ordering}; // 并行测试目录不复用。
 
 use feathrise_scene_content::{SceneId, SparseHeightDocument, SparseHeightSpec}; // 用生产清单创建空白场景。
+use feathrise_scene_save::SparseHeightSave as _;
 
 static TEST_COUNTER: AtomicU64 = AtomicU64::new(0); // 当前进程中的测试目录流水号。
 

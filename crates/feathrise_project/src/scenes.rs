@@ -106,7 +106,7 @@ impl ProjectScenes {
                 };
                 let mut bytes = Vec::new();
                 stream.read_to_end(&mut bytes).map_err(|error| format!("读取{relative}失败：{error}"))?;
-                feathrise_scene_content::read_scene_placements(&bytes, &relative)?
+                feathrise_scene_glb::read_scene_placements(&bytes, &relative)?
             } else {
                 read(&root, &relative, &mut check)?.0
             };

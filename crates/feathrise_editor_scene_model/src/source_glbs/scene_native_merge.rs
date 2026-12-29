@@ -1,6 +1,7 @@
 //! 主场景原生网格候选与摆放草稿按稳定对象身份合并。
 
-use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementsAsset, read_scene_placements};
+use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementsAsset};
+use feathrise_scene_glb::read_scene_placements;
 use std::collections::HashMap;
 
 impl super::SourceGlbEdits {

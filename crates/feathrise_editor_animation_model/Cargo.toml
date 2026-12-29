@@ -16,6 +16,8 @@ feathrise_author_tools = { workspace = true }
 feathrise_editor_assets = { workspace = true }
 feathrise_editor_core = { workspace = true }
 feathrise_scene_content = { workspace = true }
+feathrise_scene_glb = { workspace = true }
+feathrise_scene_save = { workspace = true }
 meshopt = "=0.6.2"
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }

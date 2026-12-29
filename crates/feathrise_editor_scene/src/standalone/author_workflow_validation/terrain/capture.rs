@@ -408,6 +408,7 @@ mod tests {
     #[test]
     fn live_height_fingerprint_matches_undo_redo_and_the_formal_save() {
         use feathrise_scene_content::{SceneId, SparseHeightDocument, SparseHeightSpec, TerrainId};
+        use feathrise_scene_save::SparseHeightSave as _;
 
         let serial = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
         let root = std::env::temp_dir().join(format!("feathrise-author-height-proof-{}-{serial}", std::process::id()));

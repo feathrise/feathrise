@@ -4,10 +4,8 @@ use std::borrow::Cow;
 use crate::authoring::source_glbs::{NativeChange, surface::{MeshCommitKind, open_node_fixture, SurfaceSession}};
 
 use bevy::gltf::gltf::binary::Glb;
-use feathrise_scene_content::{
-    ScenePlacementRecord, authoring_io::{bytes_hash, file_hash}, read_scene_placements,
-    write_scene_placements_glb,
-};
+use feathrise_scene_content::{ScenePlacementRecord, authoring_io::{bytes_hash, file_hash}};
+use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
 use serde_json::{Value, json};
 
 use super::*;

@@ -7,6 +7,7 @@ use feathrise_scene_content::{
     MAX_SPARSE_AUTHOR_CLEAN_TILES, MAX_SPARSE_BRUSH_CANDIDATES, SparseTerrainAuthorSession,
     SparseTerrainBrushInput, SparseTerrainBrushKind,
 }; // 通过外部编辑接口验证行为。
+use feathrise_scene_save::SparseHeightSave as _;
 
 fn brush(
     kind: SparseTerrainBrushKind,

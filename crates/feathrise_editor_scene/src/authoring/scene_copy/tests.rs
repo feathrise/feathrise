@@ -7,9 +7,9 @@ use crate::authoring::scene_motion::{
 use bevy::{gltf::gltf::binary::Glb, math::Vec3};
 use feathrise_scene_content::{
     SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset, SceneCatalogEntry, SceneId,
-    ScenePlacementsAsset, SparseHeightManifest, SparseHeightSpec, read_scene_placements, sparse_height_manifest_asset_path,
-    write_scene_placements_glb,
+    ScenePlacementsAsset, SparseHeightManifest, SparseHeightSpec, sparse_height_manifest_asset_path,
 };
+use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
 use serde_json::{Value, json};
 use std::{
     fs,

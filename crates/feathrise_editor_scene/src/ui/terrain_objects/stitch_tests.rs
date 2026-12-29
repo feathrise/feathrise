@@ -1,5 +1,6 @@
 //! 首版拼接沿用正式异步采用、预览取消、场景级历史与磁盘协议。
 use super::*;
+use feathrise_scene_save::SparseHeightSave as _;
 use std::{
     collections::BTreeSet,
     sync::Arc,

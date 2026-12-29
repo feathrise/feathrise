@@ -3,6 +3,7 @@ use super::*;
 use crate::types::EditorTool;
 use bevy::prelude::*;
 use feathrise_scene_content::*;
+use feathrise_scene_save::SparseHeightSave as _;
 struct Temp(std::path::PathBuf);
 impl Temp {
     fn new() -> Self {

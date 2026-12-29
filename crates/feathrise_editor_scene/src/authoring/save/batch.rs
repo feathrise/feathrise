@@ -477,7 +477,8 @@ pub(in crate::authoring) fn prepare_main_glb_write(
     path: &Path, previous: &[u8], draft: MainGlbDraft<'_>,
 ) -> Result<(bool, Option<String>, Option<crate::authoring::scene_motion::SceneMotionDocument>,
     Option<ScenePlacementsAsset>, Option<Vec<u8>>), String> {
-    use feathrise_scene_content::{authoring_io::bytes_hash, read_scene_placements, replace_scene_author_placements};
+    use feathrise_scene_content::authoring_io::bytes_hash;
+    use feathrise_scene_glb::{read_scene_placements, replace_scene_author_placements};
     let MainGlbDraft { relative, expected, placements, folders, motion, edits } = draft;
     verify_placement_glb_hash(expected, &bytes_hash(&previous))?;
     let original = read_scene_placements(previous, relative)?;

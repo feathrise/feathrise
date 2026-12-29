@@ -1,10 +1,8 @@
 //! 覆盖共享图元、坐标变换和带作者配方的场景。重新解析文件检查真实可保存的结果。
 use super::*;
 use bevy::math::Vec3;
-use feathrise_scene_content::{
-    SCENE_SCHEMA_VERSION, ScenePlacementAssetTarget, ScenePlacementsAsset, read_scene_placements,
-    replace_scene_author_placements, write_scene_placements_glb,
-};
+use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementAssetTarget, ScenePlacementsAsset};
+use feathrise_scene_glb::{read_scene_placements, replace_scene_author_placements, write_scene_placements_glb};
 use std::path::Path;
 
 static CANCEL: AtomicBool = AtomicBool::new(false);

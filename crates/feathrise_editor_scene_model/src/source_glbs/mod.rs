@@ -169,7 +169,7 @@ impl SourceGlbVersion {
 
     /// 工程内存快照必须从编辑开始时冻结的原件合并摆放，不能再读一次磁盘。
     pub fn original_placements(&self, path: &str) -> Result<feathrise_scene_content::ScenePlacementsAsset, String> {
-        feathrise_scene_content::read_scene_placements(&self.original.bytes, path)
+        feathrise_scene_glb::read_scene_placements(&self.original.bytes, path)
     }
 
     /// 直接网格构建器和投影证明必须以同一表面版本为起点，后续移动单独从内存几何投影。
@@ -781,8 +781,8 @@ fn checked_mesh_node(document: &GlbStructure, baseline: Option<&GlbStructure>, s
     if let Some(baseline) = baseline {
         verify_native_mesh_partition(baseline, node, cancel)?;
         if baseline.node_extra(node, "feathrise_builtin")?.is_some()
-            && let Some(before) = feathrise_scene_content::read_scene_author_mesh_node(&baseline.encode()?, node)?
-            && feathrise_scene_content::read_scene_author_mesh_node(&document.encode()?, node)?
+            && let Some(before) = feathrise_scene_glb::read_scene_author_mesh_node(&baseline.encode()?, node)?
+            && feathrise_scene_glb::read_scene_author_mesh_node(&document.encode()?, node)?
                 .is_none_or(|current| current.id != before.id)
         {
             return Err("场景作者网格的创建参数已失效，请重新加载来源".into());
@@ -928,7 +928,8 @@ pub fn read_mesh(root: &Path, target: &SourceGlbTarget, draft: &SourceGlbEdits)
 #[cfg(test)]
 mod mesh_source_tests {
     use super::*;
-    use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION, write_scene_placements_glb};
+    use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION};
+    use feathrise_scene_glb::write_scene_placements_glb;
     use serde_json::json;
 
     #[test]

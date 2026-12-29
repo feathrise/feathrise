@@ -2,7 +2,7 @@
 use super::*;
 use crate::authoring::save::batch::{MainGlbDraft, prepare_main_glb_write};
 use crate::ui::gltf_browser::EditorGltfBrowserState;
-use feathrise_scene_content::read_scene_placements;
+use feathrise_scene_glb::read_scene_placements;
 use MeshEditAction::Object;
 
 fn records(app: &App) -> &[ScenePlacementRecord] {

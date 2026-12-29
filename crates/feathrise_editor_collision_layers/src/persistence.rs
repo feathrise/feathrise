@@ -6,9 +6,8 @@ use feathrise_editor_assets::{
 };
 use feathrise_editor_preset_workspace::collision::{ReferenceRow, Snapshot, reference, row};
 use feathrise_editor_scene_model::collision::mesh_collision_enabled;
-use feathrise_scene_content::{
-    COLLISION_CATALOG_PATH, ContentAuthorLock, SCENE_SCHEMA_VERSION, read_scene_placements,
-};
+use feathrise_scene_content::{COLLISION_CATALOG_PATH, ContentAuthorLock, SCENE_SCHEMA_VERSION};
+use feathrise_scene_glb::read_scene_placements;
 use std::{fs, path::Path};
 
 pub enum Outcome {

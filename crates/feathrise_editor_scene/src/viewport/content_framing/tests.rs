@@ -1,5 +1,6 @@
 //! 内容取景回归：越过旧矩形、空图、对象姿态、有界收集以及换代/导航取消。
 use super::*;
+use feathrise_scene_save::SparseHeightSave as _;
 use feathrise_editor_selection::sparse;
 use feathrise_scene_core::residency::ResidentSceneToken;
 use std::sync::Arc;

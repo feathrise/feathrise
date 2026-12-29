@@ -4,7 +4,8 @@
 use super::*;
 pub use feathrise_editor_animation_model::resources::MeshCommitKind;
 use crate::{motion::SceneMotionDocument, tree::{main_file::MainFile, SceneObjectTarget}};
-use feathrise_scene_content::{ScenePlacementRecord, read_scene_placements};
+use feathrise_scene_content::ScenePlacementRecord;
+use feathrise_scene_glb::read_scene_placements;
 #[path = "objects.rs"]
 mod objects;
 pub use objects::{Companion, MainMeshChange};

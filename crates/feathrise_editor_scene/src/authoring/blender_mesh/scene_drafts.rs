@@ -4,8 +4,8 @@ use std::{path::{Path, PathBuf}, sync::Arc};
 
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready}};
 use feathrise_editor_project_browser_model::file_operations::platform_path;
-use feathrise_scene_content::{ContentAuthorLock, SceneId, ScenePlacementsAsset,
-    authoring_io::bytes_hash, authoring_transaction::commit_prepared_writes_checked};
+use feathrise_scene_content::{ContentAuthorLock, SceneId, ScenePlacementsAsset, authoring_io::bytes_hash};
+use feathrise_scene_save::authoring_transaction::commit_prepared_writes_checked;
 
 use crate::{authoring::{
     AuthoringRetirement, EditorAuthoringSession, EditorSceneDraft,

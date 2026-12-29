@@ -93,7 +93,8 @@ fn containment_disjoint_and_repeated_boolean() {
 fn contained_cutter_keeps_one_sided_inner_seam_after_glb_round_trip() {
     use feathrise_editor_animation_model::data::{GlbStructure, PrimitiveTopologyEdit};
     use feathrise_editor_mesh_model::source::read_native_mesh_geometry;
-    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, write_scene_placements_glb};
+    use feathrise_scene_content::SCENE_SCHEMA_VERSION;
+    use feathrise_scene_glb::write_scene_placements_glb;
     use serde_json::json;
 
     // 内置立方体逐角拆点。只标记 B 的一侧，反向后不应丢失或误标相邻面的另一侧。

@@ -4,6 +4,7 @@ use crate::authoring::{EditorAuthoringSession, WaterBrushStroke,
     terrain_documents::{TerrainCanvas, TerrainDocumentIdentity}, water_load};
 use bevy::prelude::*;
 use feathrise_scene_content::{SCENE_WATER_FILE_NAME, SceneManifestAsset, TerrainId};
+use feathrise_scene_save::SparseHeightSave as _;
 
 fn painted_root() -> EditorSceneDraft {
     let mut draft = crate::ui::water_layers::tests::empty_root_created_via_button_for_tests();

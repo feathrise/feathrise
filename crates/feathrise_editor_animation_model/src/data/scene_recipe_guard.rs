@@ -9,7 +9,7 @@ pub fn verify_scene_mesh_edit(structure: &GlbStructure) -> Result<(), String> {
     // 复用场景正式读回：它同时核验文件几何哈希、节点 mesh 身份和作者配方。
     // 这里若直接改任一图元会使文件级 hash 失效，连未选对象的多边面身份也会丢失。
     let bytes = structure.encode()?;
-    let scene = feathrise_scene_content::read_scene_placements(&bytes, "scene.glb")
+    let scene = feathrise_scene_glb::read_scene_placements(&bytes, "scene.glb")
         .map_err(|error| format!("无法校验场景作者网格，请在场景中编辑：{error}"))?;
     if scene.placements.iter().any(|record| record.asset_target.is_builtin_mesh()) {
         return Err("此 GLB 含有效场景作者网格，请在场景中编辑；文件内建模尚未接入作者配方保存".into());
@@ -28,7 +28,7 @@ pub fn verify_scene_document_mesh_edit_base(document: &AnimationDocument) -> Res
 /// 对直接操作结构的调用者，禁止跳过文档的创建参数转换和校验。
 pub fn verify_scene_mesh_node_edit(structure: &GlbStructure, node: usize) -> Result<(), String> {
     if structure.node_extra(node, "feathrise_builtin")?.is_some() && structure.has_scene_marker()?
-        && feathrise_scene_content::scene_node_has_valid_author_recipe(&structure.encode()?, node)? {
+        && feathrise_scene_glb::scene_node_has_valid_author_recipe(&structure.encode()?, node)? {
         return Err("此节点使用场景作者网格，请保留作者配方进行编辑".into());
     }
     Ok(())
@@ -38,7 +38,8 @@ pub fn verify_scene_mesh_node_edit(structure: &GlbStructure, node: usize) -> Res
 mod tests {
     use super::*;
     use super::super::{Clip, Keyframe};
-    use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION, write_scene_placements_glb};
+    use feathrise_scene_content::{ScenePlacementsAsset, SCENE_SCHEMA_VERSION};
+    use feathrise_scene_glb::write_scene_placements_glb;
     use serde_json::json;
 
     #[test]
@@ -98,7 +99,7 @@ mod tests {
         assert!(result.is_err_and(|error| error.contains("取消")));
         let animated = document.encode().unwrap();
         assert_ne!(animated, original);
-        assert_eq!(feathrise_scene_content::read_scene_placements(&animated, "scene.glb").unwrap().placements, scene.placements);
+        assert_eq!(feathrise_scene_glb::read_scene_placements(&animated, "scene.glb").unwrap().placements, scene.placements);
         assert_eq!(AnimationDocument::from_glb_bytes(std::path::Path::new("scene.glb"), animated).unwrap().clips.len(), 1);
 
         // 节点名称可以照常修改；破坏根校验的结构事务必须在生成草稿前停止。
@@ -148,8 +149,8 @@ mod tests {
         assert_eq!(super::super::writer::take_glb_encodes(), 0, "场景中的普通节点移动和查询不能强制打包 GLB");
         let updated = changed.encode().unwrap();
         assert_eq!(super::super::writer::take_glb_encodes(), 1);
-        let before = feathrise_scene_content::read_scene_placements(&bytes, "scene.glb").unwrap();
-        let after = feathrise_scene_content::read_scene_placements(&updated, "scene.glb").unwrap();
+        let before = feathrise_scene_glb::read_scene_placements(&bytes, "scene.glb").unwrap();
+        let after = feathrise_scene_glb::read_scene_placements(&updated, "scene.glb").unwrap();
         assert_eq!(before.placements[0], after.placements[0]);
         assert_eq!(GlbStructure::from_bytes(&updated).unwrap().primitive_geometry(2, 0).unwrap().0, moved);
         assert!(updated.ends_with(b"\x04\0\0\0EXT1abcd"));
@@ -163,7 +164,7 @@ mod tests {
         }).collect()).unwrap();
         animated.clips.push(clip);
         let output = animated.encode().unwrap();
-        assert_eq!(feathrise_scene_content::read_scene_placements(&output, "scene.glb").unwrap().placements[0], before.placements[0]);
+        assert_eq!(feathrise_scene_glb::read_scene_placements(&output, "scene.glb").unwrap().placements[0], before.placements[0]);
         assert_eq!(GlbStructure::from_bytes(&output).unwrap().primitive_geometry(2, 0).unwrap().0, moved);
     }
 }

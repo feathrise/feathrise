@@ -1,7 +1,8 @@
 //! 场景、引用和独立文件共用的作者节点识别与只读展开。
 
 use super::{AnimationDocument, GlbStructure};
-use feathrise_scene_content::{ScenePlacementRecord, read_scene_author_mesh_node};
+use feathrise_scene_content::ScenePlacementRecord;
+use feathrise_scene_glb::read_scene_author_mesh_node;
 
 impl AnimationDocument {
     /// 后台读取已受检结构快照。表面转换和撤销都能合法改变网格类型，磁盘身份另由文件事务核对。
@@ -34,7 +35,8 @@ impl AnimationDocument {
 mod tests {
     use super::*;
     use crate::resources::Edit;
-    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, write_scene_placements_glb};
+    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset};
+    use feathrise_scene_glb::write_scene_placements_glb;
     use serde_json::json;
     use std::{path::Path, sync::Arc};
 

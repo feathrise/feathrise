@@ -1,7 +1,8 @@
 //! 唯一受检写入路径；单文件、批量和演出的原子替换共用相同校验。
 use super::{constants::MAX_FILE_BYTES, types::DiskIdentity};
 use feathrise_editor_documents_model::session::io::{checked_path, read_bytes};
-use feathrise_scene_content::{authoring_io::ContentAuthorLock, authoring_transaction::{PreparedWrite, commit_prepared_writes_checked}};
+use feathrise_scene_content::authoring_io::ContentAuthorLock;
+use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc};
 

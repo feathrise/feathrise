@@ -2,6 +2,7 @@
 use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, Task};
 use feathrise_editor_scene_model::terrain::height::{HeightOutcome, HeightRequest, SparseTerrainTaskSuccess as Success};
 use feathrise_scene_content::{SparseTerrainAuthorSession, SparseTerrainBrushKind};
+use feathrise_scene_save::SparseHeightSave as _;
 
 fn finish(author: SparseTerrainAuthorSession, result: Result<Success, String>) -> HeightOutcome {
     HeightOutcome { author: Some(author), result }

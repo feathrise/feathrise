@@ -20,6 +20,7 @@ feathrise_mesh = { workspace = true }
 feathrise_scene_content = { workspace = true }
 
 [dev-dependencies]
+feathrise_scene_glb = { workspace = true }
 serde_json = { workspace = true }
 feathrise_editor_mesh_model = { workspace = true, features = ["test-support"] }
 feathrise_editor_mesh = { workspace = true, features = ["test-support"] }

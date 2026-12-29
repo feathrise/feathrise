@@ -6,6 +6,7 @@ use crate::{
 };
 use bevy::ecs::system::RunSystemOnce;
 use feathrise_scene_content::{SceneTerrainDescriptor, SparseHeightDocument, SparseHeightSpec, TerrainId};
+use feathrise_scene_save::SparseHeightSave as _;
 
 #[test]
 fn repeated_object_dabs_publish_live_tiles_without_rewriting_source_or_reselecting_mesh() {

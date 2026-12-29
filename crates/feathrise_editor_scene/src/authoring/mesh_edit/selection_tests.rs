@@ -6,7 +6,8 @@ use std::{collections::HashSet, sync::Arc};
 fn scene_surface_selection_follows_assigned_polygons_and_mixed_unchanged_parts() -> Result<(), String> {
     use bevy::math::Mat4;
     use feathrise_editor_animation_model::data::{GlbStructure, MeshSurfaceEdit};
-    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementAssetTarget, write_scene_placements_glb};
+    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementAssetTarget};
+    use feathrise_scene_glb::write_scene_placements_glb;
     use std::sync::atomic::AtomicBool;
 
     let mut scene = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121])).placements;

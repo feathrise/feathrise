@@ -3,6 +3,7 @@ use crate::resources::SceneCursorHit;
 use super::*;
 use bevy::ecs::system::RunSystemOnce;
 use feathrise_scene_content::{SceneTerrainDescriptor, SparseHeightDocument, SparseHeightSpec, TerrainId};
+use feathrise_scene_save::SparseHeightSave as _;
 use crate::{
     authoring::{terrain_documents::TerrainDocumentIdentity, terrain_ground::{CursorIdentity, TerrainGroundCursor}},
     ui::terrain_objects::TerrainObjectsEditorState,

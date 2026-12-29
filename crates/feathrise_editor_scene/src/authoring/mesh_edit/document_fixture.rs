@@ -4,7 +4,8 @@ use super::*;
 use crate::authoring::{save::SaveTransactionTestDirectory, scene_motion::SceneMotionDocument, source_glbs::SourceGlbEdits};
 use crate::ui::asset_preview::{AssetPreviewState, DocumentState, surface_projection};
 use feathrise_editor_animation_model::data::GlbExternalSnapshot;
-use feathrise_scene_content::{SCENE_SCHEMA_VERSION, authoring_io::bytes_hash, write_scene_placements_glb};
+use feathrise_scene_content::{SCENE_SCHEMA_VERSION, authoring_io::bytes_hash};
+use feathrise_scene_glb::write_scene_placements_glb;
 use std::time::{Duration, Instant};
 
 pub(in crate::authoring::mesh_edit) fn app() -> (App, Entity, Entity) { app_with_record(record()) }
@@ -53,7 +54,7 @@ fn scene_app(project: SaveTransactionTestDirectory, initial: Option<ScenePlaceme
             bytes
         } else {
             let bytes = std::fs::read(&path).unwrap();
-            draft.placements = feathrise_scene_content::read_scene_placements(&bytes, &relative).unwrap();
+            draft.placements = feathrise_scene_glb::read_scene_placements(&bytes, &relative).unwrap();
             bytes
         };
         let hash = bytes_hash(&bytes);

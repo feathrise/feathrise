@@ -137,7 +137,7 @@ fn text_file_snapshot(world: &World) -> ProjectAuthorSnapshot {
 }
 
 fn save_text_file(world: &mut World, id: u64) -> Result<(), String> {
-    use feathrise_scene_content::authoring_transaction::{
+    use feathrise_scene_save::authoring_transaction::{
         PreparedWrite, commit_prepared_writes,
     };
     assert_eq!(id, TextFileAuthor::ID);

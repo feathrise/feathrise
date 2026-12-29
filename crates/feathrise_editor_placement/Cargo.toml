@@ -21,3 +21,6 @@ serde_json = { workspace = true }
 
 [features]
 test-support = []
+
+[dev-dependencies]
+feathrise_scene_glb = { workspace = true }

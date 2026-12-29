@@ -50,14 +50,14 @@ impl SourceGlbEdits {
         let document = external.open_document(bytes.clone())?;
         let preview_requires_rewrite = document.requires_self_contained_preview();
         // 非几何结构事务同样不能悄悄破坏同文件的作者配方或未知数据块。
-        feathrise_scene_content::verify_scene_author_geometry_preserved(&base, &bytes)?;
+        feathrise_scene_glb::verify_scene_author_geometry_preserved(&base, &bytes)?;
         let changed_bytes = bytes.capacity();
         let file = if cleanup.is_some() { MountedFile::from_scene_bytes(&root.join(&path), &bytes)? }
             else { MountedFile::from_bytes(&root.join(&path), &bytes)? };
         if materials && cleanup.is_some() {
             // 只在后台比较这次清理实际改变的原生绑定。场景历史仍持有保存前的网格号和材质号。
-            let old = feathrise_scene_content::read_scene_placements(&base, &path)?;
-            let new = feathrise_scene_content::read_scene_placements(&bytes, &path)?;
+            let old = feathrise_scene_glb::read_scene_placements(&base, &path)?;
+            let new = feathrise_scene_glb::read_scene_placements(&bytes, &path)?;
             if old.placements.len() != new.placements.len() { return Err("清理材质改变了场景摆放数量".into()); }
             for (old, new) in old.placements.into_iter().zip(new.placements) {
                 if old.id != new.id { return Err("清理材质改变了场景对象身份".into()); }

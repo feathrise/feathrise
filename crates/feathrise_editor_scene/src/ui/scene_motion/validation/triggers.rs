@@ -34,7 +34,7 @@ pub fn prepare_unbound_clip(path: &Path) -> Result<String, String> {
     };
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
     let asset_path = "scenes/M1-SAMPLE/scene.glb";
-    let placements = feathrise_scene_content::read_scene_placements(&bytes, asset_path)?;
+    let placements = feathrise_scene_glb::read_scene_placements(&bytes, asset_path)?;
     let mut motion = SceneMotionDocument::from_glb(path, bytes.clone(), &placements)?;
     motion.create(CLIP_NAME)?;
     let id = motion

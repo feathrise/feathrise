@@ -1,5 +1,6 @@
 //! 原子采用系统回归：建筑起点失败时高度、修订和保存责任均不修改。
 use super::*;
+use feathrise_scene_save::SparseHeightSave as _;
 use bevy::ecs::system::RunSystemOnce;
 
 #[test]

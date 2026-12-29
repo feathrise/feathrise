@@ -182,9 +182,9 @@ mod tests {
                 ..default()
             };
             let bytes =
-                feathrise_scene_content::write_scene_placements_glb(&placements, path, None)
+                feathrise_scene_glb::write_scene_placements_glb(&placements, path, None)
                     .unwrap();
-            let reloaded = feathrise_scene_content::read_scene_placements(&bytes, path).unwrap();
+            let reloaded = feathrise_scene_glb::read_scene_placements(&bytes, path).unwrap();
             let reloaded = &reloaded.placements[0];
             assert_eq!(
                 reloaded.asset_target, result.asset_target,

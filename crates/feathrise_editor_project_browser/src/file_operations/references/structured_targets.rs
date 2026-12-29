@@ -51,7 +51,7 @@ fn relink_validates_mesh_primitive_and_material_bindings_from_each_saved_record_
     let target = |mesh, primitive, material| Target::Primitive { mesh, primitive, material, collision:true };
     let mut saved = placements(target(0,1,Some(0)));
     let scene_path = "scenes/a/scene.glb";
-    let scene_bytes = feathrise_scene_content::write_scene_placements_glb(&saved, scene_path, None).unwrap();
+    let scene_bytes = feathrise_scene_glb::write_scene_placements_glb(&saved, scene_path, None).unwrap();
     let legacy_text = serde_json::to_string_pretty(&placements(target(1,0,None))).unwrap();
     let house = BuildingPresetDescriptor::from_asset("gate".into(), "门楼".into(), OLD.into(), target(0,0,Some(1)));
     let preset_text = serde_json::to_string_pretty(&json!({"schema_version":1,"presets":[house]})).unwrap();
@@ -78,7 +78,7 @@ fn relink_validates_mesh_primitive_and_material_bindings_from_each_saved_record_
     result.unwrap();
     assert_eq!(receipt.repaired_documents, 3);
     saved.placements[0].asset_path = NEW.into();
-    assert_eq!(feathrise_scene_content::read_scene_placements(&fs::read(scene).unwrap(), scene_path).unwrap().placements, saved.placements);
+    assert_eq!(feathrise_scene_glb::read_scene_placements(&fs::read(scene).unwrap(), scene_path).unwrap().placements, saved.placements);
     assert_eq!(fs::read_to_string(legacy).unwrap(), legacy_text.replace(OLD, NEW));
     assert_eq!(fs::read_to_string(preset).unwrap(), preset_text.replace(OLD, NEW));
     assert_eq!(fs::read(replacement).unwrap(), complete);

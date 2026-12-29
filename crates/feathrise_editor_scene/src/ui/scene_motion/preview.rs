@@ -237,7 +237,7 @@ mod tests {
         let mut draft = test_heightfield_draft(vec![0; 121].into());
         let record = crate::viewport::placement_move::interaction_tests::record();
         draft.placements.placements.push(record.clone());
-        let bytes = feathrise_scene_content::write_scene_placements_glb(&draft.placements, PATH, None).unwrap();
+        let bytes = feathrise_scene_glb::write_scene_placements_glb(&draft.placements, PATH, None).unwrap();
         draft.motion = SceneMotionDocument::from_glb(Path::new(PATH), bytes, &draft.placements).unwrap();
         draft.motion.create("动作").unwrap();
         let scene = draft.scene_id.clone();

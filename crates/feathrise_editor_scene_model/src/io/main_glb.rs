@@ -4,9 +4,8 @@ use std::{path::PathBuf, sync::Arc};
 
 use bevy::tasks::AsyncComputeTaskPool;
 use feathrise_editor_animation_model::data::{GlbExternalSnapshot, file_matches_bytes};
-use feathrise_scene_content::{
-    ScenePlacementsAsset, authoring_io::bytes_hash, read_scene_placements,
-};
+use feathrise_scene_content::{ScenePlacementsAsset, authoring_io::bytes_hash};
+use feathrise_scene_glb::read_scene_placements;
 
 use crate::{
     motion::SceneMotionDocument,

@@ -168,7 +168,7 @@ fn references_worker_finds_formal_animation_paths_with_original_locations() {
             "translation": [0, 0, 0], "yaw_degrees": 0, "scale": [1, 1, 1]
         }]
     })).unwrap();
-    fixture.write_at(scene_path, feathrise_scene_content::write_scene_placements_glb(&formal, scene_path, None).unwrap());
+    fixture.write_at(scene_path, feathrise_scene_glb::write_scene_placements_glb(&formal, scene_path, None).unwrap());
 
     let query = |target| {
         let mut request = query_request(&fixture, target);

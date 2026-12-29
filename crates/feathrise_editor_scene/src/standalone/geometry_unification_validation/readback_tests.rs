@@ -1,5 +1,6 @@
 //! 证据口径回归：live作者值、隐式零页和保存后磁盘必须表达同一完整小网格。
 use super::*;
+use feathrise_scene_save::SparseHeightSave as _;
 use std::sync::Arc;
 
 #[test]

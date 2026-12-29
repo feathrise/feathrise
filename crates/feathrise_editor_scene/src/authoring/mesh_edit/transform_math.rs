@@ -30,7 +30,8 @@ mod tests {
         ui::asset_preview::gltf_tree::TreeItemBinding, viewport::components::ViewportHost,
     };
     use feathrise_editor_animation_model::data::AnimationDocument;
-    use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord, write_scene_placements_glb};
+    use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord};
+    use feathrise_scene_glb::write_scene_placements_glb;
     use std::sync::{Arc, atomic::AtomicBool};
 
     /// 只生成实际源文档。变换、预览和确认走正式入口。
@@ -118,7 +119,7 @@ mod tests {
                         assert!(actual.distance(origin + expected) < 1e-5);
                     }
                     let saved = edited.encode().unwrap();
-                    let file = feathrise_scene_content::read_scene_placements(&saved, "scene.glb").unwrap();
+                    let file = feathrise_scene_glb::read_scene_placements(&saved, "scene.glb").unwrap();
                     let after = &file.placements[0];
                     assert_eq!((&after.id, &after.editor), (&before.id, &before.editor));
                     assert_eq!((after.translation, after.scale), (before.translation, before.scale));

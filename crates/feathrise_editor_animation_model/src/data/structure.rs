@@ -173,9 +173,9 @@ impl AnimationDocument {
         }
         let updated = structure.encode_checked(cancel)?;
         // 已采用的结构快照可能包含合法的表面转换，磁盘只用于保存冲突。
-        feathrise_scene_content::verify_scene_author_geometry_preserved(&self.source.bytes, &updated)?;
+        feathrise_scene_glb::verify_scene_author_geometry_preserved(&self.source.bytes, &updated)?;
         if previous.has_scene_marker()? && !Arc::ptr_eq(&previous, &self.source.structure) {
-            feathrise_scene_content::verify_scene_author_geometry_preserved(&previous.encode_checked(cancel)?, &updated)?;
+            feathrise_scene_glb::verify_scene_author_geometry_preserved(&previous.encode_checked(cancel)?, &updated)?;
         }
         super::writer::check_cancel(cancel)?;
         let next = self.rebase_structure(updated)?;

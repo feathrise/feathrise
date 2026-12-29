@@ -1,6 +1,7 @@
 //! 真实作者文件上的旋转平台、跨页、只抬不削、过渡与保存重开回归。
 use super::*;
 use feathrise_scene_content::{BuildingPresetDescriptor, SceneId, SparseHeightDocument};
+use feathrise_scene_save::SparseHeightSave as _;
 
 fn fixture() -> (std::path::PathBuf, SparseTerrainAuthorSession) {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);

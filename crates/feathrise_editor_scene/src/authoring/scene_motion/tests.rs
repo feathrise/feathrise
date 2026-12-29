@@ -7,7 +7,7 @@ use bevy::math::Vec3;
 use feathrise_editor_animation_model::data::{AnimationDocument, Clip};
 use feathrise_scene_content::{SceneMotionMaterialTrack, ScenePlacementsAsset};
 use bevy::gltf::gltf::binary::Glb;
-use feathrise_scene_content::write_scene_placements_glb;
+use feathrise_scene_glb::write_scene_placements_glb;
 
 const PATH: &str = "scenes/TEST/scene.glb";
 

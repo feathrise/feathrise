@@ -3,8 +3,11 @@ use super::{apply_topology, evaluate, source_glbs};
 use feathrise_editor_mesh_model::{MeshElementKind, ShapeEdit, geometry::native_edit_mesh};
 use bevy::math::Mat4;
 use feathrise_editor_animation_model::data::{GlbStructure, MeshModifierEdit, MeshModifiers};
-use feathrise_scene_content::{EditableMeshGeometry, MeshFace, ScenePlacementAssetTarget, ScenePlacementRecord,
-    ScenePlacementsAsset, SCENE_SCHEMA_VERSION, write_scene_placements_glb, read_scene_placements};
+use feathrise_scene_content::{
+    EditableMeshGeometry, MeshFace, ScenePlacementAssetTarget, ScenePlacementRecord, ScenePlacementsAsset,
+    SCENE_SCHEMA_VERSION,
+};
+use feathrise_scene_glb::{write_scene_placements_glb, read_scene_placements};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 

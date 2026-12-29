@@ -24,6 +24,7 @@ test-support = []
 
 [dev-dependencies]
 feathrise_scene_content = { workspace = true }
+feathrise_scene_glb = { workspace = true }
 serde_json = { workspace = true }
 feathrise_editor_documents = { workspace = true }
 feathrise_editor_documents_model = { workspace = true, features = ["test-support"] }

@@ -6,7 +6,8 @@ use crate::authoring::scene_motion::{
 };
 use feathrise_cinematic::SceneAnimationAction::{self, Pause, Play, Resume};
 use feathrise_scene::ScenePlacementInstance;
-use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementsAsset, write_scene_placements_glb};
+use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementsAsset};
+use feathrise_scene_glb::write_scene_placements_glb;
 use std::path::Path;
 
 const PLATFORM: &str = "cinematic-animation-platform";

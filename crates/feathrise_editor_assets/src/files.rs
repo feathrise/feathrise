@@ -217,7 +217,7 @@ pub fn replace_confirmed_with_source(
     path: &Path, bytes: &[u8], baseline: &str,
     source_unchanged: impl Fn() -> Result<(), String>, before_publish: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    use feathrise_scene_content::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
+    use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
     const CHANGED: &str = "目标文件已经改变，请重新确认覆盖";
     commit_prepared_writes_checked(vec![PreparedWrite::borrowed(path.to_owned(), bytes)], |_, _| {
         source_unchanged()?;

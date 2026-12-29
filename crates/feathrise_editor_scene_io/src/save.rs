@@ -3,9 +3,8 @@ use feathrise_editor_assets::files::{
     asset_path_collision_key, decode_scene_catalog, safe_asset_path,
 };
 use feathrise_editor_scene_model::io::save::{DraftSaveError, SaveBatch};
-use feathrise_scene_content::{
-    SceneManifestAsset, ScenePlacementsAsset, authoring_transaction::commit_prepared_writes_checked,
-};
+use feathrise_scene_content::{SceneManifestAsset, ScenePlacementsAsset};
+use feathrise_scene_save::authoring_transaction::commit_prepared_writes_checked;
 use std::path::Path;
 
 pub(super) fn check_references(

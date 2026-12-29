@@ -274,7 +274,7 @@ fn selecting_scene_animation_replaces_terrain_properties_and_keeps_pose_target()
         let draft = session.draft.as_mut().unwrap();
         draft.placement_glb_hash = Some("测试主场景".into());
         let path = draft.placements_path();
-        let bytes = feathrise_scene_content::write_scene_placements_glb(&draft.placements, &path, None).unwrap();
+        let bytes = feathrise_scene_glb::write_scene_placements_glb(&draft.placements, &path, None).unwrap();
         draft.motion = crate::authoring::scene_motion::SceneMotionDocument::from_glb(
             std::path::Path::new(&path), bytes, &draft.placements,
         ).unwrap();

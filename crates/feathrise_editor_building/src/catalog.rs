@@ -57,7 +57,7 @@ fn scan_references(
         let path = safe_asset_path(root, &relative)?; // 每条仍拒绝目录逃逸。
         let bytes = std::fs::read(&path)
             .map_err(|error| format!("读取场景{}摆放文件失败：{error}", entry.id))?;
-        let placements = feathrise_scene_content::read_scene_placements(&bytes, &relative)
+        let placements = feathrise_scene_glb::read_scene_placements(&bytes, &relative)
             .map_err(|error| format!("解析场景{}摆放文件失败：{error}", entry.id))?;
         if placements.schema_version != SCENE_SCHEMA_VERSION || placements.scene_id != entry.id {
             return Err(format!(

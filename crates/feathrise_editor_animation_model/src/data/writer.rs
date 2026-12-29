@@ -5,7 +5,7 @@ use super::{
     types::*,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use feathrise_scene_content::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
+use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
@@ -386,7 +386,7 @@ impl AnimationDocument {
         }
         let bytes = snapshot.encode()?;
         if self.has_deferred_geometry() && self.source.structure.has_scene_marker()? {
-            feathrise_scene_content::verify_scene_author_geometry_preserved(&self.source.bytes, &bytes)?;
+            feathrise_scene_glb::verify_scene_author_geometry_preserved(&self.source.bytes, &bytes)?;
         }
         Ok(bytes)
     }
@@ -551,7 +551,7 @@ impl AnimationDocument {
             let base = if self.has_deferred_geometry() {
                 std::borrow::Cow::Owned(self.source.structure.encode_checked(cancel)?)
             } else { std::borrow::Cow::Borrowed(self.source.bytes.as_ref()) };
-            if let Some(rebound) = feathrise_scene_content::rebind_scene_animation_geometry_hash(&base, &next.encode_checked(cancel)?)? {
+            if let Some(rebound) = feathrise_scene_glb::rebind_scene_animation_geometry_hash(&base, &next.encode_checked(cancel)?)? {
                 check_cancel(cancel)?;
                 return Ok(self.from_frozen_bytes(rebound)?.source.structure.clone());
             }

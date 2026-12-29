@@ -5,6 +5,7 @@ use feathrise_editor_assets::files::{atomic_write, safe_asset_path};
 use feathrise_editor_scene_model::terrain::{Mutation, Prepared};
 use feathrise_editor_scene_queries::terrain::TerrainRequest;
 use feathrise_scene_content::*;
+use feathrise_scene_save::{SparseHeightSave as _, authoring_transaction::commit_owned_files};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -83,7 +84,7 @@ pub(super) fn prepare(
                             Ok((target, bytes))
                         })
                         .collect::<Result<Vec<_>, String>>()?;
-                    authoring_transaction::commit_owned_files(files).map_err(|error| error.to_string())
+                    commit_owned_files(files).map_err(|error| error.to_string())
                 })
                 .await?;
         }

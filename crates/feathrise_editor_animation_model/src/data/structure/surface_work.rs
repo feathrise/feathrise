@@ -1,11 +1,10 @@
 //! 主场景与独立 GLB 共用的单对象事务及作者配方摘要。只在有实际修改时采用转换结果。
 
 use super::{AnimationDocument, GlbStructure, list};
-use feathrise_scene_content::{
+use feathrise_scene_glb::{
     read_scene_author_mesh_node, verify_scene_author_geometry_preserved,
 };
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 impl GlbStructure {
     /// 只有带作者根的场景需要走 SDK 的整份配方核验。
@@ -23,26 +22,13 @@ impl GlbStructure {
         Ok(marker)
     }
 
-    /// 公开 SDK 0.3.0 的 geometry_hash 未导出，rebind_scene_native_geometry_hash 只允许几何变化。
-    /// 场景动画和表面共用此处的摘要协议。
-    /// 按同一场景格式对各字段和实际写出的 BIN（含零填充）流式摘要，随后由 SDK 重新核对所有保留配方。
+    /// 连续 BIN 和追加的几何块共用 SDK 的场景摘要。只在流末尾补齐，不拼接完整缓冲。
     pub fn scene_geometry_hash(json: &Value, binary: &[u8]) -> String {
-        Self::hash_parts(json, std::iter::once(binary))
+        feathrise_scene_glb::scene_geometry_hash(json, [binary])
     }
 
     pub(super) fn geometry_hash(&self) -> String {
-        Self::hash_parts(&self.json, self.binary_parts())
-    }
-
-    fn hash_parts<'a>(json: &Value, parts: impl Iterator<Item = &'a [u8]>) -> String {
-        let mut hash = Sha256::new();
-        for key in ["buffers", "bufferViews", "accessors", "meshes", "materials", "textures", "images"] {
-            hash.update(json[key].to_string());
-        }
-        let mut len = 0;
-        for part in parts { hash.update(part); len += part.len(); }
-        hash.update(&[0u8; 3][..(4 - len % 4) % 4]);
-        hash.finalize().iter().map(|byte| format!("{byte:02x}")).collect()
+        feathrise_scene_glb::scene_geometry_hash(&self.json, self.binary_parts())
     }
 
     /// 目录、动作和模型事务均对同一份冻结几何核验场景根摘要。
@@ -170,7 +156,8 @@ impl AnimationDocument {
 mod tests {
     use super::*;
     use crate::data::MeshSurfaceEdit;
-    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset, read_scene_placements, write_scene_placements_glb};
+    use feathrise_scene_content::{SCENE_SCHEMA_VERSION, ScenePlacementsAsset};
+    use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
 
     fn authored() -> (AnimationDocument, ScenePlacementsAsset) {
         let placements = ["box", "other"].into_iter().map(|id| json!({
@@ -213,6 +200,8 @@ mod tests {
         unrelated.rename_node(2, "不应采用").unwrap();
         assert!(original.finish_mesh_geometry_change(&mut unrelated, 1).is_err());
         original.finish_mesh_geometry_change(&mut next, 1).unwrap();
+        assert!(next.binary_parts().count() > 1, "实际改点应产生追加几何块");
+        assert_eq!(next.geometry_hash(), GlbStructure::scene_geometry_hash(&next.json, &next.complete_binary()));
         let bytes = next.encode().unwrap();
         verify_scene_author_geometry_preserved(&original.encode().unwrap(), &bytes).unwrap();
         assert_eq!(read_scene_placements(&bytes, "scene.glb").unwrap().placements[1], scene.placements[1]);

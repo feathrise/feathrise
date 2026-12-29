@@ -13,6 +13,7 @@ feathrise_editor_documents_model = { workspace = true }
 feathrise_editor_ui = { workspace = true }
 feathrise_character = { workspace = true }
 feathrise_scene_content = { workspace = true }
+feathrise_scene_save = { workspace = true }
 feathrise_ui_bsn = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

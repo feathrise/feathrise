@@ -546,7 +546,8 @@ fn cleanup_directory(directory: &Path) {
 #[cfg(test)]
 mod file_tests {
     use super::*;
-    use feathrise_scene_content::{ScenePlacementsAsset, write_scene_placements_glb};
+    use feathrise_scene_content::ScenePlacementsAsset;
+    use feathrise_scene_glb::write_scene_placements_glb;
     use feathrise_editor_project_browser_model::file_operations::FileEntryStamp;
 
     // 后台 Blender 打开 SDK 真实主场景，修改其中一个立方体。两端都读回，不能仅检查 Python 自己生成的摘要。
@@ -554,7 +555,8 @@ mod file_tests {
     #[ignore = "需要 FEATHRISE_VALIDATION_REAL_BLENDER 指向本机 Blender"]
     fn blender_polygon_main_scene_roundtrip() {
         use feathrise_editor_animation_model::data::{GlbParent, GlbStructure};
-        use feathrise_scene_content::{SceneId, read_scene_placements};
+        use feathrise_scene_content::SceneId;
+        use feathrise_scene_glb::read_scene_placements;
         use std::sync::atomic::AtomicBool;
         let executable = std::env::var_os("FEATHRISE_VALIDATION_REAL_BLENDER").expect("指定隔离验收用 Blender");
         let directory = create_session_directory().unwrap();

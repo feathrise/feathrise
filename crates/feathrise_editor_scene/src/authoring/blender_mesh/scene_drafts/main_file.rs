@@ -4,9 +4,10 @@ use std::{path::PathBuf, sync::Arc};
 
 use bevy::prelude::*;
 use feathrise_scene_content::{
-    ActiveDynamicScene, ContentAuthorLock, SceneAuthorPreview, SceneContentRegistry, SceneId, SceneManifestAsset, ScenePlacementsAsset,
-    authoring_io::file_hash, authoring_transaction::{PreparedWrite, commit_prepared_writes_checked},
+    ActiveDynamicScene, ContentAuthorLock, SceneAuthorPreview, SceneContentRegistry, SceneId, SceneManifestAsset,
+    ScenePlacementsAsset, authoring_io::file_hash,
 };
+use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 
 use crate::{
     authoring::{

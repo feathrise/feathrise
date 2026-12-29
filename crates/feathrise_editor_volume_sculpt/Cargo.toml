@@ -16,6 +16,7 @@ feathrise_editor_scene_queries = { workspace = true }
 feathrise_scene = { workspace = true, features = ["author_view", "test_panel"] }
 feathrise_scene_core = { workspace = true }
 feathrise_scene_content = { workspace = true }
+feathrise_scene_save = { workspace = true }
 feathrise_terrain = { workspace = true }
 serde_json = { workspace = true }
 

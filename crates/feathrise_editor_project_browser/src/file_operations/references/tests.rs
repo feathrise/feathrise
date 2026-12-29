@@ -206,7 +206,8 @@ fn reference_move_directory_uses_actual_conflict_name_and_preserves_external_cha
 
 #[test]
 fn reference_move_keeps_legacy_scene_catalog_folder_resolvable() {
-    use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, read_scene_placements};
+    use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset};
+    use feathrise_scene_glb::read_scene_placements;
 
     let f = Fixture::new();
     let root = f.path("assets");
@@ -338,7 +339,8 @@ fn reference_move_rejects_replaced_source_and_requires_a_separate_files_only_cho
 
 #[test]
 fn reference_rename_and_move_keep_animation_controller_bindings() {
-    use feathrise_scene_content::{ScenePlacementsAsset, read_scene_placements, write_scene_placements_glb};
+    use feathrise_scene_content::ScenePlacementsAsset;
+    use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
 
     let f = Fixture::new();
     let root = f.path("assets");

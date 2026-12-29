@@ -3,7 +3,7 @@
 use super::types::*;
 use crate::ui::asset_preview::animation::workflow_validation::{self as animation, KeyIdentity};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
-use feathrise_scene_content::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
+use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{

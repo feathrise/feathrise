@@ -2,6 +2,7 @@
 use super::*;
 use bevy::{ecs::system::RunSystemOnce, tasks::TaskPool};
 use feathrise_scene_content::{SparseHeightDocument, TerrainId};
+use feathrise_scene_save::SparseHeightSave as _;
 
 fn world() -> (World, std::path::PathBuf, TerrainId) {
     IoTaskPool::get_or_init(TaskPool::new);

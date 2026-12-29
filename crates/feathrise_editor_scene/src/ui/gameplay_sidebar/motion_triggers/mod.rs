@@ -458,7 +458,7 @@ mod tests {
         let mut draft = test_heightfield_draft(Arc::new(vec![0; 121]));
         draft.placement_glb_hash = Some("fixture".into());
         let relative = draft.placements_path();
-        let bytes = feathrise_scene_content::write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+        let bytes = feathrise_scene_glb::write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
         draft.motion = SceneMotionDocument::from_glb(Path::new(&relative), bytes, &draft.placements).unwrap();
         draft.motion.create("触发测试动作").unwrap();
         let mut target = Binding {

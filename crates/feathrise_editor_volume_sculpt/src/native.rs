@@ -2,6 +2,7 @@
 use bevy::tasks::IoTaskPool;
 use feathrise_editor_assets::files::safe_asset_path;
 use feathrise_scene_content::*;
+use feathrise_scene_save::authoring_transaction::commit_prepared_writes_checked;
 use std::path::{Path, PathBuf};
 
 pub(super) fn read_source(
@@ -82,7 +83,7 @@ pub(super) async fn publish(
                     &authoring_io::file_hash(&source)?,
                 );
             }
-            authoring_transaction::commit_prepared_writes_checked(writes, move |_, path| {
+            commit_prepared_writes_checked(writes, move |_, path| {
                 authoring_io::compare_content_hash(&digest, &authoring_io::file_hash(&source)?)?;
                 authoring_io::compare_content_hash("missing", &authoring_io::file_hash(path)?)
             })
