@@ -8,6 +8,7 @@ use feathrise_editor_scene_queries::volume_sculpt::*;
 use feathrise_scene::{ClipmapGroundHit, ClipmapGroundSnapshot};
 use feathrise_scene_content::authoring_io::bytes_hash;
 use feathrise_scene_content::{ScenePlacementRecord, SceneTerrainCutout};
+use feathrise_scene_terrain::volume;
 use feathrise_terrain::volume::{
     VolumeBrush, VolumeBrushBatch,
     sparse::{paged::*, *},
@@ -268,31 +269,27 @@ async fn prepare(
     physics: Option<Vec3>,
     lods: Arc<[VolumeDisplayLod]>,
 ) -> Result<JobOutput, String> {
-    let origin = Vec3::from_array(record.translation);
-    let extent = source.extent();
-    let block = |p: Vec3| (p / extent).floor().as_ivec3().to_array();
-    // 采用后流送端从地形坐标的落笔点扣除记录原点。非整数原点可能使往返跨块，
-    // 仅此时让实际加载窗口和回执跟随流送选块，不改作者源、落笔点或最近层选择。
+    // 记录可能还未写入新格距。沿用作者源格距，并预判流送将收到的地形坐标。
     let local = Vec3::from_array(source.focus);
-    let display = (local + origin) - origin;
-    let center = block(display);
-    let focus = if block(local) == center {
+    let terrain = local + Vec3::from_array(record.translation);
+    let (window, display, physics) = volume::window(&record, source.cell_size, terrain, physics);
+    // 仅当记录原点往返导致跨块时才调整送显点，不改作者源和最近层选择。
+    let focus = if volume::block(local, source.cell_size) == window.center {
         local
     } else {
         display
     };
-    let physics = physics.map(|point| point - origin);
     let resident_window = feathrise_scene::StreamedVolumeResident {
-        center,
+        center: window.center,
         lod_signature: feathrise_scene::volume_lod_signature(&lods),
-        physics_center: physics.map(block),
+        physics_center: window.physics_center,
     };
     let mut foci = vec![focus.to_array()];
     if let Some(point) = physics.filter(|point| *point != focus) {
         foci.push(point.to_array());
     }
     let resident: feathrise_scene::VolumeDisplayBuild =
-        feathrise_scene_terrain::volume::build_volume_display(objects, &source, &foci, lods).await?;
+        volume::build_volume_display(objects, &source, &foci, lods).await?;
     let meshes = resident.meshes;
     if meshes.is_empty() {
         return Err("当前落笔邻域没有可用体积表面".into());
