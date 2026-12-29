@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet}; // 脏静水体与作者画布按稳
 use std::path::Path; // 受检源文件和派生纹理都保存绝对工作区路径。
 use std::sync::Arc; // 预检完成值与后台保存快照共享R8所有权。
 
-use feathrise_scene::validate_spline_water_build_budget;
+use feathrise_scene_water::validate_spline_water_build_budget;
 use feathrise_scene_content::{SCENE_SCHEMA_VERSION, SceneId, SceneWaterAsset}; // 水域身份和格式版本必须先验收。 // 保存与正式运行时复用同一实际截面和三角预算。
 
 use feathrise_editor_assets::files::{asset_path_collision_key, safe_water_asset_path}; // 水输出必须同时受assets根和当前场景私有目录约束。

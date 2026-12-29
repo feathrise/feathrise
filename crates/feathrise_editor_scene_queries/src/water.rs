@@ -1,7 +1,7 @@
 //! 已解析的水面材质和地形快照只进入运行预览，水位编辑仍以作者数据为准。
 use bevy::prelude::Resource;
 use feathrise_editor_scene_model::water::WaterLevelSetRequest;
-use feathrise_scene::{BuiltWaterSurface, WaterSurfaceDescriptor};
+use feathrise_scene::{PreparedWaterSurface, WaterSurfaceDescriptor};
 use feathrise_scene_content::{SceneId, SceneWaterAsset, SceneWaterEndpoint, SceneWaterLayer};
 use std::sync::Arc;
 
@@ -25,5 +25,5 @@ pub struct WaterNetwork {
     pub validate: fn(&SceneWaterAsset, &SceneId) -> Result<(), String>,
     pub endpoint_height: fn(&SceneWaterAsset, &SceneWaterEndpoint) -> Option<f32>,
     pub set_level: fn(&mut SceneWaterAsset, &WaterLevelSetRequest) -> Result<(String, f32, f32), String>,
-    pub build_preview: fn(WaterPreviewInput) -> Result<Vec<BuiltWaterSurface>, String>,
+    pub build_preview: fn(WaterPreviewInput) -> Result<Vec<PreparedWaterSurface>, String>,
 }

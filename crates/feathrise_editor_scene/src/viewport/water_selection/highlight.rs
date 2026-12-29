@@ -227,7 +227,7 @@ impl WaterHighlightContext<'_, '_> {
 mod tests {
     use super::*;
     use bevy::ecs::world::CommandQueue;
-    use feathrise_scene::{
+    use feathrise_scene_facade::{
         BuiltWaterSurface, PaintedWaterMeshData, PaintedWaterPurpose, WaterSurfaceDescriptor,
         advance_water_surface_material, chunk_water_surfaces, spawn_staged_water_surface,
         stage_water_surface_chunk,

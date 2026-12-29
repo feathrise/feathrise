@@ -5,9 +5,7 @@ use feathrise_scene_content::{
     SceneWaterRiver, SceneWaterSegmentKind, SceneWaterSplinePoint,
 };
 
-
-#[test]
-fn incomplete_spline_is_a_valid_preview_intermediate_without_mesh() {
+fn editable_river() -> feathrise_editor_scene_queries::water::WaterPreviewInput {
     let scene_id = SceneId::parse("MAP-preview-water").expect("测试场景ID合法");
     let water = SceneWaterAsset {
         schema_version: SCENE_SCHEMA_VERSION,
@@ -31,14 +29,42 @@ fn incomplete_spline_is_a_valid_preview_intermediate_without_mesh() {
         }],
         waterfalls: Vec::new(),
     };
-    let input = feathrise_editor_scene_queries::water::WaterPreviewInput {
+    feathrise_editor_scene_queries::water::WaterPreviewInput {
         scene_id, water: Some(water), layers: Ok(Vec::new()), heights: None,
         terrain_resolution: [0; 2], world_min: [0.; 2], world_max: [0.; 2],
         base_height: 0., height_scale: 1.,
-    };
-    let builds = (feathrise_editor_water::NETWORK.build_preview)(input)
+    }
+}
+
+#[test]
+fn incomplete_spline_is_a_valid_preview_intermediate_without_mesh() {
+    let builds = (feathrise_editor_water::NETWORK.build_preview)(editable_river())
         .expect("单点路径应允许继续编辑且不生成预览");
     assert!(builds.is_empty());
+}
+
+/// 编辑中的单点与已完成河流可以共存。通过正式回调检查可上传网格和同源互动足迹。
+#[test]
+fn mixed_river_preview_encodes_only_the_completed_spline() {
+    let mut input = editable_river();
+    let rivers = &mut input.water.as_mut().unwrap().rivers;
+    let mut river = rivers[0].clone();
+    river.id = "river-ready".into();
+    river.points.push(SceneWaterSplinePoint {
+        id: "point-2".into(),
+        position: [12., 2., 0.],
+        ..river.points[0].clone()
+    });
+    rivers.push(river);
+
+    let builds = (feathrise_editor_water::NETWORK.build_preview)(input).unwrap();
+    assert_eq!(builds.len(), 1);
+    let surface = &builds[0];
+    assert_eq!(surface.descriptor.id, "river-ready");
+    assert_eq!(surface.descriptor.kind, feathrise_scene::WaterSurfaceKind::River);
+    assert!(surface.mesh.triangle_count > 0 && surface.mesh.estimated_gpu_bytes() > 0);
+    assert!(surface.mesh.ribbon_footprint.is_some());
+    assert!(surface.mesh.mesh.attribute(bevy::prelude::Mesh::ATTRIBUTE_POSITION).is_some());
 }
 
 fn clipmap_fixture(live: bool) -> bevy::prelude::App {

@@ -9,7 +9,7 @@ use bevy::prelude::*; // 预览资源、实体、资产句柄和变换。
 use bevy::tasks::Task; // 每类重计算保持至多一个在途后台任务。
 use feathrise_scene_content::{SceneId, TerrainId}; // 全部采用门同时绑定稳定场景与对象身份。
 use feathrise_scene::{
-    BuiltWaterSurface, PaintedWaterSurfaceSpawn, StagedWaterSurface, WaterGpuUploadTicket,
+    PreparedWaterSurface, PaintedWaterSurfaceSpawn, StagedWaterSurface, WaterGpuUploadTicket,
 }; // 作者预览复用正式GPU水面完成值、候选资产与回执身份。
 
 /// 地形结果绑定作者槽与采样输入，不能仅凭同图修订把A对象的结果采用到B对象。
@@ -97,7 +97,7 @@ type WaterPreviewTaskResult = (
     u64,                                    // 水域JSON与R8作者修订。
     u64,                                    // GLB地形派生高度修订。
     WaterPreviewPresetRevision,             // 已采用正式目录的稳定外观身份。
-    Result<Vec<BuiltWaterSurface>, String>, // 完整水网完成值或整批失败原因。
+    Result<Vec<PreparedWaterSurface>, String>, // 完整水网完成值或整批失败原因。
 );
 
 /// GLB 地形实时预览的有界后台重建状态。
@@ -430,7 +430,7 @@ pub(crate) struct PendingWaterPreviewBatch {
     pub(crate) water_revision: u64,
     pub(crate) terrain_revision: u64,
     pub(crate) preset_revision: WaterPreviewPresetRevision, // 正式目录换代后旧GPU候选不得采用。
-    pub(crate) remaining: VecDeque<BuiltWaterSurface>,
+    pub(crate) remaining: VecDeque<PreparedWaterSurface>,
     pub(crate) staged: Vec<StagedWaterSurface>,
     pub(crate) warmup_entities: Vec<Entity>,
     pub(crate) triangle_count: usize,
@@ -546,7 +546,7 @@ mod tests {
                 3,
                 5,
                 7, // 旧任务携带当时已采用的正式目录修订。
-                Ok::<Vec<BuiltWaterSurface>, String>(Vec::new()),
+                Ok::<Vec<PreparedWaterSurface>, String>(Vec::new()),
             )
         }); // 即使worker已完成，Task句柄也必须由非阻塞轮询而不是retarget释放。
         let mut state = WaterPreviewState {
