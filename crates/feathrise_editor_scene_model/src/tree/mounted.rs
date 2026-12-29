@@ -1,6 +1,7 @@
 //! 将一份公共 GLB 内容目录挂入工程场景。摆放只增加实例身份和作者绑定，文件层级由 Index 决定。
 
 use super::{CachedGltfMesh, EditorGltfMeshSelection, content::{self, Index, Kind}};
+use feathrise_editor_assets::glb_metadata::split_json;
 use std::{collections::HashMap, path::{Path, PathBuf}, sync::{Arc, atomic::AtomicBool}};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,6 +38,12 @@ impl CachedGltfMesh {
     }
 }
 
+/// 目录摘要以原始 JSON 字节为准。无 BIN 的文件也可紧跟厂商块，目录无需解析尾块内容。
+fn decode_directory(bytes: &[u8]) -> Result<Index, String> {
+    let (json, _) = split_json(bytes)?;
+    content::decode(json, &AtomicBool::new(false))
+}
+
 impl MountedFile {
     /// 复制与保存交接仅查后台目录中已核实的源节点，不在交互帧重读文件。
     pub fn source_node_mesh(&self, node: usize) -> Option<usize> {
@@ -45,9 +52,7 @@ impl MountedFile {
 
     /// 已在后台的场景打开、源 GLB 草稿编辑直接使用同一份字节，不能再去磁盘取旧文件。
     pub fn from_bytes(path: &Path, bytes: &[u8]) -> Result<Arc<Self>, String> {
-        let glb = bevy::gltf::gltf::binary::Glb::from_slice(bytes).map_err(|error| error.to_string())?;
-        let index = Arc::new(content::decode(&glb.json, &AtomicBool::new(false))?);
-        Ok(Self::new(path.to_owned(), index))
+        Ok(Self::new(path.to_owned(), Arc::new(decode_directory(bytes)?)))
     }
 
     /// 直接读取当前网格结构，以便写时复制后立即暴露新的网格编号。
@@ -59,8 +64,7 @@ impl MountedFile {
 
     /// 主场景和 SDK 使用同一个默认场景，外部文件仍由 `from_bytes` 固定加载 Scene0。
     pub fn from_scene_bytes(path: &Path, bytes: &[u8]) -> Result<Arc<Self>, String> {
-        let glb = bevy::gltf::gltf::binary::Glb::from_slice(bytes).map_err(|error| error.to_string())?;
-        let mut index = content::decode(&glb.json, &AtomicBool::new(false))?;
+        let mut index = decode_directory(bytes)?;
         index.use_default_scene()?;
         Ok(Self::scene(path.to_owned(), Arc::new(index)))
     }

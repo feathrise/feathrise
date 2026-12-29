@@ -1,11 +1,10 @@
-//! 场景目录会话、按版本冻结的树和共享归类文件事务。场景切换仍由作者宿主仲裁。
+//! 场景目录会话、按版本冻结的树和归类文件快照。场景切换仍由作者宿主仲裁。
 pub mod components;
 pub mod constants;
 pub mod folders;
 pub mod lookup;
 pub mod resources;
 pub mod selection;
-pub mod transaction;
 pub mod types;
 
 use bevy::prelude::*;

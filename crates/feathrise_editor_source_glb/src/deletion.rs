@@ -29,7 +29,7 @@ fn preflight<'a>(root: &Path, draft: DeletionDraft<'a>) -> Result<Vec<&'a GlbDel
             return Err(format!("同一源 GLB 的待删除版本不同：{}", deletion.relative()));
         }
     }
-    for deletion in targets.values() { deletion.verify_path(root)?; }
+    for deletion in targets.values() { feathrise_editor_scene_files::verify_deletion(root, deletion)?; }
     let key = |path: &str| asset_path_collision_key(Path::new(path));
     let shared = |scene: &SceneId, relative: &str| format!("源 GLB「{relative}」仍被场景 {scene} 使用；请移除引用或撤销文件删除");
     let verify_records = |scene: &SceneId, records: &[ScenePlacementRecord]| {
@@ -77,7 +77,7 @@ fn preflight<'a>(root: &Path, draft: DeletionDraft<'a>) -> Result<Vec<&'a GlbDel
 fn finish(root: &Path, deletions: Vec<&GlbDeletion>) -> GlbDeletionReceipt {
     let mut receipt = GlbDeletionReceipt::default();
     for deletion in deletions {
-        let result = deletion.verify_path(root).and_then(|path| {
+        let result = feathrise_editor_scene_files::verify_deletion(root, deletion).and_then(|path| {
             std::fs::remove_file(&path).map_err(|error| format!("永久删除源 GLB 失败：{error}"))?;
             Ok(platform_path(&path))
         });

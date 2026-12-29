@@ -1,27 +1,28 @@
 //! 主场景原生网格候选与摆放草稿按稳定对象身份合并。
 
+use feathrise_editor_scene_model::source_glbs::{SourceGlbEdits, SourceGlbVersion};
 use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementsAsset};
 use feathrise_scene_glb::read_scene_placements;
 use std::collections::HashMap;
 
-impl super::SourceGlbEdits {
-    /// 后台生成工程 3D 的完整内存覆盖。主场景写时复制可能改变网格编号，
-    /// 按保存时的对象身份合并到这份摆放快照，不修改作者文档或磁盘。
-    pub fn encode_scene_preview(
-        &self, placements: &mut ScenePlacementsAsset,
-        mut insert: impl FnMut(&str, std::sync::Arc<Vec<u8>>) -> Result<(), String>,
-    ) -> Result<(), String> {
-        for (path, version) in self.versions() {
-            let bytes = version.preview_bytes().map_err(|error| format!("工程 3D 无法编码 {path}：{error}"))?;
-            if self.scene_version(path).is_some() {
-                let original = version.original_placements(path)?;
-                let staged = read_scene_placements(&bytes, path)?;
-                *placements = merge(&original, &staged, placements, Some(version))?;
-            }
-            insert(path, bytes)?;
+/// 后台生成工程 3D 的完整内存覆盖。主场景写时复制可能改变网格编号，
+/// 按保存时的对象身份合并到这份摆放快照，不修改作者文档或磁盘。
+pub fn encode_scene_preview(
+    edits: &SourceGlbEdits,
+    placements: &mut ScenePlacementsAsset,
+    mut insert: impl FnMut(&str, std::sync::Arc<Vec<u8>>) -> Result<(), String>,
+) -> Result<(), String> {
+    for (path, version) in edits.versions() {
+        let bytes = version.preview_bytes().map_err(|error| format!("工程 3D 无法编码 {path}：{error}"))?;
+        if edits.scene_version(path).is_some() {
+            // 场景原版来自编辑开始时冻结的字节，生成预览时不再读取磁盘。
+            let original = read_scene_placements(version.original_bytes(), path)?;
+            let staged = read_scene_placements(&bytes, path)?;
+            *placements = merge(&original, &staged, placements, Some(version))?;
         }
-        Ok(())
+        insert(path, bytes)?;
     }
+    Ok(())
 }
 
 /// 几何写时复制会改变目标 mesh 索引；其他摆放编辑继续以场景草稿为准。
@@ -29,7 +30,7 @@ pub fn merge(
     original: &ScenePlacementsAsset,
     staged: &ScenePlacementsAsset,
     desired: &ScenePlacementsAsset,
-    source: Option<&super::SourceGlbVersion>,
+    source: Option<&SourceGlbVersion>,
 ) -> Result<ScenePlacementsAsset, String> {
     if original.scene_id != staged.scene_id || original.scene_id != desired.scene_id
         || original.schema_version != staged.schema_version || original.schema_version != desired.schema_version
@@ -121,8 +122,7 @@ mod tests {
     use feathrise_scene_content::{SceneMeshMaterials, ScenePlacementRecord};
     use serde_json::json;
 
-    #[test]
-    fn multi_primitive_copy_preserves_materials_and_other_scene_edits() {
+    fn copied_mesh() -> (ScenePlacementsAsset, ScenePlacementsAsset) {
         let record: ScenePlacementRecord = serde_json::from_value(json!({
             "id": "mesh", "asset_path": "scene.glb",
             "asset_target": {"kind": "mesh", "mesh": 1, "materials": [2, null, 4], "collision": true},
@@ -133,6 +133,25 @@ mod tests {
         let mut staged = original.clone();
         let ScenePlacementAssetTarget::Mesh { mesh, .. } = &mut staged.placements[0].asset_target else { unreachable!() };
         *mesh = 7;
+        (original, staged)
+    }
+
+    #[test]
+    fn deleted_or_replaced_placements_do_not_rebind_the_copied_mesh() {
+        let (original, staged) = copied_mesh();
+        let mut desired = original.clone();
+        desired.placements[0].asset_path = "other.glb".into();
+        let replaced = merge(&original, &staged, &desired, None).unwrap();
+        assert_eq!(replaced.placements, desired.placements);
+
+        desired.placements.clear();
+        let deleted = merge(&original, &staged, &desired, None).unwrap();
+        assert!(deleted.placements.is_empty());
+    }
+
+    #[test]
+    fn multi_primitive_copy_preserves_materials_and_other_scene_edits() {
+        let (original, mut staged) = copied_mesh();
         let mut desired = original.clone();
         desired.placements[0].translation = [3.0, 0.0, 0.0];
         let merged = merge(&original, &staged, &desired, None).unwrap();

@@ -1,5 +1,7 @@
 //! 把活动场景映射到共享表面输入，后台文档不借用场景会话。
 pub(crate) use feathrise_editor_scene_model::source_glbs::surface::*;
+#[cfg(test)]
+pub(crate) use feathrise_editor_scene_glb::surface::open_node_fixture;
 use crate::{
     authoring::{EditorAuthoringSession, source_glbs::SourceGlbTarget},
     ui::scene_context_menu::{SceneObjectKey, SceneObjectTarget},

@@ -19,7 +19,7 @@ use crate::{
     },
 };
 
-use feathrise_editor_scene_model::browser::transaction::write_snapshot_if_unchanged;
+use feathrise_editor_scene_files::transaction::write_snapshot_if_unchanged;
 use super::helpers::expand_folder_ancestors;
 
 pub(super) fn begin_batch(

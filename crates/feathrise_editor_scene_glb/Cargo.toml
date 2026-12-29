@@ -1,0 +1,22 @@
+# 场景专用 GLB 编辑、原生网格适配和主文件合并。
+[package]
+name = "feathrise_editor_scene_glb"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+test-support = []
+validation = []
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+feathrise_editor_scene_files = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_scene_glb = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }

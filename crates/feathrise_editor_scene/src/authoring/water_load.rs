@@ -57,7 +57,7 @@ pub(super) fn load_unregistered_clipmap_water(
 /// 按水层持久化规格完整载入R8；生产打开和保存往返回归共用同一入口。
 pub(super) fn load_sources(root: &Path, draft: &mut EditorSceneDraft) -> Result<(), String> {
     use std::sync::Arc;
-    use super::{files::safe_water_asset_path, load::read_exact_bytes};
+    use super::files::{read_exact_bytes, safe_water_asset_path};
     let water_layers = draft
         .water
         .as_ref()

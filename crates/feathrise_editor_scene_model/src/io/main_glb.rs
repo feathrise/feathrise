@@ -1,16 +1,16 @@
-//! 从同一份主场景 GLB 读取摆放、文件夹和动画，供普通场景加载和外部编辑交接共用。
+//! 主场景 GLB 读取请求与同一批摆放、文件夹、动画的回执。
 
-use std::{path::PathBuf, sync::Arc};
+use std::{future::Future, path::PathBuf, pin::Pin, sync::Arc};
 
 use bevy::tasks::AsyncComputeTaskPool;
-use feathrise_editor_animation_model::data::{GlbExternalSnapshot, file_matches_bytes};
-use feathrise_scene_content::{ScenePlacementsAsset, authoring_io::bytes_hash};
-use feathrise_scene_glb::read_scene_placements;
+use feathrise_editor_animation_model::data::GlbExternalSnapshot;
+use feathrise_scene_content::ScenePlacementsAsset;
 
-use crate::{
-    motion::SceneMotionDocument,
-    placement_folders::{self, PlacementFolders},
-};
+use crate::{motion::SceneMotionDocument, placement_folders::PlacementFolders};
+
+/// 入口仅把函数指针带进 IO 任务，不保留世界或会话借用。
+pub type ReadMainSceneGlb =
+    fn(PathBuf, String) -> Pin<Box<dyn Future<Output = Result<MainSceneGlb, String>> + Send>>;
 
 pub struct MainSceneGlb {
     pub placements: ScenePlacementsAsset,
@@ -36,54 +36,4 @@ impl MainSceneGlb {
         self.placements = placements;
         self.publish_placements = Some(published);
     }
-}
-
-pub async fn read_main_scene_glb(path: PathBuf, relative: String) -> Result<MainSceneGlb, String> {
-    let canonical = path
-        .canonicalize()
-        .map_err(|error| format!("读取场景 GLB {} 失败：{error}", path.display()))?;
-    let bytes = Arc::new(
-        std::fs::read(&path)
-            .map_err(|error| format!("读取场景 GLB {} 失败：{error}", path.display()))?,
-    );
-    let external = GlbExternalSnapshot::capture_async(&path, bytes.clone()).await?;
-    let (placements, digest, motion, folders, placement_basis) = {
-        let (path, bytes, external) = (path.clone(), bytes.clone(), external.clone());
-        AsyncComputeTaskPool::get()
-            .spawn(async move {
-                let placements = read_scene_placements(&bytes, &relative)?;
-                let digest = bytes_hash(&bytes);
-                let folders = Arc::new(placement_folders::read_glb(&bytes)?);
-                let placement_basis =
-                    crate::source_glbs::MainPlacementBasis::capture(&placements, &folders)?;
-                let motion = SceneMotionDocument::from_glb_frozen(
-                    &path,
-                    bytes.as_ref().clone(),
-                    &placements,
-                    external,
-                )?;
-                Ok::<_, String>((placements, digest, motion, folders, placement_basis))
-            })
-            .await?
-    };
-    // 整组解析期间发生路径或正文换代时，禁止把混合版本交给作者文档。
-    let same_path = || path.canonicalize().ok().as_ref() == Some(&canonical);
-    if !same_path()
-        || !file_matches_bytes(&path, &bytes)
-            .map_err(|error| format!("校验场景 GLB {} 失败：{error}", path.display()))?
-        || !same_path()
-    {
-        return Err("场景 GLB 在打开期间已变化，请重新打开".into());
-    }
-    external.check_disk()?;
-    Ok(MainSceneGlb {
-        placements,
-        digest,
-        motion,
-        folders,
-        external,
-        bytes,
-        publish_placements: None,
-        placement_basis,
-    })
 }

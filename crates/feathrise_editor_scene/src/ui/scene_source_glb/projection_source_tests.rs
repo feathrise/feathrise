@@ -246,7 +246,7 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
     let change = NativeChange::Positions(changes);
     let prepare = || {
         let next = change.edit_document(&scene.document, scene.node, mesh, &cancel).unwrap().unwrap();
-        bevy::tasks::block_on(scene.commit_document(&root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after
+        bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after
     };
     let draft = prepare();
     // 两个方块最初共享网格，真实几何事务已为目标写时复制。保留另一个目录的原始绑定，

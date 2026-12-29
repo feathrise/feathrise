@@ -4,6 +4,7 @@ use std::borrow::Cow;
 use crate::authoring::source_glbs::{NativeChange, surface::{MeshCommitKind, open_node_fixture, SurfaceSession}};
 
 use bevy::gltf::gltf::binary::Glb;
+use feathrise_editor_scene_glb::motion::SceneMotionGlb;
 use feathrise_scene_content::{ScenePlacementRecord, authoring_io::{bytes_hash, file_hash}};
 use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
 use serde_json::{Value, json};
@@ -54,7 +55,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     draft.placements.placements.push(new.clone());
     let mut session = EditorAuthoringSession { draft: Some(draft), revision: 8, ..Default::default() };
     let cancel = AtomicBool::new(false);
-    let source = block_on(SurfaceInput::new(&session, 1).unwrap().open(root, Mat4::IDENTITY, &cancel)).unwrap();
+    let source = block_on(feathrise_editor_scene_glb::surface::open(SurfaceInput::new(&session, 1).unwrap(), root, Mat4::IDENTITY, &cancel)).unwrap();
     let node = source.node;
     assert!(source.input.current(&session));
     assert!(source.document.edit_surface_if_changed(node, |_| Ok(false)).unwrap().is_none());
@@ -64,7 +65,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
         let mesh = doc.node(node)?.mesh.unwrap();
         doc.edit_mesh_surface(node, mesh, &(0..12).map(|i| (0, i)).collect::<Vec<_>>(), MeshSurfaceEdit::Unwrap)
     }).unwrap().unwrap();
-    let change = block_on(source.commit_document(root, &cancel, Arc::new(candidate), MeshCommitKind::Surface)).unwrap();
+    let change = block_on(feathrise_editor_scene_glb::surface::commit_document(&source, root, &cancel, Arc::new(candidate), MeshCommitKind::Surface)).unwrap();
     let delta = change.after.surface_change_since(&change.before).unwrap();
     assert_eq!(delta.before, new);
     assert!(matches!(delta.after.asset_target, ScenePlacementAssetTarget::Primitive { collision:true, .. }));
@@ -77,7 +78,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     draft.source_glb_edits = change.after;
     assert!(!source.input.current(&session));
     let (_, target, _) = crate::authoring::mesh_edit::main_scene_source(&session, 1).unwrap();
-    let source = block_on(SurfaceInput::new(&session, 1).unwrap().open(root, target.world, &cancel)).unwrap();
+    let source = block_on(feathrise_editor_scene_glb::surface::open(SurfaceInput::new(&session, 1).unwrap(), root, target.world, &cancel)).unwrap();
     let mut image = std::io::Cursor::new(Vec::new());
     image::DynamicImage::new_rgba8(2, 2).write_to(&mut image, image::ImageFormat::Png).unwrap();
     let candidate = source.document.edit_surface_if_changed(node, |doc| {
@@ -86,7 +87,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
             color: [1.; 4], image: Some(image.into_inner().into())
         })
     }).unwrap().unwrap();
-    let change = block_on(source.commit_document(root, &cancel, Arc::new(candidate), MeshCommitKind::Surface)).unwrap();
+    let change = block_on(feathrise_editor_scene_glb::surface::commit_document(&source, root, &cancel, Arc::new(candidate), MeshCommitKind::Surface)).unwrap();
     let delta = change.after.surface_change_since(&change.before).unwrap();
     assert!(matches!(delta.after.asset_target, ScenePlacementAssetTarget::Mesh { collision:true, .. }));
     let draft = session.draft.as_mut().unwrap();
@@ -108,7 +109,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     }).collect::<Vec<_>>();
     let scene = open_node_fixture(root, &draft.source_glb_edits, &target).unwrap();
     let candidate = NativeChange::Positions(changes.into()).edit_document(&scene.document, scene.node, expected_mesh, &cancel).unwrap().unwrap();
-    let moved = block_on(scene.commit_document(root, &cancel, candidate, MeshCommitKind::Geometry)).unwrap().after;
+    let moved = block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, root, &cancel, candidate, MeshCommitKind::Geometry)).unwrap().after;
     assert!(moved.surface_change_since(&draft.source_glb_edits).is_none());
     draft.source_glb_edits = moved;
     let (_, changed, _) = read_mesh(root, &target, &draft.source_glb_edits).unwrap();
@@ -118,7 +119,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     let shown = GlbStructure::from_bytes(&version.surface_preview_bytes().unwrap()).unwrap();
     assert_eq!(shown.primitive_geometry(node, 1).unwrap().0, parts[1].0);
     let current = version.structure().unwrap();
-    let surface = block_on(SurfaceInput::new(&session, 1).unwrap().open(root, target.world, &cancel)).unwrap();
+    let surface = block_on(feathrise_editor_scene_glb::surface::open(SurfaceInput::new(&session, 1).unwrap(), root, target.world, &cancel)).unwrap();
     assert!(Arc::ptr_eq(&surface.document.structure_snapshot().unwrap(), &current));
     assert_eq!(current.primitive_geometry(node, 1).unwrap().0, changed[1].0);
     let draft = session.draft.as_mut().unwrap();
@@ -129,7 +130,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     // 工程预览与保存走同一次合并规则，保留移动后的几何、分面材质及另外编辑的摆放。
     let mut placements = draft.placements.clone();
     let mut projected = Vec::new();
-    draft.source_glb_edits.encode_scene_preview(&mut placements, |name, content| {
+    feathrise_editor_scene_glb::scene_native_merge::encode_scene_preview(&draft.source_glb_edits, &mut placements, |name, content| {
         assert_eq!(name, relative);
         projected.push(content);
         Ok(())
@@ -208,14 +209,14 @@ fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
     }].into();
     let cancel = AtomicBool::new(false);
     let input = SurfaceInput::for_node(&session, &object, &target).unwrap();
-    let scene = block_on(input.open(root, target.world, &cancel)).unwrap();
+    let scene = block_on(feathrise_editor_scene_glb::surface::open(input, root, target.world, &cancel)).unwrap();
     let candidate = NativeChange::Positions(edits).edit_document(&scene.document, scene.node, expected_mesh, &cancel).unwrap().unwrap();
-    let geometry = block_on(scene.commit_document(root, &cancel, candidate, MeshCommitKind::Geometry)).unwrap().after;
+    let geometry = block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, root, &cancel, candidate, MeshCommitKind::Geometry)).unwrap().after;
     session.draft.as_mut().unwrap().source_glb_edits = geometry.clone();
 
     // 切到 UV 必须沿用刚确认的文档，不能提前编码，也不能从磁盘重新取未移动的点。
     let input = SurfaceInput::for_node(&session, &object, &target).unwrap();
-    let surface = block_on(input.open(root, target.world, &cancel)).unwrap();
+    let surface = block_on(feathrise_editor_scene_glb::surface::open(input, root, target.world, &cancel)).unwrap();
     let version = geometry.version(&target.path).unwrap();
     assert!(Arc::ptr_eq(&surface.document, &version.mesh_document()));
     assert!(version.has_deferred_geometry());
@@ -225,7 +226,7 @@ fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
     let candidate = surface.document.edit_surface_if_changed(surface.node, |doc| doc.edit_mesh_surface(
         surface.node, expected_mesh, &[(0, 0), (0, 1)], MeshSurfaceEdit::Transform { offset, angle: 0., scale: 1. },
     )).unwrap().unwrap();
-    let prepared = block_on(surface.commit_document(root, &cancel, Arc::new(candidate), MeshCommitKind::Surface)).unwrap();
+    let prepared = block_on(feathrise_editor_scene_glb::surface::commit_document(&surface, root, &cancel, Arc::new(candidate), MeshCommitKind::Surface)).unwrap();
     // 直接发布文档仍须阻止过期外链，检查候选和重新打开面板都不能触发整份编码。
     let image = path.with_file_name("albedo.png");
     std::fs::write(&image, b"unrelated replacement").unwrap();
@@ -239,7 +240,7 @@ fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
     assert_eq!(hash, updated.content_hash);
     session.draft.as_mut().unwrap().source_glb_edits = after.clone();
     let input = SurfaceInput::for_node(&session, &object, &target).unwrap();
-    let reopened = block_on(input.open(root, target.world, &cancel)).unwrap();
+    let reopened = block_on(feathrise_editor_scene_glb::surface::open(input, root, target.world, &cancel)).unwrap();
     assert!(Arc::ptr_eq(&reopened.document, &updated.mesh_document()));
     assert!(Arc::ptr_eq(&displayed, &reopened.document));
     assert!(version.has_deferred_geometry() && updated.has_deferred_geometry());
@@ -255,7 +256,7 @@ fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
     std::fs::write(&image, b"unrelated replacement").unwrap();
     let mut placements = session.draft.as_ref().unwrap().placements.clone();
     let mut files = Vec::new();
-    after.encode_scene_preview(&mut placements, |path, bytes| {
+    feathrise_editor_scene_glb::scene_native_merge::encode_scene_preview(&after, &mut placements, |path, bytes| {
         files.push((path.to_owned(), bytes));
         Ok(())
     }).unwrap();
@@ -380,8 +381,7 @@ fn main_scene_external_resources_guard_ordinary_placement_and_animation_save() {
     prepare_placements_write(root, &draft, &mut writes).unwrap();
     std::fs::write(&image, b"changed after preparation").unwrap();
     assert!(commit_prepared_writes_checked(writes, |_, target| {
-        verify_placement_glb_hash(&hash, &file_hash(target)?)?;
-        draft.source_glb_edits.check_scene_external(&relative)
+        check_scene_file(&draft.source_glb_edits, &relative, target, &hash)
     }).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 
@@ -389,8 +389,7 @@ fn main_scene_external_resources_guard_ordinary_placement_and_animation_save() {
     let mut writes = Vec::new();
     let (_, saved_hash, _, _) = prepare_placements_write(root, &draft, &mut writes).unwrap();
     commit_prepared_writes_checked(writes, |_, target| {
-        verify_placement_glb_hash(&hash, &file_hash(target)?)?;
-        draft.source_glb_edits.check_scene_external(&relative)
+        check_scene_file(&draft.source_glb_edits, &relative, target, &hash)
     }).unwrap_or_else(|failure| panic!("主场景保存失败：{}", failure.message()));
     let saved = std::fs::read(&path).unwrap();
     assert_eq!(saved_hash.unwrap(), bytes_hash(&saved));
@@ -469,7 +468,7 @@ fn author_mesh_motion_and_folders_share_checked_atomic_glb_save() {
     assert_eq!(hash.unwrap(), bytes_hash(&saved));
     let reopened = read_scene_placements(&saved, &relative).unwrap();
     assert_eq!(reopened.placements, draft.placements.placements);
-    assert_eq!(crate::authoring::placement_folders::read_glb(&saved).unwrap(), *draft.object_folders);
+    assert_eq!(feathrise_editor_scene_glb::placement_folders::read_glb(&saved).unwrap(), *draft.object_folders);
     let motion = SceneMotionDocument::from_glb(&path, saved.clone(), &reopened).unwrap();
     assert_eq!(motion.get("a"), Some(&track));
     let output = Glb::from_slice(&saved).unwrap();
@@ -579,7 +578,7 @@ fn ordinary_placement_edits_keep_original_nodes_animation_and_extensions() {
     assert_eq!(hash.unwrap(), bytes_hash(&saved));
     let reopened = read_scene_placements(&saved, &relative).unwrap();
     assert_eq!(reopened.placements, draft.placements.placements);
-    assert_eq!(crate::authoring::placement_folders::read_glb(&saved).unwrap(), *draft.object_folders);
+    assert_eq!(feathrise_editor_scene_glb::placement_folders::read_glb(&saved).unwrap(), *draft.object_folders);
     assert_eq!(SceneMotionDocument::from_glb(&path, saved.clone(), &reopened).unwrap().get("a"), Some(&track));
     let output = Glb::from_slice(&saved).unwrap();
     let json: Value = serde_json::from_slice(&output.json).unwrap();
@@ -708,7 +707,7 @@ fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity(
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let scene = open_node_fixture(root, &draft.source_glb_edits, &target).unwrap();
     let candidate = NativeChange::Positions(edits).edit_document(&scene.document, scene.node, first_mesh, &cancel).unwrap().unwrap();
-    let staged = bevy::tasks::block_on(scene.commit_document(root, &cancel, candidate, MeshCommitKind::Geometry)).unwrap().after;
+    let staged = bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, root, &cancel, candidate, MeshCommitKind::Geometry)).unwrap().after;
     let (copied_mesh, staged_primitives, _) = read_mesh(root, &target, &staged).unwrap();
     assert_ne!(copied_mesh, first_mesh); // 同一旧选择可读取已验证的写时复制结果。
     assert_eq!(staged_primitives[0].0, moved);
@@ -762,11 +761,158 @@ fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity(
     let saved = std::fs::read(&path).unwrap();
     assert_eq!(new_hash.unwrap(), bytes_hash(&saved));
     assert_eq!(read_scene_placements(&saved, &relative).unwrap().placements, adopted.placements);
-    assert_eq!(crate::authoring::placement_folders::read_glb(&saved).unwrap(), *draft.object_folders);
+    assert_eq!(feathrise_editor_scene_glb::placement_folders::read_glb(&saved).unwrap(), *draft.object_folders);
     let saved_document = GlbStructure::from_bytes(&saved).unwrap();
     assert_eq!(saved_document.primitive_geometry(1, 0).unwrap().0, moved);
     let output = Glb::from_slice(&saved).unwrap();
     let json: Value = serde_json::from_slice(&output.json).unwrap();
     assert_eq!(json["nodes"][1]["extras"]["vendor_node"], json!({"keep": true}));
     assert_eq!(json["nodes"][2]["mesh"], json!(0));
+}
+
+// 空文件夹与带关键帧的动画改名同存时，摆放没有变化。外链冲突后两笔编辑仍须独立撤销、重做。
+#[test]
+fn folder_and_keyed_clip_retry_keeps_history_without_marking_placements_changed() {
+    use crate::authoring::{EditorAuthoringSession, drive_undo_redo_to_completion, source_glbs::SourceGlbEdits};
+    use crate::resources::SceneEditorState;
+    use crate::ui::scene_objects::{SceneObjectState, create_folder};
+    use crate::viewport::placement_move::interaction_tests::{batch_undo_resources, record};
+    use bevy::{
+        asset::AssetPlugin,
+        prelude::{App, MinimalPlugins},
+        tasks::block_on,
+    };
+    use feathrise_editor_scene_io::SCENE_IO;
+    use std::fs;
+
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let root = &temporary.path;
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.placement_glb_hash = Some(String::new());
+    draft.placements.schema_version = SCENE_SCHEMA_VERSION;
+    draft.placements.placements.push(record());
+    let id = draft.placements.placements[0].id.clone();
+    let relative = draft.placements_path();
+    let path = root.join(&relative);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+    let mut motion = SceneMotionDocument::from_glb(&path, bytes.clone(), &draft.placements).unwrap();
+    let clip = motion.create("抬升").unwrap().id().to_owned();
+    let track = SceneMotionTrack {
+        placement_id: id.clone(),
+        duration_seconds: 2.0,
+        playback: SceneMotionPlayback::Once,
+        position: vec![
+            SceneMotionKey { time: 0.0, value: [0.0; 3] },
+            SceneMotionKey { time: 2.0, value: [0.0, 3.0, 0.0] },
+        ],
+        rotation: vec![],
+        scale: vec![],
+        material: Default::default(),
+        curves: Default::default(),
+        supports_material: false,
+        collider: None,
+    };
+    motion.replace(&id, Some(track.clone()));
+    let (bytes, _) = motion.encode_glb(&path, bytes, &draft.placements, false).unwrap();
+    let mut glb = Glb::from_slice(&bytes).unwrap();
+    let mut json: Value = serde_json::from_slice(&glb.json).unwrap();
+    json["images"] = json!([{"uri":"tile.png"}]);
+    glb.json = Cow::Owned(serde_json::to_vec(&json).unwrap());
+    let image = path.with_file_name("tile.png");
+    let original_image = encode_density_png(&[64], [1, 1]).unwrap();
+    fs::write(&image, &original_image).unwrap();
+    let vendor = b"\x04\0\0\0VEND\x01\x02\x03\x04";
+    let mut source = glb.to_vec().unwrap();
+    source.extend_from_slice(vendor);
+    let length = source.len() as u32;
+    source[8..12].copy_from_slice(&length.to_le_bytes());
+    fs::write(&path, source).unwrap();
+
+    let open = || block_on((SCENE_IO.read_main_scene_glb)(path.clone(), relative.clone())).unwrap();
+    let opened = open();
+    assert!(!opened.external.is_empty());
+    let external_digest = opened.external.version_digest().to_owned();
+    assert_eq!(opened.motion.get_for(&clip, &id), Some(&track));
+    draft.placements = opened.placements;
+    draft.placement_glb_hash = Some(opened.digest.clone());
+    draft.source_glb_edits =
+        SourceGlbEdits::for_scene(relative.clone(), opened.digest.clone(), opened.external)
+            .with_placement_basis(opened.placement_basis);
+    draft.motion = opened.motion;
+    draft.object_folders = opened.folders;
+    let mut editor = SceneEditorState {
+        open: true,
+        selected_scene_id: Some(draft.scene_id.clone()),
+        ..Default::default()
+    };
+    let mut objects = SceneObjectState::default();
+    let mut session = EditorAuthoringSession { draft: Some(draft), ..Default::default() };
+    create_folder(&mut objects, &mut session, &mut editor, "待布置", None).unwrap();
+    session.rename_scene_motion_clip(&clip, "开门").unwrap();
+
+    let save = |session: &EditorAuthoringSession, conflict: bool| -> Result<String, DraftSaveError> {
+        let draft = session.draft.as_ref().unwrap();
+        let mut writes = Vec::new();
+        let (changed, hash, motion, adopted) = prepare_placements_write(root, draft, &mut writes)?;
+        assert!(!changed && adopted.is_none());
+        assert_eq!(motion.unwrap().clip_name_for(&clip), Some("开门"));
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].path, path);
+        if conflict {
+            // 外部作者恰在候选完成后替换贴图，直到原子替换前才有机会发现。
+            fs::write(&image, encode_density_png(&[128], [1, 1]).unwrap()).unwrap();
+        }
+        (SCENE_IO.commit)(SaveBatch {
+            root,
+            writes,
+            deletions: &[],
+            access: None,
+            check_source: &|target| check_scene_file(&draft.source_glb_edits, &relative, target, &opened.digest),
+        })?;
+        Ok(hash.unwrap())
+    };
+    let error = save(&session, true).unwrap_err();
+    assert!(error.to_string().contains("外部资源"));
+    assert!(error.rollback_complete() && error.reload_asset_paths().is_empty());
+    assert_eq!(fs::read(&path).unwrap(), *opened.bytes);
+    assert_eq!((session.undo.len(), session.redo.len()), (2, 0));
+    fs::write(&image, original_image).unwrap();
+
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_resource::<crate::ui::placement_instances::PlacementInstanceIndex>()
+        .insert_resource(editor)
+        .insert_resource(objects)
+        .insert_resource(session);
+    batch_undo_resources(&mut app);
+    for (undoing, depth, name) in
+        [(true, 1, "抬升"), (true, 0, "抬升"), (false, 1, "抬升"), (false, 2, "开门")]
+    {
+        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+        editor.undo_requested = undoing;
+        editor.redo_requested = !undoing;
+        drive_undo_redo_to_completion(&mut app);
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!((session.undo.len(), session.redo.len()), (depth, 2 - depth));
+        let draft = session.draft.as_ref().unwrap();
+        assert_eq!(draft.object_folders.contains("待布置"), depth != 0);
+        assert_eq!(draft.motion.clip_name_for(&clip), Some(name));
+        assert_eq!(draft.motion.get_for(&clip, &id), Some(&track));
+    }
+
+    let session = app.world().resource::<EditorAuthoringSession>();
+    let hash = save(session, false).unwrap();
+    let saved = open();
+    assert!(saved.bytes.ends_with(vendor));
+    assert_ne!(saved.digest, opened.digest);
+    assert_eq!(saved.digest, hash);
+    let draft = session.draft.as_ref().unwrap();
+    assert_eq!(saved.placements.placements, draft.placements.placements);
+    assert_eq!(saved.folders, draft.object_folders);
+    assert_eq!(feathrise_editor_scene_glb::placement_folders::read_glb(&saved.bytes).unwrap(), *draft.object_folders);
+    assert_eq!(saved.motion.clip_name_for(&clip), Some("开门"));
+    assert_eq!(saved.motion.get_for(&clip, &id), Some(&track));
+    assert_eq!(saved.external.version_digest(), external_digest);
+    saved.external.check_disk().unwrap();
 }

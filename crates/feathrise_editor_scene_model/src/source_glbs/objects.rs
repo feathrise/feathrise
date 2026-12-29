@@ -2,7 +2,6 @@
 
 use super::*;
 use feathrise_scene_content::{ScenePlacementRecord, ScenePlacementsAsset};
-use feathrise_scene_glb::{read_scene_placements, replace_scene_author_placements};
 
 /// 仅主场景需要同时修改摆放。外链和文件标签直接由同一份 GLB 管理节点。
 pub enum MainMeshChange {
@@ -58,7 +57,7 @@ impl SurfaceState {
 }
 
 impl MainMeshChange {
-    pub(super) fn resolve(self, structure: &GlbStructure, staged: &ScenePlacementsAsset,
+    pub fn resolve(self, structure: &GlbStructure, staged: &ScenePlacementsAsset,
         active: &mut ScenePlacementRecord, active_index: usize, node: usize)
         -> Result<Option<Companion>, String> {
         let companion = match self {
@@ -93,47 +92,5 @@ impl MainMeshChange {
             }
         };
         Ok(Some(companion))
-    }
-}
-
-/// 打开 A 和补入 B 走相同的 SDK 物化逻辑，不假定两个未保存对象各自打开时的节点号不同。
-pub(super) fn materialize_builtin(base: &[u8], path: &str, staged: &mut ScenePlacementsAsset,
-    record: &ScenePlacementRecord) -> Result<Option<Vec<u8>>, String> {
-    if let Some(target) = staged.placements.iter_mut().find(|r| r.id == record.id) {
-        if !target.asset_target.is_builtin_mesh() { return Err("内置网格配方已变化".into()); }
-        target.asset_target = record.asset_target.clone();
-    } else {
-        staged.placements.push(record.clone());
-    }
-    replace_scene_author_placements(base, path, staged)
-}
-
-impl SurfaceDraft {
-    pub fn with_operand(&self, record: &ScenePlacementRecord, cancel: &AtomicBool)
-        -> Result<(Arc<AnimationDocument>, usize), String> {
-        check_edit_cancel(cancel)?;
-        let input = &self.input;
-        if record.id == input.record.id || !record.editor.selectable() { return Err("请选择另一可编辑的网格作为 B".into()); }
-        if !record.editor.components.is_empty() || record.courtyard.is_some() || record.building_preset_id.is_some()
-            || record.terrain_patch.is_some() || input.motion.has_placement_track(&record.id) {
-            return Err("B 含组件、场景动画或专用对象绑定，不能随合并删除".into());
-        }
-        let base = self.document.encode()?;
-        let mut staged = read_scene_placements(&base, &input.path)?;
-        if staged.scene_id != input.object.scene_id { return Err("网格来源场景已变化".into()); }
-        let bytes = if record.asset_target.is_builtin_mesh() {
-            materialize_builtin(&base, &input.path, &mut staged, record)?
-        } else { None };
-        check_edit_cancel(cancel)?;
-        let directory = input.motion.refresh_file(self.document.source_path(), bytes.as_deref().unwrap_or(&base), &staged)?;
-        let file = directory.main_file().ok_or("主场景目录不可用")?;
-        if file.scene_node(&input.record.id).is_none_or(|n| n.index != self.node) { return Err("活动网格身份已变化".into()); }
-        let node = file.scene_node(&record.id).ok_or("主场景找不到 B")?.index;
-        let document = if let Some(bytes) = bytes {
-            let mut document = self.frozen.external.open_document(bytes)?;
-            document.follow_structure_disk(&self.document);
-            Arc::new(document)
-        } else { self.document.clone() };
-        Ok((document, node))
     }
 }

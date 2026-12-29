@@ -346,7 +346,7 @@ fn partitioned_scene_point_transaction_reprojects_or_preserves_disk_and_draft() 
     let scene = open_node_fixture(&root, &draft, &target).unwrap();
     let cancel = AtomicBool::new(false);
     let next = match change.edit_document(&scene.document, scene.node, mesh, &cancel) {
-        Ok(Some(next)) => bevy::tasks::block_on(scene.commit_document(&root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after,
+        Ok(Some(next)) => bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after,
         Ok(None) => panic!("真实场景顶点位移不能被当成空操作"),
         Err(error) => { explicit_rejection(&error); assert_eq!(file.reopen(), bytes);
             assert!(draft.version(&relative).is_none()); return; }
@@ -385,7 +385,7 @@ fn partitioned_scene_topology_transaction_preserves_other_faces_or_rejects() {
     let scene = open_node_fixture(&root, &draft, &target).unwrap();
     let cancel = AtomicBool::new(false);
     let next = match change.edit_document(&scene.document, scene.node, mesh, &cancel) {
-        Ok(Some(next)) => bevy::tasks::block_on(scene.commit_document(&root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after,
+        Ok(Some(next)) => bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after,
         Ok(None) => panic!("真实场景细分不能被当成空操作"),
         Err(error) => { explicit_rejection(&error); assert_eq!(file.reopen(), bytes);
             assert!(draft.version(&relative).is_none()); return; }
@@ -494,7 +494,7 @@ fn shared_scene(topology: bool) {
     let scene = open_node_fixture(&root, &draft, &target).unwrap();
     let cancel = AtomicBool::new(false);
     let next = match edit.edit_document(&scene.document, scene.node, mesh, &cancel) {
-        Ok(Some(next)) => bevy::tasks::block_on(scene.commit_document(&root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after,
+        Ok(Some(next)) => bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &root, &cancel, next, MeshCommitKind::Geometry)).unwrap().after,
         Ok(None) => panic!("场景共享节点的真实编辑不能被当成空操作"),
         Err(error) => { explicit_rejection(&error); assert_eq!(file.reopen(), bytes);
             assert!(draft.version(&relative).is_none()); return; }

@@ -1,41 +1,21 @@
 //! 待删源 GLB 的冻结版本、路径索引和保存回执。对外不开放伪造源文件摘要的构造器。
-use super::{source_path, verify_source_hash, SourceGlbEdits};
+use super::SourceGlbEdits;
+use feathrise_editor_assets::files::AssetFileSnapshot;
 use bevy::prelude::Resource;
 use feathrise_editor_project_browser_model::file_operations::{FileSources, platform_path};
-use feathrise_scene_content::{SceneId, ScenePlacementRecord, SceneManifestAsset, authoring_io::file_hash};
+use feathrise_scene_content::{SceneId, ScenePlacementRecord, SceneManifestAsset};
 use std::{collections::{BTreeMap, BTreeSet}, path::{Path, PathBuf}, sync::Arc};
 
 #[derive(Clone)]
 pub struct GlbDeletion {
     pub placement_id: String,
-    relative: String,
-    expected_hash: String,
+    pub source: AssetFileSnapshot,
 }
 
 impl GlbDeletion {
-    /// 捕获点只读取文件。异步结果由单行摆放事务再次核对后才进入草稿。
-    pub fn capture(root: &Path, placement_id: String, relative: String) -> Result<Self, String> {
-        let path = source_path(root, &relative)?;
-        if !path.is_file() { return Err(format!("源 GLB 不是普通文件：{relative}")); }
-        Ok(Self {
-            placement_id,
-            relative,
-            expected_hash: file_hash(&path)?,
-        })
-    }
-
-    pub fn relative(&self) -> &str { &self.relative }
-    pub fn same_version(&self, other: &Self) -> bool { self.expected_hash == other.expected_hash }
-
-    pub fn heap_bytes(&self) -> usize {
-        self.placement_id.capacity() + self.relative.capacity() + self.expected_hash.capacity()
-    }
-
-    pub fn verify_path(&self, root: &Path) -> Result<PathBuf, String> {
-        let path = source_path(root, &self.relative)?;
-        verify_source_hash(&path, &self.expected_hash)?;
-        Ok(path)
-    }
+    pub fn relative(&self) -> &str { self.source.relative() }
+    pub fn same_version(&self, other: &Self) -> bool { self.source == other.source }
+    pub fn heap_bytes(&self) -> usize { self.placement_id.capacity() + self.source.heap_bytes() }
 }
 
 pub type GlbDeletions = Arc<BTreeMap<String, GlbDeletion>>;

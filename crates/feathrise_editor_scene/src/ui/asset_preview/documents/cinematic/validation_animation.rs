@@ -1,5 +1,6 @@
 //! 通过已有 GLB 作者写入器生成升降台片段。实窗使用时间轴原输入、片段选择器和编辑器公共历史。
 
+use feathrise_editor_scene_glb::motion::SceneMotionGlb;
 use super::{policy_validation::END, *};
 use crate::authoring::scene_motion::{
     SceneMotionDocument, SceneMotionKey, SceneMotionPlayback, SceneMotionTrack,

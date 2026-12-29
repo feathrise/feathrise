@@ -13,9 +13,7 @@ use feathrise_scene_content::{
 }; // 已加载JSON在主线程完整克隆后交给IO任务。
 use super::files::workspace_asset_root;
 use feathrise_editor_scene_model::io::{SceneIo, load::SceneLoadRequest};
-pub(super) use feathrise_editor_scene_model::io::{
-    load::read_exact_bytes, main_glb::{MainSceneGlb, read_main_scene_glb},
-};
+pub(super) use feathrise_editor_scene_model::io::main_glb::MainSceneGlb;
 use super::resources::{
     DraftLoadTask, EditorAuthoringSession, EditorCommand, EditorSceneDraft, SurfacePreviewState,
     VegetationPreviewState, WaterBrushStroke, WaterPreviewState,

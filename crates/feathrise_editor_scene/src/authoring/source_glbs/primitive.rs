@@ -1,9 +1,9 @@
 //! 用实际场景创建工具验证引用 GLB 的几何和命名。
 use super::append_primitive as add;
-use feathrise_editor_scene_model::source_glbs::SourceMeshProperties;
+use feathrise_editor_scene_glb::mesh_properties;
 use feathrise_editor_animation_model::data::{GlbParent, GlbStructure};
 use bevy::prelude::Vec3;
-use feathrise_editor_scene_model::source_glbs::primitive::primitive_glb;
+use feathrise_editor_scene_glb::primitive::primitive_glb;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -66,7 +66,7 @@ mod tests {
             assert_eq!(editing.faces.len(), if local == Vec3::ZERO { 6 } else { 1 });
             assert!(editing.faces.iter().all(|f| f.boundary.len() == 4 && f.triangles.len() == 2));
             assert_eq!(saved.node_transform(node.index).unwrap().translation, local);
-            assert_eq!(SourceMeshProperties::read(&saved, node.index).unwrap().collision, Some(true));
+            assert_eq!(mesh_properties::read(&saved, node.index).unwrap().collision, Some(true));
         }
     }
 

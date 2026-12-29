@@ -1,5 +1,6 @@
 //! 通过原 GLB 编码器验收多个动画片段、草稿、历史和未知片段。
 
+use feathrise_editor_scene_glb::motion::SceneMotionGlb;
 use super::*;
 use std::path::Path;
 use serde_json::{Value, json};

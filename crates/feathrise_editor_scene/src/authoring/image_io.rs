@@ -5,6 +5,7 @@
 
 use std::path::Path; // 扩展名只决定作者容器，不参与密度语义。
 
+use super::files::read_source_bytes;
 use feathrise_editor_scene_model::io::load::decode_png;
 use bevy::render::render_resource::TextureFormat; // 明确校验RGBA8植被密度。
 
@@ -17,7 +18,8 @@ pub(super) fn is_png_path(path: &Path) -> bool {
 
 /// 把RGB/RGBA密度PNG的红通道读成编辑器统一R8草稿。
 pub(super) fn read_density_png(path: &Path, resolution: [u32; 2]) -> Result<Vec<u8>, String> {
-    let image = decode_png(path, "植被密度PNG")?;
+    let label = "植被密度PNG";
+    let image = decode_png(&read_source_bytes(path, label)?, path, label)?;
     if image.texture_descriptor.format != TextureFormat::Rgba8Unorm
         || image.texture_descriptor.size.width != resolution[0]
         || image.texture_descriptor.size.height != resolution[1]

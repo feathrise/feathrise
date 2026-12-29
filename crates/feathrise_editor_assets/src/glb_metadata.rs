@@ -1,9 +1,9 @@
-//! 资产目录与作者工具共享的有界 GLB 首块读取，只读取头和 JSON。
+//! 资产目录与作者工具共用的 GLB 首块读写。目录不加载 BIN，写回保留其余块。
 
 use serde_json::Value;
 use std::{
     fs::{self, File, Metadata},
-    io::{BufReader, Read},
+    io::{BufReader, Read, Write},
     path::Path,
 };
 
@@ -59,20 +59,79 @@ fn json_chunk(path: &Path, max_bytes: u64, json_budget: Option<usize>) -> Result
     let mut header = [0; 20];
     file.read_exact(&mut header)
         .map_err(|error| error.to_string())?;
+    let size = json_length(&header, length)
+        .filter(|&size| length <= max_bytes && json_budget.is_none_or(|limit| size <= limit))
+        .ok_or_else(|| format!("无效或超出元数据预算的 GLB：{}", path.display()))?;
+    Ok((file, size, length - 20 - size as u64))
+}
+
+/// 文件目录、草稿及场景副本以同一规则识别 GLB v2 的首块。
+pub fn json_length(header: &[u8; 20], length: u64) -> Option<usize> {
     let field = |offset| u32::from_le_bytes(header[offset..offset + 4].try_into().unwrap());
     let size = field(12) as usize;
-    if &header[..4] != b"glTF"
-        || field(4) != 2
-        || u64::from(field(8)) != length
-        || length > max_bytes
-        || &header[16..] != b"JSON"
-        || size == 0
-        || json_budget.is_some_and(|limit| size > limit)
-        || 20 + size as u64 > length
-    {
-        return Err(format!("无效或超出元数据预算的 GLB：{}", path.display()));
+    (&header[..4] == b"glTF" && field(4) == 2 && u64::from(field(8)) == length
+        && &header[16..] == b"JSON" && size != 0 && 20 + size as u64 <= length).then_some(size)
+}
+
+/// 只解码首块时按声明长度跳过后续块。BIN 可省略，扩展块的类型和顺序都由原文件决定。
+pub fn split_json(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
+    let size = bytes.first_chunk().and_then(|header| json_length(header, bytes.len() as u64))
+        .ok_or("GLB 2.0 文件头或 JSON 块长度无效")?;
+    let (json, tail) = bytes[20..].split_at(size);
+    let mut rest = tail;
+    let mut has_bin = false;
+    if size % 4 != 0 { return Err("GLB 数据块未按四字节对齐".into()); }
+    while !rest.is_empty() {
+        let (header, body) = rest.split_first_chunk::<8>().ok_or("GLB 块头不完整")?;
+        let len = u32::from_le_bytes(header[..4].try_into().unwrap()) as usize;
+        if len % 4 != 0 { return Err("GLB 数据块未按四字节对齐".into()); }
+        let kind = &header[4..];
+        if kind == b"JSON" || (has_bin && kind == b"BIN\0") {
+            return Err("GLB 存在重复 JSON/BIN 数据块".into());
+        }
+        has_bin |= kind == b"BIN\0";
+        rest = body.get(len..).ok_or("GLB 块长度越界")?;
     }
-    Ok((file, size, length - 20 - size as u64))
+    Ok((json, tail))
+}
+
+/// 场景复制流式转存尾块，内存草稿直接借用原尾块。两种入口只重写同一段 JSON 前缀。
+pub fn write_json_prefix(output: &mut impl Write, document: &Value, tail: u64) -> Result<(), String> {
+    let json = serde_json::to_vec(document).map_err(|error| error.to_string())?;
+    let padded = json.len().next_multiple_of(4);
+    let size = tail.checked_add(20 + padded as u64)
+        .and_then(|n| u32::try_from(n).ok()).ok_or("超出 GLB v2 长度范围")?;
+    let mut write = || -> std::io::Result<()> {
+        output.write_all(b"glTF")?;
+        output.write_all(&2u32.to_le_bytes())?;
+        output.write_all(&size.to_le_bytes())?;
+        output.write_all(&(padded as u32).to_le_bytes())?;
+        output.write_all(b"JSON")?;
+        output.write_all(&json)?;
+        output.write_all(&b"   "[..padded - json.len()])
+    };
+    write().map_err(|error| error.to_string())
+}
+
+#[cfg(test)]
+#[test]
+fn borrowed_prefix_rejects_invalid_chunks_without_interpreting_vendor_data() {
+    let document = serde_json::json!({"asset": {"version": "2.0"}});
+    let file = |tail: &[u8]| {
+        let mut file = Vec::new();
+        write_json_prefix(&mut file, &document, tail.len() as u64).unwrap();
+        file.extend_from_slice(tail);
+        file
+    };
+    let vendor = b"\x04\0\0\0VENDJSON";
+    assert_eq!(split_json(&file(vendor)).unwrap().1, vendor);
+    for bad in [
+        &b"\0\0\0\0JSON"[..], b"\0\0\0\0BIN\0\0\0\0\0BIN\0",
+        b"\x01\0\0\0VENDx", b"\x04\0\0\0VEND", b"\x04\0",
+    ] {
+        assert!(split_json(&file(bad)).is_err());
+    }
+    assert!(write_json_prefix(&mut Vec::new(), &document, u64::MAX).is_err());
 }
 
 /// 浏览器摘要顺序读取 JSON，不把骨架规模转成额外的元数据大小上限。

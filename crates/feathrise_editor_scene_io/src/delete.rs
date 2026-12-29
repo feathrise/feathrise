@@ -9,9 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH}; // 回收目录使用稳定可读的时
 use feathrise_editor_assets::files::{
     atomic_write, atomic_write_json, decode_scene_catalog, safe_asset_path,
 }; // 目录更新沿用现有原子文件工具并限制在assets根内。
-use feathrise_editor_scene_model::{
-    browser::transaction::prepare_scene_assignment_removal,
-    io::{DeletedScene, SceneDeletionMode, SceneDeletionRequest, scene_deletion_request},
+use feathrise_editor_scene_files::transaction::prepare_scene_assignment_removal;
+use feathrise_editor_scene_model::io::{
+    DeletedScene, SceneDeletionMode, SceneDeletionRequest, scene_deletion_request,
 };
 use feathrise_scene_content::{
     SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset, SceneId, ScenePortalsAsset,

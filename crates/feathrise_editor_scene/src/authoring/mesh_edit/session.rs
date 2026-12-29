@@ -315,7 +315,7 @@ impl MeshEditState {
             if cancel.load(Ordering::Acquire) { return Err("网格读取已取消".into()); }
             let (origin, node, scene) = match input {
                 Input::Scene(input, expected) => {
-                    let scene = Arc::new(input.open(&root, world, &cancel).await?);
+                    let scene = Arc::new(feathrise_editor_scene_glb::surface::open(input, &root, world, &cancel).await?);
                     if expected.is_some_and(|(node, hash)| node != scene.node || hash != scene.hash) {
                         return Err("读取网格时来源已变化".into());
                     }

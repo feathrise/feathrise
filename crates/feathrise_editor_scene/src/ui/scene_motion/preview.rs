@@ -219,6 +219,7 @@ pub(super) fn apply(
 
 #[cfg(test)]
 mod tests {
+    use feathrise_editor_scene_glb::motion::SceneMotionGlb;
     use super::*;
     use std::{path::Path, time::Duration};
     use bevy::ecs::system::RunSystemOnce;

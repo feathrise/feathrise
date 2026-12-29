@@ -151,7 +151,7 @@ mod tests {
         feathrise_editor_mesh_projection::test_glb::operations().assets
             .prepare(Some(geometry_ops), &geometry_snapshot, 0, false, &cancel).unwrap();
         assert_eq!(geometry_snapshot.primitive_geometry(0, 0).unwrap().0, moved);
-        let confirm = || block_on(scene.commit_document(&fixture.0, &cancel, preview.clone(), MeshCommitKind::Geometry));
+        let confirm = || block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &fixture.0, &cancel, preview.clone(), MeshCommitKind::Geometry));
         assert!(confirm().err().unwrap().contains("外部修改"));
         std::fs::write(fixture.0.join("model.glb"), &original).unwrap();
         assert!(confirm().err().unwrap().contains("外部资源"));

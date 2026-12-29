@@ -449,6 +449,7 @@ fn cycle(index: usize, count: usize, forward: bool) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use feathrise_editor_scene_glb::motion::SceneMotionGlb;
     use super::*;
     use crate::authoring::{scene_motion::SceneMotionDocument, test_heightfield_draft};
     use std::{path::Path, sync::Arc};

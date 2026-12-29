@@ -123,7 +123,7 @@ mod tests {
         let path = "skinned_rig.glb";
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../feathrise_editor_animation/tests/fixtures/animation_preview")
             .canonicalize().unwrap();
-        let deletion = GlbDeletion::capture(&root, "pending".into(), path.into()).unwrap();
+        let deletion = feathrise_editor_scene_files::capture_deletion(&root, "pending".into(), path.into()).unwrap();
         let pending = Arc::new(std::collections::BTreeMap::from([(deletion.placement_id.clone(), deletion)]));
         let mut preflight = GlbAuthorPreflight {
             ready: Some((feathrise_editor_source_glb::deletion_backend().index)(root, pending)),

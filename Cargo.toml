@@ -132,6 +132,8 @@ feathrise_editor_selection = { path = "crates/feathrise_editor_selection" }
 feathrise_editor_scene_tree = { path = "crates/feathrise_editor_scene_tree" }
 feathrise_editor_asset_preview = { path = "crates/feathrise_editor_asset_preview" }
 feathrise_editor_scene_io = { path = "crates/feathrise_editor_scene_io" }
+feathrise_editor_scene_files = { path = "crates/feathrise_editor_scene_files" }
+feathrise_editor_scene_glb = { path = "crates/feathrise_editor_scene_glb" }
 feathrise_editor_scene_history = { path = "crates/feathrise_editor_scene_history" }
 feathrise_editor_placement = { path = "crates/feathrise_editor_placement" }
 feathrise_editor_subscenes = { path = "crates/feathrise_editor_subscenes" }

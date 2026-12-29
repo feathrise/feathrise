@@ -335,7 +335,7 @@ pub(crate) fn handle_placement_batch(
                         let record = &capture.records[0].1; // 文件删除入口始终冻结一条完整外部 GLB 摆放。
                         let (id, path) = (record.id.clone(), record.asset_path.clone());
                         let result = bevy::tasks::IoTaskPool::get().spawn(async move {
-                            crate::authoring::source_glbs::deletion::GlbDeletion::capture(
+                            feathrise_editor_scene_files::capture_deletion(
                                 &crate::authoring::workspace_asset_root(), id, path)
                         }).await;
                         match result {

@@ -39,7 +39,7 @@ fn preview_pose(live: Transform, original: Transform, edited: Transform) -> Tran
 pub(super) fn preview(
     state: Res<PosePreview>,
     mut nodes: Query<(
-        &feathrise_editor_animation_model::types::EmbeddedNodeIndex,
+        &feathrise_scene_content::gltf_source::EmbeddedNodeIndex,
         &mut Transform,
     )>,
     mut applied: Local<Option<AppliedPose>>,

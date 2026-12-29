@@ -1,5 +1,6 @@
 //! 真实检查器、原结构索引和公共数值根的回归；只使用内存草稿，不写用户配置。
 
+use feathrise_editor_scene_glb::motion::SceneMotionGlb;
 use bevy::app::{HierarchyPropagatePlugin, PropagateSet};
 use bevy::camera::{ComputedCameraValues, RenderTargetInfo, Viewport};
 use bevy::prelude::*;

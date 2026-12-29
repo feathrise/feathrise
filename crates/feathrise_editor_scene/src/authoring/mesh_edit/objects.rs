@@ -120,7 +120,7 @@ impl MeshEditState {
             let result = if let Some(b) = other {
                 let prepared = match &change {
                     Some(MainMeshChange::Consume { record, .. }) =>
-                        Some(scene.as_ref().ok_or("场景文档已变化")?.with_operand(record, cancel)?),
+                        Some(feathrise_editor_scene_glb::surface::with_operand(scene.as_deref().ok_or("场景文档已变化")?, record, cancel)?),
                     _ => None,
                 };
                 let (document, b) = prepared.as_ref().map_or((document, b), |(doc, index)| (doc.as_ref(), *index));

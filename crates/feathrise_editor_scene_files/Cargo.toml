@@ -1,0 +1,20 @@
+# 场景归类事务、GLB 目录读取、来源冻结、保存准备与原件复核。
+[package]
+name = "feathrise_editor_scene_files"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+test-support = []
+
+[dependencies]
+bevy = { workspace = true }
+feathrise_editor_assets = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
+feathrise_editor_scene_model = { workspace = true }
+feathrise_scene_content = { workspace = true }
+
+[dev-dependencies]
+feathrise_editor_animation_model = { workspace = true, features = ["runtime_test_support"] }
+serde_json = { workspace = true }

@@ -1,4 +1,5 @@
 //! 点击交互页和视口绘制真实区域，保存与下一进程重开均从场景文档取证。
+use feathrise_editor_scene_glb::motion::SceneMotionGlb;
 use super::*;
 use crate::authoring::scene_motion::MotionRegionAction;
 use crate::authoring::scene_motion::MotionRegion;

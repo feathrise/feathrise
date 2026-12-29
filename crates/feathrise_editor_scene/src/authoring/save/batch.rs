@@ -3,6 +3,8 @@
 //! 【功能设计】本模块先验证全部输入并收集全部目标，再把编码器和冻结输入交给事务逐项
 //! stage；大型KTX2/GLB不会同时驻留，任一编码失败仍发生在正式目标开始提交之前。
 
+use feathrise_editor_scene_files::{check_scene_file, verify_placement_glb_hash};
+use feathrise_editor_scene_glb::motion::SceneMotionGlb;
 use std::collections::BTreeSet; // 摆放实例稳定ID在首次stage前完成确定性去重。
 use std::path::Path; // 所有正式目标必须位于受检资产根。
 use std::sync::{Arc, Mutex}; // 保存身份共享不可变句柄，延迟纹理编码在同一事务间传递完整结果。
@@ -146,13 +148,13 @@ pub(super) async fn save_draft_with_volumes(
     let writes = std::mem::take(&mut prepared.writes);
     super::output_paths::validate_preserved_document_outputs(&root, &draft, &writes, prepared.domain_hash.is_some())?;
     // 私有画布和体积生成写项在此已全部合并，不能绕过根文档保留路径的零写入拒绝门。
-    let placement_path = safe_asset_path(&root, &draft.placements_path())?;
+    let relative = draft.placements_path();
+    let placement_path = safe_asset_path(&root, &relative)?;
     let check_source = |path: &Path| {
         source_guard.check(path)?;
         source_glbs.check_source(path)?;
         if path == placement_path && let Some(expected) = &draft.placement_glb_hash {
-            verify_placement_glb_hash(expected, &feathrise_scene_content::authoring_io::file_hash(path)?)?;
-            draft.source_glb_edits.check_scene_external(&draft.placements_path())?;
+            check_scene_file(&draft.source_glb_edits, &relative, path, expected)?;
         }
         Ok(())
     };
@@ -424,13 +426,6 @@ fn prepare_draft_writes<'a>(
 }
 
 /// 读取旧正式摆放文档并做语义比较；缺失或损坏文件继续按旧行为由事务完整覆盖。
-pub(in crate::authoring) fn verify_placement_glb_hash(expected: &str, actual: &str) -> Result<(), String> {
-    if expected != actual {
-        return Err("场景 GLB 已被外部程序修改，请重新打开场景后保存".into());
-    }
-    Ok(())
-}
-
 fn prepare_placements_write<'a>(
     root: &Path,
     draft: &'a EditorSceneDraft,
@@ -493,12 +488,12 @@ pub(in crate::authoring) fn prepare_main_glb_write(
     } else { (original, std::borrow::Cow::Borrowed(placements)) };
     let patch_placements = staged.placements != desired.placements;
     let placements_changed = patch_placements || source.is_some();
-    let folders_changed = super::super::placement_folders::read_glb(base)? != *folders;
+    let folders_changed = feathrise_editor_scene_glb::placement_folders::read_glb(base)? != *folders;
     if !placements_changed && !motion.dirty && !folders_changed {
         return Ok((false, None, None, None, None));
     }
     // 场景动画和摆放即使没有网格草稿，也必须保护打开时冻结的外部资源。
-    edits.check_scene_external(relative)?;
+    feathrise_editor_scene_files::check_scene_external(edits, relative)?;
     let glb = if patch_placements {
         // 摆放和作者网格都在原节点图上更新，同一候选继续合并动画与文件夹。
         replace_scene_author_placements(base, relative, &desired)?
@@ -512,7 +507,7 @@ pub(in crate::authoring) fn prepare_main_glb_write(
     // SDK 只断开场景边。等本批动画也合并完，再按最终引用回收空摆放，目录与落盘采用同一份结果。
     let cleaned = patch_placements && clean_removed_placements(&mut glb, &staged, &desired)?;
     if folders_changed {
-        glb = super::super::placement_folders::write_glb(&glb, folders)?;
+        glb = feathrise_editor_scene_glb::placement_folders::write_glb(&glb, folders)?;
     }
     if cleaned || (placements_changed && saved.is_none()) {
         saved = Some(saved.as_ref().unwrap_or(motion).refresh_file(path, &glb, &desired)?);
@@ -546,7 +541,7 @@ fn clean_removed_placements(glb: &mut Vec<u8>, before: &ScenePlacementsAsset, af
 
 /// JSON排版和默认字段省略不属于作者内容变化；损坏字节则继续沿旧行为完整覆盖。
 fn saved_placement_bytes_match(bytes: &[u8], snapshot: &ScenePlacementsAsset) -> bool {
-    serde_json::from_slice::<ScenePlacementsAsset>(bytes)
+    feathrise_scene_content::authoring_io::parse_json_bytes::<ScenePlacementsAsset>(bytes)
         .ok()
         .is_some_and(|saved| placement_documents_equal(&saved, snapshot))
 }

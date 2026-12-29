@@ -1,9 +1,8 @@
-//! 场景外层文件夹与摆放同文件保存。GLB 使用顶级 extras，旧场景使用原 JSON 可选字段。
+//! 场景外层文件夹、移动历史和共用字段。旧 JSON 与主场景目录沿用同一份父子关系。
 
-use bevy::gltf::gltf::binary::Glb;
 use feathrise_scene_content::ScenePlacementsAsset;
 use serde_json::{Value, json};
-use std::{borrow::Cow, collections::BTreeMap, ops::Bound::{Excluded, Unbounded}, sync::Arc};
+use std::{collections::BTreeMap, ops::Bound::{Excluded, Unbounded}, sync::Arc};
 
 const FOLDERS: &str = "feathrise_object_folders";
 const PARENTS: &str = "feathrise_object_folder_parents";
@@ -161,7 +160,8 @@ pub fn validate_name(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn read_fields(json: &Value) -> Result<PlacementFolders, String> {
+/// 旧 JSON 根对象与 GLB 顶级 extras 共用名称、父级和循环引用校验。
+pub fn read_fields(json: &Value) -> Result<PlacementFolders, String> {
     let mut folders = PlacementFolders::default();
     if let Some(names) = json.get(FOLDERS) {
         for entry in names.as_array().ok_or("场景文件夹目录格式无效")? {
@@ -193,18 +193,13 @@ fn read_fields(json: &Value) -> Result<PlacementFolders, String> {
     Ok(folders)
 }
 
-pub fn read_glb(bytes: &[u8]) -> Result<PlacementFolders, String> {
-    let glb = Glb::from_slice(bytes).map_err(|error| error.to_string())?;
-    let json: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
-    read_fields(&json["extras"])
-}
-
 pub fn read_json(bytes: &[u8]) -> Result<PlacementFolders, String> {
-    let json: Value = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+    let json: Value = feathrise_scene_content::authoring_io::parse_json_bytes(bytes).map_err(|error| error.to_string())?;
     read_fields(&json)
 }
 
-fn write_fields(extras: &mut serde_json::Map<String, Value>, folders: &PlacementFolders) {
+/// 只改写目录自身的两个键，让不同容器保留其余字段。
+pub fn write_fields(extras: &mut serde_json::Map<String, Value>, folders: &PlacementFolders) {
     if folders.is_empty() {
         extras.remove(FOLDERS);
     } else {
@@ -214,22 +209,6 @@ fn write_fields(extras: &mut serde_json::Map<String, Value>, folders: &Placement
         .collect::<BTreeMap<_, _>>();
     if parents.is_empty() { extras.remove(PARENTS); }
     else { extras.insert(PARENTS.to_owned(), json!(parents)); }
-}
-
-pub fn write_glb(bytes: &[u8], folders: &PlacementFolders) -> Result<Vec<u8>, String> {
-    let mut glb = Glb::from_slice(bytes).map_err(|error| error.to_string())?;
-    let mut json: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
-    let extras = &mut json["extras"];
-    if extras.is_null() {
-        *extras = json!({});
-    }
-    let extras = extras
-        .as_object_mut()
-        .ok_or("场景 GLB 的 extras 不是可写入的对象")?;
-    write_fields(extras, folders);
-    // 只更新作者目录。节点、动画、几何摘要和原始 BIN 保持现有内容。
-    glb.json = Cow::Owned(serde_json::to_vec(&json).map_err(|error| error.to_string())?);
-    glb.to_vec().map_err(|error| error.to_string())
 }
 
 pub fn write_json(
@@ -244,31 +223,6 @@ pub fn write_json(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn folders_round_trip_without_changing_gltf_placement_and_legacy_identities() {
-        use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
-        // 无成员的声明依然需要落盘并重开。
-        let source = ScenePlacementsAsset {
-            scene_id: feathrise_scene_content::SceneId("TEST-FOLDERS".to_owned()),
-            ..Default::default()
-        };
-        let asset_path = "scenes/test/scene.glb";
-        let glb = write_scene_placements_glb(&source, asset_path, None).unwrap();
-        let mut names = PlacementFolders::default();
-        names.insert("独立模型".into());
-        names.insert("小院".into());
-        names.set_parent("独立模型", Some("小院"));
-        assert!(read_glb(&glb).unwrap().is_empty());
-        let modified = write_glb(&glb, &names).unwrap();
-        assert_eq!(read_glb(&modified).unwrap(), names);
-        let adopted = read_scene_placements(&modified, asset_path).unwrap();
-        assert_eq!(adopted.scene_id, source.scene_id);
-        assert_eq!(adopted.placements, source.placements);
-        let legacy = serde_json::to_vec(&write_json(&adopted, &names).unwrap()).unwrap();
-        assert_eq!(read_json(&legacy).unwrap(), names);
-        assert!(serde_json::from_slice::<ScenePlacementsAsset>(&legacy).is_ok());
-    }
 
     #[test]
     fn removing_an_empty_subfolder_can_restore_its_parent() {

@@ -1,5 +1,6 @@
 //! 从旧式高度单元 PNG 恢复共享顶点。
 use bevy::render::render_resource::TextureFormat;
+use feathrise_editor_assets::files::read_source_bytes;
 use feathrise_editor_scene_model::io::load::decode_png;
 use std::path::Path;
 
@@ -12,7 +13,8 @@ pub(super) fn read_height_vertices_png(
     if width < 2 || height < 2 {
         return Err("地形高度分辨率至少为2×2".to_owned());
     }
-    let image = decode_png(path, "地形高度单元PNG")?;
+    let label = "地形高度单元PNG";
+    let image = decode_png(&read_source_bytes(path, label)?, path, label)?;
     let cell_width = width - 1;
     let cell_height = height - 1;
     if image.texture_descriptor.format != TextureFormat::Rgba16Unorm

@@ -1,6 +1,8 @@
 //! 源节点编辑在 I/O 池冻结文件，在计算池修改文档，返回前再核对两个文件的外链与原件。
 use bevy::{prelude::{Transform, Vec3}, tasks::{AsyncComputeTaskPool, IoTaskPool, TaskPool}};
 use feathrise_editor_animation_model::data::GlbStructure;
+use feathrise_editor_scene_glb::{append_primitive, load_mesh_baseline, mesh_properties, publication, verify_whole_mesh_source};
+use feathrise_editor_scene_files::{SourceCheck, freeze_source_with_original, verify_mesh_version};
 use feathrise_editor_scene_model::source_glbs::*;
 use std::{collections::BTreeMap, path::Path, sync::Arc};
 
@@ -13,7 +15,7 @@ pub(super) async fn edit_async(
     if let SourceGlbOperation::PreparedMesh(prepared) = operation {
         before.verify_current(&prepared.before)?;
         if !source.same_confirmed_address(&prepared.source) { return Err("场景网格候选的来源节点已变化".into()); }
-        prepared.after.verify_mesh_version(root, &source.path).await?;
+        verify_mesh_version(&prepared.after, root, &source.path).await?;
         return Ok(Some((prepared.after, prepared.bytes)));
     }
     let loaded = freeze_source_with_original(root, before, &source.path).await?;
@@ -27,9 +29,9 @@ pub(super) async fn edit_async(
     let (target, target_baseline) = if let Some(path) = &destination {
         (Some(freeze_source_with_original(root, before, path).await?), load_mesh_baseline(root, path, before).await?)
     } else { (None, None) };
-    let mut checks = vec![(source.path.clone(), loaded.check())];
+    let mut checks = vec![(source.path.clone(), SourceCheck::capture(&loaded))];
     if let (Some(path), Some(target)) = (destination, &target) {
-        checks.push((path, target.check()));
+        checks.push((path, SourceCheck::capture(target)));
     }
     let compute_root = root.to_owned();
     let compute_before = before.clone();
@@ -89,7 +91,7 @@ fn edit_frozen(
                      loaded: FrozenSource,
                      original_node_poses: Arc<BTreeMap<usize, Option<Transform>>>|
      -> Result<(), String> {
-        changed_bytes = changed_bytes.saturating_add(next.stage_file(root, path, document, loaded,
+        changed_bytes = changed_bytes.saturating_add(publication::stage_file(&mut next, root, path, document, loaded,
             original_node_poses, &original_target, materials, &cleanup)?);
         Ok(())
     };
@@ -127,7 +129,7 @@ fn edit_frozen(
             verify_whole_mesh_source(&document, baseline.as_deref())?;
             let node = source.node(&document)?;
             if document.node_transform(node)?.translation != remaining.translation
-                && matches!(SourceMeshProperties::read(&document, node)?.height,
+                && matches!(mesh_properties::read(&document, node)?.height,
                     Some(SourceMeshHeight::FollowTerrain { .. } | SourceMeshHeight::SnapToGround))
             {
                 return Err("请先将此网格设为固定高度，再应用位置".into());
@@ -158,8 +160,8 @@ fn edit_frozen(
                 if document.node(node)?.mesh.is_none() {
                     return Err("请选择源 GLB 内的网格".into());
                 }
-                if SourceMeshProperties::read(&document, node)? != properties {
-                    properties.write(&mut document, node)?;
+                if mesh_properties::read(&document, node)? != properties {
+                    mesh_properties::write(properties, &mut document, node)?;
                     changed = true;
                 }
             }

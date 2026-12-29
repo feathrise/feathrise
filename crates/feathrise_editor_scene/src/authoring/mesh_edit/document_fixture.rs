@@ -1,5 +1,6 @@
 //! 网格集成夹具。只创建本次独占的 scene.glb，其后由正式编辑会话读取、投影和确认。
 
+use feathrise_editor_scene_glb::motion::SceneMotionGlb;
 use super::*;
 use crate::authoring::{save::SaveTransactionTestDirectory, scene_motion::SceneMotionDocument, source_glbs::SourceGlbEdits};
 use crate::ui::asset_preview::{AssetPreviewState, DocumentState, surface_projection};

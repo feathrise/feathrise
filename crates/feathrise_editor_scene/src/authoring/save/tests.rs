@@ -21,7 +21,7 @@ static SAVE_TRANSACTION_TEST_COUNTER: AtomicU64 = AtomicU64::new(0); // 唯一�
 
 #[test]
 fn source_glb_deletion_checks_shared_placements_and_actually_removes_only_the_source() {
-    use crate::authoring::source_glbs::deletion::{GlbDeletion, preflight};
+    use crate::authoring::source_glbs::deletion::preflight;
     let backend = feathrise_editor_source_glb::deletion_backend();
     use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneCatalogEntry};
 
@@ -33,7 +33,7 @@ fn source_glb_deletion_checks_shared_placements_and_actually_removes_only_the_so
     std::fs::write(&blender, b"Blender authoring source").unwrap();
 
     let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
-    let pending = GlbDeletion::capture(root, "to-delete".into(), "model.glb".into()).unwrap();
+    let pending = feathrise_editor_scene_files::capture_deletion(root, "to-delete".into(), "model.glb".into()).unwrap();
     Arc::make_mut(&mut draft.glb_deletions).insert(pending.placement_id.clone(), pending);
     let mut shared = crate::viewport::placement_move::interaction_tests::record();
     shared.asset_path = "MODEL.glb".into(); // Windows 常见大小写别名不能绕过引用保护。
@@ -349,7 +349,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let scene = open_node_fixture(&tmp.path, &empty, &target).unwrap();
     let candidate = NativeChange::Positions(changes.clone()).edit_document(&scene.document, scene.node, mesh, &cancel).unwrap().unwrap();
-    let prepared = bevy::tasks::block_on(scene.commit_document(&tmp.path, &cancel, candidate.clone(), MeshCommitKind::Geometry)).unwrap();
+    let prepared = bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &tmp.path, &cancel, candidate.clone(), MeshCommitKind::Geometry)).unwrap();
     let changed = prepared.after.clone();
     let version = changed.version("model.glb").unwrap();
     assert!(Arc::ptr_eq(&candidate, &version.mesh_document()));
@@ -385,7 +385,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     for &index in &*second.affected { moved_twice[index as usize] += Vec3::Y * 0.125; }
     second.positions = moved_twice.clone().into();
     let second = position(vec![second].into()).unwrap().unwrap();
-    let again = bevy::tasks::block_on(scene.commit_document(&tmp.path, &cancel, second, MeshCommitKind::Geometry)).unwrap().after;
+    let again = bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &tmp.path, &cancel, second, MeshCommitKind::Geometry)).unwrap().after;
     let latest = again.version("model.glb").unwrap();
     assert!(!latest.same_revision(version) && again.differs_at(&changed, "model.glb"));
     assert_eq!(read_mesh(&tmp.path, &target, &again).unwrap().1[0].0, moved_twice);
@@ -414,7 +414,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     // 撤销分支仍持有旧基线，再次改姿势则应相对新实例计算。
     let source = open_node_fixture(&tmp.path, &combined, &target).unwrap();
     let shifted = source.document.move_mesh_origin(node.index, Vec3::X, false, &cancel).unwrap().unwrap();
-    let origin = bevy::tasks::block_on(source.commit_document(&tmp.path, &cancel, Arc::new(shifted), MeshCommitKind::Surface)).unwrap();
+    let origin = bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&source, &tmp.path, &cancel, Arc::new(shifted), MeshCommitKind::Surface)).unwrap();
     let mounted = origin.after.version(&target.path).unwrap();
     assert_eq!(origin.before.version(&target.path).unwrap().original_node_pose(node.index), Some(structure.node_transform(node.index).unwrap()));
     assert!(mounted.original_node_pose(node.index).is_none());
@@ -428,7 +428,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     let (node_mesh, parts, _) = read_mesh(&tmp.path, &target, &origin.after).unwrap();
     let corner = feathrise_editor_scene_model::source_glbs::move_test_corner(&parts[0].0, &parts[0].1, Vec3::Z);
     let geometry = NativeChange::Positions(vec![corner].into()).edit_document(&source.document, node.index, node_mesh, &cancel).unwrap().unwrap();
-    let later = bevy::tasks::block_on(source.commit_document(&tmp.path, &cancel, geometry, MeshCommitKind::Geometry)).unwrap();
+    let later = bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&source, &tmp.path, &cancel, geometry, MeshCommitKind::Geometry)).unwrap();
     let latest_mount = later.after.version(&target.path).unwrap();
     assert!(Arc::ptr_eq(latest_mount.mounted_surface.as_ref().unwrap(), mounted.mounted_surface.as_ref().unwrap()));
     assert!(latest_mount.original_node_pose(node.index).is_none());
@@ -456,7 +456,7 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
     let scene = open_node_fixture(&tmp.path, &combined, &target).unwrap();
     let change = NativeChange::Topology(topology);
     let next = change.edit_document(&scene.document, scene.node, combined_mesh, &cancel).unwrap().unwrap();
-    let prepared = bevy::tasks::block_on(scene.commit_document(&tmp.path, &cancel, next, MeshCommitKind::Geometry)).unwrap();
+    let prepared = bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &tmp.path, &cancel, next, MeshCommitKind::Geometry)).unwrap();
     let topology_draft = prepared.after.clone();
     assert!(edit(&tmp.path, &topology_draft, target.clone(), SourceGlbOperation::PreparedMesh(prepared)).is_err());
     let scene = open_node_fixture(&tmp.path, &topology_draft, &target).unwrap();
@@ -520,7 +520,7 @@ fn source_glb_mesh_transaction_preserves_valid_scene_author_recipes() {
         let (positions, indices) = &parts[0];
         let change = NativeChange::Positions(vec![move_test_corner(positions, indices, Vec3::X * delta)].into());
         let next = change.edit_document(&scene.document, scene.node, mesh, &cancel).unwrap()?;
-        Some(bevy::tasks::block_on(scene.commit_document(&tmp.path, &cancel, next, MeshCommitKind::Geometry)).unwrap())
+        Some(bevy::tasks::block_on(feathrise_editor_scene_glb::surface::commit_document(&scene, &tmp.path, &cancel, next, MeshCommitKind::Geometry)).unwrap())
     };
     // 读取、空操作、迟到的请求都不应消耗参数，后续增量编辑必须使用转换后的版本。
     assert!(modify(&empty, mesh, &parts, 0.0).is_none());

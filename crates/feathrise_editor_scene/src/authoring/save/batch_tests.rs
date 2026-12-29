@@ -569,6 +569,8 @@ fn semantically_unchanged_placement_bytes_are_omitted_from_the_save_batch() {
 
     assert!(saved_placement_bytes_match(&compact, &snapshot)); // 紧凑JSON语义完全相同。
     assert!(saved_placement_bytes_match(&pretty, &snapshot)); // 空白差异不应让事务加入placements目标。
+    let with_bom = [b"\xef\xbb\xbf".as_slice(), &compact].concat();
+    assert!(saved_placement_bytes_match(&with_bom, &snapshot)); // 旧工程的字节序标记不产生摆放改动。
     assert!(!saved_placement_bytes_match(b"{broken", &snapshot)); // 损坏旧文件仍需由原子事务完整覆盖。
 
     let mut changed = snapshot.clone(); // 只改变一项真实作者内容。

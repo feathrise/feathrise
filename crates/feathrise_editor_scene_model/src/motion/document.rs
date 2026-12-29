@@ -1,11 +1,9 @@
-//! 主场景多动画目录、独立草稿和原子 GLB 保存。
+//! 主场景多动画目录、独立草稿、历史与保存回执。文件编解码由场景 GLB 库负责。
 
 use super::*;
-use bevy::gltf::gltf::binary::Glb;
 use feathrise_editor_animation_model::data::{GlbExternalSnapshot, new_scene_clip_id};
 use feathrise_editor_documents_model::session::cinematic::SavedClips;
-use feathrise_scene_content::{SCENE_MOTION_MATERIAL_TRACKS_EXTRA as MATERIALS, SceneMotionMaterialTracks};
-use crate::tree::{main_file::MainFile, mounted::MountedFile};
+use crate::tree::main_file::MainFile;
 
 #[path = "clip_directory.rs"]
 mod directory;
@@ -14,13 +12,11 @@ mod retime;
 use directory::ClipDirectory;
 pub use directory::SceneTreeClip;
 
-const CLIP_ID: &str = "feathrise_clip_id";
-const DRAFTS: &str = "feathrise_scene_animation_drafts";
 // 轨道按摆放 ID 排序且至少有一个键。总览按下标读取，草稿与片段历史共享未改的轨道。
 type Tracks = Arc<Vec<Arc<SceneMotionTrack>>>;
 
 #[derive(Clone)]
-struct SceneClip {
+pub struct SceneClip {
     id: String,
     name: String,
     timing: SceneMotionTiming,
@@ -39,16 +35,25 @@ struct SceneClips {
 
 impl SceneClip {
     fn empty(id: String, name: String, timing: SceneMotionTiming) -> Self {
+        Self::decoded(id, name, timing, Vec::new(), Vec::new())
+    }
+
+    /// 解码器交付独立片段，原槽归属和编辑标记由文档在整表采用时统一设置。
+    pub fn decoded(id: String, name: String, timing: SceneMotionTiming,
+        tracks: Vec<Arc<SceneMotionTrack>>, regions: Vec<MotionRegion>) -> Self {
         Self {
-            id,
-            name,
-            timing,
-            tracks: Tracks::default(),
-            regions: Arc::default(),
-            source_id: None,
-            keys_changed: false,
+            id, name, timing, tracks: Arc::new(tracks), regions: Arc::new(regions),
+            source_id: None, keys_changed: false,
         }
     }
+
+    pub fn id(&self) -> &str { &self.id }
+    pub fn name(&self) -> &str { &self.name }
+    pub fn timing(&self) -> SceneMotionTiming { self.timing }
+    pub fn tracks(&self) -> &[Arc<SceneMotionTrack>] { &self.tracks }
+    pub fn regions(&self) -> &[MotionRegion] { &self.regions }
+    pub fn source_id(&self) -> Option<&str> { self.source_id.as_deref() }
+    pub fn keys_changed(&self) -> bool { self.keys_changed }
 
     fn find_track(&self, placement: &str) -> Result<usize, usize> {
         self.tracks
@@ -133,138 +138,76 @@ pub struct SceneMotionDocument {
     track_structure_revision: u64,
 }
 
+/// 保存任务只能借用这次冻结的片段和来源。不可修改活动目录、当前选区或已保存的演出轨道。
+pub struct SceneMotionInput<'a> {
+    pub clips: &'a [SceneClip],
+    pub original: &'a BTreeMap<String, EditableClip>,
+    pub external: Option<&'a GlbExternalSnapshot>,
+}
+
 impl SceneMotionDocument {
-    #[cfg(any(test, feature = "validation", feature = "test-support"))]
-    pub fn from_glb(
-        path: &Path,
-        bytes: Vec<u8>,
-        placements: &ScenePlacementsAsset,
-    ) -> Result<Self, String> {
-        let external = bevy::tasks::block_on(GlbExternalSnapshot::capture_async(path, Arc::new(bytes.clone())))?;
-        Self::from_glb_frozen(path, bytes, placements, external)
+    /// 重开文件分配新来源令牌。沿用旧文件首片段的选择规则，只读片段也计入已保存动画。
+    pub fn from_decoded(file: Arc<MainFile>, external: GlbExternalSnapshot,
+        original: BTreeMap<String, EditableClip>, clips: Vec<SceneClip>) -> Self {
+        let mut document = Self {
+            active: (!clips.is_empty()).then_some(0),
+            available: true,
+            external: Some(external),
+            ..Self::default()
+        };
+        document.adopt_clips(file, original, clips);
+        document.has_saved_animation = !document.original.is_empty() || document.foreign_clip_count() != 0
+            || document.clips.items.iter().any(|clip| !clip.tracks.is_empty());
+        document
     }
 
-    pub fn from_glb_frozen(
-        path: &Path,
-        bytes: Vec<u8>,
-        placements: &ScenePlacementsAsset,
-        external: GlbExternalSnapshot,
-    ) -> Result<Self, String> {
-        let file = MountedFile::from_scene_bytes(path, &bytes)?;
-        let glb = external.open_document(bytes)?;
-        if glb.read_only { return Err("动画需要可写入的 GLB 缓冲".into()); }
-        let ids = placements
-            .placements
-            .iter()
-            .map(|record| record.id.as_str())
-            .collect();
-        let material_targets = placements.placements.iter().filter(|record| record.asset_target.is_builtin_mesh())
-            .map(|record| record.id.as_str()).collect();
-        let nodes = placement_nodes(glb.source_structure().json(), &ids);
-        let file = MainFile::new(file, &nodes);
-        let mut clips = Vec::new();
-        let mut original = BTreeMap::new();
-        let owned: Vec<_> = glb
-            .clips
-            .iter()
-            .filter(|clip| {
-                glb.clip_extra(clip.source_index, OWNER)
-                    .and_then(Value::as_bool)
-                    == Some(true)
-            })
-            .collect();
-        // 旧文件保持原来的首个可编辑片段选择。新保存明确标记全部归属片段。
-        let candidates = if owned.is_empty() {
-            active_clip(&glb, &nodes).into_iter().collect()
-        } else {
-            owned
-        };
-        let editable_slots: HashSet<_> = candidates.iter().map(|clip| clip.source_index).collect();
-        for clip in candidates {
-            let index = clip.source_index;
-            let id = glb
-                .clip_extra(index, CLIP_ID)
-                .and_then(Value::as_str)
-                .filter(|id| valid_text(id))
-                .map_or_else(|| format!("scene-clip-{index}"), str::to_owned);
-            let materials = glb.clip_extra(index, MATERIALS).map(SceneMotionMaterialTracks::deserialize)
-                .transpose().map_err(|error| format!("场景动画材质无效：{error}"))?.unwrap_or_default();
-            let duration_seconds = glb
-                .clip_extra(index, DURATION)
-                .and_then(Value::as_f64)
-                .map(|value| value as f32)
-                .filter(|value| value.is_finite() && *value > 0.0)
-                .unwrap_or(0.0)
-                // 与运行时一样只计算参与当前场景的摆放轨道；未接管的骨骼等通道
-                // 保留原数据，但不能在裁剪片段重开时把时长重新拉长。
-                .max(clip.channels.iter().filter(|c| nodes.contains_key(&c.node)
-                    && matches!(c.path.as_str(), "translation" | "rotation" | "scale"))
-                    .filter_map(|c| c.keys.last()).map(|key| key.time).fold(0.0, f32::max))
-                .max(material_end(&materials, &ids)?);
-            let duration_seconds = if duration_seconds > 0.0 { duration_seconds } else { 1.0 / 30.0 };
-            let playback = glb
-                .clip_extra(index, PLAYBACK)
-                .cloned()
-                .and_then(|value| serde_json::from_value(value).ok())
-                .unwrap_or_default();
-            let auto_play = glb
-                .clip_extra(index, AUTO_PLAY)
-                .and_then(Value::as_bool)
-                .unwrap_or_default();
-            let timing = SceneMotionTiming {
-                duration_seconds,
-                playback,
-                auto_play,
-            };
-            let mut item = SceneClip::empty(id.clone(), clip.name.clone(), timing);
-            if let Some(raw) = glb.clip_extra(index, TRIGGERS) {
-                let regions: Vec<MotionRegion> = serde_json::from_value(raw.clone()).map_err(|e| format!("动画触发区域无效：{e}"))?;
-                if regions.iter().any(|r| !r.valid()) { return Err("动画触发区域的坐标或尺寸无效".into()); }
-                item.regions = Arc::new(regions);
-            }
-            item.source_id = Some(id.clone());
-            item.tracks = Arc::new(read_tracks(&glb, Some(clip), &nodes, timing, materials, &ids, &material_targets));
-            let binding = EditableClip::read(glb.source_structure().json(), index, |node| nodes.get(&node).map(String::as_str));
-            if original.insert(id, binding).is_some() {
-                return Err("主场景 GLB 的动画片段 ID 重复".into());
-            }
-            clips.push(item);
+    pub fn encoding_input(&self) -> SceneMotionInput<'_> {
+        SceneMotionInput {
+            clips: &self.clips.items,
+            original: &self.original,
+            external: self.external.as_ref(),
         }
-        let empty = load_drafts(glb.source_structure().json(), placements.scene_id.as_str());
-        for (index, empty) in empty.into_iter().enumerate() {
-            let id = empty
-                .id
-                .filter(|id| valid_text(id))
-                .unwrap_or_else(|| format!("scene-draft-{index}"));
-            if clips.iter().any(|clip| clip.id == id) {
-                return Err("主场景的空动画片段 ID 重复".into());
+    }
+
+    /// 保存成功的候选沿用本代令牌与选区。仅在后台物化独立片段表，未变的轨道仍与历史共享。
+    pub fn with_encoded_motion(&self, file: Arc<MainFile>, original: BTreeMap<String, EditableClip>,
+        ids: &HashSet<&str>, has_saved_animation: bool) -> Self {
+        let mut clips = self.clips.items.clone();
+        for item in &mut clips {
+            if item.tracks.iter().any(|track| !ids.contains(track.placement_id.as_str())) {
+                Arc::make_mut(&mut item.tracks).retain(|track| ids.contains(track.placement_id.as_str()));
             }
-            let mut timing = empty.timing;
-            timing.duration_seconds = timing.duration_seconds.max(material_end(&empty.feathrise_material_tracks, &ids)?);
-            let mut item = SceneClip::empty(id, empty.name, timing);
-            if empty.regions.iter().any(|r| !r.valid()) { return Err("动画草稿含无效触发区域".into()); }
-            item.regions = Arc::new(empty.regions);
-            item.tracks = Arc::new(read_tracks(&glb, None, &nodes, timing, empty.feathrise_material_tracks, &ids, &material_targets));
-            clips.push(item);
         }
-        let active = (!clips.is_empty()).then_some(0);
-        let directory = ClipDirectory::from_file(&file, &original, &clips);
-        let has_saved_animation = !editable_slots.is_empty() || directory.foreign_count() != 0
-            || clips.iter().any(|clip| !clip.tracks.is_empty());
-        let saved_cinematic_clips = saved_cinematic_clips(&clips);
-        Ok(Self {
-            source: Arc::new(()),
-            clips: Arc::new(SceneClips { items: clips, directory }),
-            active,
-            file: Some(file),
-            original: Arc::new(original),
-            saved_cinematic_clips,
-            has_saved_animation,
-            available: true,
-            dirty: false,
-            external: Some(external),
-            track_structure_revision: 0,
-        })
+        let mut saved = self.clone();
+        saved.adopt_clips(file, original, clips);
+        saved.has_saved_animation = has_saved_animation;
+        saved
+    }
+
+    fn adopt_clips(&mut self, file: Arc<MainFile>, original: BTreeMap<String, EditableClip>, mut clips: Vec<SceneClip>) {
+        for item in &mut clips {
+            item.source_id = original.contains_key(&item.id).then(|| item.id.clone());
+            item.keys_changed = false;
+        }
+        self.original = Arc::new(original);
+        self.saved_cinematic_clips = saved_cinematic_clips(&clips);
+        self.dirty = false;
+        self.rebuild_directory(file, clips);
+    }
+
+    /// 仅写摆放也要交回独占的片段表，不能清空未提交的编辑或发布新的演出轨道。
+    pub fn with_refreshed_file(&self, file: Arc<MainFile>) -> Self {
+        let mut saved = self.clone();
+        saved.has_saved_animation = file.animation_names().next().is_some()
+            || self.clips.items.iter().any(|clip| !clip.tracks.is_empty());
+        saved.rebuild_directory(file, self.clips.items.clone());
+        saved
+    }
+
+    fn rebuild_directory(&mut self, file: Arc<MainFile>, items: Vec<SceneClip>) {
+        let directory = ClipDirectory::from_file(&file, &self.original, &items);
+        self.clips = Arc::new(SceneClips { items, directory });
+        self.file = Some(file);
     }
 
     pub fn available(&self) -> bool {
@@ -444,7 +387,7 @@ impl SceneMotionDocument {
             .flat_map(|clip| clip.tracks.iter().map(Arc::as_ref))
     }
     /// 合并将消耗来源对象，材质动画和变换动画都不能失去目标。
-    pub(crate) fn has_placement_track(&self, placement: &str) -> bool {
+    pub fn has_placement_track(&self, placement: &str) -> bool {
         self.clips.items.iter().any(|clip| clip.track(placement).is_some())
     }
     /// 烘焙摆放变换前检查所有片段；只有变换曲线会与烘焙冲突。
@@ -509,7 +452,7 @@ impl SceneMotionDocument {
             return Err("当前场景没有可编辑的主 GLB".into());
         }
         let name = name.trim();
-        if !valid_text(name) {
+        if !valid_clip_text(name) {
             return Err("请输入有效的动画名称".into());
         }
         let name = self.unique_name(name);
@@ -549,7 +492,7 @@ impl SceneMotionDocument {
     ) -> Result<Option<(String, String)>, String> {
         let index = self.require_index(id)?;
         let name = name.trim();
-        if !valid_text(name) {
+        if !valid_clip_text(name) {
             return Err("请输入有效的动画名称".into());
         }
         let old = &mut Arc::make_mut(&mut self.clips).items[index].name;
@@ -607,485 +550,10 @@ impl SceneMotionDocument {
         }
         Ok(())
     }
-
-    /// 整份场景保存只复制和重写一次 GLB，其他文件动画和原始缓冲按原样带回。
-    pub fn encode_glb(
-        &self,
-        path: &Path,
-        bytes: Vec<u8>,
-        placements: &ScenePlacementsAsset,
-        placements_changed: bool,
-    ) -> Result<(Vec<u8>, Self), String> {
-        let glb = if let Some(external) = &self.external {
-            let document = external.open_document(bytes)?;
-            if document.read_only { return Err("动画需要可写入的 GLB 缓冲".into()); }
-            document
-        } else {
-            AnimationDocument::from_glb_bytes(path, bytes)?
-        };
-        let ids: HashSet<_> = placements
-            .placements
-            .iter()
-            .map(|record| record.id.as_str())
-            .collect();
-        let nodes = placement_nodes(glb.source_structure().json(), &ids);
-        let target_nodes: BTreeMap<_, _> = nodes
-            .iter()
-            .map(|(&node, id)| (id.as_str(), node))
-            .collect();
-        let scene_id = placements.scene_id.as_str();
-        let structure = glb.source_structure();
-        let marker = scene_marker(structure.json(), scene_id).ok_or("场景 GLB 根身份已变化")?;
-        let retain_geometry = structure.trusted_geometry(marker)?;
-        let bindings = self.bindings(structure.json(), &nodes, placements_changed);
-        let original_slots: BTreeMap<_, _> =
-            bindings.iter().map(|(&id, &index)| (index, id)).collect();
-
-        let mut saved = self.clone();
-        // 保存回执由 worker 物化独立列表，归还保存门时不与待退役旧文档共享写侧。
-        let mut clips = self.clips.items.clone();
-        let mut encoded = Vec::new();
-        let mut plan = Vec::with_capacity(clips.len());
-        let mut colliders = BTreeMap::new();
-        for item in &mut clips {
-            let source = item
-                .source_id
-                .as_deref()
-                .and_then(|id| bindings.get(id).copied());
-            let slot = bindings.get(item.id.as_str()).copied();
-            let last_material = item.tracks.iter().filter(|track| ids.contains(track.placement_id.as_str()))
-                .map(|track| track.material.end_seconds()).fold(0.0, f32::max);
-            let duration = item.timing.duration_seconds;
-            if !duration.is_finite() || duration <= 0.0 || duration + 1e-6 < last_material {
-                return Err("场景动画结束帧必须容纳所有关键帧".into());
-            }
-            let rebuilt = if item.keys_changed || source.is_none() {
-                let mut clip = Clip {
-                    name: item.name.clone(),
-                    events: Default::default(),
-                    source_index: 0,
-                    channels: Vec::new(),
-                };
-                for track in item.tracks.iter() {
-                    if let Some(&node) = target_nodes.get(track.placement_id.as_str()) {
-                        append_track(&mut clip, &glb, node, track)?;
-                    }
-                }
-                if duration + 1e-6 < clip.duration() {
-                    return Err("场景动画结束帧必须容纳所有关键帧".into());
-                }
-                if !clip.channels.is_empty() {
-                    encoded.push(clip);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            };
-            for track in item.tracks.iter() {
-                if let Some(&node) = target_nodes.get(track.placement_id.as_str()) {
-                    let collider = colliders.entry(node).or_insert(None);
-                    if collider.is_none() && track.has_transform_keys() {
-                        *collider = track.collider;
-                    }
-                }
-            }
-            plan.push((slot, source, item.keys_changed, rebuilt));
-            if item.tracks.iter().any(|track| !ids.contains(track.placement_id.as_str())) {
-                Arc::make_mut(&mut item.tracks).retain(|track| ids.contains(track.placement_id.as_str()));
-            }
-            item.keys_changed = false;
-        }
-
-        let bytes = glb.encode_scene_clips(
-            encoded.iter().map(|clip| (clip, json!({}))),
-            |json, bin, encoded| {
-                let root = json.as_object_mut().ok_or("场景 GLB 结构无效")?;
-                let original = root
-                    .remove("animations")
-                    .and_then(|value| match value {
-                        Value::Array(entries) => Some(entries),
-                        _ => None,
-                    })
-                    .unwrap_or_default();
-                let mut replacements = BTreeMap::new();
-                let mut appended = Vec::new();
-                let mut empty = Vec::new();
-                let mut encoded = encoded.into_iter();
-                for (item, (slot, source, edited, rebuilt)) in clips.iter().zip(plan) {
-                    let materials: BTreeMap<_, _> = item.tracks.iter().filter(|track| !track.material.is_empty())
-                        .map(|track| (track.placement_id.as_str(), &track.material)).collect();
-                    let raw = source.and_then(|index| original.get(index)).cloned();
-                    let entry = if edited || source.is_none() {
-                        merge_channels(
-                            raw,
-                            rebuilt.then(|| encoded.next().expect("已编码片段顺序匹配")),
-                            &nodes,
-                        )?
-                    } else {
-                        raw
-                    };
-                    if let Some(mut entry) = entry {
-                        update_entry(&mut entry, item)?;
-                        if materials.is_empty() {
-                            entry["extras"].as_object_mut().expect("已准备动画属性").remove(MATERIALS);
-                        } else {
-                            entry["extras"][MATERIALS] = json!(materials);
-                        }
-                        if let Some(slot) = slot {
-                            replacements.insert(slot, entry);
-                        } else {
-                            appended.push(entry);
-                        }
-                    } else {
-                        // 纯材质片段也由自身片段 ID 标识。没有节点通道时写入原场景根片段目录。
-                        let mut draft = json!(EmptySceneAnimation {
-                            id: Some(item.id.clone()),
-                            name: item.name.clone(),
-                            timing: item.timing,
-                            regions: item.regions.as_ref().clone(),
-                            feathrise_material_tracks: SceneMotionMaterialTracks::new(),
-                        });
-                        if !materials.is_empty() { draft[MATERIALS] = json!(materials); }
-                        empty.push(draft);
-                    }
-                }
-                let animations: Vec<_> = original
-                    .into_iter()
-                    .enumerate()
-                    .filter_map(|(slot, entry)| {
-                        replacements
-                            .remove(&slot)
-                            .or_else(|| (!original_slots.contains_key(&slot)).then_some(entry))
-                    })
-                    .chain(appended)
-                    .collect();
-                saved.has_saved_animation = !animations.is_empty()
-                    || empty.iter().any(|entry| entry.get(MATERIALS).is_some());
-                if !animations.is_empty() {
-                    root.insert("animations".into(), Value::Array(animations));
-                }
-
-                for (node, collider) in colliders {
-                    if let Some(extras) = json["nodes"][node]["extras"].as_object_mut() {
-                        if let Some(collider) = collider {
-                            extras.insert(COLLIDER.into(), json!(collider));
-                        } else {
-                            extras.remove(COLLIDER);
-                        }
-                    }
-                }
-                if retain_geometry {
-                    refresh_geometry_hash(json, bin, marker);
-                }
-                let extras = json["nodes"][marker]["extras"]
-                    .as_object_mut()
-                    .ok_or("场景 GLB 根属性无效")?;
-                extras.insert(OWNER.into(), json!(true));
-                extras.remove(SCENE_ANIMATION_DRAFT_EXTRA);
-                extras.remove(DRAFTS);
-                if empty.len() == 1 {
-                    extras.insert(SCENE_ANIMATION_DRAFT_EXTRA.into(), json!(&empty[0]));
-                } else if !empty.is_empty() {
-                    extras.insert(DRAFTS.into(), json!(empty));
-                }
-
-                let original: BTreeMap<_, _> = json["animations"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .enumerate()
-                    .filter(|(_, entry)| entry["extras"][OWNER].as_bool() == Some(true))
-                    .filter_map(|(index, entry)| {
-                        Some((
-                            entry["extras"][CLIP_ID].as_str()?.to_owned(),
-                            EditableClip::read(json, index, |node| {
-                                nodes.get(&node).map(String::as_str)
-                            }),
-                        ))
-                    })
-                    .collect();
-                for item in &mut clips {
-                    item.source_id = original.contains_key(&item.id).then(|| item.id.clone());
-                }
-                saved.original = Arc::new(original);
-                saved.dirty = false;
-                Ok(())
-            },
-        )?;
-        let file = MainFile::new_with_previous(MountedFile::from_scene_bytes(path, &bytes)?, &nodes, self.file.as_deref());
-        let directory = ClipDirectory::from_file(&file, &saved.original, &clips);
-        saved.file = Some(file);
-        saved.saved_cinematic_clips = saved_cinematic_clips(&clips);
-        saved.clips = Arc::new(SceneClips { items: clips, directory });
-        Ok((bytes, saved))
-    }
-
-    /// 即使文件没有动画，保存后的节点、网格及灯光目录也必须与实际写出的 GLB 同步。
-    pub fn refresh_file(&self, path: &Path, bytes: &[u8], placements: &ScenePlacementsAsset) -> Result<Self, String> {
-        let glb = Glb::from_slice(bytes).map_err(|error| error.to_string())?;
-        let json: Value = serde_json::from_slice(&glb.json).map_err(|error| error.to_string())?;
-        let mut saved = self.clone();
-        let ids = placements.placements.iter().map(|record| record.id.as_str()).collect();
-        let file = MainFile::new_with_previous(MountedFile::from_scene_bytes(path, bytes)?,
-            &placement_nodes(&json, &ids), self.file.as_deref());
-        // 仅保存摆放时也生成独占片段快照，避免下一帧普通编辑复制整张片段表。
-        let clips = self.clips.items.clone();
-        let directory = ClipDirectory::from_file(&file, &saved.original, &clips);
-        saved.has_saved_animation = file.animation_names().next().is_some()
-            || clips.iter().any(|clip| !clip.tracks.is_empty());
-        saved.clips = Arc::new(SceneClips { items: clips, directory });
-        saved.file = Some(file);
-        Ok(saved)
-    }
-
-    fn bindings<'a>(
-        &'a self,
-        json: &Value,
-        nodes: &BTreeMap<usize, String>,
-        placements_changed: bool,
-    ) -> BTreeMap<&'a str, usize> {
-        let explicit: BTreeMap<_, _> = json["animations"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-            .filter(|(_, clip)| clip["extras"][OWNER].as_bool() == Some(true))
-            .filter_map(|(index, clip)| Some((clip["extras"][CLIP_ID].as_str()?, index)))
-            .collect();
-        let ids = nodes.values().map(String::as_str).collect();
-        self.original
-            .iter()
-            .filter_map(|(id, old)| {
-                let index = explicit.get(id.as_str()).copied().or_else(|| {
-                    if !placements_changed {
-                        return Some(old.source_index);
-                    }
-                    old.rebind(json, |node| nodes.get(&node).map(String::as_str), &ids)
-                        .map(|clip| clip.source_index)
-                })?;
-                Some((id.as_str(), index))
-            })
-            .collect()
-    }
 }
 
-fn valid_text(text: &str) -> bool {
+pub fn valid_clip_text(text: &str) -> bool {
     !text.trim().is_empty() && !text.chars().any(char::is_control)
-}
-
-fn load_drafts(json: &Value, scene_id: &str) -> Vec<EmptySceneAnimation> {
-    let Some(marker) = scene_marker(json, scene_id) else {
-        return Vec::new();
-    };
-    if let Some(entries) = json["nodes"][marker]["extras"][DRAFTS].as_array() {
-        return entries
-            .iter()
-            .filter_map(|value| EmptySceneAnimation::deserialize(value).ok())
-            .filter(|entry| {
-                valid_text(&entry.name)
-                    && entry.timing.duration_seconds.is_finite()
-                    && entry.timing.duration_seconds > 0.0
-            })
-            .collect();
-    }
-    read_empty_clip(json, scene_id).into_iter().collect()
-}
-
-fn material_end(materials: &SceneMotionMaterialTracks, ids: &HashSet<&str>) -> Result<f32, String> {
-    let mut end: f32 = 0.0;
-    for (id, track) in materials.iter().filter(|(id, _)| ids.contains(id.as_str())) {
-        track.validate().map_err(|error| format!("摆放 {id}：{error}"))?;
-        end = end.max(track.end_seconds());
-    }
-    Ok(end)
-}
-
-fn read_tracks(
-    glb: &AnimationDocument,
-    clip: Option<&Clip>,
-    nodes: &BTreeMap<usize, String>,
-    timing: SceneMotionTiming,
-    materials: SceneMotionMaterialTracks,
-    ids: &HashSet<&str>,
-    material_targets: &HashSet<&str>,
-) -> Vec<Arc<SceneMotionTrack>> {
-    let new_track = |id: &str| SceneMotionTrack {
-        placement_id: id.to_owned(),
-        duration_seconds: timing.duration_seconds,
-        playback: timing.playback,
-        position: Vec::new(),
-        rotation: Vec::new(),
-        scale: Vec::new(),
-        material: Default::default(),
-        curves: Default::default(),
-        supports_material: material_targets.contains(id),
-        collider: None,
-    };
-    let mut tracks: BTreeMap<_, _> = materials.into_iter().filter_map(|(id, material)| {
-        (ids.contains(id.as_str()) && !material.is_empty())
-            .then(|| (id.clone(), SceneMotionTrack { material, ..new_track(&id) }))
-    }).collect();
-    for channel in clip.into_iter().flat_map(|clip| &clip.channels) {
-        let Some(id) = nodes
-            .get(&channel.node)
-            .filter(|_| matches!(channel.path.as_str(), "translation" | "rotation" | "scale"))
-        else {
-            continue;
-        };
-        let track = tracks
-            .entry(id.clone())
-            .or_insert_with(|| new_track(id));
-        if !track.has_transform_keys() {
-            track.collider = glb.node_extra(channel.node, COLLIDER)
-                .and_then(|value| SceneMotionCollider::deserialize(value).ok());
-        }
-        let (path, keys) = match channel.path.as_str() {
-            "rotation" => ("rotation", &mut track.rotation),
-            "scale" => ("scale", &mut track.scale),
-            _ => ("translation", &mut track.position),
-        };
-        *keys = project_channel(channel);
-        // 欧拉角无法还原原始四元数的符号，插值和切线也不在 XYZ 投影中。
-        if path == "rotation" || channel.interpolation != "LINEAR" {
-            track.curves.insert(path, Arc::new(channel.clone()));
-        }
-    }
-    tracks
-        .into_values()
-        .filter(|track| !track.is_empty())
-        .map(Arc::new)
-        .collect()
-}
-
-fn append_track(
-    clip: &mut Clip,
-    glb: &AnimationDocument,
-    node: usize,
-    track: &SceneMotionTrack,
-) -> Result<(), String> {
-    track.validate()?;
-    for (path, keys) in [
-        ("translation", &track.position),
-        ("rotation", &track.rotation),
-        ("scale", &track.scale),
-    ] {
-        if keys.is_empty() {
-            continue;
-        }
-        // 以当前作者通道为准，不能按投影键值相同推断切线或插值未变。
-        let mut channel = track.curve(path).cloned().unwrap_or_else(|| SceneMotionTrack::linear_curve(path, keys));
-        channel.node = node;
-        channel.node_name.clone_from(&glb.nodes[node].name);
-        clip.push_existing_channel(channel)?;
-    }
-    Ok(())
-}
-
-/// 合并作者轨道时只替换摆放的 TRS，原片段的骨骼、形态键及扩展通道仍指向原采样器。
-fn merge_channels(
-    mut raw: Option<Value>,
-    encoded: Option<Value>,
-    nodes: &BTreeMap<usize, String>,
-) -> Result<Option<Value>, String> {
-    let Some(mut original) = raw.take() else {
-        return Ok(encoded);
-    };
-    let fields = original.as_object_mut().ok_or("场景动画源片段无效")?;
-    let mut channels = fields
-        .remove("channels")
-        .and_then(|value| match value {
-            Value::Array(entries) => Some(entries),
-            _ => None,
-        })
-        .unwrap_or_default();
-    channels.retain(|channel| {
-        let target = &channel["target"];
-        let node = target["node"]
-            .as_u64()
-            .and_then(|node| usize::try_from(node).ok());
-        !node.is_some_and(|node| nodes.contains_key(&node))
-            || !matches!(
-                target["path"].as_str(),
-                Some("translation" | "rotation" | "scale")
-            )
-    });
-    // 只保留未改轨道实际使用的原采样器，连续保存不会重复累积失去通道的条目。
-    let samplers = fields
-        .get_mut("samplers")
-        .and_then(Value::as_array_mut)
-        .ok_or("场景动画原采样器无效")?;
-    let previous = std::mem::take(samplers);
-    let mut remap = BTreeMap::new();
-    for channel in &mut channels {
-        let index = channel["sampler"]
-            .as_u64()
-            .and_then(|value| usize::try_from(value).ok())
-            .filter(|&index| index < previous.len())
-            .ok_or("场景动画原采样器索引无效")?;
-        let mapped = remap.entry(index).or_insert_with(|| {
-            let next = samplers.len();
-            samplers.push(previous[index].clone());
-            next
-        });
-        channel["sampler"] = json!(*mapped);
-    }
-    if let Some(encoded) = encoded {
-        let offset = samplers.len();
-        samplers.extend(
-            encoded["samplers"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .cloned(),
-        );
-        for mut channel in encoded["channels"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .cloned()
-        {
-            let index = channel["sampler"].as_u64().ok_or("动画采样器索引无效")?;
-            channel["sampler"] = json!(index + offset as u64);
-            channels.push(channel);
-        }
-    }
-    if channels.is_empty() {
-        return Ok(None);
-    }
-    fields.insert("channels".into(), Value::Array(channels));
-    Ok(Some(original))
-}
-
-fn update_entry(entry: &mut Value, item: &SceneClip) -> Result<(), String> {
-    let fields = entry.as_object_mut().ok_or("场景动画条目无效")?;
-    fields.insert("name".into(), json!(item.name));
-    let previous = fields.entry("extras").or_insert_with(|| json!({}));
-    if !previous.is_object() {
-        let preserved = std::mem::take(previous);
-        *previous = json!({"feathrise_source_extras": preserved});
-    }
-    let SceneMotionTiming {
-        duration_seconds,
-        playback,
-        auto_play,
-    } = item.timing;
-    let extras = previous
-        .as_object_mut()
-        .expect("已确保动画属性是 JSON 对象");
-    for (key, value) in [
-        (OWNER, json!(true)),
-        (CLIP_ID, json!(item.id)),
-        (DURATION, json!(duration_seconds)),
-        (PLAYBACK, json!(playback)),
-        (AUTO_PLAY, json!(auto_play)),
-    ] {
-        extras.insert(key.into(), value);
-    }
-    if item.regions.is_empty() { extras.remove(TRIGGERS); }
-    else { extras.insert(TRIGGERS.into(), json!(item.regions.as_slice())); }
-    Ok(())
 }
 
 impl SceneMotionClipChange {
