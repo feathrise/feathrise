@@ -1,7 +1,7 @@
 //! 文件桌面的有界需求入口；所有文件窗与固定栏共用原64张缓存、单IO检查和唯一串行相机。
 
 use super::{CacheEntry, ThumbnailResult, VisibleEntry};
-use feathrise_editor_animation_model::media::CompatiblePreviewTexture;
+use feathrise_editor_core::viewport::CompatiblePreviewTexture;
 use std::collections::HashMap;
 use bevy::{ecs::system::SystemParam, prelude::*};
 use feathrise_scene_content::SceneAssetKind;

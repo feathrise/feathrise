@@ -11,7 +11,7 @@ use std::{
     time::SystemTime,
 };
 
-use feathrise_editor_animation_model::media::{AssetPreviewFileKind, preview_file_kind};
+use feathrise_editor_assets::{AssetPreviewFileKind, preview_file_kind};
 use feathrise_editor_project_browser_model::{AnimationClipInfo, AssetTypeFilter};
 
 #[derive(Clone, Copy, Default)]

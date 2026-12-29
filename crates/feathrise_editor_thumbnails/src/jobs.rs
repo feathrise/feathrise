@@ -1,9 +1,8 @@
 //! 复用一个离屏相机串行烘焙；根隔离、完整取景、GPU确认后一次性发布快照。
 
 use super::{components::*, constants::*, resources::*, types::*};
-use feathrise_editor_animation_model::{
-    media::{CompatiblePreviewTexture, EmbeddedModelKey, SceneEditorOwnedEntity},
-    view_math::{frame_thumbnail_camera, include_transformed_aabb},
+use feathrise_editor_core::viewport::{
+    CompatiblePreviewTexture, EmbeddedModelKey, SceneEditorOwnedEntity, frame_thumbnail_camera, include_transformed_aabb,
 };
 use feathrise_editor_thumbnails_model::{
     RetryPreview, SceneEditorAssetRow, SharedThumbnailDemand, ThumbnailAssembly, ThumbnailCache, ThumbnailWindow,

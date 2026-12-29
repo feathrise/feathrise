@@ -1,5 +1,5 @@
 //! 草稿段绘制双面矩形，完成网格使用普通网格的渲染配方。
-use feathrise_editor_animation_model::media::SceneEditorOwnedEntity;
+use feathrise_editor_core::viewport::SceneEditorOwnedEntity;
 use feathrise_editor_scene_model::{
     viewport::SCENE_EDITOR_BRUSH_RENDER_LAYER,
     boundary::{BoundaryDraw, BoundaryFace, BoundaryShape},

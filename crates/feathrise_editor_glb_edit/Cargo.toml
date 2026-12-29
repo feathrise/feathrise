@@ -1,0 +1,22 @@
+# GLB 的文件结构、动画文档、复制与可逆编辑。解析和写回不依赖编辑器会话或预览。
+[package]
+name = "feathrise_editor_glb_edit"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[features]
+runtime_test_support = []
+
+[dependencies]
+base64 = "=0.23.1"
+bevy = { workspace = true }
+feathrise_editor_animation_data = { workspace = true }
+feathrise_editor_core = { workspace = true }
+feathrise_editor_glb_save = { workspace = true }
+feathrise_scene_content = { workspace = true }
+feathrise_scene_glb = { workspace = true }
+meshopt = "=0.6.2"
+serde = { workspace = true }
+serde_json = { workspace = true, features = ["float_roundtrip"] }
+sha2 = { workspace = true }

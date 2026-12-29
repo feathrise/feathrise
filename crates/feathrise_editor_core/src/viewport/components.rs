@@ -71,3 +71,7 @@ pub type OrientationEndpoints<'w, 's> = Query<
     ),
     (Without<SceneEditorOrientationAxisLine>, Without<SceneEditorOrientationAxisRoot>),
 >;
+
+/// 供测试和清理验证编辑器离屏资源身份。
+#[derive(Component, Clone, Copy, Default)]
+pub struct SceneEditorOwnedEntity;

@@ -132,33 +132,7 @@ pub struct AssetPreviewRetiredRoot;
 #[derive(Component, Clone, Copy, Default)]
 pub struct AssetPreviewPrimitiveRoot;
 
-/// 文件扩展名决定的可视预览方式。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AssetPreviewFileKind {
-    Image,       // 常见二维纹理；解码后还会复验是否为平面视图。
-    Model,       // GLB或GLTF的Scene0。
-    Audio,       // 白名单音频只用于试听，不进入场景摆放协议。
-    Document,    // 白名单UTF-8文档、源码与配置，支持分页预览和显式编辑。
-    Data,        // 二进制作者数据仅显示格式说明，不把内容误作图像或文字。
-    Unsupported, // 其他当前没有专用预览器的文件。
-}
-
-/// 图片与模型优先使用专用预览；其余文件按共享文本白名单决定入口。
-pub fn preview_file_kind(path: &str) -> AssetPreviewFileKind {
-    let extension = path
-        .rsplit_once('.')
-        .map(|(_, extension)| extension)
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    match extension.as_str() {
-        "png" | "jpg" | "jpeg" | "ktx2" => AssetPreviewFileKind::Image,
-        "glb" | "gltf" => AssetPreviewFileKind::Model,
-        "ogg" | "wav" | "mp3" | "flac" => AssetPreviewFileKind::Audio,
-        _ if feathrise_editor_assets::document_format(path).is_some() => AssetPreviewFileKind::Document,
-        "r16" | "bin" => AssetPreviewFileKind::Data,
-        _ => AssetPreviewFileKind::Unsupported,
-    }
-}
+pub use feathrise_editor_assets::{AssetPreviewFileKind, preview_file_kind};
 
 /// 图片或模型当前是否已有可提交给UI的完整结果。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -504,14 +478,7 @@ pub struct AssetPreviewModelBounds {
     pub maximum: Vec3,
 }
 
-/// 正文组合按草稿版本、距离档及独显部件隔离迟到结果。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct EmbeddedModelKey {
-    pub tab: u64,
-    pub revision: u64,
-    pub lod: usize,
-    pub part: Option<usize>,
-}
+pub use feathrise_editor_core::viewport::{CompatiblePreviewTexture, EmbeddedModelKey, SceneEditorOwnedEntity};
 
 /// 预览只属于当前F12会话；关闭即释放所选图片或Scene0强引用。
 #[derive(Resource, Debug, Default)]
@@ -747,9 +714,6 @@ impl AssetPreviewState {
 }
 
 
-/// 供测试和清理验证编辑器离屏资源身份。
-#[derive(Component, Clone, Copy, Default)]
-pub struct SceneEditorOwnedEntity;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExternalPreviewIdentity {
     pub domain: &'static str,
@@ -760,13 +724,6 @@ pub struct ExternalPreviewIdentity {
 
 /// 只供编辑期选项使用；与磁盘资产路径分离，保存前必须归一为空路径。
 pub const CUBOID_SELECTION: &str = "builtin://cuboid";
-
-#[derive(Asset, TypePath, Debug)]
-pub struct CompatiblePreviewTexture {
-    pub image: Handle<Image>,
-    pub description: String,
-    pub failure: Option<String>, // 转换不支持仍发布真实源元数据；画面保持透明，诊断进入底栏。
-}
 
 
 /// 场景里正在编辑的引用。只持有当前摆放和一次打开的身份，不创建文件标签。

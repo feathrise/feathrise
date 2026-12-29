@@ -1,4 +1,4 @@
-# 场景与动画编译共享同一份文档、预览和调度数据。
+# 会话、树投影与预览状态。原公开路径重导出同一份动画数据和 GLB 文档。
 [package]
 name = "feathrise_editor_animation_model"
 version = "0.1.0"
@@ -7,18 +7,21 @@ license = "MIT OR Apache-2.0"
 
 [features]
 validation = []
-runtime_test_support = []
+runtime_test_support = ["feathrise_editor_glb_edit/runtime_test_support"]
 
 [dependencies]
-base64 = "=0.23.1"
 bevy = { workspace = true }
 feathrise_author_tools = { workspace = true }
+feathrise_editor_animation_data = { workspace = true }
 feathrise_editor_assets = { workspace = true }
 feathrise_editor_core = { workspace = true }
+feathrise_editor_glb_edit = { workspace = true }
 feathrise_scene_content = { workspace = true }
-feathrise_scene_glb = { workspace = true }
-feathrise_scene_save = { workspace = true }
-meshopt = "=0.6.2"
-serde = { workspace = true }
 serde_json = { workspace = true, features = ["float_roundtrip"] }
-sha2 = { workspace = true }
+
+[dev-dependencies]
+feathrise_editor_glb_edit = { workspace = true, features = ["runtime_test_support"] }
+
+[[test]]
+name = "split_contract"
+required-features = ["runtime_test_support"]

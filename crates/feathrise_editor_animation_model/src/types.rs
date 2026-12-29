@@ -8,118 +8,9 @@ pub use feathrise_scene_content::gltf_source::{
     EmbeddedNodeIndex, EmbeddedPrimitive, EmbeddedSceneAnimations, install_gltf_source_identity,
 };
 
-pub use feathrise_editor_core::animation_timeline::KeySelection;
-
-pub use feathrise_editor_core::viewport::ViewportMode as PoseTool;
+pub use feathrise_editor_animation_data::data::{BonePose, KeySelection, PoseDraft, PoseProperty, PoseTool};
+pub use feathrise_editor_glb_edit::types::{ClipImportAction, ClipImportPlan, ClipImportRow, PoseChain};
 use crate::gizmo::{GizmoCamera, transform::TransformHandle};
-
-#[derive(Clone, Copy, Debug, Hash, PartialEq, Eq)]
-pub enum PoseProperty {
-    Translation,
-    Rotation,
-    Scale,
-}
-
-impl PoseProperty {
-    pub fn for_tool(tool: PoseTool) -> Option<Self> {
-        match tool {
-            PoseTool::Select | PoseTool::Edit | PoseTool::Transform => None,
-            PoseTool::Move => Some(Self::Translation),
-            PoseTool::Rotate => Some(Self::Rotation),
-            PoseTool::Scale => Some(Self::Scale),
-        }
-    }
-
-    pub const ALL: [Self; 3] = [Self::Translation, Self::Rotation, Self::Scale];
-
-    pub fn from_path(path: &str) -> Option<Self> {
-        match path {
-            "translation" => Some(Self::Translation),
-            "rotation" => Some(Self::Rotation),
-            "scale" => Some(Self::Scale),
-            _ => None,
-        }
-    }
-
-    pub fn path(self) -> &'static str {
-        match self {
-            Self::Translation => "translation",
-            Self::Rotation => "rotation",
-            Self::Scale => "scale",
-        }
-    }
-
-    fn bit(self) -> u8 {
-        1 << self as u8
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct BonePose {
-    pub transform: Transform,
-    properties: u8,
-}
-
-impl BonePose {
-    pub fn contains(self, property: PoseProperty) -> bool {
-        self.properties & property.bit() != 0
-    }
-}
-
-/// 同一帧累积各骨局部变换。两节 IK 拖动只更新两个活动骨，避免每帧复制其他已摆好的骨骼。
-#[derive(Clone, Debug, Default)]
-pub struct PoseDraft {
-    settled: Arc<BTreeMap<usize, BonePose>>,
-    active: [Option<(usize, BonePose)>; 2],
-}
-
-impl PartialEq for PoseDraft {
-    fn eq(&self, other: &Self) -> bool {
-        // 发布快照共享同一份已完成姿势，逐帧核对无需遍历整个骨骼集合。
-        self.active == other.active && Arc::ptr_eq(&self.settled, &other.settled)
-    }
-}
-
-impl PoseDraft {
-    pub fn get(&self, node: usize) -> Option<BonePose> {
-        self.active.into_iter().flatten().find(|(index, _)| *index == node).map(|(_, value)| value)
-            .or_else(|| self.settled.get(&node).copied())
-    }
-
-    pub fn set(&mut self, node: usize, transform: Transform, property: PoseProperty) -> bool {
-        let previous = self.get(node);
-        let value = BonePose {
-            transform,
-            properties: previous.map_or(0, |pose| pose.properties) | property.bit(),
-        };
-        if previous == Some(value) {
-            return false;
-        }
-        if self.active[0].is_none_or(|(previous, _)| previous != node) {
-            if let Some((old, pose)) = self.active[1] && old != node {
-                Arc::make_mut(&mut self.settled).insert(old, pose);
-            }
-            self.active[1] = self.active[0];
-        }
-        self.active[0] = Some((node, value));
-        true
-    }
-
-    pub fn len(&self) -> usize {
-        self.settled.len() + self.active.iter().flatten().filter(|(node, _)| !self.settled.contains_key(node)).count()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.active[0].is_none() && self.settled.is_empty()
-    }
-
-    pub fn iter(&self) -> impl Iterator<Item = (usize, BonePose)> + '_ {
-        self.settled.iter()
-            .filter(|(node, _)| !self.active.iter().flatten().any(|(index, _)| *index == **node))
-            .map(|(&node, &value)| (node, value))
-            .chain(self.active.into_iter().rev().flatten())
-    }
-}
 
 /// 姿势只提供当帧目标，实际手柄由对象和网格共用的视口前景统一绘制。
 #[derive(Resource, Default)]
@@ -138,7 +29,6 @@ pub struct PoseGizmoFrame {
     pub cursor: Option<Vec2>,
 }
 
-pub use feathrise_scene_content::two_bone::PoseChain;
 
 pub struct PoseGesture {
     pub chain: Option<PoseChain>,
@@ -356,43 +246,6 @@ pub enum BakeTarget {
     InspectQuality(Box<super::resources::QualityReport>),
     PreviewRootMotion { source: Arc<super::data::AnimationDocument>, position: usize, moving: bool },
     ConfirmRootMotion { clips: Arc<RootMotionClips>, moving: bool },
-}
-
-/// 来源和替换目标各自使用所在文档的稳定编号，名称只供显示和追加命名。
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ClipImportAction {
-    Append(String),
-    Skip,
-    Replace(usize),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClipImportRow {
-    pub source: usize,
-    pub action: ClipImportAction,
-    pub conflict: bool,
-    pub filtered: usize,
-}
-
-/// 预检只给面板交付决策所需的目录，不复制动作曲线。多套骨架时由作者明确选择目标。
-#[derive(Clone, Debug)]
-pub struct ClipImportPlan {
-    pub rows: Vec<ClipImportRow>,
-    pub skins: Vec<usize>,
-    pub skin: Option<usize>,
-    pub filtered: usize,
-    pub conflicts: bool,
-    pub adapt: bool,
-    /// 预检、试播和确认各有票据，但一次跨标签导入始终共用原任务的取消信号。
-    pub cancel: Arc<std::sync::atomic::AtomicBool>,
-    pub source_identity: std::sync::Weak<()>,
-    pub target_identity: std::sync::Weak<()>,
-}
-
-impl ClipImportPlan {
-    pub fn requires_confirmation(&self) -> bool {
-        self.conflicts || self.skins.len() > 1 || self.adapt
-    }
 }
 
 pub enum Command {

@@ -175,6 +175,9 @@ feathrise_author_tools = { version = "0.2.0" } # 两端共享工具语义，不�
 feathrise_editor_documents_model = { path = "crates/feathrise_editor_documents_model" }
 feathrise_editor_weights_model = { path = "crates/feathrise_editor_weights_model" }
 feathrise_editor_weights = { path = "crates/feathrise_editor_weights" }
+feathrise_editor_animation_data = { path = "crates/feathrise_editor_animation_data" }
+feathrise_editor_glb_edit = { path = "crates/feathrise_editor_glb_edit" }
+feathrise_editor_glb_save = { path = "crates/feathrise_editor_glb_save" }
 feathrise_editor_animation_model = { path = "crates/feathrise_editor_animation_model" }
 feathrise_editor_animation = { path = "crates/feathrise_editor_animation" }
 feathrise_editor_project_browser_model = { path = "crates/feathrise_editor_project_browser_model" }

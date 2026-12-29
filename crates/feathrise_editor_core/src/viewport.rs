@@ -5,13 +5,17 @@ use bevy::prelude::*;
 
 mod components;
 mod navigation;
+mod preview;
 mod resources;
 pub use components::{
     OrientationEndpoints, OrientationLines, OrientationProjectionToggle, SceneEditorCamera,
     SceneEditorOrientationAxisEndpoint, SceneEditorOrientationAxisLine, SceneEditorOrientationAxisRoot,
-    ViewportCamera, ViewportHost, ViewportWorkspace,
+    SceneEditorOwnedEntity, ViewportCamera, ViewportHost, ViewportWorkspace,
 };
 pub use navigation::{NavigationCanvas, NavigationCapture, NavigationFrame, ViewportDrag};
+pub use preview::{
+    CompatiblePreviewTexture, EmbeddedModelKey, apply_model_preview_frame, frame_thumbnail_camera, include_transformed_aabb,
+};
 pub use resources::{ExtractedForeground, ViewportControls, ViewportNavigationState};
 
 /// 前景三角形顶点依次为裁剪坐标、线性颜色、圆点参数和深度采样中心。

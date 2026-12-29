@@ -1,0 +1,11 @@
+# GLB 与外链的精确版本、原文件发布与回读核对。原子替换和回滚复用 SDK。
+[package]
+name = "feathrise_editor_glb_save"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+feathrise_editor_assets = { workspace = true }
+feathrise_scene_save = { workspace = true }
+sha2 = { workspace = true }
