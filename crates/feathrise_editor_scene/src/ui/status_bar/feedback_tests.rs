@@ -22,7 +22,7 @@ pub(crate) fn asset_app() -> App {
     app.insert_resource(feathrise_editor_scene_io::SCENE_IO);
     app.add_plugins((MinimalPlugins, AssetPlugin::default()))
         .init_asset::<Image>()
-        .add_plugins(feathrise_scene_content::SceneContentPlugin)
+        .add_plugins(feathrise_scene_content_facade::SceneContentPlugin)
         .insert_resource(SceneEditorState {
             open: true,
             dirty: true,

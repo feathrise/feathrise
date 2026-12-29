@@ -7,7 +7,8 @@ use crate::{authoring::{EditorAuthoringSession, layer_categories, terrain_docume
         scene_sidebar::TreeRowToggle}};
 use bevy::{asset::io::{AssetSourceBuilder, AssetSourceId, memory::{Dir, MemoryAssetReader}}, prelude::*};
 use feathrise_editor_ui::EditorButtonClick;
-use feathrise_scene_content::{SCENE_SURFACE_FILE_NAME, SceneContentPlugin, TerrainId};
+use feathrise_scene_content::{SCENE_SURFACE_FILE_NAME, TerrainId};
+use feathrise_scene_content_facade::SceneContentPlugin;
 use std::{path::Path, sync::Arc, time::{Duration, Instant}};
 
 #[test]

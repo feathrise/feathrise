@@ -17,9 +17,10 @@ use crate::{
 use bevy::{ecs::system::RunSystemOnce, prelude::*};
 use feathrise_scene_content::{
     SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SCENE_SURFACE_SCHEMA_VERSION, SceneTerrainKind,
-    SURFACE_PRESET_CATALOG_ASSET_PATH, SceneContentPlugin, SceneId, SceneSurfaceAsset,
+    SURFACE_PRESET_CATALOG_ASSET_PATH, SceneId, SceneSurfaceAsset,
     SceneSurfaceLayer, SurfacePresetCatalogAsset, SurfacePresetRegistry, TerrainId,
 };
+use feathrise_scene_content_facade::SceneContentPlugin;
 use std::{
     fs,
     path::{Path, PathBuf},

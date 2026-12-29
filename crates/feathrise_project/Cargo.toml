@@ -10,7 +10,7 @@ publish = false
 validation = ["dep:feathrise_terrain"]
 
 [dependencies]
-feathrise_scene_content = { version = "0.2.0" }
+feathrise_scene_content = { workspace = true }
 feathrise_terrain = { version = "0.2.0", optional = true }
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"

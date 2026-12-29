@@ -231,7 +231,9 @@ feathrise_atmosphere = { version = "0.2.0" } # 世界时间、天体光照、天
 feathrise_portal = { version = "0.2.0" } # 传送门系统（场景切换）
 feathrise_settings = { version = "0.2.0" } # 公共渲染请求与质量参数；编辑器偏好归自身作者库。
 feathrise_mesh = { version = "0.2.0" } # 仅生成显示网格的编辑器子库需要。
-feathrise_scene_content = { version = "0.2.0" } # 数据驱动场景清单、私有场景文件与传送图公共资产契约。
+# 读侧沿用源码中的内容路径，只依赖数据定义。装配入口和加载测试显式引用插件包。
+feathrise_scene_content = { package = "feathrise_scene_data", version = "0.2.0" }
+feathrise_scene_content_facade = { package = "feathrise_scene_content", version = "0.2.0" }
 feathrise_terrain = { version = "0.2.0" } # 动态场景GLB拓扑、内存高度场与白模编码共享纯算法。
 
 # 经常修改的工作区源码保持低优化；外部依赖高优化，也避免 Windows 未优化 Bevy 动态库超出 PE 导出表上限。

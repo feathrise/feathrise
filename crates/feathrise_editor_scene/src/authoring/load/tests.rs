@@ -366,10 +366,11 @@ fn ordinary_loader_reopens_custom_game_document_path_without_loading_or_creating
 fn draft_open_waits_for_hot_reloaded_boundary_registration() {
     use bevy::asset::{AssetPlugin, AssetTrackingSystems};
     use feathrise_scene_content::{
-        SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneBoundariesAsset, SceneContentPlugin,
+        SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneBoundariesAsset,
         SceneContentRegistry, SceneManifestAsset, ScenePlacementsAsset, ScenePortalsAsset,
         SceneTerrainDescriptor,
     };
+    use feathrise_scene_content_facade::SceneContentPlugin;
     use std::{fs, path::PathBuf, time::{Duration, Instant}};
 
     const ISOLATED: &str = "FEATHRISE_BOUNDARY_CATALOG_LOAD_FIXTURE";

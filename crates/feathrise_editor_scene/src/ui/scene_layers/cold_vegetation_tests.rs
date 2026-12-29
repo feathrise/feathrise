@@ -11,7 +11,8 @@ use crate::{
 };
 use bevy::{prelude::*, window::PrimaryWindow};
 use feathrise_editor_ui::{EditorButtonClick, UiInteraction};
-use feathrise_scene_content::{SCENE_VEGETATION_FILE_NAME, SceneContentPlugin, TerrainId};
+use feathrise_scene_content::{SCENE_VEGETATION_FILE_NAME, TerrainId};
+use feathrise_scene_content_facade::SceneContentPlugin;
 use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
 
 #[test]
