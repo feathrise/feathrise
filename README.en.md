@@ -2,7 +2,7 @@
 
 [简体中文](README.md) · **English**
 
-Feathrise is an open-source 3D editor built on Bevy. Build scenes, edit GLB models, animate objects and playtest in your own Rust project. The editor and your project load scenes through the same [Feathrise SDK](https://github.com/feathrise/feathrise_runtime).
+Feathrise is an open-source 3D editor built on Bevy. Build scenes, edit GLB models, animate objects and playtest in your Rust project. Both the editor and your project use the [Feathrise SDK](https://github.com/feathrise/feathrise_runtime) to load scenes.
 
 [Website](https://feathrise.github.io/en/) · [Download for Windows](https://feathrise.github.io/en/download/) · [Manuals by version](https://feathrise.github.io/en/docs/) · [Tutorials](https://feathrise.github.io/en/tutorials/) · [SDK guide](https://feathrise.github.io/en/api/) · [Run from source](#run-from-source)
 
@@ -10,7 +10,7 @@ Feathrise is an open-source 3D editor built on Bevy. Build scenes, edit GLB mode
 
 Create a project, open **Scenes** and create a startup scene. In **Scene Tree**, right-click the main scene and add a cube. Press `Ctrl+S` to save. Click **Run** in **Editor 3D** and use `WASD` to move the free camera. Running a project requires the [build tools](#run-from-source).
 
-The [development manual](https://feathrise.github.io/en/docs/next/) follows the source tree and includes unreleased features. For a preview, [choose the manual](https://feathrise.github.io/en/docs/) matching the version in **About**. Find older downloads and release notes on [GitHub Releases](https://github.com/feathrise/feathrise/releases).
+The [development manual](https://feathrise.github.io/en/docs/next/) includes unreleased features. For preview builds, [match the manual](https://feathrise.github.io/en/docs/) to the version in **About**. [Older downloads and release notes](https://github.com/feathrise/feathrise/releases)
 
 ## Scene Authoring, Modeling, and Rigging
 
@@ -24,7 +24,7 @@ Keyframe transforms, trigger clips from a region and combine camera shots, anima
 
 ### Project 3D Preview
 
-**Editor 3D → Run** launches the saved project. In compatible projects, **Project 3D** previews the current draft. Return to keep editing. Neither action saves automatically. [Projects and viewport modes](https://feathrise.github.io/en/docs/next/projects.html)
+**Editor 3D → Run** starts the saved project. In compatible projects, use **Project 3D** to preview drafts and **Return** to resume editing. Neither action saves automatically. [Projects and viewports](https://feathrise.github.io/en/docs/next/projects.html)
 
 ## High-Performance Terrain, Vegetation, and Water
 
@@ -38,7 +38,7 @@ Bevy Solari provides hybrid ray tracing on compatible devices. Enable DLSS or ex
 
 ## Bevy Version Compatibility
 
-The current source and [empty project template](templates/empty) use Bevy 0.20.1. The table lists the SDK paired with each preview release.
+The current source and [empty project template](templates/empty) use Bevy 0.20.1.
 
 | Bevy version | Feathrise editor version | `feathrise_runtime` SDK |
 | --- | --- | --- |
@@ -49,11 +49,11 @@ The current source and [empty project template](templates/empty) use Bevy 0.20.1
 
 ## Run from Source
 
-Install Rust/Cargo 1.97.1 or later. Windows builds also require the MSVC x64/x86 build tools and the Windows SDK. The linker is `rust-lld` from the Rust toolchain.
+Install Rust/Cargo 1.97.1 or later. Windows requires the MSVC x64/x86 build tools and Windows SDK, and uses Rust’s `rust-lld` linker.
 
 ### Local Development Across Repositories
 
-Use matching development revisions of the editor, [SDK](https://github.com/feathrise/feathrise_runtime), and [patches](https://github.com/feathrise/feathrise_patches). Place all three source trees under the same parent directory.
+Check out matching revisions of the editor, [SDK](https://github.com/feathrise/feathrise_runtime) and [patches](https://github.com/feathrise/feathrise_patches) under one parent directory.
 
 ```text
 feathrise/
@@ -61,7 +61,7 @@ feathrise_runtime/
 feathrise_patches/
 ```
 
-Run these commands in `feathrise/`. They create a local override from the [example](.cargo/local-sdk.example.toml) on first use and keep any existing configuration.
+Run in `feathrise/`. The script copies the [example](.cargo/local-sdk.example.toml) only if the local configuration is missing.
 
 ```powershell
 if (-not (Test-Path .cargo/local-dev.toml)) {
@@ -72,20 +72,20 @@ cargo check --locked -p feathrise_host
 cargo run --locked
 ```
 
-Local development uses a separate lockfile at `.local/sdk/Cargo.lock`. After changing the configuration, run `cargo metadata --locked --format-version 1` and check that the SDK and patch packages' `manifest_path` values point to the sibling source trees. The editor executable is `target/debug/feathrise.exe`.
+Local builds use `.local/sdk/Cargo.lock`. After configuration changes, use `cargo metadata --locked --format-version 1` to confirm the SDK and patch `manifest_path` values point to the sibling checkouts. The executable is `target/debug/feathrise.exe`.
 
-With this configuration, new projects inherit the local SDK and patch paths by default. Use `sdk-source.toml` to select a different source for new projects. Cargo configuration controls the editor build itself. The single-file distribution includes its own project template and lockfile. [Local configuration](docs/开发与验收.md#本地源码覆盖) · [SDK sources](https://feathrise.github.io/en/docs/next/config.html#sdk-sources)
+New projects inherit the local SDK and patch paths. `sdk-source.toml` overrides them only for new projects. Cargo configures the editor build. The single-file release embeds a project template and lockfile. [Local configuration](docs/开发与验收.md#本地源码覆盖) · [SDK sources](https://feathrise.github.io/en/docs/next/config.html#sdk-sources)
 
-The public source ships without the official Feathrise logo. The default build requires no branding assets. To build with branding assets you have permission to use, see [optional custom branding](docs/开发与验收.md#可选自有品牌构建).
+The public source omits the official Feathrise logo. Default builds need no branding assets. To use assets you have rights to, see [custom branding](docs/开发与验收.md#可选自有品牌构建).
 
 ## Developer Documentation
 
 [Authoring plugins and ABI](docs/作者插件.md) · [Development and validation](docs/开发与验收.md) · [Windows CI](docs/ci.md) · [Editor plugins](crates/feathrise_editor_authoring/src/lib.rs)
 
-`build.rs` and `build/` are build inputs. The editor repository tracks `Cargo.lock` and ignores the `target/` build cache, `.local/` validation artifacts, and machine-local dependency overrides.
+`build.rs` and `build/` are build inputs. Git tracks `Cargo.lock` and ignores the `target/` cache, `.local/` validation artifacts and local dependency overrides.
 
 First-party source code, tool icons, and test assets are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Support Feathrise
 
-If you like Feathrise, please consider giving it a star on GitHub. Your support motivates me to keep improving the project! [⭐ Visit the Feathrise repository](https://github.com/feathrise/feathrise)
+If you enjoy Feathrise, [star it on GitHub ⭐](https://github.com/feathrise/feathrise).
