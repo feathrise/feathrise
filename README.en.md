@@ -2,43 +2,43 @@
 
 [简体中文](README.md) · **English**
 
-Feathrise is an open-source 3D editor built on Bevy. Build scenes, edit GLB models, animate objects and playtest in your Rust project. Both the editor and your project use the [Feathrise SDK](https://github.com/feathrise/feathrise_runtime) to load scenes.
+**Feathrise is an open-source 3D editor built on Bevy.** Build scenes, edit GLB models and animate them in one workspace, then playtest in your own Rust project. The editor and your project load scenes with the same [Feathrise SDK](https://github.com/feathrise/feathrise_runtime).
 
-[Website](https://feathrise.github.io/en/) · [Download for Windows](https://feathrise.github.io/en/download/) · [Manuals by version](https://feathrise.github.io/en/docs/) · [Tutorials](https://feathrise.github.io/en/tutorials/) · [SDK guide](https://feathrise.github.io/en/api/) · [Run from source](#run-from-source)
+[**Download the Windows preview**](https://feathrise.github.io/en/download/) · [Website](https://feathrise.github.io/en/) · [Manuals](https://feathrise.github.io/en/docs/) · [Tutorials](https://feathrise.github.io/en/tutorials/) · [SDK guide](https://feathrise.github.io/en/api/) · [Run from source](#run-from-source)
 
 ## Quick Start
 
-Create a project, open **Scenes** and create a startup scene. In **Scene Tree**, right-click the main scene and add a cube. Press `Ctrl+S` to save. Click **Run** in **Editor 3D** and use `WASD` to move the free camera. Running a project requires the [build tools](#run-from-source).
-
-The [development manual](https://feathrise.github.io/en/docs/next/) includes unreleased features. For preview builds, [match the manual](https://feathrise.github.io/en/docs/) to the version in **About**. [Older downloads and release notes](https://github.com/feathrise/feathrise/releases)
-
-## Scene Authoring, Modeling, and Rigging
-
-Organize objects and subscenes in the scene tree. Edit meshes, UVs and materials, then rig and animate characters. [Modeling](https://feathrise.github.io/en/docs/next/modeling.html) · [Characters](https://feathrise.github.io/en/docs/next/character.html) · [Animation and state machines](https://feathrise.github.io/en/docs/next/animation.html)
+1. Create a project on the start page. Open **Scenes**, create a scene and choose **Use Current Scene as Startup Scene**.
+2. In **Scene Tree**, right-click the main scene, choose **New → Cube** and press `Ctrl+S` to save.
+3. Click **Run** in **Editor 3D** and use `WASD` to move the free camera. The first run requires the [build tools](#run-from-source).
 
 ### Scene Animation
 
-Keyframe transforms, trigger clips from a region and combine camera shots, animation and dialogue. [Build a lift](https://feathrise.github.io/en/tutorials/) · [Export a movie](https://feathrise.github.io/en/tutorials/cinematic.html)
+Turn the cube you just made into a [working lift](https://feathrise.github.io/en/tutorials/). Keyframe two heights and draw a trigger region. The platform rises as you approach and sinks back down when you leave. Combine camera shots, animation and dialogue to [make a short film](https://feathrise.github.io/en/tutorials/cinematic.html).
 
 ![Scene animation and keyframes in the 剑与侠客 project](docs/media/scene-animation-rendered.png)
 
 ### Project 3D Preview
 
-**Editor 3D → Run** starts the saved project. In compatible projects, use **Project 3D** to preview drafts and **Return** to resume editing. Neither action saves automatically. [Projects and viewports](https://feathrise.github.io/en/docs/next/projects.html)
+In compatible projects, switch to **Project 3D** to playtest unsaved changes, then click **Return** to keep editing. Neither action saves automatically. **Editor 3D → Run** starts the saved project. [Projects and viewports](https://feathrise.github.io/en/docs/next/projects.html)
+
+## Scene Authoring, Modeling, and Rigging
+
+Organize objects and subscenes in the scene tree and edit meshes, UVs and materials in place. Rig a character, paint skin weights, edit animations and use a state machine to switch between walking and running. [Modeling](https://feathrise.github.io/en/docs/next/modeling.html) · [Characters](https://feathrise.github.io/en/docs/next/character.html) · [Animation](https://feathrise.github.io/en/docs/next/animation.html)
 
 ## High-Performance Terrain, Vegetation, and Water
 
-Sculpt terrain, paint vegetation and lay out lakes, rivers and waterfalls. [Terrain and water guide](https://feathrise.github.io/en/docs/next/terrain.html)
+Sculpt hills, draw lakes, rivers and waterfalls, then paint vegetation along the banks. Terrain detail scales with distance, and GPU instancing draws grass in batches. [Terrain and water guide](https://feathrise.github.io/en/docs/next/terrain.html)
 
 ![Editing a lake and its shoreline in the 剑与侠客 project](docs/media/still-water-editing.jpg)
 
 ### Ray Tracing, DLSS, and FSR
 
-Bevy Solari provides hybrid ray tracing on compatible devices. Enable DLSS or experimental FSR using Cargo features. Availability depends on hardware, drivers and vendor components. [SDK requirements](https://github.com/feathrise/feathrise_runtime#构建与运行前提)
+Bevy Solari provides hybrid ray tracing on compatible devices. Enable DLSS or experimental FSR using Cargo features. Availability depends on hardware, drivers and vendor components. [SDK requirements](https://github.com/feathrise/feathrise_runtime/blob/main/README.en.md#build-and-runtime-requirements)
 
 ## Bevy Version Compatibility
 
-The current source and [empty project template](templates/empty) use Bevy 0.20.1.
+The current source and [empty project template](templates/empty) use Bevy 0.20.1. The [development manual](https://feathrise.github.io/en/docs/next/) includes unreleased features. For preview builds, choose the manual that matches the version in **About**. [Older downloads and release notes](https://github.com/feathrise/feathrise/releases)
 
 | Bevy version | Feathrise editor version | `feathrise_runtime` SDK |
 | --- | --- | --- |
@@ -74,18 +74,14 @@ cargo run --locked
 
 Local builds use `.local/sdk/Cargo.lock`. After configuration changes, use `cargo metadata --locked --format-version 1` to confirm the SDK and patch `manifest_path` values point to the sibling checkouts. The executable is `target/debug/feathrise.exe`.
 
-New projects inherit the local SDK and patch paths. `sdk-source.toml` overrides them only for new projects. Cargo configures the editor build. The single-file release embeds a project template and lockfile. [Local configuration](docs/开发与验收.md#本地源码覆盖) · [SDK sources](https://feathrise.github.io/en/docs/next/config.html#sdk-sources)
-
-The public source omits the official Feathrise logo. Default builds need no branding assets. To use assets you have rights to, see [custom branding](docs/开发与验收.md#可选自有品牌构建).
+New projects inherit the local SDK and patch paths. `sdk-source.toml` overrides them only for new projects. Cargo configures the editor build. [Local configuration](docs/开发与验收.md#本地源码覆盖) · [SDK sources](https://feathrise.github.io/en/docs/next/config.html#sdk-sources)
 
 ## Developer Documentation
 
 [Authoring plugins and ABI](docs/作者插件.md) · [Development and validation](docs/开发与验收.md) · [Windows CI](docs/ci.md) · [Editor plugins](crates/feathrise_editor_authoring/src/lib.rs)
 
-`build.rs` and `build/` are build inputs. Git tracks `Cargo.lock` and ignores the `target/` cache, `.local/` validation artifacts and local dependency overrides.
-
-First-party source code, tool icons, and test assets are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. See [third-party notices](THIRD_PARTY_NOTICES.md).
+Source license · [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) · [Third-party notices and assets](THIRD_PARTY_NOTICES.md)
 
 ## Support Feathrise
 
-If you enjoy Feathrise, [star it on GitHub ⭐](https://github.com/feathrise/feathrise).
+If you like Feathrise, please consider giving it a star on GitHub. Your support motivates me to keep improving the project! [⭐ Visit the Feathrise repository](https://github.com/feathrise/feathrise)
