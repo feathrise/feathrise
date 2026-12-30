@@ -1,6 +1,8 @@
 # Feathrise 第三方与资源说明
 
-Feathrise 自有源码采用根目录 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)，由使用者任选其一，包含本仓维护的模板源码。自有工具图标和测试素材适用相同双许可；当前公开源码不提供 Feathrise 正式 Logo，既有正式标识副本适用下述独立条件，不包含在源码双许可授权内。模板授权不替使用者选择其工程全部代码和素材的许可证。
+Feathrise 自有源码、模板源码、工具图标和测试素材采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可，可任选其一。模板授权不替使用者选择其工程全部代码和素材的许可证。
+
+公开源码不包含 Feathrise 正式 Logo。Logo 单独适用下文的品牌使用条件，不在源码双许可范围内。
 
 ## 工具图标与测试素材
 
@@ -8,23 +10,19 @@ Feathrise 自有源码采用根目录 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENS
 
 | 源码路径 | 内容 |
 | --- | --- |
-| [assets/icons/editor/](assets/icons/editor/) | 22 张工具、目录树及网格状态 PNG 图标 |
-| [tests/fixtures/](tests/fixtures/) | 模型与贴图验收资源及说明 |
-| [crates/feathrise_editor_scene/tests/fixtures/](crates/feathrise_editor_scene/tests/fixtures/) | 动画、蒙皮、资产引用和植被模型，以及建筑、院落、地表、植被、水域和笔刷测试参数 |
+| [assets/icons/editor/](assets/icons/editor/) | 41 张工具、目录树及网格状态 PNG 图标 |
+| [tests/fixtures/](tests/fixtures/) | 模型、贴图、资产引用和动画工作区测试文件及说明 |
+| [crates/feathrise_editor_scene/tests/fixtures/](crates/feathrise_editor_scene/tests/fixtures/) | 植被模型，以及建筑、院落、地表、植被、水域和笔刷测试参数 |
+| [crates/feathrise_editor_animation/tests/fixtures/](crates/feathrise_editor_animation/tests/fixtures/) | 动画与蒙皮测试模型及说明 |
+| [crates/feathrise_editor_animation_controller/tests/fixtures/](crates/feathrise_editor_animation_controller/tests/fixtures/) | 动画混合测试模型和控制器配置 |
 
 本项目使用这些素材进行测试，普通新建工程不会复制它们；这项使用方式不限制使用者按双许可复用素材。
 
 ## Feathrise 品牌使用条件
 
-当前公开源码不提供 Feathrise 正式 Logo（`feathrise-mark.png` 与 `feathrise.ico`），默认构建不需要这些文件。使用自己有权使用的品牌素材时，可按[可选自有品牌构建](docs/开发与验收.md#可选自有品牌构建)显式提供；该构建入口不授予 Feathrise 正式标识的使用权。
-
-此前已合法取得的正式标识副本继续按取得时适用的 `LicenseRef-Feathrise-Brand` 授权处理：可为构建原版 Feathrise 复制、保留，并随原版源码或构建产物原样分发，分发时须保留本品牌使用条件。已分发的官方原版程序中所含正式标识仍适用这项品牌专用许可，可按相同条件原样分发。
-
-该授权仅用于原版编辑器的构建与原样分发。修改标识，或在修改版、衍生产品及其他产品中使用这些正式标识，须另行取得作者授权；修改版和衍生产品可使用自有标识，并按源码及其他资源各自的许可使用和分发。
-
-停止在当前公开源码提供 Logo 不追溯撤回已取得副本的原有授权，也不表示已收回全部旧副本或清除远端历史。
-
-本授权不授予以 Feathrise／羽立的名称或标识暗示作者认可、官方背书或官方发布的权利。未明确授予的品牌资源权利由作者保留。
+- 可以在项目启动画面、致谢页或网站上展示 Feathrise Logo，以表明项目使用了 Feathrise。
+- 请勿将 Feathrise Logo 用作自己项目的标识，也不要暗示项目获得 Feathrise 官方认可或背书。
+- 缩放 Logo 或图标时，请保持原始宽高比。
 
 ## 第三方组件
 

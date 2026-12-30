@@ -10,7 +10,7 @@ Feathrise is an open-source 3D editor built on Bevy. Build scenes, edit GLB mode
 
 Create a project, open **Scenes** and create a startup scene. In **Scene Tree**, right-click the main scene and add a cube. Press `Ctrl+S` to save. Click **Run** in **Editor 3D** and use `WASD` to move the free camera. Running a project requires the [build tools](#run-from-source).
 
-The [development manual](https://feathrise.github.io/en/docs/next/) follows the source tree and includes unreleased features. For a preview, match the manual to the version in **About**. Find older downloads and release notes on [GitHub Releases](https://github.com/feathrise/feathrise/releases).
+The [development manual](https://feathrise.github.io/en/docs/next/) follows the source tree and includes unreleased features. For a preview, [choose the manual](https://feathrise.github.io/en/docs/) matching the version in **About**. Find older downloads and release notes on [GitHub Releases](https://github.com/feathrise/feathrise/releases).
 
 ## Scene Authoring, Modeling, and Rigging
 
@@ -84,7 +84,7 @@ The public source ships without the official Feathrise logo. The default build r
 
 `build.rs` and `build/` are build inputs. The editor repository tracks `Cargo.lock` and ignores the `target/` build cache, `.local/` validation artifacts, and machine-local dependency overrides.
 
-First-party source code, tool icons, and test assets are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. The official Feathrise logo has separate branding terms. [Branding terms and third-party notices](THIRD_PARTY_NOTICES.md)
+First-party source code, tool icons, and test assets are dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
 ## Support Feathrise
 

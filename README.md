@@ -10,7 +10,7 @@ Feathrise 是基于 Bevy 的开源 3D 编辑器。你可以搭建场景、编辑
 
 在开始页新建工程，打开「场景」并创建启动场景。在「场景树」右键主场景，新建立方体，按 `Ctrl+S` 保存。在「编辑器 3D」点「启动」，用 `WASD` 移动自由相机。首次运行工程需要[构建工具](#从源码启动)。
 
-[开发版手册](https://feathrise.github.io/docs/next/)跟随源码，包含尚未发行的功能。使用预览版时，请按「关于」中的版本号选择手册。历史安装包和发行说明见 [GitHub Releases](https://github.com/feathrise/feathrise/releases)。
+[开发版手册](https://feathrise.github.io/docs/next/)跟随源码更新，包含尚未发行的功能。使用预览版时，请按「关于」中的版本号[选择手册](https://feathrise.github.io/docs/)。历史安装包和发行说明见 [GitHub Releases](https://github.com/feathrise/feathrise/releases)。
 
 ## 场景制作、建模与角色
 
@@ -84,7 +84,7 @@ cargo run --locked
 
 `build.rs` 与 `build/` 是编译输入。`Cargo.lock` 随编辑器源码维护。构建缓存 `target/`、本地验收产物 `.local/` 和本机依赖覆盖均已忽略。
 
-自有源码、工具图标和测试素材采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可，可任选其一。品牌使用条件与第三方归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+自有源码、工具图标和测试素材采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE) 双许可，可任选其一。第三方归属见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
 
 ## 支持项目
 
