@@ -235,7 +235,9 @@ impl RetryFixture {
         assert_eq!(failure.rollback_targets(), [manifest.clone()]);
         assert_eq!(std::fs::read(&manifest).unwrap(), old_manifest);
         assert_eq!(std::fs::read(&water).unwrap(), old_water);
+        self.app.world_mut().resource_mut::<EditorAuthoringSession>().undo.set_saved_start(true);
         self.install_io_result(Err(DraftSaveError::from_transaction(&directory.path, failure)));
+        assert!(!self.app.world().resource::<EditorAuthoringSession>().undo.saved_start());
         assert!(self.water_in_flight(), "真实保存poll必须建立对应根/私有RollbackRestore门");
         assert!(!self.app.world().resource::<EditorAuthoringSession>().saving);
         assert_eq!(self.app.world().resource::<EditorAuthoringSession>().successful_save_sequence, 0);

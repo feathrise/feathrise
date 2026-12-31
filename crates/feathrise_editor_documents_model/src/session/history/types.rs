@@ -68,4 +68,5 @@ pub struct DocumentHistory {
     pub(super) bytes: usize, // 相邻Arc虽共享，仍逐条保守计费，不为了精确去重扫描全文。
     pub(super) group: Option<TypingGroup>,
     pub(super) content_revision: Option<u64>, // None时沿用文档初始/既有修订。
+    pub(super) save_unverified: bool, // 只读提示与正文的保存修订、脏位分开。
 }

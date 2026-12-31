@@ -219,7 +219,14 @@ pub(super) fn mount(world: &mut World) {
         let project = slot(ChromeSlot::Project);
         let modes = slot(ChromeSlot::Modes);
         let profile = slot(ChromeSlot::Profile);
+        let history = find(Item::History);
         let more = popup(world, Menu::More);
+        // 独立窗口把只读列表入口常驻在“更多”；F12 仍使用原顶栏里的同一个按钮。
+        if let Some(history) = history {
+            flatten_button(world, history, None);
+            menu_style(world, history, true);
+            world.entity_mut(more).add_child(history);
+        }
         let more_toggle = button(
             world,
             ChromeButton::Toggle(Menu::More),

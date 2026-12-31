@@ -22,14 +22,15 @@ impl super::EditorSceneDraft {
 }
 
 /// 同名场景重开时作者修订可能相同。只有两侧原栈都未换代，才仍是发起操作的会话。
-struct HistoryRevision {
+#[derive(Clone)]
+pub(crate) struct HistoryRevision {
     revision: u64,
     undo: Arc<()>,
     redo: Arc<()>,
 }
 
 impl HistoryRevision {
-    fn current(&self, session: &EditorAuthoringSession) -> bool {
+    pub(crate) fn current(&self, session: &EditorAuthoringSession) -> bool {
         self.revision == session.revision && Arc::ptr_eq(&self.undo, session.undo.revision())
             && Arc::ptr_eq(&self.redo, session.redo.revision())
     }
@@ -98,7 +99,7 @@ impl EditorAuthoringSession {
         true
     }
 
-    fn domain_history_revision(&self) -> HistoryRevision {
+    pub(crate) fn domain_history_revision(&self) -> HistoryRevision {
         HistoryRevision {
             revision: self.revision,
             undo: self.undo.revision().clone(),

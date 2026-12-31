@@ -1,7 +1,6 @@
 //! 一次显式保存的不可变文件快照、轻量回执及报告；路径代次和内容保存点分别核验。
 
-use super::super::types::{DiskIdentity, SourceKey};
-use feathrise_editor_core::save_report::SaveState;
+use super::super::types::{DiskIdentity, SaveFailure, SourceKey};
 use std::sync::Arc;
 
 pub enum SaveScope {
@@ -22,7 +21,7 @@ pub struct FileReceipt {
     pub index: usize,
     pub key: SourceKey,
     pub revision: u64,
-    pub result: Result<DiskIdentity, (SaveState, String)>,
+    pub result: Result<DiskIdentity, SaveFailure>,
 }
 
 pub struct SaveReply {

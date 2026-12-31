@@ -174,7 +174,8 @@ pub(in crate::ui::asset_preview) fn mesh_owns_document(mesh: &MeshEditState, doc
 /// 顶栏和网格手势结束时都按同一工作台、文件版本与历史游标判断保存资格。
 pub(crate) struct GlbCommand<'a> {
     tab: Option<u64>,
-    session: &'a Session,
+    pub(in crate::ui) session: &'a Session,
+    pub(in crate::ui) path: &'a Path,
     pub(crate) mesh_owned: bool,
     pub(crate) status: UiDocumentCommandStatus,
 }
@@ -238,7 +239,7 @@ fn glb_status<'a>(
         else if previewing_fix || animation.owns_mouse() { Some("请先结束当前动画操作") }
         else if !author && pose { Some("请先插入或还原当前临时姿势") }
         else { None };
-    Some(GlbCommand { tab: animation_target.map(|(id, _)| id), session, mesh_owned: editing.is_some(),
+    Some(GlbCommand { tab: animation_target.map(|(id, _)| id), session, path: relative, mesh_owned: editing.is_some(),
         status: UiDocumentCommandStatus { dirty, undo, redo, saving: busy, blocked, source_changed,
             mesh_confirming: editing.is_some_and(|mesh| mesh.confirming()) } })
 }
@@ -321,7 +322,42 @@ impl DocumentCommands<'_> {
             .then_some(documents)
     }
 
+    /// 普通中央正文也可只读查看自己的记录，输入与撤销仍由原生控件接收。
+    pub(in crate::ui) fn history_text(&self) -> Option<&Document> {
+        if let Some(documents) = self.text_document() {
+            return documents.current();
+        }
+        let documents = self.documents.as_deref()?;
+        let doc = documents.current()?;
+        (self.workspace.as_ref()?.active_tab == PresetWorkspaceTab::Document
+            && documents.in_center() && documents.visible
+            && documents.expanded.as_ref().is_none_or(|tab| tab.path == doc.path))
+            .then_some(doc)
+    }
+
+    pub(in crate::ui) fn local_history_text(&self) -> Option<&Document> {
+        self.documents.as_deref().filter(|docs| docs.visible)?.current()
+    }
+
+    /// 没有可执行命令的独立模型仍有只读游标。只接受已实际显示的对应文档，不给顶栏新增写权限。
+    pub(in crate::ui) fn displayed_glb_history(&self) -> Option<(&str, &Session)> {
+        let media = self.media.as_deref()?;
+        let path = feathrise_editor_animation_model::media::central_glb(media, self.workspace.as_ref()?.active_tab)?;
+        let animation = self.animation.as_deref()?;
+        let preview = self.preview.as_deref()?;
+        if animation.rig_preview.is_some() || preview.external_preview.is_some() || preview.selected_path.as_deref() != Some(path) {
+            return None;
+        }
+        let session = animation.sessions.get(&self.documents.as_ref()?.asset_root().join(path))?;
+        preview.displayed_model_document(&session.document)?;
+        Some((path, session))
+    }
+
     pub(in crate::ui) fn status(&self) -> Option<super::types::UiDocumentCommandStatus> {
+        self.button_status(false)
+    }
+
+    pub(in crate::ui) fn button_status(&self, menu: bool) -> Option<super::types::UiDocumentCommandStatus> {
         let documents = self.documents.as_deref()?;
         let mut status = if self.cinematic_active() {
             status(documents, self.studio.as_deref()).unwrap_or(UiDocumentCommandStatus {
@@ -334,7 +370,7 @@ impl DocumentCommands<'_> {
         } else {
             self.glb()?.status
         };
-        if self.text_guard.as_ref().is_some_and(|guard| guard.block_shortcuts) {
+        if !menu && self.text_guard.as_ref().is_some_and(|guard| guard.block_shortcuts) {
             status.blocked = Some("请先确认中文输入或等待粘贴完成");
         }
         Some(status)
@@ -555,6 +591,7 @@ mod tests {
 
     #[test]
     fn glb_header_history_stays_with_active_author_source() {
+        use crate::ui::action_availability::EditorActionInputs;
         use feathrise_editor_animation_model::{
             data::tests::test_document,
             media::{AssetPreviewModelSession, AssetPreviewPhase, ExpandedAssetPreview},
@@ -593,6 +630,11 @@ mod tests {
             let undo = app.world_mut().spawn((SceneEditorActionButton(EditorAction::Undo), EditorButtonClick::default())).id();
             let save = app.world_mut().spawn((SceneEditorActionButton(EditorAction::Save), EditorButtonClick::default())).id();
             app.update();
+            let shown = app.world_mut().run_system_once(|inputs: EditorActionInputs, editor: Res<SceneEditorState>| {
+                let history = inputs.history(&inputs.snapshot(&editor, None)).unwrap();
+                (history.title().to_owned(), history.cursor, history.saved())
+            }).unwrap();
+            assert_eq!(shown, (motion.to_owned(), 1, Some(0)));
             app.world_mut().entity_mut(undo).insert(EditorButtonClick::triggered());
             app.update();
             {

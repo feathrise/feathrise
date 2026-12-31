@@ -643,6 +643,7 @@ pub(crate) fn poll_draft_load(
                     "。已采用主 GLB 名称“{}”，保存后同步目录和清单", draft.manifest.display_name
                 ));
             }
+            let fresh = cached_document.is_none();
             crate::ui::scene_documents::restore_document(
                 &mut documents,
                 cached_document,
@@ -652,6 +653,9 @@ pub(crate) fn poll_draft_load(
                 authoring_retirement.as_mut().map(|state| &mut **state),
                 global_environment.dirty,
             ); // 缓存也经过同一预览回收与草稿采用路径，完整历史就绪后才恢复作者状态。
+            if fresh {
+                session.confirm_history_start(&editor);
+            }
             if let Some(draft) = session.draft.as_ref() {
                 super::placement_deletion::register_document(&mut commands, &draft.scene_id, &session.placement_deletions);
             }

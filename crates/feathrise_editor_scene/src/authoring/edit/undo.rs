@@ -7,8 +7,8 @@ use bevy::prelude::*; // ECS资源、资产句柄与预览实体命令。
 #[cfg(test)]
 use feathrise_scene::ScenePlacementInstance;
 
-use super::{attach_patch_preview, patch_preview_parent, placement_record_bounds,
-    refresh_owned_portal_preview, spawn_placement_preview, spawn_portal_preview}; // 重做放置与名称撤销复用正式预览构造路径。
+use super::{patch_preview_parent, placement_record_bounds,
+    refresh_owned_portal_preview, spawn_portal_preview}; // 重做放置与名称撤销复用正式预览构造路径。
 use crate::authoring::resources::SurfaceBrushStroke; // 共享写侧等待的地表笔划必须先完整收口才能转移历史栈。
 use crate::authoring::placement_pose::placement_record_frame; // 删除方向也先证明补丁来源，不能绕过无显式对象表的旧主地形校验。
 use crate::authoring::resources::{
@@ -335,7 +335,7 @@ pub(crate) fn apply_undo_redo(
     let Some(entry) = stack.entries().last().cloned() else { return };
     let command = entry.unscoped();
     let mut refresh_surface = false;
-    let mut placement_world_update = None; // 变换撤销及已有记录删除/恢复在借用结束后定向同步可见根。
+    let mut placement_world_update = None; // 源网格重建与伴随摆放需要先取得新的作者文件。
     let mut courtyard_world_updates = None; // 整组成员先原子采用作者数组，修订发布后再排队同步画面。
     let mut portal_preview_update = None; // 名称撤销/重做在草稿借用结束后替换未保存Billboard。
     let global_environment_changed = command.is_global_environment(); // 应用后使用独立脏状态与修订推进。
@@ -348,6 +348,13 @@ pub(crate) fn apply_undo_redo(
             }
             // 记录与预览属于不同字段，回放仍借用同一条命令。
             let session = &mut *session;
+            // 先核实可复用的碰撞根，再交换作者记录和地基。根换源时同一笔历史不应部分生效。
+            let mut restore_root = |session: &mut EditorAuthoringSession, record: &feathrise_scene_content::ScenePlacementRecord, bounds| {
+                crate::ui::placement_transform::sync_placement_record_world_with_terrain(
+                    &mut commands, &asset_server, session, &root_index, &placement_roots,
+                    record, bounds, true, true, &terrain_queries,
+                )
+            };
             let draft = session
                 .draft
                 .as_mut()
@@ -404,15 +411,8 @@ pub(crate) fn apply_undo_redo(
                         let bounds = placement_record_bounds(draft, record)?;
                         record.validated_transform(&draft.scene_id, bounds)?;
                         patch_preview_parent(draft, &terrain_queries, record)?;
-                        draft.placements.placements.push(record.clone());
-                        let entity = spawn_placement_preview(
-                            &mut commands,
-                            &asset_server,
-                            &draft.scene_id,
-                            record,
-                        ); // 重做预览必须冻结当前草稿SceneId及完整来源记录。
-                        attach_patch_preview(&mut commands, draft, &terrain_queries, entity, record)?;
-                        session.placement_previews.insert(record.id.clone(), entity);
+                        restore_root(session, record, bounds)?;
+                        session.draft.as_mut().unwrap().placements.placements.push(record.clone());
                     }
                 }
                 EditorCommand::PlacementRemoved {
@@ -434,19 +434,8 @@ pub(crate) fn apply_undo_redo(
                         {
                             return Err("被删资产原下标或稳定ID已失效，拒绝错误恢复".to_owned());
                         }
-                        draft.placements.placements.insert(*index, record.clone()); // 恢复原顺序，场景树和后续记录下标稳定。
-                        if *had_author_preview {
-                            let entity = spawn_placement_preview(
-                                &mut commands,
-                                &asset_server,
-                                &draft.scene_id,
-                                record,
-                            ); // 原本未保存的新资产由撤销重新生成作者Scene0预览。
-                            attach_patch_preview(&mut commands, draft, &terrain_queries, entity, record)?;
-                            session.placement_previews.insert(record.id.clone(), entity); // 稳定ID恢复精确预览所有权。
-                        } else {
-                            placement_world_update = Some((record.clone(), bounds, true, true)); // 已有正式根恢复可见；缺根时补作者预览。
-                        }
+                        restore_root(session, record, bounds)?;
+                        session.draft.as_mut().unwrap().placements.placements.insert(*index, record.clone());
                     } else {
                         draft
                             .placements
@@ -529,14 +518,14 @@ pub(crate) fn apply_undo_redo(
                     let bounds = placement_record_bounds(draft, desired)?;
                     desired.validated_transform(&draft.scene_id, bounds)?;
                     patch_preview_parent(draft, &terrain_queries, desired)?;
-                    let record = draft
+                    draft
                         .placements
                         .placements
-                        .get_mut(*record_index)
+                        .get(*record_index)
                         .filter(|record| record.id == desired.id)
                         .ok_or_else(|| "摆放数组下标或稳定ID已失效，拒绝串写".to_owned())?;
-                    *record = desired.clone(); // 作者JSON和稍后的当前世界覆盖来自同一个完整快照。
-                    placement_world_update = Some((desired.clone(), bounds, true, true)); // 水体和纯变换撤销都恢复完整可见Transform。
+                    restore_root(session, desired, bounds)?;
+                    session.draft.as_mut().unwrap().placements.placements[*record_index] = desired.clone();
                 }
                 EditorCommand::BuildingTerrainChanged(change) => {
                     let terrain_len = if change.heights.is_empty() {
@@ -591,6 +580,9 @@ pub(crate) fn apply_undo_redo(
                                     .any(|current| current.id == record.id)
                             {
                                 return Err("联合新增建筑的重做数组身份已经失效".to_owned());
+                            } else {
+                                let bounds = placement_record_bounds(draft, record)?;
+                                restore_root(session, record, bounds)?;
                             }
                         }
                         BuildingPlacementChange::Changed {
@@ -609,13 +601,15 @@ pub(crate) fn apply_undo_redo(
                                     "联合移动建筑的数组下标或完整起点已经失效".to_owned(),
                                 );
                             }
-                            draft
+                            let bounds = draft
                                 .manifest
                                 .world_bounds()
                                 .ok_or_else(|| "恢复联合建筑变换时场景世界范围无效".to_owned())?;
+                            restore_root(session, if undoing { before } else { after }, bounds)?;
                         }
                     }
 
+                    let draft = session.draft.as_mut().unwrap();
                     if !change.heights.is_empty() {
                         let mesh = Arc::make_mut(
                             draft
@@ -646,13 +640,6 @@ pub(crate) fn apply_undo_redo(
                                 }
                             } else {
                                 draft.placements.placements.push(record.clone());
-                                let entity = spawn_placement_preview(
-                                    &mut commands,
-                                    &asset_server,
-                                    &draft.scene_id,
-                                    record,
-                                );
-                                session.placement_previews.insert(record.id.clone(), entity);
                             }
                         }
                         BuildingPlacementChange::Changed {
@@ -663,12 +650,6 @@ pub(crate) fn apply_undo_redo(
                             let desired = if undoing { before } else { after };
                             let current = &mut draft.placements.placements[*record_index];
                             *current = desired.clone(); // 地形已完整写入后，建筑侧不会再遇到可失败分支。
-                            let bounds = draft
-                                .manifest
-                                .world_bounds()
-                                .expect("上方已预检联合建筑世界范围");
-                            placement_world_update =
-                                Some((desired.clone(), bounds, true, true));
                         }
                     }
                 }
@@ -677,10 +658,6 @@ pub(crate) fn apply_undo_redo(
                         deletion_preparation.retire(wall.apply(draft, &mut courtyard_state));
                         return Ok(());
                     }
-                    let bounds = draft
-                        .manifest
-                        .world_bounds()
-                        .ok_or_else(|| "恢复院落时场景世界范围无效".to_owned())?; // 全组使用同一冻结清单范围。
                     // 先证明全部补丁来源和恢复所需父级；失败不能先删除成员或留下只有局部姿态的悬空预览。
                     for (_, record) in &change.removed {
                         placement_record_frame(draft, record)?;
@@ -697,15 +674,7 @@ pub(crate) fn apply_undo_redo(
                     for (_, before, after) in &change.changed {
                         patch_preview_parent(draft, &terrain_queries, if undoing { before } else { after })?;
                     }
-                    let updates = courtyard::apply_courtyard_batch_records_by_source(
-                        &mut draft.placements.placements, // 预检通过后才一次修改全部成员。
-                        change, // 命令持有完整前后成员快照。
-                        undoing, // 撤销移除尾段，重做按原顺序恢复。
-                        &draft.scene_id, // 任何成员都不能落在另一个场景的范围上。
-                        bounds, // 坏变换在整组写入前拒绝。
-                        draft.manifest.terrains.as_deref(),
-                    )?;
-                    courtyard_world_updates = Some(updates); // 离开草稿可变借用后按固定预算同步ECS根。
+                    courtyard_world_updates = Some(change.apply_records(draft, undoing)?);
                     if let Some(deletion) = &change.glb_delete {
                         let pending = std::sync::Arc::make_mut(&mut draft.glb_deletions);
                         if undoing { pending.remove(&deletion.placement_id); }
@@ -1173,10 +1142,7 @@ pub(crate) fn apply_undo_redo(
             &mut commands,
             &mut courtyard_state, // 唯一队列受最多十六根每帧的消费预算约束。
             &session,             // 使用本次结构修订后的场景身份冻结迟到校验。
-            updates
-                .into_iter()
-                .map(|update| (update.index, update.record, update.visible))
-                .collect(), // 所有成员先入队，不在本帧逐根扫描或写ECS。
+            updates, // 所有成员先入队，不在本帧逐根扫描或写ECS。
         );
     }
 }

@@ -135,10 +135,26 @@ pub(in crate::ui) fn property_button(
 }
 
 fn action_button(label: &str, action: PlacementTransformAction) -> impl Scene {
-    property_button(label, SceneEditorPlacementTransformActionButton(action), 0.0)
+    // 英文 Keep Original 在默认检查器的三等分列中会折行，给中列留足一行并保留原按钮高度。
+    let width = if matches!(action, PlacementTransformAction::DisplayLodOriginal | PlacementTransformAction::CollisionLodOriginal) {
+        94.0
+    } else { 0.0 };
+    property_button(label, SceneEditorPlacementTransformActionButton(action), width)
 }
 
 pub(in crate::ui) use feathrise_editor_scene_model::viewport::property_button_visual;
+
+#[derive(Component, Clone, Default)]
+pub(crate) struct MixedMode;
+
+fn mixed_mode(section: PlacementPropertiesSection) -> impl Scene {
+    bsn! {
+        MixedMode ~{section} Text("多个值") @feathrise_editor_ui::localization::label_scene("多个值")
+        TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
+            font_size: px(ui_metrics::FONT_CONTROL) }
+        TextColor(colors::TEXT_ACCENT) Node { display: Display::None, flex_shrink: 0.0 }
+    }
+}
 
 /// 所有对象共用这九个数值框。场景与源文件只提供各自的静态属性和写回目标。
 pub(in crate::ui) fn placement_transform_panel(material_slots: impl Scene) -> impl Scene {
@@ -246,6 +262,7 @@ pub(in crate::ui) fn placement_transform_panel(material_slots: impl Scene) -> im
                 Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
                 Children [
                     @crate::ui::context_help::section_header("显示 LOD", "按屏幕误差自动选档。预览 LOD 显示实际三角线、档位和面数；关闭三角线，可在同一镜头用“对照原始”比较显示开销。全局开关控制简化。骨骼和形态目标保持原始。")--
+                    @mixed_mode(PlacementPropertiesSection::DisplayLod)--
                     Node { width: percent(100), column_gap: px(3), flex_shrink: 0.0 }
                     Children [
                         @action_button("继承全局", PlacementTransformAction::DisplayLodInherit)--
@@ -271,6 +288,7 @@ pub(in crate::ui) fn placement_transform_panel(material_slots: impl Scene) -> im
                 Node { width: percent(100), min_width: px(0), flex_direction: FlexDirection::Column, row_gap: px(3), flex_shrink: 0.0 }
                 Children [
                     @crate::ui::context_help::section_header("碰撞 LOD", "碰撞精度独立于显示和相机，安全近区至少32米。保持原始只停止减面，不关闭碰撞；自定义也受全局碰撞LOD开关约束，默认关闭简化。盒碰撞、建筑专用碰撞等安全形状保持原实现。")--
+                    @mixed_mode(PlacementPropertiesSection::CollisionLod)--
                     Node { width: percent(100), column_gap: px(3), flex_shrink: 0.0 }
                     Children [
                         @action_button("继承全局", PlacementTransformAction::CollisionLodInherit)--

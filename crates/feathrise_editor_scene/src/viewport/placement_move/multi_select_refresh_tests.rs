@@ -5,6 +5,7 @@ use crate::ui::gltf_browser::EditorGltfMeshSelection;
 
 #[test]
 fn multi_selection_refresh_after_undo_add_restores_single_properties_and_handle() {
+    use crate::ui::placement_transform::PlacementPropertiesSection as Section;
     let (mut app, [first, _], node, _) = group_app();
     undo_resources(&mut app);
     box_systems(&mut app);
@@ -25,6 +26,8 @@ fn multi_selection_refresh_after_undo_add_restores_single_properties_and_handle(
         crate::ui::placement_transform::SceneEditorPlacementTransformPanel,
         Node { display: Display::None, ..default() },
     )).id(); // 使用正式属性面板系统判断完整实例是否恢复，不能只断言内部选集长度。
+    let [transform, display, collision] = [Section::Transform, Section::DisplayLod, Section::CollisionLod]
+        .map(|section| app.world_mut().spawn((section, Node { display: Display::None, ..default() }, ChildOf(panel))).id());
     {
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
         let added = session.draft.as_ref().unwrap().placements.placements[1].clone();
@@ -43,7 +46,11 @@ fn multi_selection_refresh_after_undo_add_restores_single_properties_and_handle(
     step(&mut app, node, max); // 静默帧归还框选鼠标，Ctrl+Z才有正式输入资格。
     assert_eq!(app.world().resource::<PlacementSelectionSet>().members.len(), 2);
     assert!(app.world().resource::<EditorGltfBrowserState>().selected_placement_id.is_none());
-    assert_eq!(app.world().get::<Node>(panel).unwrap().display, Display::None);
+    // 双选复用原属性面板，只开放两项共同 LOD，不能借用任一单体的变换目标。
+    for row in [panel, display, collision] {
+        assert_eq!(app.world().get::<Node>(row).unwrap().display, Display::Flex);
+    }
+    assert_eq!(app.world().get::<Node>(transform).unwrap().display, Display::None);
     {
         let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
         keys.press(KeyCode::ControlLeft);
@@ -76,6 +83,7 @@ fn multi_selection_refresh_after_undo_add_restores_single_properties_and_handle(
         "撤销新增后，剩余单项必须重新成为完整资产属性与手柄的正式目标",
     );
     assert_eq!(app.world().get::<Node>(panel).unwrap().display, Display::Flex);
+    assert_eq!(app.world().get::<Node>(transform).unwrap().display, Display::Flex);
     assert_eq!(
         app.world().resource::<LayerCandidateState>().selected,
         Some(LayerTarget::Placement(record().id)),

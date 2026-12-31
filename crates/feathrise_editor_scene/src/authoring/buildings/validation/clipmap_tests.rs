@@ -139,10 +139,10 @@ fn clipmap_foundation_rejects_excess_slope_and_incomplete_corner_samples() {
 fn clipmap_save_audit_checks_saved_root_against_the_same_complete_five_points() {
     let request = request(90.);
     let sampler = PlacementTerrainSampler::from_clipmap_samples([7; 7], samples(&request));
-    assert!(audit_existing_buildings(&indexed(&request, 12.), &sampler, bounds()).is_none());
+    assert_eq!(audit_existing_buildings(&indexed(&request, 12.), &sampler, 0), Ok(None));
     assert!(
-        audit_existing_buildings(&indexed(&request, 99.), &sampler, bounds())
-            .unwrap()
+        audit_existing_buildings(&indexed(&request, 99.), &sampler, 0)
+            .unwrap_err()
             .contains("根高度")
     );
 }

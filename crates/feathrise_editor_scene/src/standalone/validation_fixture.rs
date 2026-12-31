@@ -101,6 +101,15 @@ use std::{
 
 const POSITION: [f32; 3] = [4.0, 1.0, 0.0];
 
+/// 布局验收须等到操作系统的客户区与 Bevy 的请求一致，再读取实际控件和截图。
+#[cfg(feature = "validation")]
+pub(super) fn native_window(window: Entity) -> Result<(UVec2, bool), String> {
+    bevy::winit::WINIT_WINDOWS.with_borrow(|windows| windows.get_window(window).map(|window| {
+        let size = window.inner_size();
+        (UVec2::new(size.width, size.height), window.is_maximized())
+    })).ok_or_else(|| "布局验收缺少原生主窗口".into())
+}
+
 /// 窗口后端可能覆盖合成事件。场景和模型验收都要求窗口与画布实际采到同一物理像素。
 #[cfg(feature = "validation")]
 pub(crate) fn canvas_sampled_cursor<C: Component>(world: &mut World, window: Entity, cursor: bevy::math::DVec2) -> bool {
@@ -268,8 +277,11 @@ pub struct SavedEditProof {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub save_files: Vec<serde_json::Value>,
     #[cfg(feature = "validation")]
-    #[serde(skip)]
     final_ticket: u64,
+    /// 整平地基先写高度，再保存场景。两次回执分别核验，即使两张票的数值相同。
+    #[cfg(feature = "validation")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    height_ticket: Option<u64>,
     pub author_revision_before: u64,
     pub author_revision_after: u64,
     pub draft_clean: bool,
@@ -383,7 +395,7 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
     let choose_glb = false;
     #[cfg(feature = "validation")]
     let without_cube = choose_glb || (scene_tree::enabled()
-        && (scene_tree::blender_handoff_only() || scene_tree::materials_only() || scene_tree::placement_copy_only()));
+        && (scene_tree::blender_handoff_only() || scene_tree::materials_only() || scene_tree::placement_copy_only() || scene_tree::history_only()));
     #[cfg(not(feature = "validation"))]
     let without_cube = choose_glb;
     let session = world.resource::<EditorAuthoringSession>();
@@ -435,6 +447,8 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
         save_files: Vec::new(),
         #[cfg(feature = "validation")]
         final_ticket: 0,
+        #[cfg(feature = "validation")]
+        height_ticket: None,
         author_revision_before: revision,
         author_revision_after: revision,
         draft_clean: false,
@@ -657,6 +671,8 @@ fn drive(world: &mut World) {
                 let projection = world.get_resource::<crate::ui::scene_source_glb::SceneProjection>()
                     .map_or_else(|| "无场景投影".into(), |projection| projection.validation_status(world));
                 format!("；网格状态：{mesh}；场景投影：{projection}")
+            } else if matches!(phase, Phase::SceneTree(scene_tree::Step::History)) {
+                scene_tree::history::diagnostic(world)
             } else { String::new() };
             #[cfg(not(feature = "validation"))]
             let detail = String::new();
@@ -744,7 +760,7 @@ fn drive(world: &mut World) {
                             // 只等松手后的快捷键回执。若请求丢失，禁止通过末尾保存按钮补写。
                             fixture.phase = Phase::Saving;
                         } else if scene_tree::air_wall_only() || scene_tree::mesh_drag_only() || scene_tree::native_mesh_only()
-                            || scene_tree::blender_handoff_only() || scene_tree::materials_only() || scene_tree::placement_copy_only() {
+                            || scene_tree::blender_handoff_only() || scene_tree::materials_only() || scene_tree::placement_copy_only() || scene_tree::history_only() {
                             fixture.phase = Phase::SaveButton;
                         } else {
                             begin_geometry_unification(world, fixture);
@@ -835,7 +851,10 @@ fn drive(world: &mut World) {
                 let proof = fixture.proof.as_mut().unwrap();
                 proof.final_save_sequence_before = world.resource::<EditorAuthoringSession>().successful_save_sequence;
                 #[cfg(feature = "validation")]
-                if scene_tree::placement_copy_only() {
+                if scene_tree::placement_copy_only() || scene_tree::history_only() {
+                    if !crate::ui::asset_preview::documents::validation::bound_to_scene(world, entity) { return; }
+                    proof.height_ticket = scene_tree::history_only().then(||
+                        world.resource::<crate::authoring::SparseTerrainAuthoringState>().validation_ticket());
                     proof.final_ticket = world.resource::<DraftSaveTask>().ticket.wrapping_add(1);
                 }
                 world.entity_mut(entity).insert((UiInteraction::Pressed, feathrise_editor_ui::EditorButtonClick::triggered()));
@@ -866,8 +885,9 @@ fn drive(world: &mut World) {
                 proof.handoff_complete = !handoff;
                 if clean && !handoff {
                     #[cfg(feature = "validation")]
-                    if scene_tree::placement_copy_only() {
-                        match super::save_receipts::scene_save_files(world, &proof.scene_id, proof.author_revision_after, proof.final_ticket, None) {
+                    if scene_tree::placement_copy_only() || scene_tree::history_only() {
+                        match super::save_receipts::scene_save_files(world, &proof.scene_id,
+                            proof.author_revision_after, proof.final_ticket, proof.height_ticket) {
                             Ok(Some(files)) => proof.save_files = files,
                             Ok(None) => { fixture.phase = Phase::Saving; return; }
                             Err(error) => { fail(&mut fixture, error); return; }

@@ -333,6 +333,10 @@ fn batch_save_invalid_json_external_changes_and_readonly_each_fail_without_stopp
     assert_eq!(rows[2].detail.as_ref(), Some(&report.files[2].detail));
     let docs = app.world().resource::<DocumentState>();
     assert!(docs.documents[1..4].iter().all(|doc| doc.dirty()));
+    assert_eq!(docs.documents[1].history_save_point(), Some(0), "语法拒绝保留原正文保存点");
+    assert_eq!(docs.documents[2].saved_revision, 0);
+    assert_eq!(docs.documents[2].history_save_point(), None);
+    assert_eq!(docs.documents[4].history_save_point(), Some(1));
     assert!(!docs.documents[4].dirty());
     assert!(std::fs::read_dir(&f.root).unwrap().all(|entry| {
         !entry
@@ -589,6 +593,34 @@ fn batch_save_inflight_undone_sessions_are_not_evicted_or_closed_as_unmodified()
 }
 
 #[test]
+fn batch_save_and_single_save_revoke_history_if_bound_asset_root_disappears() {
+    for batch in [false, true] {
+        let f = Fixture::new();
+        let assets = f.root.join("assets");
+        std::fs::create_dir(&assets).unwrap();
+        let mut doc = f.doc("assets/notes.md", "old", "draft");
+        doc.path = "notes.md".into();
+        assert_eq!(doc.history_save_point(), Some(0));
+        let mut app = f.app(vec![doc]);
+        {
+            let mut docs = app.world_mut().resource_mut::<DocumentState>();
+            docs.root = assets.clone();
+            docs.project_root = Some(f.root.clone());
+        }
+        std::fs::rename(&assets, f.root.join("moved")).unwrap();
+        if batch { request(&mut app, SaveScope::All); }
+        else { app.world_mut().resource_mut::<DocumentState>().request_save(); }
+        settle(&mut app);
+        let doc = &app.world().resource::<DocumentState>().documents[0];
+        assert!(doc.status.contains("核验资产目录") && doc.dirty());
+        assert_eq!(doc.history_save_point(), None);
+        assert_eq!(doc.source_text(), "draft");
+        assert_eq!(f.read("moved/notes.md"), "old");
+        assert!(!assets.exists());
+    }
+}
+
+#[test]
 fn batch_save_over_byte_limit_fails_only_that_file() {
     let f = Fixture::new();
     let docs = vec![
@@ -596,8 +628,16 @@ fn batch_save_over_byte_limit_fails_only_that_file() {
         f.doc("later.txt", "old", "saved"),
     ];
     let mut app = f.app(docs);
+    // 单项在共用写入层检查编码字节数，批量在写入前预检。两者都没核验或改写原文件。
+    app.world_mut().resource_mut::<DocumentState>().request_save();
+    settle(&mut app);
+    let big = &app.world().resource::<DocumentState>().documents[0];
+    assert!(big.dirty() && big.status.contains("256 KiB"));
+    assert_eq!(big.history_save_point(), Some(0));
+    assert_eq!(f.read("big.txt"), "old");
     request(&mut app, SaveScope::All);
     settle(&mut app);
+    assert_eq!(app.world().resource::<DocumentState>().documents[0].history_save_point(), Some(0));
     assert_eq!(f.read("big.txt"), "old");
     assert_eq!(f.read("later.txt"), "saved");
     assert!(app.world().resource::<DocumentState>().documents[0].dirty());
@@ -625,6 +665,7 @@ fn batch_save_failed_json_can_be_fixed_and_retried_without_saving_clean_success_
     assert_eq!(report.files.len(), 1);
     assert_eq!(report.files[0].outcome, FileOutcome::Saved);
     assert_eq!(f.read("bad.json"), "{\"好\":true}");
+    assert_eq!(app.world().resource::<DocumentState>().documents[0].history_save_point(), Some(2));
 }
 
 fn install_input(app: &mut App) {

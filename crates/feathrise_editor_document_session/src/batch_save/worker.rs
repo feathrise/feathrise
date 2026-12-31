@@ -1,7 +1,7 @@
 //! IO池逐文件受检写盘，JSON校验逐项await CPU池；单个失败不影响后续文件。
 
 use super::{
-    super::{io, json},
+    super::{io, json, types::SaveFailure},
     types::*,
 };
 use bevy::tasks::AsyncComputeTaskPool;
@@ -29,7 +29,8 @@ pub(in super::super) async fn save_sources(
         } else {
             Ok(())
         };
-        let result = checked.map_err(|error| (SaveState::Failed, error))
+        let result = checked
+            .map_err(|message| SaveFailure { state: SaveState::Failed, reached_disk_check: false, message })
             .and_then(|_| io::save_source(&roots, &input.key.path, &input.disk, &input.pages));
         files.push(FileReceipt {
             index: input.index,

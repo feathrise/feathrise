@@ -113,6 +113,7 @@ fn history_save_receipt_marks_only_submitted_content_even_after_travel() {
     doc.travel(false);
     let revision = doc.revision;
     doc.saved_revision = submitted; // 异步回执来到时已经撤销回提交内容。
+    assert_eq!(doc.history_save_point(), Some(1));
     assert!(!doc.dirty());
     assert_ne!(
         revision, doc.saved_revision,
@@ -120,6 +121,7 @@ fn history_save_receipt_marks_only_submitted_content_even_after_travel() {
     );
     doc.travel(true);
     assert!(doc.dirty());
+    assert_eq!(doc.history_save_point(), Some(1));
     doc.travel(false);
     assert!(!doc.dirty());
 }
@@ -131,6 +133,7 @@ fn history_bounds_entry_count_and_shared_snapshot_bytes() {
         doc.edit(&format!("修改{index}"));
     }
     assert_eq!(doc.history.undo.len(), MAX_ENTRIES);
+    assert_eq!(doc.history_save_point(), None, "原件已被预算裁掉，不能误标新的起点");
     assert!(doc.history.bytes <= MAX_SNAPSHOT_BYTES);
     let large = "a\n".repeat(128 * 1024);
     let mut doc = document(&large);

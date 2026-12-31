@@ -147,6 +147,44 @@ fn history_late_save_receipt_does_not_mark_new_branch_clean() {
 }
 
 #[test]
+fn history_failed_text_save_invalidates_the_view_until_retry_without_moving_the_cursor() {
+    use crate::ui::action_availability::history::History;
+    let fixture = Fixture::new();
+    fixture.write("原文");
+    let mut app = app(&fixture);
+    let key = {
+        let mut docs = app.world_mut().resource_mut::<DocumentState>();
+        let doc = docs.current_mut().unwrap();
+        doc.edit("草稿");
+        let key = History::text(doc).key();
+        fixture.write("外改");
+        docs.request_save();
+        key
+    };
+    settle(&mut app);
+    let doc = app.world().resource::<DocumentState>().current().unwrap();
+    assert!(doc.status.contains("外部修改") && doc.dirty());
+    assert_eq!((doc.saved_revision, doc.history.position()), (0, (1, 1)));
+    assert!(!History::text(doc).matches(&key));
+    assert_eq!(History::text(doc).saved(), None);
+
+    fixture.write("原文");
+    {
+        let mut docs = app.world_mut().resource_mut::<DocumentState>();
+        let doc = docs.current_mut().unwrap();
+        doc.travel(false);
+        assert!(!doc.dirty());
+        assert_eq!(doc.history_save_point(), None, "回到原游标不能替代保存回执");
+        doc.travel(true);
+        docs.request_save();
+    }
+    settle(&mut app);
+    let doc = app.world().resource::<DocumentState>().current().unwrap();
+    assert_eq!(History::text(doc).saved(), Some(1));
+    assert_eq!(std::fs::read_to_string(&doc.disk.path).unwrap(), "草稿");
+}
+
+#[test]
 fn history_reload_replaces_generation_and_drops_old_journal_only_after_success() {
     let fixture = Fixture::new();
     fixture.write("原文");

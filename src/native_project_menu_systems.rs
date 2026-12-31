@@ -23,7 +23,7 @@ pub(super) fn handle(
     mouse: Res<ButtonInput<MouseButton>>,
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut text_guard: ResMut<EditorTextInputGuard>,
-    mut overlay: ResMut<EditorHostOverlay>,
+    (mut overlay, menu_buttons): (ResMut<EditorHostOverlay>, Option<ResMut<feathrise_editor_scene::workbench::MenuHistoryButtons>>),
     mut focus: ResMut<InputFocus>,
     settings: Res<ProjectMenuSettings>,
     active: Res<ActiveDynamicScene>,
@@ -130,10 +130,16 @@ pub(super) fn handle(
         state.open = false;
     }
     captured |= state.open || profiles.is_some_and(|profiles| profiles.captures_input())
-        || chrome.is_some_and(|chrome| chrome.captures_input())
         || plugins.as_ref().is_some_and(|plugins| plugins.captures_input())
         || export.is_some_and(|export| export.captures_input())
         || about.is_some_and(|about| about.captures_input());
+    // 反馈“更多”内的原撤销/重做资格，不绕过另一个宿主菜单、真实输入法或背景鼠标门。
+    if let Some(mut buttons) = menu_buttons {
+        let allowed = !captured && !text_guard.block_shortcuts && !logs.as_ref().is_some_and(|log| log.owns_keyboard());
+        let next = chrome.as_ref().filter(|_| allowed).map_or([None; 2], |c| c.menu_history);
+        if buttons.0 != next { buttons.0 = next; }
+    }
+    captured |= chrome.is_some_and(|chrome| chrome.captures_input());
     if overlay.active != captured {
         overlay.active = captured;
     }

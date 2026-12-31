@@ -159,6 +159,8 @@ pub struct Session {
     cleanup_steps: Vec<CleanupScope>,
     pub cursor: usize,
     pub saved_cursor: Option<usize>,
+    /// 失败回执不能证明当前磁盘版本。只影响只读历史提示，保留原游标与脏位语义。
+    save_unverified: bool,
     /// 需要复核发布许可的文档操作每次只记一个版本号。普通编辑不改动这组标记，撤销和重做无需回扫整份历史。
     transfer_versions: Vec<u64>,
     transfer_depth: usize,
@@ -432,6 +434,7 @@ impl Session {
             cleanup_steps: Vec::new(),
             cursor: 0,
             saved_cursor: Some(0),
+            save_unverified: false,
             transfer_versions: Vec::new(),
             transfer_depth: 0,
             saved_transfer: None,
@@ -479,7 +482,17 @@ impl Session {
         file
     }
 
+    pub fn history_save_point(&self) -> Option<usize> {
+        self.saved_cursor.filter(|_| !self.source_changed && !self.save_unverified)
+    }
+
+    /// 同一会话的后续输入不改变原件归属。同名重开则不再接收旧回执。
+    pub fn note_failed_save(&mut self, submitted: &AnimationDocumentVersion) {
+        if submitted.same_session(self) { self.save_unverified = true; }
+    }
+
     pub fn record_disk_save(&mut self, request: u64) {
+        self.save_unverified = false;
         self.cleanup_steps.clear();
         self.disk_save = Some((request, AnimationDocumentVersion::capture(self)));
     }
@@ -660,6 +673,8 @@ pub enum TaskResult {
     },
     Save {
         result: Result<AnimationDocument, String>,
+        /// 场景引用预检拒绝也走同一回执。只有调用磁盘事务后，失败才可能动摇原保存点。
+        entered_save: bool,
         write: GlbWrite,
         origin: Option<super::host::GlbSaveOrigin>,
     },

@@ -77,6 +77,13 @@ pub(super) enum PlacementFileHandoffDecision {
     RuntimeFailed,
 }
 
+impl PlacementFileHandoffGate {
+    /// 旧失败不能放行刚发布的批次。正常交接和同批其他文件失败后的迟到候选共用此判据。
+    pub(super) fn failed_attempt(&self, phase: ScenePlacementRuntimePhase, attempt: u64) -> bool {
+        phase == ScenePlacementRuntimePhase::Failed && attempt > self.baseline_attempt_revision
+    }
+}
+
 /// 只接受发布后严格更新的当前场景Ready；旧Failed必须先出现新尝试修订才可拒绝保存。
 pub(super) fn placement_file_handoff_decision(
     gate: &mut PlacementFileHandoffGate,
@@ -95,9 +102,7 @@ pub(super) fn placement_file_handoff_decision(
     if evidence.status_scene_id != Some(&gate.scene_id) {
         return PlacementFileHandoffDecision::Waiting; // 运行时尚未切到本次正式目标，不能借另一场景状态放行。
     }
-    if evidence.phase == ScenePlacementRuntimePhase::Failed
-        && evidence.attempt_revision > gate.baseline_attempt_revision
-    {
+    if gate.failed_attempt(evidence.phase, evidence.attempt_revision) {
         return PlacementFileHandoffDecision::RuntimeFailed; // 严格新尝试失败才恢复dirty并阻止自动关闭。
     }
     if evidence.phase == ScenePlacementRuntimePhase::Ready

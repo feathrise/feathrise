@@ -6,6 +6,9 @@ use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
 use bevy::window::PrimaryWindow;
 use feathrise_editor_core::EditorSettings;
+use feathrise_editor_documents_model::history::components::HistoryAction;
+use feathrise_editor_ui::localization::EditorLocale;
+use crate::ui::action_availability::history::HistoryKey;
 
 use super::components::*;
 use super::helpers::{tooltip_copy, tooltip_position, tooltip_title, unavailable_reason};
@@ -29,6 +32,7 @@ const HOVER_DELAY_SECONDS: f64 = 0.35;
 pub(super) fn setup_control_targets(
     mut commands: Commands,
     headers: Query<Entity, Added<TooltipHeader>>,
+    text_buttons: Query<(Entity, &HistoryAction), Added<HistoryAction>>,
     children: Query<&Children>,
     timeline: Query<(Entity, &IconHint), Added<IconHint>>,
     buttons: Query<(
@@ -37,6 +41,13 @@ pub(super) fn setup_control_targets(
         Option<&SceneEditorSettingsButton>,
     )>,
 ) {
+    for (entity, action) in &text_buttons {
+        let action = match action {
+            HistoryAction::Undo => EditorAction::Undo,
+            HistoryAction::Redo => EditorAction::Redo,
+        };
+        commands.entity(entity).insert(EditorTooltipTarget(TooltipAction::Editor(action)));
+    }
     for (entity, hint) in &timeline {
         commands.entity(entity).insert(EditorTooltipTarget(TooltipAction::TimelineControl(hint.0)));
     }
@@ -88,7 +99,6 @@ impl TooltipContext<'_> {
             || self.editor.scene_transition_in_progress
             || self.editor.pending_scene_transition.is_some()
             || self.editor.unsaved_changes_confirmation_open()
-            || self.guard.blocked()
             || self
                 .settings_modal
                 .as_ref()
@@ -105,11 +115,6 @@ impl TooltipContext<'_> {
                 .conflict
                 .as_ref()
                 .is_some_and(|state| state.modal_open())
-    }
-
-    fn availability(&self) -> crate::ui::action_availability::EditorActionAvailability {
-        self.availability
-            .snapshot(&self.editor, self.viewport.as_deref())
     }
 
     fn scene_tree_details(
@@ -171,10 +176,12 @@ pub(super) fn sync_tooltip(
     names: Query<(&Text, &bevy::text::TextLayoutInfo, &ComputedNode, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>),
         (With<SceneTreeName>, Without<TooltipElement>)>,
     mut state: ResMut<EditorTooltipState>,
-    mut popups: Query<(&mut Node, &mut Visibility), (With<TooltipPopup>, With<TooltipElement>)>,
+    mut popups: Query<(&mut Node, &mut Visibility, Option<&mut GlobalZIndex>), (With<TooltipPopup>, With<TooltipElement>)>,
+    native: Query<(), With<HistoryAction>>,
+    mut history_hint: Local<Option<(HistoryKey, EditorLocale, Option<String>)>>,
     mut texts: Query<(&TooltipText, &mut Text, &mut Node), (With<TooltipElement>, Without<TooltipPopup>)>,
 ) {
-    let Ok((mut popup, mut visibility)) = popups.single_mut() else {
+    let Ok((mut popup, mut visibility, layer)) = popups.single_mut() else {
         return;
     };
     let now = time.elapsed_secs_f64();
@@ -192,7 +199,8 @@ pub(super) fn sync_tooltip(
     // Interaction来自正式命中系统，尊重前方遮罩与工具条裁切；禁用按钮也可提供只读悬停说明。
     let mut row = None;
     let control = (!suppressed).then(|| targets.iter().find(|target| {
-        let (_, action, interaction, picked, disabled, node, visible) = *target;
+        let (entity, action, interaction, picked, disabled, node, visible) = *target;
+        if context.guard.blocked() && !context.availability.in_menu(entity) { return false; }
         // 禁用态清空按钮交互，但 Bevy 仍能拾取其可见区域，只向提示层提供悬停事实。
         let hit = *interaction == UiInteraction::Hovered || (disabled && picked.get());
         if !hit || !visible.get() || node.size().min_element() <= 0. { return false; }
@@ -202,6 +210,7 @@ pub(super) fn sync_tooltip(
     let hovered = control.or(row);
     let target = hovered.map(|(entity, ..)| entity);
     if state.target != target {
+        *history_hint = None;
         state.target = target;
         state.since = now;
         state.reason = None;
@@ -242,7 +251,8 @@ pub(super) fn sync_tooltip(
             None => (name, None),
         })
     } else { None };
-    let availability = context.availability();
+    let menu = context.availability.in_menu(entity);
+    let availability = context.availability.button_snapshot(&context.editor, context.viewport.as_deref(), menu);
     let mut copy = tooltip_copy(target.0, context.mesh_edit.as_ref().is_some_and(|state| state.active()));
     if target.0 == TooltipAction::ViewportMode(crate::viewport::modes::ViewportMode::Transform)
         && let Some(mesh) = context.mesh_edit.as_ref().filter(|state| state.active())
@@ -256,7 +266,8 @@ pub(super) fn sync_tooltip(
     {
         copy.description = "左键切换当前树的整体显示。右键恢复全部显示。";
     }
-    if let TooltipAction::Editor(action) = target.0 && availability.uses_document_context(action) {
+    if let TooltipAction::Editor(action) = target.0
+        && (native.contains(entity) || availability.uses_document_context(action)) {
         match action {
             EditorAction::Undo => copy.description = "撤销当前文档的上一次确认修改。",
             EditorAction::Redo => copy.description = "恢复当前文档刚撤销的修改。",
@@ -318,10 +329,32 @@ pub(super) fn sync_tooltip(
             };
         }
     }
-    let reason = unavailable_reason(target.0, &availability);
+    let mut reason = unavailable_reason(target.0, &availability);
     let language_changed = locale.as_ref().is_some_and(|locale| locale.is_changed());
     let locale = locale.as_deref().copied().unwrap_or_default();
-    let (description, source) = name.unwrap_or_else(|| (locale.editor_label(copy.description), None));
+    if let Some(mut layer) = layer {
+        // “更多”沿用原按钮，在独立窗口的 4101 菜单之上也能看到其说明。
+        layer.set_if_neq(GlobalZIndex(if menu { 4102 } else { 425 }));
+    }
+    let mut next = None;
+    if let TooltipAction::Editor(action @ (EditorAction::Undo | EditorAction::Redo)) = target.0 {
+        // 侧栏正文有自己的操作目标，不能套用顶栏当前场景的资格与历史。
+        let local = native.contains(entity);
+        let history = if local { context.availability.local_history() }
+            else { context.availability.history(&availability) };
+        if let Some(history) = history {
+            if history_hint.as_ref().is_none_or(|(key, lang, _)| *lang != locale || !history.matches(key)) {
+                *history_hint = Some((history.key(), locale, history.next(action, locale)
+                    .map(|label| format!("{}\n{label}", history.title()))));
+            }
+            next = history_hint.as_ref().and_then(|(_, _, value)| value.as_deref());
+        }
+        if local {
+            reason = next.is_none().then_some("当前文档没有对应的历史操作");
+        }
+        if reason.is_some() { next = None; }
+    }
+    let (description, source) = name.unwrap_or_else(|| (next.unwrap_or_else(|| locale.editor_label(copy.description)), None));
     let title = (first_show || language_changed || state.title != Some(copy.title)
         || context.settings.is_changed() || context.mesh_edit.as_ref().is_some_and(|state| state.is_changed())
         || context.launch.as_ref().is_some_and(|launch| launch.is_changed())
@@ -380,6 +413,7 @@ pub(super) fn sync_tooltip(
 /// 提示只平移自身和三个固定文字节点；绝不改按钮Node或工具条/视口的尺寸。
 pub(super) fn position_tooltip(
     mut state: ResMut<EditorTooltipState>,
+    menu: Option<Res<crate::workbench::MenuHistoryButtons>>,
     windows: Query<&Window, With<PrimaryWindow>>,
     roots: Query<
         (
@@ -455,10 +489,20 @@ pub(super) fn position_tooltip(
         return;
     }
     let (_, root_node, root_transform, _) = root.unwrap();
-    let (_, (target_node, target_transform, _, _)) = target.unwrap();
+    let (button, (target_node, target_transform, _, _)) = target.unwrap();
     let root_bounds = Rect::from_center_size(root_transform.translation, root_node.size());
     let inverse = root_node.inverse_scale_factor();
-    let target_bounds = Rect::from_center_size(target_transform.translation, target_node.size());
+    let mut target_bounds = Rect::from_center_size(target_transform.translation, target_node.size());
+    // “更多”复用顶栏按钮及其槽。按整个菜单的高度避让，既不盖住下一项，也不依赖换层生效的帧。
+    if menu.is_some_and(|menu| menu.0.contains(&Some(button)))
+        && let Ok(slot) = parents.get(button)
+        && let Ok(parent) = parents.get(slot.parent())
+        && let Ok((size, pose, _, _)) = geometry.get(parent.parent())
+    {
+        let bounds = Rect::from_center_size(pose.translation, size.size());
+        target_bounds.min.y = bounds.min.y;
+        target_bounds.max.y = bounds.max.y;
+    }
     let anchor = Rect::from_corners(
         (target_bounds.min - root_bounds.min) * inverse,
         (target_bounds.max - root_bounds.min) * inverse,

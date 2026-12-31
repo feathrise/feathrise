@@ -26,6 +26,7 @@ pub(crate) fn track_floating_panel_pointer(
 
 /// 在其余场景编辑器输入系统之前推进公共数值拖动鼠标门。
 pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
+    menu: Option<ResMut<crate::workbench::MenuHistoryButtons>>,
     capture: PointerCapture,
     files: FileInput,
     modals: EditorModals,
@@ -35,11 +36,14 @@ pub(crate) fn update_scene_editor_numeric_scrub_mouse_guard(
     navigation: Option<Res<crate::viewport::navigation::ViewportNavigationState>>,
     editor: Option<Res<SceneEditorState>>,
 ) {
-    let captured = capture.active() || files.owns_keys() || modals.captures_pointer()
+    let captured = capture.active() || files.owns_keys()
         || editor.as_ref().is_some_and(|editor| editor.unsaved_changes_confirmation_open())
         || preview.as_ref().is_some_and(|state| state.dragging())
         || navigation.as_ref().is_some_and(|state| state.owns_mouse());
-    feathrise_editor_input::pointer::advance(&mut guard, &mouse, captured);
+    if captured && let Some(mut menu) = menu && menu.0 != [None; 2] {
+        menu.0 = [None; 2]; // 菜单也不得接管进行中的笔触、拖动、文件操作或导航。
+    }
+    feathrise_editor_input::pointer::advance(&mut guard, &mouse, captured || modals.captures_pointer());
 }
 
 pub(crate) use feathrise_editor_input::pointer::scene_editor_numeric_scrub_mouse_available;

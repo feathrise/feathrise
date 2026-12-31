@@ -143,6 +143,18 @@ impl WaterFileHandoff {
         // 正式Ready只证明候选可替代预览；最后一个旧预览真正销毁前仍禁止作者写到它。
     }
 
+    /// 同批水先失败时，尚未分帧生成到的建筑也可能随后取得正式刚体。
+    /// 迟到门由严格 Ready 接管清理，只有本图新尝试明确失败才提前允许修复。
+    pub(crate) fn building_adoption_pending_for(
+        &self, scene: &SceneId, status: Option<&ScenePlacementRuntimeStatus>,
+    ) -> bool {
+        self.placement_handoff_in_flight_for(scene) || self.unresolved.as_ref()
+            .and_then(|failed| failed.late_placement.as_ref())
+            .is_some_and(|late| &late.gate.scene_id == scene && !status.is_some_and(|status|
+                status.scene_id.as_ref() == Some(scene)
+                    && late.gate.failed_attempt(status.phase, status.attempt_revision)))
+    }
+
     /// 精确实体批次尚未按固定帧预算释放时，保存完成采用必须继续排队。
     pub(crate) fn placement_preview_cleanup_pending(&self) -> bool {
         self.preview_cleanup.is_some()

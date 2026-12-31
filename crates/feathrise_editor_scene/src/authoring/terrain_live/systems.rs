@@ -31,6 +31,7 @@ fn fail_terrain_file_handoff(
     let Some(handoff) = live.file_handoff.take() else {
         return;
     };
+    session.forget_history_start_for(&handoff.scene_id);
     if let Some(draft) = session.draft.as_mut()
         && draft.scene_id == handoff.scene_id
         && session.terrain_revision == handoff.terrain_revision

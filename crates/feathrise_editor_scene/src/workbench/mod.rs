@@ -17,6 +17,10 @@ mod tests;
 mod types;
 
 pub use crate::types::EditorAction;
+
+/// 独立宿主在“更多”中实际显示的原撤销/重做按钮。只供菜单自身读取呈现资格。
+#[derive(Resource, Default)]
+pub struct MenuHistoryButtons(pub [Option<Entity>; 2]);
 pub use crate::ui::file_manager::{PickedProjectPath, ProjectPathPicker};
 
 /// 让主宿主的工程操作回执复用当前作者工作台的信息栏。

@@ -61,7 +61,7 @@ pub(in crate::ui) fn scene_inspector_overview() -> impl Scene {
             @inspector_text(SceneInspectorField::Name, 11.5, colors::TEXT_PRIMARY)--
             @inspector_text(SceneInspectorField::Warning, 12., colors::TEXT_ACCENT)--
             @super::instance::section()--
-            @inspector_text(SceneInspectorField::Selection, 12., colors::TEXT_PRIMARY)--
+            super::BatchSummary @inspector_text(SceneInspectorField::Selection, 12., colors::TEXT_PRIMARY)--
             @inspector_text(SceneInspectorField::SelectionHelp, 11., colors::TEXT_MUTED)--
             @inspector_text(SceneInspectorField::TransformHint, 12., colors::TEXT_MUTED)--
             super::components::SelectedToolPropertiesHost

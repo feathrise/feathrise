@@ -64,7 +64,7 @@ pub(crate) fn exit_pending(world: &World) -> bool {
 pub(in crate::authoring) use courtyard::CourtyardBuildingValidator;
 pub(in crate::authoring) use courtyard::{courtyard_validator_snapshot, validate_courtyard_batch}; // 院落后台只接收完整不可变空间快照。
 pub(in crate::authoring) use ground::content_is_current;
-pub(crate) use ground::controls_identity as clipmap_controls_identity;
+pub(crate) use ground::{BuildingObjectClick, controls_identity as clipmap_controls_identity};
 pub(crate) use ground::cursor_target as clipmap_cursor_target;
 pub(crate) use resources::BuildingEditValidation; // 移动模型暂存只读原校验槽的完整目标身份。
 pub(super) use resources::BuildingAuthoringState; // 保存系统只读同一有界任务资源。
@@ -95,6 +95,7 @@ pub(crate) enum BuildingEditRequest {
         target: BuildingEditTarget,              // 移动前完整作者身份。
         world_xz: Vec2,                          // 视口真实地形命中的平面位置。
         terrain_hit: Option<BuildingTerrainHit>, // 显式整平时冻结洞穴真实表层。
+        object_click: Option<BuildingObjectClick>, // 多地形真实点击，手柄没有点击层。
     },
     RotateQuarterTurn {
         target: BuildingEditTarget, // 使用当前根位置并顺时针旋转一档。

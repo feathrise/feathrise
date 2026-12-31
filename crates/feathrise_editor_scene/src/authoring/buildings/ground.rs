@@ -2,6 +2,36 @@
 use super::types::BuildingGroundQuery;
 use crate::authoring::placement_grounding::{PlacementTerrainSample, PlacementTerrainSampler};
 use bevy::prelude::*;
+use crate::authoring::terrain_ground::{CursorGroundSnapshot, TerrainGroundCursor};
+
+/// 射线命中到建筑域受理隔着一次输入更新。只携带点击时的承托层和轻量凭据，不占用地形页。
+#[derive(Clone, Debug)]
+pub(crate) struct BuildingObjectClick {
+    pub(crate) position: Vec3,
+    pub(crate) terrain: feathrise_scene_content::TerrainId,
+    ground: CursorGroundSnapshot,
+    controls: [u32; 4],
+    catalog_revision: u64,
+}
+
+impl BuildingObjectClick {
+    pub(crate) fn capture(cursor: &TerrainGroundCursor, position: Vec3, target: &super::BuildingEditTarget) -> Option<Self> {
+        use crate::viewport::vegetation_ground::GroundCursorTarget;
+        let identity = cursor.identity.as_ref()?;
+        let (index, GroundCursorTarget::RelocateBuilding { placement_id, controls, catalog_revision, duplicate: false },
+            structure, author) = identity.relocation.as_ref()? else { return None; };
+        if *index != target.record_index || placement_id != &target.placement_id || identity.scene_id != target.scene_id
+            || *structure != target.structure_revision || *author != target.author_revision { return None; }
+        Some(Self { position, terrain: cursor.click_terrain.clone()?, ground: identity.ground_snapshot.clone()?,
+            controls: *controls, catalog_revision: *catalog_revision })
+    }
+
+    pub(super) fn current(&self, sampler: &PlacementTerrainSampler,
+        controls: &crate::ui::building_presets::BuildingPlacementControls, catalog_revision: u64) -> bool {
+        self.controls == controls_identity(controls) && self.catalog_revision == catalog_revision
+            && sampler.object_snapshot().is_some_and(|snapshot| self.ground == CursorGroundSnapshot::capture(snapshot))
+    }
+}
 
 pub(crate) fn controls_identity(
     controls: &crate::ui::building_presets::BuildingPlacementControls,
@@ -56,10 +86,15 @@ impl BuildingGroundQuery {
         &self,
         sampler: &PlacementTerrainSampler,
     ) -> Result<bool, String> {
-        self.can_retry_for(
+        let page_changed = self.can_retry_for(
             sampler.clipmap_content_revision(),
             sampler.authoritative_page_revision(),
-        )
+        )?;
+        if let Some(waiting) = &self.waiting_ground {
+            return Ok(sampler.object_snapshot().is_some_and(|current|
+                !waiting.ptr_eq(&std::sync::Arc::downgrade(current))));
+        }
+        Ok(page_changed)
     }
 
     fn can_retry_for(
@@ -92,7 +127,8 @@ impl BuildingGroundQuery {
         }
         Ok(Some(PlacementTerrainSampler::from_clipmap_samples(
             self.content.unwrap(),
-            std::mem::take(&mut self.heights),
+            // 洞层角点可能还在等室外权威页，重审仍需已完成的普通建筑五点。
+            self.heights.clone(),
         ).retain_volume_ground(sampler)))
     }
 
@@ -110,7 +146,7 @@ impl BuildingGroundQuery {
             if !self.heights.contains_key(&key) {
                 match sample(point)? {
                     PlacementTerrainSample::Height(height) if height.is_finite() => {
-                        self.heights.insert(key, height);
+                        std::sync::Arc::make_mut(&mut self.heights).insert(key, height);
                     }
                     PlacementTerrainSample::Height(_) => return Err("建筑地基高度无效".into()),
                     PlacementTerrainSample::WaitingForHeight => {

@@ -24,6 +24,7 @@ use feathrise_editor_surface_model::{SurfacePresetEditorState, types::SurfaceDra
 /// 不借用编辑器或视口资源，让输入入口可在同帧修改它们后重新判断，避免ECS读写冲突。
 #[derive(SystemParam)]
 pub(crate) struct EditorActionInputs<'w> {
+    menu: Option<Res<'w, crate::workbench::MenuHistoryButtons>>,
     pub(super) session: Res<'w, EditorAuthoringSession>,
     global_environment: Option<Res<'w, GlobalEnvironmentAuthoringState>>,
     environment_inputs: crate::authoring::EnvironmentSaveInputs<'w>,
@@ -80,22 +81,32 @@ impl EditorActionInputs<'_> {
         editor: &SceneEditorState,
         viewport: Option<&SceneEditorViewportState>,
     ) -> EditorActionAvailability {
+        self.button_snapshot(editor, viewport, false)
+    }
+
+    pub(in crate::ui) fn in_menu(&self, entity: Entity) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.0.contains(&Some(entity)))
+    }
+
+    // 宿主已排除其他弹层、文字提交和捕获。这里只去掉菜单自身的遮罩，不给快捷键或后台按钮放行。
+    pub(in crate::ui) fn button_snapshot(&self, editor: &SceneEditorState,
+        viewport: Option<&SceneEditorViewportState>, menu: bool) -> EditorActionAvailability {
         let draft = self
             .session
             .draft
             .as_ref()
             .filter(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id));
         let environment_dragging = self.environment_inputs.dragging();
-        let mouse_captured = self.guard.as_ref().is_some_and(|guard| guard.blocked());
+        let mouse_captured = !menu && self.guard.as_ref().is_some_and(|guard| guard.blocked());
         let mesh = self.documents.mesh_edit.as_deref();
         let mesh_captured = mouse_captured && mesh.is_some_and(|state| state.guards_other_mouse());
-        let document = self.documents.status();
+        let document = self.documents.button_status(menu);
         let scene_mesh_committing = mesh.is_some_and(|state| state.confirming() && state.owns_scene_command(editor));
         let current_mesh = mesh.filter(|state| !state.confirming()
             || document.map_or(scene_mesh_committing, |doc| doc.mesh_confirming));
         EditorActionAvailability {
             environment_save_only: mouse_captured && environment_dragging,
-            blocked: self.modals.blocks_background(editor)
+            blocked: (if menu { self.modals.blocks_help(editor) } else { self.modals.blocks_background(editor) })
                 || self.documents.modal_open()
                 || self.terrain_objects.as_ref().is_some_and(|state| state.busy())
                 || (mouse_captured && !environment_dragging && !mesh_captured)

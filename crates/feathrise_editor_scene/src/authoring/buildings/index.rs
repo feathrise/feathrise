@@ -527,16 +527,9 @@ pub(super) fn advance_index_gather(
                 let query = state.audit_ground.take().unwrap();
                 let index = state.active_index.as_ref().unwrap().clone();
                 let identity = current.clone();
-                let bounds = session
-                    .draft
-                    .as_ref()
-                    .unwrap()
-                    .manifest
-                    .world_bounds()
-                    .unwrap();
                 let sampler = sampler.clone();
                 state.index_task = Some(AsyncComputeTaskPool::get().spawn(async move {
-                    audit_index(identity, index, sampler, bounds, Some(query))
+                    audit_index(identity, index, sampler, Some(query))
                 })); // 只重新调度已变化的分页输入，复用唯一索引CPU槽。
             }
             return;
@@ -699,12 +692,12 @@ pub(super) fn advance_index_gather(
     let completed_gather = state.gather.take().expect("当前收集器已经确认完整");
     let identity = completed_gather.identity;
     let entries = completed_gather.entries; // 完整轻量快照移入后台，不再复制。
-    let Some(scene_bounds) = draft.manifest.world_bounds() else {
+    if draft.manifest.world_bounds().is_none() {
         state.ground_content = None;
         state.index_error = Some((identity, "当前场景世界范围无效".to_owned()));
         building_ui.report_status("建筑地基索引无法建立：当前场景世界范围无效".to_owned());
         return;
-    };
+    }
     building_ui.report_status(format!(
         "已收集{}栋建筑，正在后台构建空间索引…",
         entries.len(),
@@ -713,7 +706,7 @@ pub(super) fn advance_index_gather(
     state.index_task = Some(AsyncComputeTaskPool::get().spawn(async move {
         drop(retired); // 复用原索引槽，既不增加并发也不保留多代完整点集。
         match BuildingSpatialIndex::build(entries) {
-            Ok(index) => audit_index(identity, Arc::new(index), sampler, scene_bounds, None),
+            Ok(index) => audit_index(identity, Arc::new(index), sampler, None),
             Err(error) => BuildingIndexBuildResult {
                 identity,
                 result: Err(error),
@@ -728,23 +721,13 @@ fn audit_index(
     identity: BuildingIndexIdentity,
     index: Arc<BuildingSpatialIndex>,
     sampler: PlacementTerrainSampler,
-    bounds: Rect,
     query: Option<BuildingGroundQuery>,
 ) -> BuildingIndexBuildResult {
-    if sampler.clipmap_content_revision().is_none() {
-        let audit_error = super::validation::audit_existing_buildings(&index, &sampler, bounds);
-        return BuildingIndexBuildResult {
-            identity,
-            result: Ok(BuildingIndexSnapshot {
-                index,
-                audit_error,
-                ground_query: None,
-                ground_content: None,
-            }),
-            discarded: false,
-        };
-    }
     let mut query = query.unwrap_or_else(|| {
+        // 多网格必须按各建筑所选承托层采样，和普通高度场一样不预先展开整图五点。
+        if sampler.is_object_surface() || sampler.clipmap_content_revision().is_none() {
+            return BuildingGroundQuery { content: sampler.clipmap_content_revision(), ..default() };
+        }
         BuildingGroundQuery::new(
             &sampler,
             (0..index.len())
@@ -763,12 +746,19 @@ fn audit_index(
         )
     });
     let ground_content = query.content();
-    let (audit_error, ground_query) = match query.prepare(&sampler) {
-        Ok(Some(frozen)) => (
-            super::validation::audit_existing_buildings(&index, &frozen, bounds),
-            None,
-        ),
-        Ok(None) => (None, Some(query)),
+    let audit = query.prepare(&sampler).and_then(|prepared| match prepared {
+        Some(frozen) => super::validation::audit_existing_buildings(&index, &frozen, query.audit_start),
+        None => Ok(Some(0)),
+    });
+    let (audit_error, ground_query) = match audit {
+        Ok(None) => (None, None),
+        Ok(Some(next)) => {
+            // 缺页保留原 BVH 和保存等待门，只在新查询页到达后由原后台槽重审。
+            query.audit_start = next;
+            query.waiting_ground = sampler.object_snapshot().map(Arc::downgrade);
+            query.waiting_page = sampler.authoritative_page_revision();
+            (None, Some(query))
+        }
         Err(error) => (Some(error), None),
     };
     BuildingIndexBuildResult {

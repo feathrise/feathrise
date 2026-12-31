@@ -493,7 +493,7 @@ pub(super) fn handle_objects(
     let context = if let Some(group) = &browser.selected_group {
         format!("当前文件夹 · {group}")
     } else if selection.members.len() > 1 {
-        format!("管理选集：{}个对象", selection.members.len())
+        String::new() // 选中总数由检查器概览统一显示。
     } else if let Some(id) = &browser.selected_placement_id {
         let metadata = session.draft.as_ref().and_then(|draft| {
             let index = browser.placement_record_index(id, session.placement_structure_revision)?;

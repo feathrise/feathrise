@@ -270,6 +270,26 @@ impl EditorAuthoringSession {
         } // 独立作者测试未安装退役资源时保留原清理方式。
     }
 
+    /// 仅新载入的原件和正式成功回执能证明当前历史起点。撤销会重新置脏，
+    /// 因此不能靠编辑器脏位反推保存位置，也不能把一次普通清栈当成保存。
+    pub(crate) fn confirm_history_start(&mut self, editor: &crate::resources::SceneEditorState) {
+        let saved = self.draft.is_some() && !editor.dirty && !self.saving
+            && self.undo.is_empty() && self.redo.is_empty() && !self.has_scene_data_changes();
+        self.undo.set_saved_start(saved);
+    }
+
+    pub(crate) fn record_successful_save(&mut self, editor: &crate::resources::SceneEditorState) {
+        self.successful_save_sequence = self.successful_save_sequence.wrapping_add(1);
+        self.confirm_history_start(editor);
+    }
+
+    /// 旧文件批次的迟到结果不能撤回另一张图的保存标记。
+    pub(crate) fn forget_history_start_for(&mut self, scene: &SceneId) {
+        if self.draft.as_ref().is_some_and(|draft| &draft.scene_id == scene) {
+            self.undo.set_saved_start(false);
+        }
+    }
+
     /// 停放或关闭时只继承当前 App 的插件绑定，历史、掩膜和任务仍归各标签独占。
     pub(crate) fn take_session(&mut self) -> Self {
         std::mem::replace(self, Self { history: self.history, water_network: self.water_network, ..Default::default() })

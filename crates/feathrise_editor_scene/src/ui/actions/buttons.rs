@@ -21,6 +21,7 @@ use crate::types::{
     EditorAction, EditorTool, EditorView, EnvironmentEditAction, NewSceneInputField, SceneBrowserItem,
 }; // 按钮只发布结构化编辑器动作。
 use crate::ui::action_availability::EditorActionAvailability;
+use crate::ui::action_availability::history::HistoryKey;
 use crate::ui::asset_preview::documents::SharedDocumentTarget;
 use crate::ui::water_actions::handle_water_action; // 水域按钮由独立领域分派器优先消费。
 use crate::viewport::set_editor_view; // 快捷方向与投影解耦，共用视口角度采用入口。
@@ -28,6 +29,7 @@ use crate::viewport::set_editor_view; // 快捷方向与投影解耦，共用视
 /// 通用按钮分派器的输入法门；新场景创建不再等待地表预设目录。
 #[derive(SystemParam)]
 pub(crate) struct EditorButtonInputGuard<'w, 's> {
+    released: Local<'s, Option<(EditorAction, SharedDocumentTarget, HistoryKey)>>,
     input_guard: Res<'w, crate::ui::text_input::EditorTextInputGuard>, // 候选确认帧禁止按钮提交名称。
     load: Res<'w, DraftLoadTask>, // 在途草稿不得落后于资料编辑结果。
     registry: Option<Res<'w, SceneContentRegistry>>, // 正式场景目录稳定身份。
@@ -61,6 +63,7 @@ impl NewSceneNameFocus<'_, '_> {
 pub(crate) fn handle_editor_action_buttons(
     buttons: Query<
         (
+            Entity,
             &EditorButtonClick,
             &SceneEditorActionButton,
             Has<bevy::ui::InteractionDisabled>,
@@ -84,10 +87,34 @@ pub(crate) fn handle_editor_action_buttons(
     mut new_scene_focus: NewSceneNameFocus,      // 组合官方焦点与静态名称实体，保持按钮系统参数上限。
     mut windows: Query<&mut Window, With<PrimaryWindow>>,
 ) {
+    // “更多”的释放帧仍归原鼠标门。只保留原按钮已确认的一次释放，下一帧按原绑定重新裁决，
+    // 避免同帧穿透视口，也不放宽模型、权重或文本域各自的输入检查。
+    if let Some((action, target, key)) = input_guard.released.take()
+        && editor.open && !numeric_scrub_mouse.blocked() && !input_guard.input_guard.block_shortcuts {
+        let current = {
+            let inputs = input_guard.commands.inputs.p0();
+            inputs.history(&inputs.snapshot(&editor, None)).is_some_and(|h| h.matches(&key))
+        };
+        if current { input_guard.commands.dispatch(&mut editor, action, CommandOrigin::Button(Some(&target))); }
+    }
+    if editor.open && numeric_scrub_mouse.blocked() {
+        for (entity, click, button, disabled, _, _, target) in &buttons {
+            if click.is_clicked() && !disabled && matches!(button.0, EditorAction::Undo | EditorAction::Redo)
+                && let Some(target) = target {
+                let inputs = input_guard.commands.inputs.p0();
+                if !inputs.in_menu(entity) { continue; }
+                let status = inputs.button_snapshot(&editor, None, true);
+                if status.reason(button.0).is_none() && let Some(history) = inputs.history(&status) {
+                    *input_guard.released = Some((button.0, target.clone(), history.key()));
+                }
+                return;
+            }
+        }
+    }
     if !editor.open || numeric_scrub_mouse.blocked() && !input_guard.commands.mesh_captured() {
         return; // 关闭和拖动帧仍推进Changed tick，隐藏控件的按下不能在重新打开后延迟执行。
     }
-    for (interaction, button, disabled, binding, viewport_host, target) in &buttons {
+    for (_, interaction, button, disabled, binding, viewport_host, target) in &buttons {
         if viewport_host.is_some() { continue; } // 视口组件拥有同一份方向/投影/取景分派，通用按钮不得重复执行。
         if !interaction.is_clicked()
             || (disabled && !EditorActionAvailability::supports(button.0))

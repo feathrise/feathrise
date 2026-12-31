@@ -18,6 +18,10 @@ use crate::ui::placement_instances::{
 };
 
 pub(super) fn fixture(phase: ScenePlacementRuntimePhase) -> (App, Entity, Entity, Entity, ScenePlacementRecord) {
+    placement_fixture(phase, false)
+}
+
+fn placement_fixture(phase: ScenePlacementRuntimePhase, building: bool) -> (App, Entity, Entity, Entity, ScenePlacementRecord) {
     let map = SceneId::parse("MAP-placement-numeric-owner").unwrap();
     let record = ScenePlacementRecord {
         collision_layer: Default::default(), mesh_lod: None,
@@ -27,7 +31,7 @@ pub(super) fn fixture(phase: ScenePlacementRuntimePhase) -> (App, Entity, Entity
         id: "numeric-preview".into(),
         asset_path: "gltf/numeric-preview.glb".into(),
         asset_target: Default::default(),
-        building_preset_id: None,
+        building_preset_id: building.then(|| "house".into()),
         courtyard: None,
         translation: [0.0; 3],
         height_mode: feathrise_scene_content::ScenePlacementHeightMode::FixedHeight,
@@ -208,6 +212,140 @@ fn pending_save_ready_keeps_same_entity_after_real_numeric_commit_and_new_save_c
     assert_new_version_survives(&app, root, child, &after);
     assert!(app.world().resource::<WaterFileHandoff>().placement.is_none());
     clean_current_saved_version(&mut app, root, child);
+}
+
+#[test]
+fn building_redo_waits_for_the_saved_root_instead_of_spawning_a_second_body() {
+    let (mut app, _, preview, _, record) = placement_fixture(ScenePlacementRuntimePhase::Building, true);
+    crate::ui::scene_objects::install_visibility_observers_for_tests(&mut app);
+    crate::viewport::placement_move::interaction_tests::batch_undo_resources(&mut app);
+    let scene = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
+    app.world_mut().resource_mut::<EditorAuthoringSession>().undo.push(EditorCommand::PlacementAdded(record.clone()));
+    let replay = |app: &mut App, undo: bool| {
+        let mut state = app.world_mut().resource_mut::<SceneEditorState>();
+        state.undo_requested = undo;
+        state.redo_requested = !undo;
+        drop(state);
+        app.world_mut().run_system_once(crate::authoring::apply_undo_redo).unwrap();
+    };
+    replay(&mut app, true);
+    assert!(app.world().get_entity(preview).is_err());
+    // 水先失败时，分帧候选还没有生成到本条。索引为空不代表可以补作者刚体。
+    app.world_mut().resource_mut::<WaterFileHandoff>().mark_unresolved(scene.clone(), "同批发布失败".into());
+    for phase in [ScenePlacementRuntimePhase::Waiting, ScenePlacementRuntimePhase::Building] {
+        app.world_mut().resource_mut::<ScenePlacementRuntimeStatus>().phase = phase;
+        replay(&mut app, false);
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!(session.redo.len(), 1);
+        assert!(session.placement_previews.is_empty() && session.undo.is_empty());
+        assert!(app.world().resource::<SceneEditorState>().status.contains("交接"));
+    }
+    let (candidate, gate) = feathrise_scene::runtime_test_support::pending_placement_instance(&scene, &record);
+    let root = app.world_mut().spawn((candidate, Transform::IDENTITY, Visibility::Inherited,
+        feathrise_scene::building_placement_collision(&record).unwrap())).id();
+    replay(&mut app, false);
+    let session = app.world().resource::<EditorAuthoringSession>();
+    assert!(session.draft.as_ref().unwrap().placements.placements.is_empty());
+    assert!(session.placement_previews.is_empty() && session.undo.is_empty());
+    assert_eq!(session.redo.len(), 1);
+    assert!(app.world().get::<ScenePlacementInstance>(root).unwrap().is_pending());
+    assert_eq!(app.world().get::<Visibility>(root), Some(&Visibility::Hidden));
+    assert!(app.world().resource::<SceneEditorState>().status.contains("交接"));
+
+    gate.activate();
+    adopt_old_saved_version(&mut app);
+    replay(&mut app, false);
+    let session = app.world().resource::<EditorAuthoringSession>();
+    assert_eq!(session.draft.as_ref().unwrap().placements.placements, [record.clone()]);
+    assert!(session.placement_previews.is_empty() && session.redo.is_empty());
+    assert_eq!(session.undo.len(), 1);
+    let revision = session.placement_structure_revision;
+    let world = app.world_mut();
+    assert_eq!(crate::ui::scene_objects::placement_base_visibility(world, root), Visibility::Inherited);
+    world.resource_mut::<EditorGltfBrowserState>().select_indexed_test_placement(&record.id, 0, revision);
+    crate::ui::scene_objects::sync_visibility_for_test(world);
+    assert_eq!(world.query_filtered::<Entity, With<ScenePlacementInstance>>().single(world).unwrap(), root);
+    assert_eq!(world.query_filtered::<Entity, With<avian3d::prelude::RigidBody>>().single(world).unwrap(), root);
+    assert!(world.get::<ScenePlacementInstance>(root).unwrap().is_active());
+    assert_eq!(world.get::<Visibility>(root), Some(&Visibility::Inherited));
+    assert!(world.get::<crate::authoring::placement_deletion::PlacementDeletionSuppression>(root).is_none());
+}
+
+#[test]
+fn queued_building_motion_survives_the_same_scene_handoff_and_uses_the_adopted_root() {
+    use crate::authoring::courtyards::{CourtyardAuthoringState, queue_visual_sync, sync_visuals};
+    let (mut app, _, preview, _, mut record) = placement_fixture(ScenePlacementRuntimePhase::Building, true);
+    app.init_resource::<CourtyardAuthoringState>();
+    let scene = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
+    let (candidate, gate) = feathrise_scene::runtime_test_support::pending_placement_instance(&scene, &record);
+    let root = app.world_mut().spawn((candidate, Transform::IDENTITY, Visibility::Inherited)).id();
+    record.translation[1] = 3.;
+    app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().placements.placements[0] = record.clone();
+    app.world_mut().run_system_once(move |mut commands: Commands, session: Res<EditorAuthoringSession>, mut state: ResMut<CourtyardAuthoringState>| {
+        queue_visual_sync(&mut commands, &mut state, &session, vec![(0, record.clone(), true)]);
+    }).unwrap();
+    app.world_mut().run_system_once(sync_visuals).unwrap();
+    assert!(app.world().resource::<CourtyardAuthoringState>().visual_sync_pending());
+    assert_eq!(app.world().get::<Transform>(preview), Some(&Transform::IDENTITY));
+    gate.activate();
+    adopt_old_saved_version(&mut app);
+    assert!(app.world().get_entity(preview).is_err());
+    app.world_mut().run_system_once(sync_visuals).unwrap();
+    assert!(!app.world().resource::<CourtyardAuthoringState>().visual_sync_pending());
+    assert_eq!(app.world().get::<Transform>(root).unwrap().translation.y, 3.);
+    assert!(app.world().resource::<EditorAuthoringSession>().placement_previews.is_empty());
+}
+
+#[test]
+fn bound_building_resumes_grounding_on_the_adopted_root_without_a_new_revision() {
+    use crate::authoring::{PlacementGroundingReadiness, PlacementTerrainFollowState,
+        terrain_ground::TerrainGroundSnapshot, test_support::drive_test_follow_to_completion};
+    use feathrise_scene_content::{SceneTerrainBinding, TerrainId, TerrainObjectTransform};
+    let (mut app, _, preview, _, mut record) = placement_fixture(ScenePlacementRuntimePhase::Building, true);
+    app.init_resource::<crate::authoring::TerrainBrushStroke>()
+        .init_resource::<crate::authoring::WaterBrushStroke>()
+        .init_resource::<PlacementTerrainFollowState>()
+        .insert_resource(feathrise_editor_placement::GROUNDING);
+    let scene = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
+    let (candidate, gate) = feathrise_scene::runtime_test_support::pending_placement_instance(&scene, &record);
+    let root = app.world_mut().spawn((candidate, Transform::IDENTITY, Visibility::Inherited)).id();
+    // 固定高度的房屋也会随绑定地形移动。让旧地形原点在此次采用时升高两米。
+    let id = TerrainId::parse("building-ground").unwrap();
+    let pose = TerrainObjectTransform { translation: [0., 2., 0.], ..default() };
+    record.terrain_binding = Some(SceneTerrainBinding::capture(id.clone(), default(), default()).unwrap());
+    {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let revision = session.terrain_revision;
+        let draft = session.draft.as_mut().unwrap();
+        let mut objects = draft.manifest.terrain_objects_for_edit().to_vec();
+        objects[0].id = id.clone();
+        objects[0].transform = pose;
+        draft.manifest.terrains = Some(objects.into());
+        let mut ground = TerrainGroundSnapshot::test_mesh(scene.clone(), id, pose,
+            avian3d::prelude::Collider::cuboid(10., 1., 10.));
+        std::sync::Arc::get_mut(&mut ground).unwrap().revision = revision;
+        draft.terrain_ground = Some(ground);
+        draft.placements.placements[0] = record.clone();
+    }
+    for _ in 0..3 {
+        app.world_mut().run_system_once(crate::authoring::reconcile_following_placements).unwrap();
+        let session = app.world().resource::<EditorAuthoringSession>();
+        assert_eq!(app.world().resource::<PlacementTerrainFollowState>().readiness_for(
+            &scene, session.terrain_revision, session.placement_structure_revision, 1),
+            PlacementGroundingReadiness::Waiting { processed: 0, total: 1 });
+        assert_eq!(session.draft.as_ref().unwrap().placements.placements[0], record);
+    }
+    gate.activate();
+    adopt_old_saved_version(&mut app);
+    assert!(app.world().get_entity(preview).is_err());
+    assert_eq!(drive_test_follow_to_completion(&mut app), PlacementGroundingReadiness::Ready);
+    let session = app.world().resource::<EditorAuthoringSession>();
+    let after = &session.draft.as_ref().unwrap().placements.placements[0];
+    assert_eq!(after.translation, [0., 2., 0.]);
+    assert_eq!(session.placement_derived_pose_revision, 1);
+    assert!(session.placement_previews.is_empty());
+    assert_eq!(app.world().get::<Transform>(root).unwrap().translation.y, 2.);
+    assert!(app.world().get::<ScenePlacementInstance>(root).unwrap().matches_record(&scene, after));
 }
 
 /// 保存候选建立前已经加载的对象只有正式根；去掉作者资格时必须保留真实生命周期索引。

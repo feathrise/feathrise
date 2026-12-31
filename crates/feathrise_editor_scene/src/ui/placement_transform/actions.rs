@@ -67,6 +67,10 @@ pub(crate) fn sync_placement_record_world_impl(
         .as_ref()
         .map(|draft| draft.scene_id.clone())
         .ok_or_else(|| "场景作者草稿尚未就绪".to_owned())?; // 不能把记录应用到未知场景根。
+    // 文件写完到正式采用及预览清理结束之间，建筑不能另起刚体，也不能改写待回收根的版本。
+    if roots.building_handoff_pending(&draft_scene_id, record) {
+        return Err("建筑模型正在交接，请在就绪后重试".into());
+    }
     let draft = session.draft.as_ref().ok_or("场景作者草稿尚未就绪")?;
     let bounds = if record.terrain_patch.is_some() {
         crate::authoring::placement_pose::placement_record_frame(draft, record)?;
@@ -157,18 +161,30 @@ pub(crate) fn sync_placement_record_world_impl(
         claim_preview(commands, &draft_scene_id, &record.id, entity);
         return Ok(1); // 精确作者预览优先于任何正式旧根。
     }
+    // 建筑的模型和碰撞共用正式根，普通预览不能遮蔽它。先核对该 ID 的全部活动实例，
+    // 任何来源失配都拒绝整笔，不排队写旧根、不移除预览地址，也不退回补生第二个刚体。
+    let mut buildings = Vec::new();
+    if record.building_preset_id.is_some() {
+        for &entity in root_index.roots_for(&draft_scene_id, &record.id) {
+            let Some(instance) = roots.active_instance(entity, &draft_scene_id, &record.id) else { continue };
+            let update = if instance.matches_record(&draft_scene_id, record) {
+                None // 姿态和策略没变时不重新登记实例，不让索引版本空转。
+            } else {
+                Some(instance.with_author_preview_mesh_lod_policy(record.mesh_lod)?
+                    .with_author_preview_transform_record(&draft_scene_id, record)
+                    .ok_or("建筑来源或碰撞结构已经变化，请等待正式模型就绪")?)
+            };
+            buildings.push((entity, update));
+        }
+    }
     // 同帧连续修改时，上次创建的根可能还在命令队列中。只交接这个预留地址，忽略已删除或另有归属的根。
     let queued = session.placement_previews.remove(&record.id).filter(|entity|
         matches!(commands.get_spawned_entity(*entity), Err(bevy::ecs::entity::EntityNotSpawnedError::ValidButNotSpawned(_))));
-    let mut updated = 0usize;
-    if record.building_preset_id.is_some() {
-        for_each_active_root(root_index, &draft_scene_id, &record.id, roots, |entity| {
-            // 建筑复用正式碰撞根；只更新LOD元数据，保留原批次的采用/退役门，避免退役后仍冒充活动根。
-            let instance = roots.get(entity).expect("活动根索引已经复核实例").1
-                .with_author_preview_mesh_lod_policy(record.mesh_lod).expect("完整记录已经校验LOD策略");
-            commands.entity(entity).insert((transform, visibility, instance));
-            updated += 1;
-        });
+    let mut updated = buildings.len();
+    for (entity, update) in buildings {
+        let mut root = commands.entity(entity);
+        root.insert((transform, visibility));
+        if let Some(instance) = update { root.insert(instance); }
     }
     if updated == 0 && visible && spawn_when_missing {
         // 首次编辑也要取得独立作者根，不能把修改写入随时会退役的正式批次。
@@ -224,7 +240,8 @@ pub(crate) fn handle_placement_transform_actions(
     mut building_edits: MessageWriter<BuildingEditRequest>, // 建筑动作由专用single-flight校验域采用。
     clipmap_surface: Option<Res<DynamicClipmapGroundSurface>>, // 普通Clipmap资产切换跟随时读取正式三角面。
     batch: Option<Res<crate::authoring::placement_batch::PlacementBatchState>>,
-    selection: Option<Res<crate::viewport::multi_select::PlacementSelectionSet>>,
+    (sources, mut courtyard, modals): (super::multi::Sources, Option<ResMut<crate::authoring::courtyards::CourtyardAuthoringState>>,
+        crate::ui::input_ownership::EditorModals),
     mesh_edit: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
     terrain_context: (feathrise_scene::TerrainQuerySources, Option<Res<crate::ui::terrain_objects::TerrainObjectsEditorState>>, feathrise_editor_preset_workspace::collision::LayerSelection, Option<Res<crate::ui::file_manager::FileWriteReservations>>),
 ) {
@@ -237,13 +254,17 @@ pub(crate) fn handle_placement_transform_actions(
     if batch.as_ref().is_some_and(|batch| batch.busy()) {
         return; // 批量事务冻结的是此前完整记录，待其收口后再修改单对象属性。
     }
-    if selection.as_ref().is_some_and(|selection| selection.members.len() > 1) {
-        editor.status = "多选请使用视口手柄或整组复制、删除按钮".into();
-        return; // 单对象高度和数值操作不能只修改整组中的第一项。
-    }
     if !editor.open || session.saving || numeric_mouse.blocked() {
         editor.status = "当前正在保存或编辑数值，暂不能执行资产结构操作".to_owned();
         return; // 保存快照和公共鼠标手势期间失败关闭。
+    }
+    if transform_state.multi.bound() || sources.multiple() {
+        if super::lod::is_action(action) && !modals.blocks_scene_edit(&editor)
+            && !transform_state.transaction_active() && !transform_state.relocation_armed() {
+            sources.commit(&transform_state.multi, super::batch::Edit::Mode(action), &mut commands,
+                &mut editor, &browser, &mut session, courtyard.as_deref_mut());
+        }
+        return; // 换选和多选状态下都不能退回到首件。
     }
     let (target, record) = match selected_record(&browser, &session) {
         Ok(value) => value, // 取得唯一稳定实例。

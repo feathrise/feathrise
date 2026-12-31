@@ -223,6 +223,14 @@ pub(crate) fn sync_editor_viewport_camera(
         })
         .flatten()
     }); // 建筑仅复用真实点击XZ种子，最终Y仍由五点地基决定。
+    // 单根与多地形都按按下时的 Ctrl 和建筑网格冻结吸附，异步完成时不读松键后的设置。
+    let placement_click_snap = |building: bool, origin| {
+        let settings = snap_settings.as_ref().map_or_else(feathrise_editor_core::EditorSnapSettings::default, |settings| settings.editor_snapping);
+        let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
+        if building && let Some(controls) = building_inputs.0.as_ref() {
+            controls.snap_policy(settings, control, origin)
+        } else { settings.translation_snap(control, origin) }
+    };
     let catalogs = [
         building_inputs
             .2
@@ -390,11 +398,8 @@ pub(crate) fn sync_editor_viewport_camera(
                     }
                     _ => return None,
                 };
-                let settings = snap_settings.as_ref().map_or_else(feathrise_editor_core::EditorSnapSettings::default, |settings| settings.editor_snapping);
-                let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-                Some(if matches!(target, GroundCursorTarget::Building { .. } | GroundCursorTarget::RelocateBuilding { .. }) {
-                    building_inputs.0.as_ref().map_or_else(|| settings.translation_snap(control, origin), |controls| controls.snap_policy(settings, control, origin))
-                } else { settings.translation_snap(control, origin) })
+                Some(placement_click_snap(matches!(target,
+                    GroundCursorTarget::Building { .. } | GroundCursorTarget::RelocateBuilding { .. }), origin))
             });
             let continuous = matches!(target.as_ref(),
                 Some(super::vegetation_ground::GroundCursorTarget::Domain(crate::game_authoring::scene_interaction::DomainGroundTarget { continuous: true, .. })));
@@ -451,18 +456,15 @@ pub(crate) fn sync_editor_viewport_camera(
             if draft.manifest.terrains.is_some() {
                 if let Some(ground) = objects_ground.as_mut() {
                     let request = crate::authoring::terrain_ground::CursorRay { origin: ray.origin, direction: *ray.direction, epoch };
-                    let relocation = transform_state.relocation_ground_identity()
-                        .filter(|(map, index, id, structure, author)| *map == &draft.scene_id
-                            && *structure == session.placement_structure_revision && *author == session.revision
-                            && draft.placements.placements.get(*index).is_some_and(|record| record.id == *id))
-                        .map(|(_, index, id, structure, author)| (index, id.to_owned(), structure, author));
+                    let relocation = transform_state.relocation_ground_identity().zip(relocation)
+                        .map(|((_, index, _, structure, author), target)| (index, target, structure, author));
                     let (translation_snap, click_snap) = if editor.tool == crate::types::EditorTool::PlaceAsset || transform_state.relocation_armed() {
                         let origin = relocation.as_ref()
                             .and_then(|(index, _, _, _)| draft.placements.placements.get(*index))
                             .map_or([0.0; 3], |record| record.translation);
                         let settings = snap_settings.as_ref().map_or_else(feathrise_editor_core::EditorSnapSettings::default, |settings| settings.editor_snapping);
-                        let control = keyboard.any_pressed([KeyCode::ControlLeft, KeyCode::ControlRight]);
-                        (Some(settings.translation_snap(false, origin)), Some(settings.translation_snap(control, origin)))
+                        let building = matches!(&relocation, Some((_, super::vegetation_ground::GroundCursorTarget::RelocateBuilding { .. }, _, _)));
+                        (Some(settings.translation_snap(false, origin)), Some(placement_click_snap(building, origin)))
                     } else { (None, None) }; // 身份只含偏好；实际Ctrl语义随原始点击冻结，松键后仍采用一次。
                     let identity = crate::authoring::terrain_ground::CursorIdentity { scene_id: draft.scene_id.clone(), revision: session.revision,
                         wall_epoch: building_inputs.4.as_deref().filter(|_| editor.tool == crate::types::EditorTool::WallLine).map(|tool| tool.epoch),

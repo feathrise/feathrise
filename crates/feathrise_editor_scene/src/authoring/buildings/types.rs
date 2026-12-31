@@ -265,7 +265,10 @@ pub(in crate::authoring) struct BuildingGroundQuery {
     pub(super) content: Option<[u64; 7]>,
     pub(super) points: Vec<Vec2>, // 单栋5点、院落至多1280点、场景审计至多40960点。
     pub(super) cursor: usize,
-    pub(super) heights: BTreeMap<(u32, u32), f32>,
+    pub(super) heights: Arc<BTreeMap<(u32, u32), f32>>,
+    /// 多网格补页只替换查询快照，不改变地形内容身份。弱引用不占住旧高度页。
+    pub(super) waiting_ground: Option<std::sync::Weak<crate::authoring::terrain_ground::TerrainGroundSnapshot>>,
+    pub(super) audit_start: usize, // 普通单根与多地形共用的未完成栋号，不混用五点采集游标。
     pub(super) waiting_page: Option<(Option<u64>, bool)>, // None、缓存第0代及显示完成门各自独立，避免等待无法恢复。
 }
 

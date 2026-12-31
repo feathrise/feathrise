@@ -253,6 +253,11 @@ pub(crate) fn sync_visuals(
         if !still_valid {
             continue;
         }
+        if item.visible && roots.building_handoff_pending(&pending_scene_id, &item.record) {
+            // 整组历史已经采用。等同图正式根接管后再投影，不能因暂时无法复用刚体而丢掉队首。
+            state.visual_sync.as_mut().expect("本轮已有队列").items.push_front(item);
+            return;
+        }
         crate::authoring::placement_deletion::reconcile_identity(
             &mut commands, &pending_scene_id, &item.record.id,
         ); // 删除与恢复都只合成当前有效ID，整组已有根不得在采用帧产生无界ECS回调。

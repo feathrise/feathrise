@@ -39,21 +39,22 @@ pub(in crate::authoring) use sparse_apply::apply_transaction as apply_sparse_bui
 pub(super) use apply::poll_validation; // 保持建筑插件原有系统注册路径。
 pub(super) use requests::{request_existing_edit, request_from_viewport}; // 保持建筑插件原有请求系统路径。
 
-/// 在后台对当前整张草稿执行保存级建筑规则审计，同时保留索引用于作者修复。
+/// 在后台审计已有建筑。缺页返回未完成的第一栋，完整通过返回 None，规则错误仍然拒绝保存。
 pub(super) fn audit_existing_buildings(
     index: &BuildingSpatialIndex,
     sampler: &PlacementTerrainSampler,
-    _scene_bounds: Rect,
-) -> Option<String> {
-    for (entry_index, entry) in index.entries().iter().enumerate() {
+    start: usize,
+) -> Result<Option<usize>, String> {
+    use crate::authoring::placement_grounding::PlacementTerrainSample;
+    for (entry_index, entry) in index.entries().iter().enumerate().skip(start) {
         if !entry.asset_matches_preset {
-            return Some(format!(
+            return Err(format!(
                 "建筑{}（{}）的模型来源与当前预设不一致",
                 entry.id, entry.preset_label,
             )); // 占地语义不能套在另一份模型上保存。
         }
         if entry.height_mode != ScenePlacementHeightMode::FixedHeight {
-            return Some(format!(
+            return Err(format!(
                 "建筑{}（{}）必须使用五点地基固定高度",
                 entry.id, entry.preset_label,
             )); // 普通原点跟随会在地形变化后破坏完整地基。
@@ -63,14 +64,14 @@ pub(super) fn audit_existing_buildings(
             .iter()
             .any(|value| (*value - 1.0).abs() > UNIT_SCALE_EPSILON)
         {
-            return Some(format!(
+            return Err(format!(
                 "建筑{}（{}）首期只支持单位缩放，请恢复为1,1,1",
                 entry.id, entry.preset_label,
             )); // 缩放编辑将在后续具有独立地基与碰撞重建事务后开放。
         }
         let quarter_turn = (entry.yaw_degrees / 90.0).round() * 90.0;
         if !entry.terrain_bound && (entry.yaw_degrees - quarter_turn).abs() > QUARTER_TURN_EPSILON {
-            return Some(format!(
+            return Err(format!(
                 "建筑{}（{}）旋转必须使用90°档位",
                 entry.id, entry.preset_label,
             )); // 精确摆放首期不接受任意角度留下门口与网格误差。
@@ -84,10 +85,11 @@ pub(super) fn audit_existing_buildings(
             entry.translation[2],
         ));
         for point in entry.footprint.foundation_samples() {
-            let height = match entry_sampler.sample(point.x, point.y) {
-                Ok(height) => height,
+            let height = match entry_sampler.sample_status(point.x, point.y) {
+                Ok(PlacementTerrainSample::Height(height)) => height,
+                Ok(PlacementTerrainSample::WaitingForHeight) => return Ok(Some(entry_index)),
                 Err(error) => {
-                    return Some(format!(
+                    return Err(format!(
                         "建筑{}（{}）地基采样失败：{error}",
                         entry.id, entry.preset_label,
                     ));
@@ -98,14 +100,14 @@ pub(super) fn audit_existing_buildings(
         }
         let ground_delta = maximum_ground - minimum_ground;
         if ground_delta > entry.foundation.max_ground_height_delta {
-            return Some(format!(
+            return Err(format!(
                 "建筑{}（{}）地基五点高差{ground_delta:.3}米，超过允许的{:.3}米",
                 entry.id, entry.preset_label, entry.foundation.max_ground_height_delta,
             ));
         }
         let expected_root_y = maximum_ground - entry.foundation.model_base_y * entry.scale[1];
         if (entry.translation[1] - expected_root_y).abs() > FOUNDATION_HEIGHT_EPSILON {
-            return Some(format!(
+            return Err(format!(
                 "建筑{}（{}）根高度{:.3}米与五点地基解析值{expected_root_y:.3}米不一致，请重新吸附地面",
                 entry.id, entry.preset_label, entry.translation[1],
             ));
@@ -133,20 +135,20 @@ pub(super) fn audit_existing_buildings(
                 continue;
             }
             if entry.footprint.overlaps(other.footprint) {
-                return Some(format!("建筑{}与{}的实体占地重叠", entry.id, other.id));
+                return Err(format!("建筑{}与{}的实体占地重叠", entry.id, other.id));
             }
             if entry.entrance_clearance.overlaps(other.footprint) {
-                return Some(format!("建筑{}的正门空间被建筑{}阻挡", entry.id, other.id));
+                return Err(format!("建筑{}的正门空间被建筑{}阻挡", entry.id, other.id));
             }
             if other.entrance_clearance.overlaps(entry.footprint) {
-                return Some(format!(
+                return Err(format!(
                     "建筑{}的实体占地堵住建筑{}的正门",
                     entry.id, other.id
                 ));
             }
         }
     }
-    None // 全部建筑都满足当前预设、场景、地基与双向净空规则。
+    Ok(None) // 全部建筑都满足当前预设、场景、地基与双向净空规则。
 }
 
 /// 在后台执行五点地基、建筑占地和双向门口阻塞校验；场景容器不限制位置。

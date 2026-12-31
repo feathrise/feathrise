@@ -1,6 +1,6 @@
 //! 顶栏命令沿用场景输入裁决，交由同一权重会话核验来源并写入动画历史。
 use super::super::{AssetPreviewState, AssetPreviewWorkspace, DocumentState, animation::AnimationEditorState};
-use feathrise_editor_animation_model::resources::{ModelDocumentAction, ModelEditOwner};
+use feathrise_editor_animation_model::resources::{ModelDocumentAction, ModelEditOwner, Session as AnimationSession};
 use feathrise_editor_weights_model::{host::{matches_key, source_conflict}, session::{Key, Session, WeightEditor}};
 pub(in crate::ui) use feathrise_editor_weights_model::host::RequestWeightCommand;
 #[cfg(all(test, feature = "validation"))]
@@ -58,11 +58,20 @@ impl WeightCommands<'_> {
         Some(key.root.join(&key.path))
     }
 
+    /// 权重命令与普通 GLB 共用文件历史，选中模型的路径由权重会话确认。
+    pub(in crate::ui) fn model_history(&self) -> Option<(&str, &AnimationSession)> {
+        let key = &self.session()?.key;
+        Some((&key.path, self.model(key)?))
+    }
+
+    fn model(&self, key: &Key) -> Option<&AnimationSession> {
+        self.animation.as_ref()?.sessions.get(&key.root.join(&key.path))
+    }
+
     pub(in crate::ui) fn status(&self) -> Option<WeightCommandStatus> {
         let state = self.weights.as_deref()?;
         let session = self.session();
-        let model = session.and_then(|session| self.animation.as_ref()
-            .and_then(|animation| animation.sessions.get(&session.key.root.join(&session.key.path))));
+        let model = session.and_then(|session| self.model(&session.key));
         if session.is_none()
             && !state
                 .work

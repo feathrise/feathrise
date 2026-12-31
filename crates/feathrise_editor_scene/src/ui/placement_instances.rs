@@ -43,12 +43,21 @@ fn active_subscene(
 /// 只按地址查 ECS。原位修改不会触发插入观察器，写入时必须读取当前归属与活动门。
 #[derive(SystemParam)]
 pub(crate) struct PlacementRoots<'w, 's> {
+    handoff: Option<Res<'w, crate::authoring::WaterFileHandoff>>,
+    status: Option<Res<'w, feathrise_scene::ScenePlacementRuntimeStatus>>,
     roots: Query<'w, 's, (&'static ScenePlacementInstance, Option<&'static SceneInstanceOwner>)>,
     instances: Query<'w, 's, &'static SubsceneInstance>,
     active: Query<'w, 's, (), With<SubsceneActive>>,
 }
 
 impl PlacementRoots<'_, '_> {
+    pub(crate) fn building_handoff_pending(
+        &self, scene: &SceneId, record: &feathrise_scene_content::ScenePlacementRecord,
+    ) -> bool {
+        record.building_preset_id.is_some() && self.handoff.as_ref()
+            .is_some_and(|handoff| handoff.building_adoption_pending_for(scene, self.status.as_deref()))
+    }
+
     pub(crate) fn get(&self, root: Entity) -> Result<(Entity, &ScenePlacementInstance), QueryEntityError> {
         self.roots.get(root).map(|(instance, _)| (root, instance))
     }

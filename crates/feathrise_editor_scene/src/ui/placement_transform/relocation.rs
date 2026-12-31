@@ -166,7 +166,9 @@ pub(crate) fn apply_selected_placement_relocation(
         return;
     };
     let empty_work_plane = is_cuboid && crate::authoring::basic_shapes::work_plane_is_available(&session);
-    let click_snap = if is_clipmap { ground_cursor.frozen_click_snap() } else {
+    let click_snap = if is_clipmap { ground_cursor.frozen_click_snap() }
+    else if object_map && is_building { snap_inputs.3.as_ref().and_then(|cursor| cursor.click_snap) }
+    else {
         let origin = session.draft.as_ref().and_then(|draft| draft.placements.placements.get(target.record_index)
             .and_then(|record| crate::authoring::placement_pose::placement_record_world_position(draft, record).ok()))
             .map_or([0.0; 3], |point| point.to_array());
@@ -242,10 +244,10 @@ pub(crate) fn apply_selected_placement_relocation(
             Some(_) => { editor.status = "吸附网格位置没有命中当前地形承托层，请重新选择落点".into(); return; }
             None => return,
         }
-    } else if object_map && !is_building {
+    } else if object_map {
         let Some(position) = cursor_hit.ground_click_world.take() else {
             if clicked_in_viewport { editor.status = "正在后台查询真实地形；命中后完成资产吸附".into(); }
-            return; // 多地形关闭网格吸附时仍只采用正式点击，松键后完成一次，不读取上一射线hover。
+            return; // 建筑和普通资产都等待多地形正式点击，松键后只采用一次，不拿悬停替代。
         };
         snapped_terrain = snap_inputs.3.as_ref().and_then(|cursor| cursor.click_terrain.as_ref()).cloned();
         position
@@ -267,7 +269,15 @@ pub(crate) fn apply_selected_placement_relocation(
             position, // 与三角序号来自同一帧相机命中。
             triangle, // 后台据此隔离洞顶、洞底和悬空层。
         });
-        building_edits.write(BuildingEditRequest::Relocate { target: frozen, world_xz, terrain_hit });
+        let object_click = if object_map {
+            let Some(click) = snap_inputs.3.as_deref().and_then(|cursor|
+                crate::authoring::buildings::BuildingObjectClick::capture(cursor, position, &frozen)) else {
+                editor.status = "建筑吸附目标已变化，请重新选择落点".into();
+                return;
+            };
+            Some(click)
+        } else { None };
+        building_edits.write(BuildingEditRequest::Relocate { target: frozen, world_xz, terrain_hit, object_click });
         transform_state.relocation_target = None; // 当前点击已经移交专用single-flight任务。
         editor.status = "已提交建筑移动候选，正在后台校验占地、门口与五点地基".into();
         return; // 校验成功前不改草稿、不改预览、不生成撤销记录。

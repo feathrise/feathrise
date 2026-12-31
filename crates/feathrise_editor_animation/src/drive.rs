@@ -760,7 +760,7 @@ pub(super) fn drive(
                         }
                     }
                 },
-                TaskResult::Save { result, write, origin } => {
+                TaskResult::Save { result, entered_save, write, origin } => {
                     let published = write.published();
                     let saved_before = state.pending_saved_document.take();
                     if published && let Some(origin) = origin.clone() {
@@ -770,7 +770,7 @@ pub(super) fn drive(
                     // 新工程可能使用相同路径；旧工程保存不能替换新会话或伪造关闭回执。
                     if origin.as_ref().map(|origin| &origin.project) != host.project_identity.as_ref() {
                         state.save_files = None;
-                        state.retired = Some(Retired::Result(TaskResult::Save { result, write, origin: None }));
+                        state.retired = Some(Retired::Result(TaskResult::Save { result, entered_save, write, origin: None }));
                         return;
                     }
                     // 项目关闭和停放标签也要拿到真实发布状态，不能把已替换后的回读失败当成未写入。
@@ -796,7 +796,7 @@ pub(super) fn drive(
                                 state.changed();
                             }
                             state.retired = Some(Retired::Result(TaskResult::Save {
-                                result: Ok(document), write, origin: None,
+                                result: Ok(document), entered_save, write, origin: None,
                             }));
                             return;
                         };
@@ -825,6 +825,9 @@ pub(super) fn drive(
                         }
                     }
                     Err(error) => {
+                        if entered_save && let Some(before) = saved_before && let Some(session) = state.sessions.get_mut(&work.path) {
+                            session.note_failed_save(&before);
+                        }
                         state.finish_document_save(&work.path, write, Err(error.clone()));
                         if is_current {
                             state.status = if published { error } else {
@@ -1337,6 +1340,7 @@ fn start_save(state: &mut AnimationEditorState, path: std::path::PathBuf,
     state.work = Some(Work {
         path, generation,
         task: IoTaskPool::get().spawn(async move {
+            let entered_save = snapshot.is_ok();
             let (result, write) = match snapshot {
                 Ok(snapshot) => snapshot.save_rebased_report(&source, || {
                     if permit.as_ref().is_some_and(|ticket| ticket.strong_count() == 0) {
@@ -1346,7 +1350,7 @@ fn start_save(state: &mut AnimationEditorState, path: std::path::PathBuf,
                 }),
                 Err(reason) => (Err(reason), GlbWrite::Skipped),
             };
-            TaskResult::Save { result, write, origin }
+            TaskResult::Save { result, entered_save, write, origin }
         }),
     });
 }

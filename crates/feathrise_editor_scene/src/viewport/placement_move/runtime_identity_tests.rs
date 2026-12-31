@@ -207,3 +207,105 @@ fn single_runtime_adoption_cancels_instead_of_retargeting_new_formal_root() {
         }
     }
 }
+
+#[test]
+fn building_drag_reuses_only_the_matching_formal_collision_root() {
+    use avian3d::prelude::{
+        Collider, ColliderDisabled, ColliderOf, PhysicsPlugins, RigidBody, RigidBodyDisabled,
+        SpatialQuery, SpatialQueryFilter,
+    };
+    use bevy::{
+        camera::visibility::VisibilityPlugin, mesh::MeshPlugin, time::TimeUpdateStrategy,
+        world_serialization::{WorldAsset, WorldAssetRoot, WorldSerializationPlugin},
+    };
+    use feathrise_scene_content::{MeshLodMode, MeshLodPolicy};
+
+    for replaced in [false, true] {
+        let mut saved = record();
+        saved.building_preset_id = Some("test-building".into());
+        saved.yaw_degrees = 0.;
+        saved.scale = [1.; 3];
+        Arc::make_mut(&mut saved.editor).components.insert("example.chest".into(), serde_json::json!({"coins": 10}));
+        let mut draft = saved.clone();
+        Arc::make_mut(&mut draft.editor).components.insert("example.chest".into(), serde_json::json!({"coins": 50}));
+        draft.mesh_lod = Some(MeshLodPolicy { display: MeshLodMode::Disabled, ..default() });
+        if replaced { draft.asset_path = "gltf/other.glb".into(); }
+
+        let (mut app, root, node) = app_with_record(draft.clone());
+        app.init_asset::<Image>()
+            .add_plugins((WorldSerializationPlugin, TransformPlugin, VisibilityPlugin, MeshPlugin, PhysicsPlugins::default()))
+            .insert_resource(TimeUpdateStrategy::ManualDuration(std::time::Duration::from_millis(17)));
+        app.finish();
+        register_formal_root(&mut app, root, &saved);
+        let world = app.world_mut();
+        world.resource_mut::<SceneEditorState>().dirty = true;
+        let scene = world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
+        let (instance, gate) = feathrise_scene::runtime_test_support::pending_placement_instance(&scene, &saved);
+        let version = instance.authoring_version();
+        // 使用真实 World 子网格和建筑三角碰撞。额外生成作者根会同时留下两套可见模型或物理。
+        let mut model = World::new();
+        model.spawn(Mesh3d(world.resource_mut::<Assets<Mesh>>().add(Cuboid::from_size(Vec3::ONE))));
+        let asset = world.resource_mut::<Assets<WorldAsset>>().add(WorldAsset::new(model));
+        world.entity_mut(root).insert((instance, WorldAssetRoot(asset),
+            feathrise_scene::building_placement_collision(&saved).unwrap()));
+        gate.activate();
+        for _ in 0..6 { app.update(); }
+        let visual = app.world().get::<Children>(root).unwrap()[0];
+
+        let check = |app: &mut App, expected: &ScenePlacementRecord, settled: bool| {
+            assert_eq!(draft_record(app), &draft);
+            let world = app.world_mut();
+            let session = world.resource::<EditorAuthoringSession>();
+            assert_eq!(session.revision, 7);
+            assert!(session.undo.is_empty() && session.redo.is_empty() && session.placement_previews.is_empty());
+            assert!(world.resource::<SceneEditorState>().dirty);
+            assert!(world.resource::<Messages<BuildingEditRequest>>().is_empty());
+            assert!(world.resource::<PlacementMoveState>().pending_building.is_none());
+            assert_eq!(world.query_filtered::<Entity, With<ScenePlacementInstance>>().single(world).unwrap(), root);
+            assert_eq!(world.query_filtered::<Entity, With<RigidBody>>().single(world).unwrap(), root);
+            assert_eq!(world.query_filtered::<Entity, With<Mesh3d>>().single(world).unwrap(), visual);
+            assert_eq!(world.query_filtered::<Entity, With<Collider>>().single(world).unwrap(), visual);
+            assert_eq!(world.get::<ColliderOf>(visual).unwrap().body, root);
+            assert!(world.get::<RigidBodyDisabled>(root).is_none() && world.get::<ColliderDisabled>(visual).is_none());
+            assert!(world.get::<InheritedVisibility>(visual).unwrap().get());
+            assert_eq!(world.get::<Transform>(root).unwrap().translation.to_array(), expected.translation);
+            assert_eq!(world.get::<GlobalTransform>(visual).unwrap().translation().to_array(), expected.translation);
+            let instance = world.get::<ScenePlacementInstance>(root).unwrap();
+            assert!(instance.is_active() && instance.matches_record(&scene, expected));
+            // matches_record 不含组件。手柄只投影姿态及 LOD，组件须等保存后的正式采用。
+            assert_eq!(instance.editor_components(), &saved.editor.components);
+            assert_eq!(instance.authoring_version() == version, expected == &saved);
+            // FixedUpdate 先于手柄 Update，边沿帧只要求恰有一处命中，下一物理步必须跟上新位置。
+            let hits = world.run_system_once(|physics: SpatialQuery| {
+                [5., 7.].map(|x| physics.cast_ray(Vec3::new(x, 8., 5.1), Dir3::NEG_Y, 8., true,
+                    &SpatialQueryFilter::default()).map(|hit| hit.entity))
+            }).unwrap();
+            assert!(hits == [Some(visual), None] || hits == [None, Some(visual)], "{hits:?}");
+            if settled { assert_eq!(hits[0].is_some(), expected.translation[0] == 5.); }
+        };
+
+        begin(&mut app, node, MoveAxis::X);
+        check(&mut app, &saved, true);
+        let cursor = point_on_axis(&app, MoveAxis::X, 1.6);
+        let mut moved = draft.clone();
+        moved.translation[0] = 7.;
+        for settled in [false, true] {
+            step(&mut app, node, cursor);
+            let drag = app.world().resource::<PlacementMoveState>().drag.as_ref().unwrap();
+            assert_eq!((drag.valid, drag.preview_applied), (!replaced, !replaced));
+            check(&mut app, if replaced { &saved } else { &moved }, settled);
+        }
+        if !replaced {
+            app.world_mut().resource_mut::<ButtonInput<KeyCode>>().press(KeyCode::Escape);
+            step(&mut app, node, cursor);
+            assert!(app.world().resource::<PlacementMoveState>().drag.is_none());
+            check(&mut app, &draft, false);
+        }
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().release(MouseButton::Left);
+        step(&mut app, node, cursor);
+        assert!(app.world().resource::<PlacementMoveState>().drag.is_none());
+        check(&mut app, if replaced { &saved } else { &draft }, true);
+        gate.retire();
+        assert!(!app.world().get::<ScenePlacementInstance>(root).unwrap().is_active());
+    }
+}

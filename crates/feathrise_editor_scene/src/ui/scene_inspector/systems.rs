@@ -71,6 +71,9 @@ pub(crate) fn sync_scene_inspector(
         .map_or(0, |state| state.members.len());
     let management = !animation && author_category.is_none() && matches!(target, None | Some(LayerTarget::Placement(_)))
         && (multi_count > 1 || browser.selected_group.is_some());
+    let multi = management && multi_count > 1 && browser.selected_group.is_none();
+    let batch = transform.multi.binding().filter(|_| multi);
+    let shared = batch.is_some_and(|b| b.writable > 0);
     let placement_selected = browser.transform_placement_id().is_some();
     let section = if management { Some(InspectorSection::ObjectManagement) }
         else if !placement_selected && matches!(target, Some(LayerTarget::Placement(_))) { None }
@@ -110,6 +113,7 @@ pub(crate) fn sync_scene_inspector(
     let relocation_armed = transform.relocation_armed();
     let unchanged = previous.as_ref().is_some_and(|old| {
         old.target.as_ref() == target && old.multi_count == multi_count && old.group == browser.selected_group
+            && old.batch_revision == transform.multi.revision
             && old.main_glb == main_glb && old.file_item == file_item && old.placement_selected == placement_selected
             && old.source_node == source_node && old.file_node == file_node && old.assets == assets
             && old.editing == editing && old.native_mesh == native_mesh
@@ -144,7 +148,7 @@ pub(crate) fn sync_scene_inspector(
         }
     }
     *previous = Some(SceneInspectorObservation {
-        target: target.cloned(), multi_count, group: browser.selected_group.clone(), main_glb, file_item, placement_selected, animation, author_category,
+        target: target.cloned(), multi_count, batch_revision: transform.multi.revision, group: browser.selected_group.clone(), main_glb, file_item, placement_selected, animation, author_category,
         source_node, file_node, assets, editing, native_mesh,
         scene_id: editor.selected_scene_id.clone(),
         draft_scene_id: draft_scene_id.cloned(),
@@ -162,7 +166,7 @@ pub(crate) fn sync_scene_inspector(
         let visible = match kind {
             InspectorSection::Overview => !assets || file.is_some(),
             InspectorSection::SceneOnly => !assets,
-            InspectorSection::PlacementControls => file.is_some() || !assets && record.is_some(),
+            InspectorSection::PlacementControls => file.is_some() || !assets && (record.is_some() || shared),
             _ => !assets && draft.is_some() && (section == Some(*kind)
                 || (matches!(kind, InspectorSection::ObjectManagement | InspectorSection::ObjectName)
                     && !animation && ((placement_selected && record.is_some()) || browser.selected_group.is_some()))),
@@ -175,7 +179,7 @@ pub(crate) fn sync_scene_inspector(
         .as_ref()
         .filter(|selection| record.is_some_and(|record| record.id == selection.placement_id));
     for mut node in &mut properties {
-        let display = if file.is_some() || !assets && (record.is_some() || main_glb || animation) {
+        let display = if file.is_some() || !assets && (record.is_some() || shared || main_glb || animation) {
             Display::Flex
         } else {
             Display::None
@@ -193,6 +197,9 @@ pub(crate) fn sync_scene_inspector(
             (name.to_owned(), format!("{}  {}", locale.text("label.type"), locale.editor_label("场景动画")), String::new())
         } else if let Some(category) = author_category {
             (locale.editor_label(category.label()).to_owned(), String::new(), String::new())
+        } else if multi {
+            (locale.format("batch.selection", &[("count", multi_count.to_string())]),
+                String::new(), String::new())
         } else if management {
             (browser.selected_group.as_ref().map_or_else(|| format!("已选择 {multi_count} 个对象"), |group| format!("文件夹 · {group}")),
                 "批量属性".to_owned(), "文件夹归类、显隐和锁定作用于当前选集。".to_owned())
@@ -297,7 +304,10 @@ pub(crate) fn sync_scene_inspector(
         )
     };
     for mut node in &mut metadata {
-        let display = if section == Some(InspectorSection::Terrain) { Display::None } else { Display::Flex };
+        // 多选没有单个对象的来源和详情，收起空帮助按钮。文件摘要仍复用这个页脚。
+        let display = if section == Some(InspectorSection::Terrain) || (multi && !file_item && file.is_none()) {
+            Display::None
+        } else { Display::Flex };
         if node.display != display { node.display = display; }
     }
     let (name, hint) = if section == Some(InspectorSection::Terrain) {
@@ -323,6 +333,14 @@ pub(crate) fn sync_scene_inspector(
         locale.format("inspector.source_transform", &[("file", asset_file_name(path).to_owned())])
     } else { String::new() };
     let mut summary = String::new();
+    if multi {
+        if let Some(b) = batch {
+            summary = locale.format("batch.access", &[("editable", b.writable.to_string()),
+                ("locked", b.locked.to_string()), ("read_only", b.unwritable.to_string())]);
+        } else if let Some(reason) = transform.multi.notice {
+            summary = locale.editor_label(reason).to_owned();
+        }
+    }
     if let Some(state) = editing_state {
         summary = format!("{}  ·  {}", locale.editor_label("当前选择"), state.selection_caption(locale));
         if let Some((mesh, count)) = native_mesh {
@@ -342,6 +360,8 @@ pub(crate) fn sync_scene_inspector(
             SceneInspectorField::Warning => &warning,
             SceneInspectorField::Selection => &summary,
             SceneInspectorField::SelectionHelp if editing.is_some() => locale.editor_label("点、边、面与建模命令在视口左上角。"),
+            // 作用范围紧随可写统计，底栏接管 Hint 时仍可见。
+            SceneInspectorField::SelectionHelp if shared => locale.text("batch.help"),
             SceneInspectorField::TransformHint if editing.is_some() => locale.editor_label("整件变换 · 返回对象后可编辑"),
             SceneInspectorField::SelectionHelp | SceneInspectorField::TransformHint => "",
             SceneInspectorField::Source => &source,

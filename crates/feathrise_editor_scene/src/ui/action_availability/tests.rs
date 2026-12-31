@@ -1,5 +1,7 @@
 //! 用生产资格、按钮样式和两种输入验证禁用及恢复，不启动作者IO或改写配置。
 
+mod menu_history;
+
 use feathrise_editor_ui::UiInteraction;
 use super::{EditorActionAvailability, EditorActionInputs};
 use crate::authoring::{

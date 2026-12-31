@@ -1469,7 +1469,7 @@ fn failed_save_preserves_the_exact_draft_history_and_savepoint() {
         path: alpha.clone(),
         generation: None,
         task: IoTaskPool::get()
-            .spawn(async { TaskResult::Save { result: Err("磁盘动画文件已被外部修改".into()), write: super::data::GlbWrite::Conflict, origin: None } }),
+            .spawn(async { TaskResult::Save { result: Err("磁盘动画文件已被外部修改".into()), entered_save: true, write: super::data::GlbWrite::Conflict, origin: None } }),
     });
     run_until_idle(&mut app);
     let state = app.world().resource::<AnimationEditorState>();

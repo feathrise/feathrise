@@ -27,6 +27,8 @@ use crate::ui::scene_motion::{SceneAnimationFramePose, Workbench};
 /// 数值变换共同使用的只读运行时资源；分组只为保持系统参数数量有界。
 #[derive(SystemParam)]
 pub(crate) struct PlacementTransformRuntime<'w, 's> {
+    sources: super::multi::Sources<'w, 's>,
+    courtyard: Option<ResMut<'w, crate::authoring::courtyards::CourtyardAuthoringState>>,
     modals: crate::ui::input_ownership::EditorModals<'w>,
     files: Option<Res<'w, crate::ui::file_manager::FileWriteReservations>>,
     // 灵敏度属于数值框，切到源节点后仍沿用同一套拖动设置。
@@ -479,10 +481,11 @@ pub(crate) fn handle_placement_transform_numeric_input(
     if state.rejected_scrub.is_some_and(|entity| inputs.get(entity).is_err()) {
         state.rejected_scrub = None; // 销毁的字段没有可续接的捕获，不让旧地址阻挡之后重建的控件。
     }
+    let multiple = runtime.sources.multiple() || state.multi.bound();
     if state.scrub.as_ref().is_some_and(|capture| {
         let pose_active = animation.as_deref().is_some_and(|workbench|
             workbench.owns(&capture.target.scene_id, &capture.target.placement_id));
-        inputs.get(capture.entity).is_err() || object_writes_blocked || !input_context_valid
+        inputs.get(capture.entity).is_err() || object_writes_blocked || !input_context_valid || multiple
             || pose_active && (capture.field.is_animation_pose() || !capture.field.available_in_mode(true))
     }) {
         let transaction = state.scrub.take().expect("上方已确认资产变换拖动存在");
@@ -533,6 +536,13 @@ pub(crate) fn handle_placement_transform_numeric_input(
         let Ok((_, field)) = inputs.get(event.entity) else {
             continue; // 水位和笔刷由各自系统处理。
         };
+        if multiple {
+            // 拖动过程只由公共数字框显示预期值，不在逐帧 Changed 中反复克隆选集。
+            if field.is_lod() && input_context_valid && state.multi.binding().is_some() {
+                state.multi.editing = Some((event.entity, NumericInputCommitSource::Scrub));
+            }
+            continue;
+        }
         let Some(value) = event.value.as_f32() else {
             editor.status = "资产变换拖动产生了非浮点值".to_owned();
             continue;
@@ -728,6 +738,22 @@ pub(crate) fn handle_placement_transform_numeric_input(
         let Ok((_, field)) = inputs.get(event.entity) else {
             continue; // 只处理资产变换数字根。
         };
+        if multiple {
+            // 点击后原地拖动时，旧 Text 结束和首次 Scrub 变化可在同一帧到达。
+            // 旧来源不能消耗新手势，拖回起点也不能把混合值统一为拖动种子。
+            if state.multi.editing == Some((event.entity, event.source)) {
+                state.multi.editing = None;
+                if input_context_valid && field.is_lod() && event.edited
+                    && (event.source != NumericInputCommitSource::Scrub || event.changed)
+                    && event.outcome == NumericInputCommitOutcome::Accepted
+                    && let Some(value) = event.value.as_f32()
+                {
+                    runtime.sources.commit(&state.multi, super::batch::Edit::Number(*field, value), &mut commands,
+                        &mut editor, &browser, &mut session, runtime.courtyard.as_deref_mut());
+                }
+            }
+            continue;
+        }
         if event.source == NumericInputCommitSource::Scrub {
             if state.animation_scrub.as_ref().is_some_and(|capture| capture.entity == event.entity) {
                 let capture = state.animation_scrub.take().expect("已核对动画拖动根");
@@ -928,6 +954,15 @@ pub(crate) fn handle_placement_transform_numeric_input(
         state.focus = None; // 字符焦点结束后不保留旧场景身份。
         return;
     };
+    if multiple {
+        state.focus = None;
+        if input_context_valid && active_field.is_lod() && state.multi.binding().is_some() {
+            state.multi.editing = Some((active_entity, NumericInputCommitSource::Text));
+        } else {
+            set_values.write(NumericInputSetValue { entity: active_entity, value: NumericValue::F32(0.0), cancel_edit: true });
+        }
+        return;
+    }
     let current_target = selected_target(&browser, &session).filter(|target| {
         let pose_scope = animation.as_deref().filter(|workbench| workbench.owns(&target.scene_id, &target.placement_id));
         active_field.available_in_mode(pose_scope.is_some())

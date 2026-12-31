@@ -13,6 +13,7 @@ pub struct HistoryStack<C> {
     entries: Vec<Arc<C>>,
     revision: Arc<()>,
     coupled: CoupledHistory,
+    saved_start: bool,
 }
 
 impl<C> Default for HistoryStack<C> {
@@ -21,6 +22,7 @@ impl<C> Default for HistoryStack<C> {
             entries: Vec::new(),
             revision: Arc::default(),
             coupled: CoupledHistory::default(),
+            saved_start: false,
         }
     }
 }
@@ -81,6 +83,15 @@ impl<C: HistoryEntry> HistoryStack<C> {
         self.entries.last().map(Arc::as_ref)
     }
 
+    /// 场景完整落盘后清栈，只有撤销栈的起点可能对应这个保存点。撤销、重做和
+    /// 从游标开新分支保留起点，裁掉历史则无法再证明它。该标记不参与事务资格。
+    pub fn saved_start(&self) -> bool {
+        self.saved_start
+    }
+    pub fn set_saved_start(&mut self, saved: bool) {
+        self.saved_start = saved;
+    }
+
     pub fn push(&mut self, command: impl Into<Arc<C>>) {
         let command = command.into();
         self.changed();
@@ -96,6 +107,7 @@ impl<C: HistoryEntry> HistoryStack<C> {
     }
 
     pub fn clear(&mut self) {
+        self.saved_start = false;
         if !self.entries.is_empty() {
             self.changed();
             self.entries.clear();
@@ -128,6 +140,7 @@ impl<C: HistoryEntry> HistoryStack<C> {
         self.entries.retain(|command| {
             let kept = keep(command);
             if !kept {
+                self.saved_start = false;
                 self.coupled.remove(command);
             }
             kept
@@ -138,6 +151,8 @@ impl<C: HistoryEntry> HistoryStack<C> {
     pub fn append(&mut self, other: &mut Self) {
         self.changed();
         other.changed();
+        self.saved_start &= other.is_empty();
+        other.saved_start = false;
         self.entries.append(&mut other.entries);
         let other = std::mem::take(&mut other.coupled);
         self.coupled.main += other.main;
@@ -150,6 +165,7 @@ impl<C: HistoryEntry> HistoryStack<C> {
 
     pub fn drain_prefix(&mut self, end: usize) -> std::vec::Drain<'_, Arc<C>> {
         self.changed();
+        self.saved_start &= end == 0;
         for command in &self.entries[..end] {
             self.coupled.remove(command);
         }

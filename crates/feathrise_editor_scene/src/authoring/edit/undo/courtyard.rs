@@ -1,4 +1,4 @@
-//! 院落整批作者历史的纯预检与原子摆放记录采用。
+//! 整组摆放的首次属性写入、撤销与重做共享预检和原子记录采用。
 //!
 //! 【功能设计】先验证整组稳定身份、下标和场景范围，再一次修改内存数组；
 //! 返回每个成员的画面同步意图，由上层在数据采用后定向更新活动根与未保存预览。
@@ -10,6 +10,20 @@ use feathrise_scene_content::{SceneId, ScenePlacementRecord};
 
 use crate::authoring::commands::CourtyardBatchChange; // 同一命令保存全部新增和原位修改的成员。
 use crate::authoring::placement_append::validated_append;
+
+impl CourtyardBatchChange {
+    /// 操作方已核实来源及编辑权限。只修改现有摆放时没有追加项，不扫描场景中的其他对象。
+    pub(crate) fn apply_records(
+        &self, draft: &mut crate::authoring::EditorSceneDraft, undoing: bool,
+    ) -> Result<Vec<(usize, ScenePlacementRecord, bool)>, String> {
+        let bounds = draft.manifest.world_bounds().ok_or("整组摆放所属场景的世界范围无效")?;
+        let updates = apply_courtyard_batch_records_by_source(
+            &mut draft.placements.placements, self, undoing, &draft.scene_id,
+            bounds, draft.manifest.terrains.as_deref(),
+        )?;
+        Ok(updates.into_iter().map(|update| (update.index, update.record, update.visible)).collect())
+    }
+}
 
 /// 一条完整院落历史命令采用后应作用于当前世界根的目标状态。
 pub(super) struct CourtyardWorldChange {
@@ -31,7 +45,7 @@ pub(super) fn apply_courtyard_batch_records(
 }
 
 /// 显式地形补丁按各自源范围恢复；历史仍保存完整局部记录，不把源坐标误判为容器世界坐标。
-pub(super) fn apply_courtyard_batch_records_by_source(
+fn apply_courtyard_batch_records_by_source(
     records: &mut Vec<ScenePlacementRecord>,
     change: &CourtyardBatchChange,
     undoing: bool,

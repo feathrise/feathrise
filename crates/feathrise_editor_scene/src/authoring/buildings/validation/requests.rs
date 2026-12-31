@@ -347,19 +347,16 @@ pub(in crate::authoring::buildings) fn request_existing_edit(
         report(&mut editor, &mut building_ui, "建筑空间身份尚未就绪");
         return;
     };
-    let (target, requested_xz, duplicate, terrain_hit) = match &request {
-        BuildingEditRequest::Relocate {
-            target,
-            world_xz,
-            terrain_hit,
-        } => (target, Some(*world_xz), false, *terrain_hit),
-        BuildingEditRequest::RotateQuarterTurn { target } => (target, None, false, None),
-        BuildingEditRequest::RotateTo { target, .. } => (target, None, false, None),
+    let (target, requested_xz, duplicate, terrain_hit, object_click) = match &request {
+        BuildingEditRequest::Relocate { target, world_xz, terrain_hit, object_click } =>
+            (target, Some(*world_xz), false, *terrain_hit, object_click.as_ref()),
+        BuildingEditRequest::RotateQuarterTurn { target } | BuildingEditRequest::RotateTo { target, .. } =>
+            (target, None, false, None, None),
         BuildingEditRequest::DuplicateAt {
             target,
             world_xz,
             terrain_hit,
-        } => (target, Some(*world_xz), true, *terrain_hit),
+        } => (target, Some(*world_xz), true, *terrain_hit, None),
     };
     if !edit_target_is_current(target, &session, &browser) {
         report(
@@ -439,18 +436,17 @@ pub(in crate::authoring::buildings) fn request_existing_edit(
         return;
     };
     let world_xz = requested_xz.unwrap_or(Vec2::new(source.translation[0], source.translation[2]));
-    let selected = requested_xz
-        .and_then(|_| {
-            cursor_hit
-                .brush_cursor_world
-                .or(cursor_hit.cursor_world)
-                .filter(|p| Vec2::new(p.x, p.z) == world_xz)
-        })
-        .unwrap_or(Vec3::new(
-            world_xz.x,
-            source.translation[1] + preset.foundation.model_base_y * source.scale[1],
-            world_xz.y,
-        ));
+    let selected = if let Some(click) = object_click {
+        if !click.current(&sampler, &controls, registry.revision) {
+            report(&mut editor, &mut building_ui, "建筑选项、预设或承托地形已变化，请重新选择落点");
+            return;
+        }
+        click.position // XZ 可被网格修正，五点选层仍只用原射线命中的高度。
+    } else {
+        requested_xz.and_then(|_| cursor_hit.brush_cursor_world.or(cursor_hit.cursor_world)
+            .filter(|p| p.xz() == world_xz))
+            .unwrap_or(Vec3::new(world_xz.x, source.translation[1] + preset.foundation.model_base_y * source.scale[1], world_xz.y))
+    };
     let sampler = sampler.for_selected_surface(selected);
     let level_terrain =
         controls.level_terrain && requested_xz.is_some() && !sampler.is_volume_layer(); // 洞内固定承托不改洞顶。
@@ -460,6 +456,11 @@ pub(in crate::authoring::buildings) fn request_existing_edit(
             Err(error) => { report(&mut editor, &mut building_ui, &error); return; }
         }
     } else { None };
+    if level_terrain && object_click.is_some_and(|click|
+        terrain_frame.as_ref().is_none_or(|frame| frame.id != click.terrain)) {
+        report(&mut editor, &mut building_ui, "建筑整平的点击地形与当前作者画布不同，请选择承托对象后重新确认");
+        return;
+    }
     let terrain_leveling = if level_terrain && draft.terrain_manifest().terrain.kind != feathrise_scene_content::SceneTerrainKind::SparseClipmap {
         match super::super::leveling::input_from_selected_surface(draft, terrain_hit, Some(selected)) {
             Ok(input) => Some(input),

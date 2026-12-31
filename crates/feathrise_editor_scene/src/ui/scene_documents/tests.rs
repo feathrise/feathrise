@@ -491,13 +491,19 @@ fn global_history_returns_to_its_original_position_and_new_commands_follow_it() 
         before: default(),
         after: default(),
     };
-    let (local, mut shared, order) = split_history(vec![
-        EditorCommand::PlacementAdded(placement("first", 1.0)),
-        global(1),
-        EditorCommand::PlacementAdded(placement("last", 2.0)),
-    ].into());
+    let mut original = crate::authoring::HistoryStack::default();
+    original.set_saved_start(true);
+    original.push(EditorCommand::PlacementAdded(placement("first", 1.0)));
+    let (local, shared, order) = split_history(original);
+    let mut original = merge_history(feathrise_editor_scene_history::HISTORY, local, shared, &order);
+    assert!(original.saved_start(), "纯局部历史切回时仍对应同一份已保存起点");
+    original.push(global(1));
+    original.push(EditorCommand::PlacementAdded(placement("last", 2.0)));
+    let (local, mut shared, order) = split_history(original);
+    assert!(!local.saved_start());
     shared.push(global(2));
     let restored = merge_history(feathrise_editor_scene_history::HISTORY, local, shared, &order);
+    assert!(!restored.saved_start(), "共享命令拆走且重排后不可把旧起点当成保存点");
     assert!(matches!(&restored[0], EditorCommand::PlacementAdded(item) if item.id == "first"));
     assert_eq!(restored[1].global_history_id(), Some(1));
     assert!(matches!(&restored[2], EditorCommand::PlacementAdded(item) if item.id == "last"));

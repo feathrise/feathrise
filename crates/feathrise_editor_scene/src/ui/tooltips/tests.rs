@@ -309,6 +309,23 @@ fn tooltip_flips_above_and_keeps_actual_size_inside_narrow_scaled_roots() {
 }
 
 #[test]
+fn empty_document_history_in_english_shows_the_document_action_and_reason() {
+    use feathrise_editor_documents_model::history::components::HistoryAction;
+    for (local, action, label) in [
+        (HistoryAction::Undo, EditorAction::Undo, "Undo the last confirmed edit in this document."),
+        (HistoryAction::Redo, EditorAction::Redo, "Redo the last edit undone in this document."),
+    ] {
+        let (mut app, _, target) = app();
+        app.insert_resource(EditorLocale::English);
+        app.world_mut().entity_mut(target).insert((local, EditorTooltipTarget(TooltipAction::Editor(action))));
+        advance(&mut app, 0);
+        advance(&mut app, 360);
+        assert_eq!(text(&mut app, TooltipText::Description), label);
+        assert!(text(&mut app, TooltipText::Reason).contains("No matching edit in this document"));
+    }
+}
+
+#[test]
 fn tooltip_uses_real_time_delay_and_never_changes_settings_authoring_or_button_bounds() {
     let (mut app, popup, target) = app();
     let editor_tick = app

@@ -217,8 +217,14 @@ pub(crate) fn sync_editor_action_button_styles(
         .draft
         .as_ref()
         .is_some_and(|draft| !draft.manifest.terrain.kind.supports_spline_water());
-    let availability = availability.snapshot(&editor, viewport.as_deref());
+    let inputs = availability;
+    let availability = inputs.snapshot(&editor, viewport.as_deref());
     for (entity, interaction, button, disabled, mut background, palette, children, parent) in &mut buttons {
+        let menu;
+        let availability = if inputs.in_menu(entity) {
+            menu = inputs.button_snapshot(&editor, viewport.as_deref(), true);
+            &menu
+        } else { &availability };
         let managed = EditorActionAvailability::supports(button.0);
         let should_disable = availability.reason(button.0).is_some()
             || (spline_unsupported && super::water_actions::spline_edit_action(button.0, editor.tool));

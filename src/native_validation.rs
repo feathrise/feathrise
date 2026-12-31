@@ -17,6 +17,8 @@ mod placement_copy;
 pub(crate) mod save_list;
 #[cfg(windows)]
 pub(crate) mod save_safety;
+#[path = "native_validation_history.rs"]
+mod history;
 #[cfg(windows)]
 #[path = "native_material_import.rs"]
 mod material_import;
@@ -64,7 +66,7 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | placement_copy::MODE | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save")
+        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | placement_copy::MODE | "history" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save")
             || is_scene_tree_mesh_mode(mode) || is_scene_tree_glb_mode(mode))
 }
 
@@ -90,7 +92,7 @@ pub(crate) fn expects_saved_scene_reopened() -> bool {
         return std::env::var("NEW_EDITOR_NATIVE_SMOKE_SAVE").as_deref() != Ok("1");
     }
     scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || is_scene_tree_mesh_mode(&mode)
-        || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | placement_copy::MODE | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save"))
+        || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | placement_copy::MODE | "history" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -859,6 +861,9 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     }
     if mode == placement_copy::MODE {
         return placement_copy::run(&root, work, target, control, steps);
+    }
+    if mode == "history" {
+        return history::run(&root, work, target, control, steps);
     }
     let loose_source = (mode == "loose").then(|| fs::read(root.join("assets/scene/probe.glb")))
         .transpose().map_err(|error| error.to_string())?;

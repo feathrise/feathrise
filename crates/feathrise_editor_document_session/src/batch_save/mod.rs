@@ -31,6 +31,7 @@ pub(super) fn adopt(
         let (outcome, save_state, detail) = match receipt.result {
             Ok(disk) => {
                 if let Some(doc) = doc {
+                    doc.history.note_save_result(true);
                     doc.disk = disk;
                     doc.saved_revision = receipt.revision;
                     doc.external = default();
@@ -48,11 +49,12 @@ pub(super) fn adopt(
                     (FileOutcome::NotAdopted, SaveState::PendingAdoption, "原文件已写入，当前会话已变化，未采用本次结果".into())
                 }
             }
-            Err((status, error)) => {
+            Err(error) => {
                 if let Some(doc) = doc {
-                    doc.status = error.clone();
+                    if error.reached_disk_check { doc.history.note_save_result(false); }
+                    doc.status = error.message.clone();
                 }
-                (FileOutcome::Failed, status, error)
+                (FileOutcome::Failed, error.state, error.message)
             }
         };
         if let Some(file) = files.as_mut().and_then(|rows| std::sync::Arc::make_mut(rows).get_mut(receipt.index))
