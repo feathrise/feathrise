@@ -3273,6 +3273,9 @@ placement.copy.model_aliases	同一 GLB 有多个路径别名的未保存草稿�
 placement.copy.blender_busy	原场景的主 GLB 正在 Blender 中编辑，无法同时修改其摆放	Finish editing the main scene GLB in Blender before changing its placements.
 placement.copy.lease	此 GLB 正在创建副本或交给 Blender 编辑，请等待任务完成或关闭对应 Blender 窗口	This GLB is being copied or edited in Blender. Wait for the task to finish or close the Blender window.
 history.open	撤销历史	Undo History
+history.building_placed	已完成“{name}”单栋整平与建筑摆放 · {count}个基础格点；可共同撤销	Placed + leveled {count} pts (1 undo) · {name}
+history.building_undone	已共同撤销建筑与稀疏平台	Undid building placement and leveling
+history.building_redone	已共同重做建筑与稀疏平台	Redid building placement and leveling
 history.undo_document	撤销当前文档的上一次确认修改。	Undo the last confirmed edit in this document.
 history.redo_document	恢复当前文档刚撤销的修改。	Redo the last edit undone in this document.
 history.no_undo	文档没有可撤销操作	No edits to undo in this document

@@ -8,6 +8,16 @@ fn placeholders(text: &str) -> BTreeSet<&str> {
 }
 
 #[test]
+fn building_history_notices_keep_the_preset_name_and_point_count() {
+    let en = EditorLocale::English;
+    let source = "已完成“民居”单栋整平与建筑摆放 · 44个基础格点；可共同撤销";
+    assert_eq!(en.editor_notice(source), "Placed + leveled 44 pts (1 undo) · 民居");
+    assert_eq!(EditorLocale::Chinese.editor_notice(source), source);
+    assert_eq!(en.editor_notice("已共同撤销建筑与稀疏平台"), "Undid building placement and leveling");
+    assert_eq!(en.editor_notice("已共同重做建筑与稀疏平台"), "Redid building placement and leveling");
+}
+
+#[test]
 fn save_file_details_translate_product_text_and_preserve_external_messages() {
     let en = EditorLocale::English;
     for source in [
