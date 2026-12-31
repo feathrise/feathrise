@@ -76,6 +76,11 @@ pub(crate) struct NativeProjectCloseState {
 }
 
 impl NativeProjectCloseState {
+    /// 预检即刻拒绝时不会派发写入。问题面板只读已有原文，不接管关闭意图和回执。
+    pub(crate) fn save_error(&self) -> Option<&str> {
+        self.failed.as_deref()
+    }
+
     pub(crate) fn target(&self) -> CloseTarget {
         self.target
     }

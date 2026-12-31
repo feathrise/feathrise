@@ -58,10 +58,11 @@ impl SearchGate<'_> {
             && !self.browser_blocked(editor)
     }
 
-    /// 已受理的后台查询与只读定位可继续收口，文件窗上的悬停变化不撤销之前的查询。
-    pub(super) fn followup_blocked(&self, editor: &DocumentContext) -> bool {
+    /// 已受理的查询与只读定位不再读取鼠标。文件窗和问题浮窗的悬停、松手不能撤销点击；
+    /// 模态和输入法仍由原门保护，快捷键及其他按钮仍另查鼠标归属。
+    pub(super) fn followup_blocked(&self, editor: &DocumentContext, diagnostic: bool) -> bool {
         let hosted = self.floating.as_ref().is_some_and(|browser| browser.search_window().is_some());
-        self.blocked_with_mouse(editor, self.mouse.blocked() && !hosted)
+        self.blocked_with_mouse(editor, self.mouse.blocked() && !hosted && !diagnostic)
     }
 
     fn blocked_with_mouse(&self, editor: &DocumentContext, mouse_blocked: bool) -> bool {
@@ -69,11 +70,11 @@ impl SearchGate<'_> {
     }
 }
 
-fn queue_path_query(state: &mut AssetSearchState, documents: &DocumentState) {
+fn queue_path_query(state: &mut AssetSearchState, documents: &DocumentState, context: Option<u64>) {
     state.reference_requested = false;
     state.hint = if state.missing_assets { "正在检查资产路径…可取消" } else { "正在查看直接引用…可取消" }.into();
     state.pending = Some(SearchRequest {
-        ticket: state.ticket, root: documents.root.clone(), folder: String::new(),
+        ticket: state.ticket, root: documents.root.clone(), context, previous_issues: default(), folder: String::new(),
         query: state.reference_target.clone().unwrap_or_default(), references: true, missing_assets: state.missing_assets,
         filters: Vec::new(), case_sensitive: true, whole_word: false,
         // 两类路径查询在输入确认后才共享资产根内的草稿，仍由同一后台槽执行。
@@ -107,7 +108,11 @@ pub(super) fn input(
     let search_window = gate.floating.as_ref().and_then(|browser| browser.search_window());
     let hosted = search_window.is_some();
     if state.floating_hosted() != hosted { state.set_floating_host(hosted); }
-    if state.reference_requested && state.reference_root.as_ref().is_some_and(|root| *root != documents.root) {
+    let context = catalog.hosted_source.as_ref().map(|source| source.0);
+    // 先核对等待中的身份，再处理输入法和粘贴。确认期间同根换代也须重新点击。
+    if state.reference_requested && (state.reference_root.as_ref().is_some_and(|root| *root != documents.root)
+        || state.diagnostic && state.diagnostic_context != context)
+    {
         state.invalidate("路径查询范围已变化，请重新查询");
     }
     let host_folder = gate.floating.as_ref().zip(gate.files.as_ref())
@@ -118,7 +123,7 @@ pub(super) fn input(
     let block_input = gate.browser_blocked(&editor);
     let floating_input = hosted && !block_input
         && gate.floating.as_ref().is_some_and(|browser| browser.accepts_service_input());
-    let followup_blocked = gate.followup_blocked(&editor);
+    let followup_blocked = gate.followup_blocked(&editor, state.diagnostic);
     let form_input = !followup_blocked && !block_input && (!hosted || floating_input);
     let reference_input = references.as_ref().is_some_and(|tab| tab.active(workspace.active_tab))
         && !gate.blocked(&editor);
@@ -166,7 +171,7 @@ pub(super) fn input(
         return;
     }
     if !followup_blocked && state.reference_requested && state.path_query() {
-        queue_path_query(&mut state, &documents);
+        queue_path_query(&mut state, &documents, context);
         if !hosted {
             intent.reset_scroll = true;
         }
@@ -176,7 +181,7 @@ pub(super) fn input(
     if !gate.blocked_with_mouse(&editor, false) && let Some(tab) = references.as_mut()
         && tab.search.reference_requested && tab.search.reference_root.as_deref() == Some(documents.asset_root())
     {
-        queue_path_query(&mut tab.search, &documents);
+        queue_path_query(&mut tab.search, &documents, context);
     }
     if !form_input && !reference_input { return; }
     let mut actions: Vec<_> = buttons
@@ -345,6 +350,8 @@ pub(super) fn input(
                 state.pending = Some(SearchRequest {
                     ticket: state.ticket,
                     root: documents.root.clone(),
+                    context,
+                    previous_issues: default(),
                     folder: if state.current_folder {
                         state.host_folder.clone().unwrap_or_else(|| catalog.current_folder.clone())
                     } else {
@@ -405,14 +412,14 @@ pub(super) fn input(
                 let Some(result) = state.current() else {
                     continue;
                 };
-                let Some(ResultRow::Hit(file, hit)) = result.rows.get(index) else {
+                let Some(&ResultRow::Hit(file_index, hit)) = result.rows.get(index) else {
                     continue;
                 };
-                let file = &result.files[*file];
+                let file = &result.files[file_index];
                 if let ContentIdentity::ProjectSource(digest) = &file.identity {
                     use feathrise_editor_scene_model::external_files::{ExternalFileAction, OpenExternalFile};
                     if let Some(ide) = preferred_editor {
-                        let hit = &file.hits[*hit];
+                        let hit = &file.hits[hit];
                         external.write(OpenExternalFile { path: file.path.clone(), has_draft: false,
                             action: ExternalFileAction::ProjectSource { editor: ide, line: hit.line, column: hit.column, digest: *digest, in_project: true } });
                         state.hint = format!("已请求用 {} 打开工程并定位源码 · 源码保持只读", ide.name());
@@ -421,14 +428,8 @@ pub(super) fn input(
                     }
                     continue; // 项目源码不导入assets草稿，不改变中央当前文件或选中资产。
                 }
-                let jump = PendingJump {
-                    path: file.path.clone(),
-                    identity: file.identity.clone(),
-                    range: file.hits[*hit].range.clone(),
-                };
-                // 文件类型路由和场景选中归工作台。只有同帧打开回执成功后才能选择正文。
-                intent.open = Some((jump.path.clone(), center));
-                state.jump = Some(jump);
+                state.diagnostic = false;
+                state.open_hit(&mut intent, center, file_index, hit);
             }
             _ => (),
         }

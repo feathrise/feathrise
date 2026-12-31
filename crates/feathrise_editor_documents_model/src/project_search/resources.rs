@@ -1,6 +1,37 @@
 //! 按输入、关闭和界面挂载需要公开最小状态，不把搜索结果或任务放进工作台。
 use bevy::prelude::*;
 use std::path::PathBuf;
+use super::{LocateMissingAsset, MissingAssetIssue, MissingAssetStatus};
+
+/// 票据与行属于最近一次采用的检查，检查中、失败和取消保留上次原始明细。
+#[derive(Resource, Default, Clone)]
+pub struct MissingAssetReport {
+    pub root: PathBuf,
+    pub context: Option<u64>,
+    pub ticket: u64,
+    pub status: MissingAssetStatus,
+    pub checked_paths: usize,
+    pub skipped: usize,
+    pub limited: bool,
+    pub error: String,
+    pub rows: std::sync::Arc<[MissingAssetIssue]>,
+    /// 同一物理路径及原因按首次出现分组。组内待复查行在末尾，只需查末行即可判断是否含旧问题。
+    pub groups: std::sync::Arc<[Vec<usize>]>,
+}
+
+impl MissingAssetReport {
+    /// 复查不完整时，未核过的旧行只能查看详情。面板和两个定位入口共用同一资格判定。
+    pub fn locatable(&self, row: usize) -> bool {
+        matches!(self.status, MissingAssetStatus::Complete | MissingAssetStatus::Incomplete)
+            && self.rows.get(row).is_some_and(|item| !item.stale && item.scene.as_ref()
+                .is_none_or(|scene| scene.scene_id.is_some() && scene.placement_id.is_some()))
+    }
+
+    /// 排除迟到的旧票和无效行，再由场景和文本入口处理同一个最后请求。
+    pub fn latest_location<'a>(&self, requests: impl Iterator<Item = &'a LocateMissingAsset>) -> Option<&'a LocateMissingAsset> {
+        requests.filter(|request| request.ticket == self.ticket && self.locatable(request.row)).last()
+    }
+}
 
 #[derive(Resource, Default, Clone, Copy, PartialEq, Eq)]
 pub struct SearchAccess {

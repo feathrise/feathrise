@@ -31,6 +31,7 @@ use std::{
     sync::Arc,
 };
 mod dependencies;
+pub use dependencies::{GlbHealth, GlbHealthAction};
 mod copies;
 mod drag;
 mod import;
@@ -140,6 +141,7 @@ pub(crate) struct State {
     copied: Option<Copied>,
     copied_info: Option<CopyInfo>,
     inspection: Option<dependencies::Inspection>,
+    health: Option<GlbHealth>,
     dependency_busy: bool,
     load_failed: bool,
     cleanable: bool,
@@ -163,6 +165,8 @@ pub(crate) struct State {
 }
 
 pub(crate) fn install(app: &mut App) {
+    app.add_message::<GlbHealthAction>().add_systems(Update, dependencies::act_on_health
+        .after(input).in_set(AnimationSystems::Input).in_set(SceneEditorSystemSet::Input));
     app.init_resource::<GlbObjectMenu>().add_message::<GlbObjectCommand>()
         .init_resource::<State>().init_resource::<GlbTreeSelection>().init_resource::<GarmentClipboard>()
         .add_systems(

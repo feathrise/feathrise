@@ -1708,7 +1708,40 @@ settings.scale.auto_value	自动 {percent}%	Auto {percent}%
 settings.theme.current	当前：{theme}	Current: {theme}
 scene.layers.water_row	{owner} · {kind} {index} · {name}	{kind} {index} · {owner} · {name}
 scene.layers.count	{label}（{count}）	{label} ({count})
-code.diagnostics.count	代码 · {count}	Code · {count}
+code.diagnostics.count	问题 · {count}	Issues · {count}
+issues.open	问题	Issues
+issues.title	工程问题	Project Issues
+issues.empty	当前没有已报告的问题。	No issues reported yet.
+issues.check	检查缺失引用	Check References
+issues.health	复查 GLB	Recheck GLB
+issues.missing	缺失引用	Missing reference
+issues.where	{count} 处	{count} locations
+issues.where.one	1 处	1 location
+issues.owner	位置 {index}/{count}	Location {index}/{count}
+issues.checking	正在检查引用…	Checking references…
+issues.partial	部分结果 · 跳过 {skipped} 项或达到显示范围	Partial results · {skipped} skipped or display limit reached
+issues.idle	尚未检查引用	References not checked
+issues.stale	待复查	Recheck needed
+issues.complete	已检查 {count} 个路径	{count} paths checked
+issues.complete.one	已检查 1 个路径	1 path checked
+issues.summary	{count} 组 · {scope}	{count} groups · {scope}
+issues.summary.one	1 组 · {scope}	1 group · {scope}
+issues.scene_saved	场景主文件已保存，请重新检查资产路径	Scene saved. Check references again.
+issues.version	检查 #{ticket} · 来源 {version}	Check #{ticket} · source {version}
+issues.draft	草稿 {generation}/{revision}	Draft {generation}/{revision}
+issues.code_old	编译 #{version} · 待复查	Build #{version} · recheck needed
+issues.save_retry	无对象定位。请先在原文档核对。	No object location. Check the original document.
+issues.save_group	保存受阻	Save blocked
+issues.finish_input	请先完成当前输入，再定位场景问题	Finish the current input before locating a scene issue.
+issues.scene_switched	当前输入或场景已更换，请重新定位场景问题	The input or scene changed. Locate the scene issue again.
+issues.file_changed	场景引用已改变或无法定位，请在问题面板查看来源并复查。	The scene reference changed or could not be located. Review the source in Issues and recheck.
+issues.path_invalid	路径无效	Invalid path
+issues.link	链接路径无法检查	Cannot check a linked path
+issues.parent	父路径不是目录	Parent path is not a directory
+issues.not_file	目标不是文件	Target is not a file
+issues.not_found	文件缺失	File missing
+issues.access	无权访问，无法检查	Access denied. Could not check the file.
+issues.unavailable	无法检查	Could not check the file
 code.apply.hot	应用热更新	Apply Hot Reload
 code.apply.restart	应用并重新启动	Apply and Restart
 code.apply.restart_preview	应用并重启预览	Apply and Restart Preview
@@ -2112,7 +2145,7 @@ code.status.building	代码：正在后台编译（{profile}），当前工程�
 code.status.ready_patch	代码：函数修改已编译，可原地应用热更新	Function changes built. Hot Reload is available.
 code.status.ready_restart	代码：编译成功，可应用并重启预览	Build succeeded. You can apply the changes and restart the preview.
 code.status.identity_mismatch	代码：构建版本身份不一致，本次未采用	Build identity mismatch. The result was discarded.
-code.status.build_failed	代码：编译失败，点击“代码”查看诊断；{error}	Build failed. Open Code to view diagnostics. {error}
+code.status.build_failed	代码：编译失败，点击“问题”查看诊断。{error}	Build failed. Open Issues to view diagnostics. {error}
 code.status.failed_preserved	代码：{error}；当前工程实例与作者草稿保留	Code: {error}. The project instance and drafts are kept.
 code.status.superseded	代码：已有更新的源码或配置，等待最新版本编译	Source files or configuration changed. Waiting for the latest build.
 code.status.applying_patch	代码：正在原运行实例应用函数热更新，运行状态和作者现场保留	Applying Hot Reload to the running instance. Runtime state and drafts are kept.

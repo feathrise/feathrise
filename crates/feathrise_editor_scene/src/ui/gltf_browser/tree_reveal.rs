@@ -11,6 +11,7 @@ use feathrise_editor_ui::button_input::EditorButtonClick;
 use feathrise_scene_content::SceneId;
 use feathrise_editor_animation_model::request::{RevealGlbResource, SourceAnimationNode};
 use std::path::{Path, PathBuf};
+mod missing;
 
 #[derive(Clone, Debug)]
 pub(crate) enum TreeTarget {
@@ -81,6 +82,7 @@ fn matches_mesh(wanted: Option<&EditorGltfMeshSelection>, actual: Option<&Editor
 }
 
 struct Pending {
+    issue: Option<missing::Location>,
     scene: Option<SceneId>,
     target: TreeTarget,
     inspection: Option<RevealGlbResource>,
@@ -109,6 +111,7 @@ struct SourceReveal {
     node: Option<SourceAnimationNode>,
     materials: bool,
     tool: Option<SourceTool>,
+    issue: Option<missing::Location>,
 }
 
 #[derive(Resource, Default)]
@@ -128,7 +131,7 @@ impl TreeReveal {
         self.cancel_source();
         self.pending = None;
         self.activation = None;
-        self.source = Some(SourceReveal { root: root.into(), path: path.into(), tab, node, materials, tool });
+        self.source = Some(SourceReveal { root: root.into(), path: path.into(), tab, node, materials, tool, issue: None });
     }
 
     pub(in crate::ui) fn cancel_source(&mut self) {
@@ -161,7 +164,14 @@ impl TreeReveal {
             Some((file, tool))
         } else { None };
         let source = self.source.take().unwrap();
-        let raw = if let Some(node) = source.node {
+        let raw = if let Some(issue) = &source.issue {
+            // 主 GLB 中的外部引用可以是空节点，不能要求缺失模型先产生网格实例。
+            let Some(raw) = issue.file_row(index).filter(|&row| index.view_depth(row, view.compact()).is_some()) else {
+                editor.status = "场景引用已改变或无法定位，请在问题面板查看来源并复查。".into();
+                return None;
+            };
+            raw
+        } else if let Some(node) = source.node {
             let Some(raw) = index.node_row(node.index).filter(|&raw| index.is_scene_zero_row(raw)
                 && browser.mounted_file(&source.path).and_then(|file| file.node_binding(node.index))
                     .is_some_and(|mesh| mesh.node_path == node.path && mesh.mesh_index == node.mesh_index))
@@ -179,6 +189,7 @@ impl TreeReveal {
         } else { usize::MAX };
         if let Some((file, tool)) = tool { return Some((raw, file, tool)); }
         self.find(None, TreeTarget::Asset { path: source.path, revision: view.revision(), raw });
+        self.pending.as_mut()?.issue = source.issue;
         self.open_materials = source.materials;
         None
     }
@@ -186,7 +197,7 @@ impl TreeReveal {
     fn request(&mut self, scene: Option<SceneId>, target: TreeTarget, viewport_ticket: Option<u64>) {
         self.open_materials = false;
         self.cancel_source();
-        self.pending = Some(Pending { scene, target, inspection: None, viewport_ticket, activate: viewport_ticket.is_none(), projection: 0, cursor: 0, inner: None,
+        self.pending = Some(Pending { scene, target, inspection: None, issue: None, viewport_ticket, activate: viewport_ticket.is_none(), projection: 0, cursor: 0, inner: None,
             ancestors: Some(Ancestor::Start) });
         self.activation = None; // 新的正式选择取代尚未送达的旧定位。
     }
@@ -232,6 +243,7 @@ impl TreeReveal {
 }
 
 pub(super) fn install(app: &mut App) {
+    missing::install(app);
     app.init_resource::<TreeReveal>()
         .add_observer(locate_resource)
         .add_systems(Update, activate_result.after(feathrise_editor_ui::EditorUiSystemSet::NumericInput)
@@ -526,9 +538,18 @@ fn finish(
     }
 }
 
-fn activate_result(mut reveal: ResMut<TreeReveal>, editor: Res<SceneEditorState>, sidebar: Res<SceneEditorSidebarState>,
+fn activate_result(mut reveal: ResMut<TreeReveal>, mut editor: ResMut<SceneEditorState>, sidebar: Res<SceneEditorSidebarState>,
+    mut location: missing::Context,
     asset: TreeView, browser: Res<EditorGltfBrowserState>, mut rows: Query<(Option<&SceneObjectRow>, Option<&Slot>, Option<&SceneEditorGltfBrowserRow>, &mut EditorButtonClick), Or<(With<SceneObjectRow>, With<Slot>)>>) {
     reveal.search_click = None;
+    if let Some(place) = reveal.activation.as_mut().and_then(|(_, request)| request.issue.as_mut()) {
+        if !place.owns_file(&location, &asset, &browser) { reveal.activation = None; return; }
+        match place.adoptable(&mut location, &mut editor) {
+            None => return,
+            Some(false) => { reveal.activation = None; return; }
+            Some(true) => {}
+        }
+    }
     let Some((entity, Pending { scene, target, inspection, .. })) = reveal.activation.take() else { return; };
     if inspection.as_ref().is_some_and(|request| !resource_current(request, &asset)) { return; }
     let current = if let TreeTarget::Asset { path, revision, .. } = &target {

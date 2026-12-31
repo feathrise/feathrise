@@ -1,4 +1,4 @@
-//! 底部原日志旁的代码入口；只占原状态栏，候选版本成功后才提供明确采用按钮。
+//! 底栏日志旁的工程问题入口；只占原状态栏，候选版本成功后才提供明确采用按钮。
 
 use feathrise_editor_ui::InteractionButton;
 use super::{components::*, resources::CodeIterationRuntime, types::CodeIterationPhase as Phase, CodeIterationState, RequestApplyCode};
@@ -18,9 +18,10 @@ pub(super) fn mount(
         let controls = commands.spawn((CodeIterationControls,
             Node { height: px(20), flex_shrink: 0., column_gap: px(4), align_items: AlignItems::Center, ..default() }))
             .with_children(|row| {
-                for (action, label) in [(CodeIterationAction::Diagnostics, "代码"), (CodeIterationAction::Apply, "应用并重启预览")] {
+                for (action, label) in [(CodeIterationAction::Diagnostics, "问题"), (CodeIterationAction::Apply, "应用并重启预览")] {
                     let style = feathrise_editor_ui::dialog_button_style(false);
                     row.spawn((InteractionButton, action, ApplyVersion::default(), style.colors,
+                        Name::new(if matches!(action, CodeIterationAction::Diagnostics) { "issue-open" } else { "apply-version" }),
                         Node { display: if matches!(action, CodeIterationAction::Apply) { Display::None } else { Display::Flex },
                             height: px(20), min_width: px(42), flex_shrink: 0., align_items: AlignItems::Center,
                             justify_content: JustifyContent::Center, padding: UiRect::horizontal(px(6)),
@@ -62,6 +63,7 @@ pub(super) fn input(
 
 pub(super) fn present(
     state: Res<CodeIterationState>,
+    view: Option<Res<super::diagnostics_ui::resources::DiagnosticsOverlayState>>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     runtime: NonSend<CodeIterationRuntime>,
     mode: Res<crate::viewport_mode::ViewportModeState>,
@@ -81,11 +83,12 @@ pub(super) fn present(
         if node.display != display { node.display = display; }
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
+    let count = view.as_ref().map_or(state.diagnostics.len(), |v| v.count(&state));
     for (label, mut text, mut color) in &mut labels {
         let value = match label.0 {
-            CodeIterationAction::Diagnostics if !state.diagnostics.is_empty() =>
-                locale.format("code.diagnostics.count", &[("count", state.diagnostics.len().to_string())]),
-            CodeIterationAction::Diagnostics => locale.editor_label("代码").into(),
+            CodeIterationAction::Diagnostics if count > 0 =>
+                locale.format("code.diagnostics.count", &[("count", count.to_string())]),
+            CodeIterationAction::Diagnostics => locale.editor_label("问题").into(),
             CodeIterationAction::Apply => if state.pending.as_ref().is_some_and(|version| matches!(version.artifact, super::PreparedArtifact::Patch(_))) {
                 locale.text("code.apply.hot").into()
             } else if mode.selected == crate::viewport_mode::ViewportMode::SavedWorld {

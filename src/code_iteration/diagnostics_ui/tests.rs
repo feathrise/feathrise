@@ -23,7 +23,7 @@ fn state() -> CodeIterationState {
 fn row() -> DiagnosticRow { DiagnosticRow { slot: 0, index: Some(0), revision: 7, window_revision: 3 } }
 fn view() -> DiagnosticsOverlayState {
     DiagnosticsOverlayState { revision: Some(7), first: 0,
-        scroll: Vec2::ZERO, window_revision: 3 }
+        scroll: Vec2::ZERO, window_revision: 3, ..default() }
 }
 
 #[test]
@@ -71,6 +71,128 @@ fn diagnostic_summary_bounds_visible_glyphs_but_keeps_source_position_separate()
     assert!(position.contains("E0425"));
     assert!(position.contains("main.rs:12:8"));
     assert_eq!(diagnostic.message.len(), 6144);
+}
+
+#[test]
+fn issues_use_the_same_english_labels_as_the_locale_probe_and_count_one_source() {
+    use feathrise_editor_documents_model::project_search::MissingAssetStatus;
+    use feathrise_editor_ui::localization::EditorLocale::English;
+    let mut app = App::new();
+    app.init_resource::<feathrise_editor_documents_model::project_search::MissingAssetReport>()
+        .insert_resource(state()).init_resource::<DiagnosticsOverlayState>()
+        .add_systems(Update, super::issues::observe);
+    for (source, label) in [("问题", "Issues"), ("工程问题", "Project Issues"),
+        ("检查缺失引用", "Check References"), ("当前没有已报告的问题。", "No issues reported yet.")] {
+        assert_eq!(English.editor_label(source), label);
+    }
+    let footer = |app: &App, count| app.world().resource::<DiagnosticsOverlayState>().issues.footer(count, English);
+    app.update();
+    assert_eq!(footer(&app, 0), "0 groups · References not checked");
+    {
+        let mut report = app.world_mut().resource_mut::<feathrise_editor_documents_model::project_search::MissingAssetReport>();
+        report.status = MissingAssetStatus::Complete;
+        report.checked_paths = 1;
+    }
+    app.update();
+    assert_eq!(footer(&app, 1), "1 group · 1 path checked");
+}
+
+#[test]
+fn closed_issue_panel_does_not_invalidate_or_retire_per_idle_frame() {
+    let mut state = state();
+    state.diagnostics_open = false;
+    let mut app = App::new();
+    app.insert_resource(state).init_resource::<DiagnosticsOverlayState>()
+        .init_resource::<feathrise_editor_core::retirement::AuthoringRetirement>()
+        .add_systems(Update, super::issues::observe);
+    app.update();
+    let before = app.world().resource::<DiagnosticsOverlayState>().window_revision;
+    app.world_mut().clear_trackers();
+    for _ in 0..10 { app.update(); }
+    assert_eq!(app.world().resource::<DiagnosticsOverlayState>().window_revision, before);
+    assert!(!app.world().is_resource_changed::<feathrise_editor_core::retirement::AuthoringRetirement>());
+}
+
+#[test]
+fn a_reopened_workspace_cannot_reissue_a_diagnostic_with_its_own_context() {
+    use feathrise_editor_scene::workbench::WorkbenchModel;
+    let mut app = App::new();
+    let mut compile = state();
+    compile.source_context = 8;
+    app.insert_resource(WorkbenchModel { context: 8, project_root: Some(compile.project_root.clone()), ..default() })
+        .insert_resource(compile).insert_resource(view()).init_resource::<InputFocus>()
+        .init_resource::<ButtonInput<KeyCode>>().add_message::<MouseWheel>()
+        .add_message::<OpenProjectSourceLocation>()
+        .add_systems(Update, (super::issues::observe, systems::control).chain());
+    app.update();
+    app.world_mut().resource_mut::<WorkbenchModel>().context = 9;
+    app.update();
+    let window_revision = {
+        let mut overlay = app.world_mut().resource_mut::<DiagnosticsOverlayState>();
+        overlay.revision = Some(7);
+        overlay.window_revision
+    };
+    app.world_mut().spawn((DiagnosticRow { window_revision, ..row() }, feathrise_editor_ui::EditorButtonClick::triggered()));
+    app.update();
+    let overlay = app.world().resource::<DiagnosticsOverlayState>();
+    let compile = app.world().resource::<CodeIterationState>();
+    assert!(overlay.active_code(compile).is_empty());
+    assert_eq!(overlay.count(compile), 1, "同根旧报告仍可查阅原文");
+    assert!(compile.diagnostics_open);
+    assert!(app.world().resource::<Messages<OpenProjectSourceLocation>>().is_empty());
+    app.world_mut().resource_mut::<WorkbenchModel>().project_root = Some("other".into());
+    app.update();
+    assert_eq!(app.world().resource::<DiagnosticsOverlayState>().count(app.world().resource::<CodeIterationState>()), 0);
+}
+
+#[test]
+fn a_new_reference_ticket_revokes_an_already_pressed_location() {
+    use super::components::IssueAction;
+    use feathrise_editor_documents_model::project_search::{
+        LocateMissingAsset, MissingAssetIssue, MissingAssetReport, MissingAssetStatus, MissingSourceVersion,
+    };
+    let mut app = App::new();
+    let mut compile = state();
+    compile.diagnostics = Arc::default();
+    app.insert_resource(compile).init_resource::<DiagnosticsOverlayState>()
+        .init_resource::<ButtonInput<KeyCode>>().add_message::<MouseWheel>()
+        .add_message::<OpenProjectSourceLocation>().add_message::<LocateMissingAsset>()
+        .insert_resource(MissingAssetReport {
+            root: "assets".into(), ticket: 3, status: MissingAssetStatus::Complete,
+            rows: Arc::from([MissingAssetIssue { source: "door.json".into(), version: MissingSourceVersion::Disk([0; 32]),
+                path: "gate.glb".into(), reason: "缺失文件", field: "model".into(),
+                line: 1, column: 1, scene: None, stale: false }]), groups: Arc::from([vec![0]]), ..default()
+        }).add_systems(Update, (super::issues::observe, systems::control).chain());
+    app.update();
+    {
+        let mut overlay = app.world_mut().resource_mut::<DiagnosticsOverlayState>();
+        overlay.revision = Some(7);
+        overlay.issues.select(0);
+    }
+    app.world_mut().spawn((IssueAction::Locate, Node::default(), feathrise_editor_ui::EditorButtonClick::triggered()));
+    app.world_mut().resource_mut::<MissingAssetReport>().ticket += 1;
+    app.update();
+    assert!(app.world().resource::<Messages<LocateMissingAsset>>().is_empty());
+    assert!(app.world().resource::<CodeIterationState>().diagnostics_open);
+}
+
+#[test]
+fn waiting_and_building_revoke_navigation_but_retain_the_previous_report() {
+    let mut app = App::new();
+    app.insert_resource(state()).init_resource::<DiagnosticsOverlayState>()
+        .add_systems(Update, super::issues::observe);
+    app.update();
+    for phase in [CodeIterationPhase::Waiting, CodeIterationPhase::Building, CodeIterationPhase::Ready] {
+        let mut state = app.world_mut().resource_mut::<CodeIterationState>();
+        state.phase = phase;
+        state.diagnostic_revision += 1;
+        state.diagnostics = Arc::default();
+        app.update();
+        let state = app.world().resource::<CodeIterationState>();
+        let view = app.world().resource::<DiagnosticsOverlayState>();
+        assert_eq!(view.count(state), usize::from(phase != CodeIterationPhase::Ready));
+        assert!(!systems::current(&row(), state, view, Vec2::ZERO));
+    }
 }
 
 /// 沿用工程日志的无系统窗口装配：真实 TextPlugin + UiPlugin 计算字体和 flex 布局。

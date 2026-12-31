@@ -76,7 +76,12 @@ impl Plugin for CodeIterationPlugin {
         let features = crate::native_play::ProjectBuildFeatures::selected(app.world());
         let auto_compile = app.world().get_resource::<crate::viewport_mode::AutoCompileOnSave>()
             .is_some_and(|setting| setting.0);
-        app.insert_resource(CodeIterationState::new(&self.project))
+        // 编译后端始终属于启动它的工程。点击旧诊断时不得临时借用新工作台的上下文。
+        let mut state = CodeIterationState::new(&self.project);
+        if let Some(model) = app.world().get_resource::<feathrise_editor_scene::workbench::WorkbenchModel>() {
+            state.source_context = model.context;
+        }
+        app.insert_resource(state)
             .insert_non_send(CodeIterationRuntime {
                 backend: Some(Backend::spawn(self.project.clone(), self.target.clone(), profile, logs.clone(), build_backend, features, auto_compile)),
                 settings: BackendSettings { project: self.project.clone(), target: self.target.clone(), logs },

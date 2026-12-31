@@ -141,7 +141,7 @@ async fn add_file(
     identity: ContentIdentity,
     dirty: bool,
     total: &mut usize,
-    metadata_checks: &mut usize,
+    check: &mut missing_assets::Check<'_>,
 ) {
     result.scanned += 1;
     let maximum = MAX_HITS - *total;
@@ -149,7 +149,7 @@ async fn add_file(
     let cancel = request.cancel.clone();
     let target = request.query.clone();
     let hits = if request.missing_assets {
-        match missing_assets::check_file(text, root, &path, maximum, &mut result.checked_paths, metadata_checks, cancel).await {
+        match missing_assets::check_file(text, root, &path, &identity, maximum, check, cancel).await {
             Ok((hits, limited)) => { result.limited |= limited; Ok(hits) }
             Err(error) => Err(error),
         }
@@ -161,8 +161,8 @@ async fn add_file(
             .spawn(async move {
                 match regex {
                     Some(regex) => Ok(match_text(&regex, &text, maximum, &cancel)),
-                    None if scene_glb => references::scan_scene(&text, Some(&target), maximum, &cancel, |_, hit| hit)
-                        .map(|(hits, _)| hits),
+                    None if scene_glb => references::scan_scene(&text, Some(&target), maximum, &cancel)
+                        .map(|(paths, _)| paths.into_iter().map(|item| item.hit).collect()),
                     None => references::match_json(&text, &target, document, maximum, &cancel),
                 }
             })
@@ -194,6 +194,7 @@ pub(super) async fn run(
     drop(retired); // 原显示结果的可变规模析构只发生在后台，并继续占唯一任务槽。
     let mut result = SearchResult {
         ticket: request.ticket,
+        context: request.context,
         references: request.references,
         missing_assets: request.missing_assets,
         root: request.root.clone(),
@@ -254,7 +255,7 @@ pub(super) async fn run(
         }
     };
     let mut total = 0;
-    let mut metadata_checks = 0; // 全次检查共同计量，重复引用与深目录不能绕过最坏IO预算。
+    let mut check = missing_assets::Check::new(&request.previous_issues);
     for draft in &request.drafts {
         if request.cancel.load(Ordering::Relaxed) || result.limited {
             break;
@@ -275,7 +276,7 @@ pub(super) async fn run(
                 ContentIdentity::Draft(draft.stamp.clone()),
                 draft.dirty,
                 &mut total,
-                &mut metadata_checks,
+                &mut check,
             )
             .await;
         }
@@ -340,7 +341,7 @@ pub(super) async fn run(
             match feathrise_editor_assets::glb_metadata::json_prefix(&path, u32::MAX.into(), None)
                 .and_then(|(bytes, _, _)| String::from_utf8(bytes).map_err(|e| e.to_string())) {
                 Ok(text) => add_file(&request, &mut result, &regex, &root, relative, text.into(), ContentIdentity::SceneGlb,
-                    false, &mut total, &mut metadata_checks).await,
+                    false, &mut total, &mut check).await,
                 Err(_) => result.skipped += 1,
             }
             continue;
@@ -367,7 +368,7 @@ pub(super) async fn run(
                     ContentIdentity::Disk(disk.digest),
                     false,
                     &mut total,
-                    &mut metadata_checks,
+                    &mut check,
                 )
                 .await
             }
@@ -378,6 +379,9 @@ pub(super) async fn run(
         references::scan_sources(&request, &mut result, &mut entries, &mut total).await;
     } // 同一IO槽依次扫描源码，不额外并发、不扩大普通内容搜索的assets边界。
     result.cancelled = request.cancel.load(Ordering::Relaxed);
+    if request.missing_assets && !result.cancelled {
+        check.finish(&mut result);
+    }
     result.files.sort_by(|a, b| a.path.cmp(&b.path));
     for (file, group) in result.files.iter().enumerate() {
         result.rows.push(ResultRow::File(file));

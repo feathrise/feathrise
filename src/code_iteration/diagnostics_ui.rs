@@ -3,11 +3,12 @@
 #[path = "diagnostics_ui/components.rs"]
 mod components;
 #[path = "diagnostics_ui/resources.rs"]
-mod resources;
+pub(super) mod resources;
 #[path = "diagnostics_ui/scene.rs"]
 mod scene;
 #[path = "diagnostics_ui/systems.rs"]
 mod systems;
+mod issues;
 #[cfg(feature = "validation")]
 #[path = "diagnostics_ui/validation.rs"]
 pub(crate) mod validation;
@@ -24,10 +25,10 @@ pub(crate) struct DiagnosticsInput;
 pub(super) fn install(app: &mut App) {
     app.init_resource::<DiagnosticsOverlayState>()
         .add_systems(Update, scene::mount.before(systems::present))
-        .add_systems(Update, systems::control.in_set(DiagnosticsInput)
+        .add_systems(Update, (issues::observe, systems::control).chain().in_set(DiagnosticsInput)
             .after(crate::native_project_close::ProjectCloseInput)
             .after(crate::project_export::ExportInput)
             .before(feathrise_editor_ui::EditorUiSystemSet::NumericInput)
             .before(feathrise_editor_core::SceneEditorSystemSet::Input))
-        .add_systems(Update, systems::present.after(systems::control));
+        .add_systems(Update, (systems::present, issues::detail).chain().after(systems::control));
 }

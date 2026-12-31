@@ -403,6 +403,49 @@ fn actual_tab_hit_testing_only_activates_on_original_button_release() {
     assert!(clicked(&test, close) && !clicked(&test, title));
 }
 
+/// 两份同名媒体之后依次打开两个院落，滚动宿主始终只应拥有两个组。
+#[test]
+fn adding_a_scene_beside_media_gives_each_tab_exactly_one_parent() {
+    let mut world = World::new();
+    let host = world.spawn(Node::default()).id();
+    let mut media = TabList::default();
+    let mut scenes = TabList::default();
+    let mut draw = |world: &mut World, order: &[usize]| {
+        let mut queue = CommandQueue::default();
+        let mut commands = Commands::new(&mut queue, world);
+        commands.entity(host).with_children(|parent| {
+            media.sync(parent, (), &Handle::default(), |tabs| {
+                for i in 0..2 {
+                    tabs.tab(TabKey::File(i as u64), "scene.glb", false, false, false,
+                        || (Action::Activate(i), Action::Close(i)));
+                }
+            });
+            scenes.sync(parent, (), &Handle::default(), |tabs| {
+                for &i in order {
+                    let name = ["院落乙", "院落甲"][i];
+                    tabs.tab(TabKey::Scene(name.into()), name, false, i == 1, false,
+                        || (Action::Activate(i), Action::Close(i)));
+                }
+            });
+        });
+        queue.apply(world);
+    };
+    draw(&mut world, &[0]);
+    let groups = world.get::<Children>(host).unwrap().to_vec();
+    assert_eq!(groups.len(), 2);
+    let first = world.get::<Children>(groups[1]).unwrap()[0];
+    draw(&mut world, &[0, 1]);
+    let second = world.get::<Children>(groups[1]).unwrap()[1];
+    assert_eq!(world.get::<Children>(host).unwrap().to_vec(), groups);
+    assert_eq!(world.get::<ChildOf>(second).unwrap().parent(), groups[1]);
+    draw(&mut world, &[1, 0]);
+    assert_eq!(world.get::<Children>(groups[1]).unwrap().to_vec(), [second, first]);
+    draw(&mut world, &[1]);
+    assert!(!world.entities().contains(first));
+    assert_eq!(world.get::<Children>(groups[1]).unwrap().to_vec(), [second]);
+    assert_eq!(world.get::<Children>(host).unwrap().to_vec(), groups);
+}
+
 /// 同名但不同种类的标签可以共存。只允许成员变化创建或释放实体，交互命中与滚动保持原身份。
 #[test]
 fn tab_list_updates_labels_confirmation_and_order_in_place() {

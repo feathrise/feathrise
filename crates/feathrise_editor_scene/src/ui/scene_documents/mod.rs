@@ -18,6 +18,7 @@ pub(crate) use history::SceneHistoryOrder;
 #[cfg(test)]
 pub(crate) use resources::SceneDocumentSnapshot;
 pub(crate) use session::{SceneDocumentLoad, SceneDocumentTransition, SceneMeshGate, park_document, restore_document};
+pub(in crate::ui) use systems::activate_tab;
 pub(crate) use systems::{
     finish_scene_document_close, handle_scene_document_buttons, poll_scene_document_history,
     preserve_document_on_external_scene_change, restore_scene_document_selection, sync_scene_documents,

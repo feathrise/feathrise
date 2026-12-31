@@ -1,6 +1,7 @@
 //! 搜索快照、文件分组、真实UTF-8位置及只读中央定位契约。
 
 use feathrise_editor_documents_model::session::types::SourceKey;
+use feathrise_editor_documents_model::project_search::MissingAssetIssue;
 use std::{
     ops::Range,
     path::PathBuf,
@@ -32,6 +33,8 @@ pub enum ContentIdentity {
 pub(super) struct SearchRequest {
     pub ticket: u64,
     pub root: PathBuf,
+    pub context: Option<u64>,
+    pub previous_issues: Arc<[MissingAssetIssue]>,
     pub folder: String,
     pub query: String,
     pub references: bool, // JSON路径查询只读；普通引用时query是资产物理路径。
@@ -68,6 +71,9 @@ pub enum ResultRow {
 #[derive(Default)]
 pub struct SearchResult {
     pub ticket: u64,
+    pub context: Option<u64>,
+    pub issues: Arc<[MissingAssetIssue]>,
+    pub groups: Arc<[Vec<usize>]>,
     pub references: bool, // 查询只读；替换入口还须核验此标记。
     pub missing_assets: bool,
     pub root: PathBuf,

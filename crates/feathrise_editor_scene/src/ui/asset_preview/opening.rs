@@ -45,13 +45,20 @@ pub(super) fn open(
     let result = if crate::asset_catalog::document_format(&request.path).is_some() {
         super::documents::session::open_file(&mut documents, request.path, &mut workspace, &editor, Some(&mut sidebar))
     } else if workspace::media_path(&request.path) {
-        let result = workspace::expand(&mut media, &mut workspace, &request.path, &state, &navigation);
-        if result.is_ok() && let Some(animation) = animation.as_deref_mut() {
-            // 双击资产即从预览开始，包括重新打开当前已存在的 GLB 标签。
-            animation.return_to_animation_preview();
-            animation.cancel_directory_pick();
-        }
-        result
+        open_media(&mut media, &mut workspace, &request.path, &state, &navigation, animation.as_deref_mut()).map(drop)
     } else { return; };
     if let Err(error) = result { editor.status = error; }
+}
+
+/// 按完整路径复用已有标签。只有打开成功才撤销前一个动画定位意图。
+pub(in crate::ui) fn open_media(
+    media: &mut AssetPreviewWorkspace, workspace: &mut PresetWorkspaceState, path: &str,
+    state: &AssetPreviewState, navigation: &AssetPreviewNavigation, animation: Option<&mut super::AnimationEditorState>,
+) -> Result<u64, String> {
+    workspace::expand(media, workspace, path, state, navigation)?;
+    if let Some(animation) = animation {
+        animation.return_to_animation_preview();
+        animation.cancel_directory_pick();
+    }
+    Ok(media.expanded.as_ref().expect("已激活文件标签").id)
 }

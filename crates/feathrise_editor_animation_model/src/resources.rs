@@ -542,13 +542,27 @@ pub struct PendingModelAction {
 /// 资源报告在后台排好展示顺序。主帧只按页号读取当前资源及一处使用者。
 pub struct DependencyReport {
     pub data: GlbDependencies,
+    /// 整份体检只需要问题和资源总数，反向图在后台用完即释放。
+    pub resource_count: usize,
+    /// 体检按缺失目标归组，保留每条原始问题的下标。普通选区不建立索引。
+    pub groups: Vec<Vec<usize>>,
     pub rows: Vec<usize>,
     pub selected: usize,
 }
 
+/// 同工程每份尚有问题的文档只保留最近一次原始问题。end 是后台累计的组数。
+#[derive(Clone)]
+pub struct HealthFile {
+    pub path: PathBuf,
+    pub generation: Option<u64>,
+    pub cursor: usize,
+    pub report: Arc<DependencyReport>,
+    pub end: usize,
+}
+
 /// 检查、体检与清理共用同一个工作槽，清理只在用户确认时移交已预览的文档。
 pub enum InspectionReport {
-    Dependencies(DependencyReport),
+    Dependencies(Arc<DependencyReport>, Arc<[HealthFile]>),
     Cleanup(CleanupReview),
 }
 

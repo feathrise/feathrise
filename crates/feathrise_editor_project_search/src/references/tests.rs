@@ -187,6 +187,7 @@ fn references_worker_finds_formal_animation_paths_with_original_locations() {
         assert_eq!(scene.hits.len(), 1);
         let hit = &scene.hits[0];
         assert_eq!((hit.line, hit.column), (0, 0));
+        assert!(hit.snippet.contains("fixture-actor"));
         assert!(hit.snippet.starts_with("节点 ") && hit.snippet.ends_with(&format!(" · {field}")));
     }
 

@@ -14,6 +14,7 @@ mod clip_management;
 #[cfg(feature = "validation")]
 pub use clip_management::{event_buttons, event_fields};
 mod composition;
+pub use composition::{GlbHealth, GlbHealthAction};
 mod components;
 mod context;
 mod curve_editor;
