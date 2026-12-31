@@ -14,6 +14,7 @@ fn projection(canvas: &TerrainCanvas) -> Result<EditorSceneDraft, String> {
         scene_id: map.clone(),
         folder: identity.folder.clone(),
         placement_glb_hash: None,
+        scene_index_name: None,
         source_glb_edits: Default::default(),
         glb_deletions: Default::default(),
         manifest: identity.manifest.clone(),

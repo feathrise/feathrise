@@ -106,6 +106,17 @@ pub(super) fn run(
         seed_elevator(assets, shared_timeline_only)?;
         None
     };
+    // 共用真实电梯、时间轴和保存流程。可选夹具先把内置物体转成只有标准图元的普通网格。
+    let standard = if shared_timeline_only && std::env::var("FEATHRISE_NATIVE_MESH_MATERIAL_VALIDATION").as_deref() == Ok("1") {
+        let path = assets.join("scenes").join(SCENE).join("scene.glb");
+        let source = feathrise_editor_animation_model::data::GlbStructure::from_bytes(
+            &fs::read(&path).map_err(|e| e.to_string())?)?;
+        let node = source.json()["nodes"].as_array().ok_or("缺少验收节点")?.iter()
+            .position(|n| n["extras"]["feathrise_id"] == ELEVATOR).ok_or("缺少验收电梯")?;
+        let doc = source.edit_surface_transaction(node, |_| Ok(true))?.ok_or("无法将验收电梯转为标准网格")?;
+        fs::write(&path, doc.encode()?).map_err(|e| e.to_string())?;
+        Some((node, doc.json()["materials"].clone()))
+    } else { None };
     // 预览设置只属于会话；保留独占动作文件原字节供作者及重开进程结束后逐字节核对。
     let preview_source = if shared_timeline_only {
         Some(fs::read(assets.join("motions.glb")).map_err(|error| error.to_string())?)
@@ -192,6 +203,17 @@ pub(super) fn run(
     }
     let glb = assets.join("scenes").join(SCENE).join("scene.glb");
     let channels = feathrise_editor_scene::standalone::scene_motion_validation::inspect_saved_glb(&glb, ELEVATOR)?;
+    if let Some((index, materials)) = standard {
+        let saved = feathrise_editor_animation_model::data::GlbStructure::from_bytes(
+            &fs::read(&glb).map_err(|e| e.to_string())?)?;
+        let node = &saved.json()["nodes"][index];
+        if node["extras"]["feathrise_id"] != ELEVATOR || !node["mesh"].is_number()
+            || node["extras"].get("feathrise_builtin").is_some() || !node["extras"]["feathrise_builtin_source"].is_string()
+            || saved.json()["materials"] != materials {
+            return Err("普通网格材质插帧改变了静态材质、节点身份或创建来源".into());
+        }
+        steps.push(json!({"stage":"standard_mesh_base_material","node":index,"passed":true}));
+    }
     let primary_clip = channels["primary_clip_id"].as_str().filter(|id| !id.is_empty());
     let secondary_clip = channels["secondary_clip_id"].as_str().filter(|id| !id.is_empty());
     if motion["placement_id"] != ELEVATOR

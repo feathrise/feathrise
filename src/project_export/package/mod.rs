@@ -4,6 +4,7 @@ mod files;
 #[cfg(windows)]
 mod icon;
 mod manifest;
+mod model_dependencies;
 mod paths;
 mod player_data;
 mod transaction;

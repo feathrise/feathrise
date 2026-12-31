@@ -3,7 +3,7 @@
 use super::{SceneMotionClipChange, SceneMotionDocument, SceneMotionKey, SceneMotionTrack};
 use bevy::{prelude::Resource, tasks::Task};
 use feathrise_editor_animation_model::{data::{Keyframe, key_edit::TimedKey}, types::KeySelection};
-use feathrise_scene_content::{SceneMotionMaterialSample, ScenePlacementRecord};
+use feathrise_scene_content::ScenePlacementRecord;
 use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,7 +52,7 @@ impl Channel {
 }
 
 pub fn supports_material(record: &ScenePlacementRecord) -> bool {
-    !SceneMotionMaterialSample::base(&record.asset_target).is_empty()
+    record.supports_scene_motion_material()
 }
 
 pub type Tracks = Arc<Vec<Arc<SceneMotionTrack>>>;

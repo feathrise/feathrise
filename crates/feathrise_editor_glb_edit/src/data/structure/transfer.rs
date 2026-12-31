@@ -19,7 +19,7 @@ pub use cleanup::{GlbCleanupItem, GlbCleanupPreview};
 pub use dependencies::{GlbDependencies, GlbDependency, GlbDependencyIssue, GlbResourceId, GlbResourceUse};
 pub use references::{visit_material_textures, visit_texture_images};
 pub(in crate::data) use references::check_transfer_metadata;
-pub(super) use references::animation_pointer;
+pub(super) use references::{animation_pointer, transfer_rule};
 pub(super) use nodes::collect_subtrees;
 use references::References;
 

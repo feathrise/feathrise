@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 import runpy
 import struct
 import sys
@@ -25,6 +26,9 @@ BINDING = "feathrise_builtin_mesh"
 GEOMETRY = "feathrise_geometry_hash"
 MATERIAL_NODES = "feathriseMaterialNodes"
 RigClips = runpy.run_path(str(Path(__file__).with_name("骨架动作往返.py")))["RigClips"]
+Metadata = runpy.run_path(str(Path(__file__).with_name("附加字段往返.py")))["Metadata"]
+author_mesh = runpy.run_path(str(Path(__file__).with_name("作者网格往返.py")))
+Original = runpy.run_path(str(Path(__file__).with_name("原件保护.py")))["Original"]
 
 
 def warn(message):
@@ -317,6 +321,12 @@ def state(mesh):
         data = np.empty(len(values) * size, dtype=dtype)
         values.foreach_get(key, data)
         sha.update(data)
+    for uv in mesh.uv_layers:
+        sha.update(uv.name.encode())
+        sha.update(author_mesh["column"](uv.data, "uv", 2, np.float32))
+    for attr in mesh.color_attributes:
+        sha.update(attr.name.encode())
+        sha.update(author_mesh["column"](attr.data, "color", 4, np.float32))
     return sha.digest()
 
 
@@ -331,7 +341,7 @@ def surface(material):
             pbr.get("roughnessFactor", 1), material.get("doubleSided", False))
 
 
-def shader_state(material):
+def shader_state(material, *, exclude_pbr=False):
     # 材质图可能经 Blender 重新布局。只比较节点、输入、连线和实际贴图，移动节点不改变材质。
     tree = material.node_tree
     if not tree:
@@ -347,6 +357,10 @@ def shader_state(material):
         inputs = []
         for socket in node.inputs:
             value = getattr(socket, "default_value", None)
+            if (exclude_pbr and node.type == "BSDF_PRINCIPLED" and not socket.is_linked
+                    and socket.name in ("Base Color", "Roughness", "Metallic")):
+                # Alpha 由独立插口控制，不能把基础色第四分量的修改当作已回传的 RGB。
+                value = value[3] if socket.name == "Base Color" else None
             inputs.append(tuple(value) if hasattr(value, "__len__") else value)
         nodes.append((node.name, node.type, node.mute, inputs, texture))
     return nodes, [(link.from_node.name, link.from_socket.identifier, link.to_node.name,
@@ -443,33 +457,54 @@ def export_faces(snapshot, parts):
 
 
 class PolygonSession:
-    def __init__(self, path, original, offset):
+    def __init__(self, path, original, offset, builtin_seed=False, scene_id=None):
         self.marker = "feathrise_session_" + uuid.uuid4().hex
+        # 内置种子只提取当前几何，不能把主场景身份带入新模型。
+        self.metadata = Metadata({} if builtin_seed else original, scene_id)
+        # 普通蒙皮也可能在本次画权重后首次用到第五项影响。预留来源，按本次实际数据决定是否需原生写入。
+        skin_session = (not builtin_seed and os.environ.get("FEATHRISE_BLENDER_AUTHOR_MESH") == "1"
+                        and any("skin" in n and "mesh" in n for n in original.get("nodes", ())))
+        self.author = (author_mesh["AuthorMesh"](original, self.metadata, shader_state)
+                       if self.metadata.binary or skin_session else None)
+        self.original = None if builtin_seed or self.metadata.binary else Original(
+            path, offset, original, self.metadata, author_mesh, state, shader_state)
+        self.sources = {}
+        self.mesh_sources = {}
+        self.converted = set()
+        self.import_issue = None
         self.imported = {}
         self.pending = {}
         self.recipes = {}
         self.nodes = {}
         self.states = {}
         self.clips = None
+        self.actions = {}
         self.material_recipes = {}
+        self.edited_materials = []
         self.exported = {}
         self.error = None
         self.used = False
         roots = [node.get("extras") or {} for node in original.get("nodes", ())
                  if "feathrise_scene_id" in (node.get("extras") or {})]
         if len(roots) != 1 or GEOMETRY not in roots[0]:
+            if any(RECIPE in fields or BINDING in fields for fields in self.metadata.nodes.values()):
+                raise ValueError("内置网格缺少可核验的场景摘要，请先在 Feathrise 中确认来源")
             return
         if roots[0][GEOMETRY] != scene_hash(original, read_binary(path, offset)):
+            if any(RECIPE in fields or BINDING in fields for fields in self.metadata.nodes.values()):
+                raise ValueError("内置网格来源摘要不匹配，不能覆盖原配方，请先核对场景版本")
             warn("原场景的内置配方已失效，仅采用实际输出的模型。")
             return
         for node in original.get("nodes", ()):
             extras = node.get("extras") or {}
             recipe, index = extras.get(RECIPE), node.get("mesh")
-            if not recipe or index is None or extras.get(BINDING) != index:
+            if RECIPE not in extras and BINDING not in extras:
                 continue
+            if not recipe or index is None or extras.get(BINDING) != index or not extras.get("feathrise_id"):
+                raise ValueError("原内置网格配方绑定无效，无法安全交接")
             primitives = original["meshes"][index]["primitives"]
             if len(primitives) != 1 or "material" not in primitives[0]:
-                continue
+                raise ValueError("内置网格的材质槽已变化，无法确认原配方")
             self.recipes[index] = recipe
             self.nodes[extras["feathrise_id"]] = (index, surface(original["materials"][primitives[0]["material"]]))
 
@@ -483,15 +518,29 @@ class PolygonSession:
         self.error = None
         self.used = False
         self.exported.clear()
+        self.edited_materials.clear()
+        pose = self.author.skeleton.export_pose() if self.author and operation == "Export" else []
         setattr(io_scene_gltf2, key, lambda: self)
         try:
             yield
             if self.error is not None:
-                raise RuntimeError(f"多边面导出失败，原 GLB 已保留。{self.error}") from self.error
+                raise RuntimeError(f"GLB 交接失败，原文件已保留。{self.error}") from self.error
         finally:
             delattr(io_scene_gltf2, key)
             self.imported.clear()
             self.pending.clear()
+            if pose:
+                self.author.skeleton.restore_pose(pose)
+
+    def gather_import_gltf_before_hook(self, gltf):
+        try:
+            self.metadata.tag_import(gltf)
+            if self.original and self.original.protected:
+                self.material_indices = {id(m): i for i, m in enumerate(gltf.data.materials or ())}
+            if self.author:
+                self.author.import_view(gltf)
+        except Exception as error:
+            self.error = error
 
     def gather_import_mesh_before_hook(self, source, gltf):
         if not self.imported:
@@ -505,10 +554,13 @@ class PolygonSession:
         try:
             number = self.imported[id(source)]
             payload, marks = self.pending.get(id(source), (None, None))
-            if number not in self.recipes and payload is None and marks is None:
+            # 主场景也要保留原三角角号。共用作者网格的面角来源映射，不按坐标猜测重合点。
+            capture = self.author.origins if self.author else self.original and self.original.origins
+            if not capture and number not in self.recipes and payload is None and marks is None:
                 return
             parts = []
-            allow_weld = True
+            allow_weld = not (self.author and self.author.weights.skinned_mesh(number))
+            raw_uv = []
             for prim in source.primitives:
                 if prim.mode not in (None, 4):
                     raise ValueError("含非三角形图元")
@@ -516,6 +568,10 @@ class PolygonSession:
                 indices = (BinaryData.decode_accessor(gltf, prim.indices).ravel()
                            if prim.indices is not None else np.arange(len(points)))
                 parts.append((points, indices))
+                if capture:
+                    count = sum(k.startswith("TEXCOORD_") for k in prim.attributes)
+                    raw_uv.append([BinaryData.decode_accessor(gltf, prim.attributes[f"TEXCOORD_{i}"])
+                                   for i in range(count)])
                 if prim.targets or any(k.startswith(("JOINTS_", "WEIGHTS_", "_")) for k in prim.attributes):
                     allow_weld = False
             digest = mesh_hash(parts)
@@ -524,21 +580,78 @@ class PolygonSession:
                 try:
                     seams = read_seams(marks, parts, digest)
                 except (KeyError, TypeError, ValueError) as error:
+                    self.import_issue = f"{mesh.name} 的原 UV 接缝无法核验：{error}"
                     warn(f"{mesh.name} 忽略无效 UV 接缝。{error}")
             if isinstance(payload, dict) and payload.get("version") == 1 and payload.get("hash") == digest:
                 faces = payload["faces"]
             elif payload is None and number in self.recipes:
                 faces = recipe_faces(self.recipes[number], parts[0])
             elif payload is not None:
+                self.import_issue = f"{mesh.name} 的原编辑面与几何不匹配"
                 warn(f"{mesh.name} 拓扑版本或几何摘要不符，保留实际三角形。")
+            if capture:
+                capture.mark(mesh)
             restore_faces(mesh, parts, faces, allow_weld and bool(faces), seams)
+            if capture:
+                capture.capture(mesh, parts, faces, raw_uv)
             if number in self.recipes and (faces or payload is None):
                 self.states[number] = state(mesh)
         except Exception as error:
+            self.import_issue = f"{mesh.name} 的来源无法核验：{error}"
             warn(f"{mesh.name} 无法验证多边面，保留实际三角形。{error}")
+
+    def freeze(self):
+        for obj in bpy.context.scene.objects:
+            token = obj.get(self.metadata.marker)
+            if token is not None and int(token) in self.metadata.placement_names:
+                self.metadata.import_names[int(token)] = obj.name
+        if self.author:
+            if self.import_issue:
+                raise ValueError(self.import_issue)
+            self.author.freeze()
+        # 原始对照必须包含导入时恢复的作者权重和骨架。否则未编辑首次保存也会被误判成重新调权。
+        if self.original:
+            self.original.freeze()
+        if not self.metadata.binary and (self.nodes or self.metadata.mesh_nodes):
+            for obj in bpy.context.scene.objects:
+                token = obj.get(self.metadata.marker)
+                if obj.type == "MESH" and token is not None and int(token) in self.metadata.mesh_nodes:
+                    self.mesh_sources[int(token)] = state(obj.data)
+                key = obj.get("feathrise_id")
+                if key in self.nodes and obj.type == "MESH":
+                    self.sources[key] = self.builtin_state(obj)
+
+    @staticmethod
+    def builtin_state(obj):
+        return (state(obj.data), tuple((m.session_uid, shader_state(m)) if m else None for m in obj.data.materials),
+                tuple((m.type, m.show_viewport, m.show_render) for m in obj.modifiers))
+
+    def needs_author(self):
+        # 即使仅有四个普通权重，整件重导仍可能自动添加 COLOR_0、重排骨架或量化其它通道。
+        # 编辑器角色原地回传一律重放原生差量；另外生成新文件仍须保护多组、小权重和分片。
+        return self.author and (self.metadata.binary
+                                or (self.original.managed_skin and not self.original.direct_export)
+                                or self.author.weights.needs_native())
+
+    def freeze_source(self, baseline):
+        # 普通保存也可能是同一建模会话中调权的前一步。只有首次覆盖原件前才需要冻结。
+        if self.author and author_mesh["exchange"](None) != baseline:
+            raise ValueError("蒙皮原件与编辑器启动版本不一致")
+
+    def publish_author(self, candidate, document, digest):
+        if self.import_issue:
+            raise ValueError(self.import_issue)
+        edits = self.author.changes(document)
+        author_mesh["exchange"](edits, candidate, digest)
+
+    def vtree_after_filter_hook(self, tree, settings):
+        if self.author:
+            self.author.weights.before_export(settings)
 
     def gather_import_material_after_hook(self, source, vertex_color, material, gltf):
         # 官方导入把含 null 插口的 JSON 图退化成 Python 字符串。只保留原结构，拒绝解析字符串。
+        if self.original and self.original.protected:
+            self.original.materials[material.session_uid] = self.material_indices[id(source)]
         graph = source.extras.get(MATERIAL_NODES) if isinstance(source.extras, dict) else None
         if isinstance(graph, dict):
             if MATERIAL_NODES in material:
@@ -550,10 +663,28 @@ class PolygonSession:
     def gather_material_hook(self, output, material, settings):
         # 这里拿到的通常是依赖图的求值副本，副本的 session_uid 为零。
         material = material.original
-        entry = self.material_recipes.get(material.session_uid)
-        if entry and entry[0] == shader_state(material):
+        if self.original and not self.original.direct_export and material.session_uid in self.original.materials:
             output.extras = output.extras or {}
-            output.extras[MATERIAL_NODES] = entry[1]
+            output.extras[self.original.marker] = self.original.materials[material.session_uid]
+        entry = self.material_recipes.get(material.session_uid)
+        if entry:
+            if entry[0] != shader_state(material):
+                self.edited_materials.append(entry[1])
+            else:
+                output.extras = output.extras or {}
+                output.extras[MATERIAL_NODES] = entry[1]
+
+    def gather_import_animation_after_hook(self, index, track, gltf):
+        # 后台导入没有动画页签。直接记录官方导入器刚创建的动作，不用页签位置或片段名称猜测。
+        if index in self.metadata.clips:
+            for _, action, _ in gltf.needs_stash:
+                self.actions[action.session_uid] = index
+
+    def animation_action_hook(self, output, obj, data, settings):
+        index = self.actions.get(data.action.session_uid)
+        if index is not None:
+            output.extras = output.extras or {}
+            output.extras[self.metadata.marker] = index
 
     def gather_import_scene_after_animation_hook(self, source, scene, gltf):
         if gltf.data.animations and gltf.data.skins:
@@ -586,7 +717,12 @@ class PolygonSession:
             # 官方扩展框架会记录并吞掉钩子异常，必须在候选发布前另行检查。
             self.error = error
 
-    def finish(self, path, document, offset):
+    def merge_edits(self, path, document, offset, edits):
+        return self.original.merge(path, document, offset, edits, self, read_binary, scene_hash, mesh_hash)
+
+    def finish(self, path, document, offset, edits=None):
+        if self.import_issue:
+            raise ValueError(self.import_issue)
         if document.get("meshes") and not self.used:
             raise RuntimeError("Blender 官方导出器未执行网格钩子，保留原文件。")
         binary = read_binary(path, offset)
@@ -617,26 +753,60 @@ class PolygonSession:
             if not extras:
                 mesh.pop("extras", None)
         self.exported.clear()
-        for node in document.get("nodes", ()):
+        self.converted.clear()
+        sources = {obj.get(self.metadata.marker): obj for obj in bpy.context.scene.objects
+                   if obj.type == "MESH" and self.metadata.marker in obj} if self.nodes or self.metadata.mesh_nodes else {}
+        for old, fields in self.metadata.mesh_nodes.items():
+            obj = sources.get(str(old))
+            target = document["nodes"][self.metadata.mapping[old]].get("mesh")
+            if obj is None or old not in self.mesh_sources or target is None:
+                raise ValueError(f"节点 {old} 的编辑面或接缝失去网格来源")
+            if state(obj.data) == self.mesh_sources[old]:
+                # 用户没有修改控制网格，导出器漏掉边角时不能拿空数据替换原件。
+                current = meshes[target].get("extras", {})
+                for key, items in ((KEY, "faces"), (SEAMS, "edges")):
+                    if fields.get(key, {}).get(items) and not current.get(key, {}).get(items):
+                        raise ValueError(f"网格 {obj.name} 在导出中丢失 {key}，请检查求值结果")
+        original = {new: old for old, new in self.metadata.mapping.items()}
+        for number, node in enumerate(document.get("nodes", ())):
             extras = node.get("extras") or {}
             if RECIPE not in extras and BINDING not in extras:
                 continue
             changed = True
-            # 只给相同对象、相同网格状态和材质重新绑定原配方，任何变化均保留最新标准图元。
-            old = self.nodes.get(extras.get("feathrise_id"))
+            # 先证明 Blender 里确实改过局部网格或着色。导出器自己的重排和差异不能触发配方转换。
+            identity = extras.get("feathrise_id")
+            old = self.nodes.get(identity)
             mesh = node.get("mesh")
-            recipe = extras.pop(RECIPE, None)
-            extras.pop(BINDING, None)
+            source = original.get(number)
+            obj = sources.get(str(source))
+            recipe = extras.get(RECIPE)
             if (not old or old[0] not in self.states or mesh not in states
-                    or recipe != self.recipes[old[0]] or states[mesh] != self.states[old[0]]):
+                    or recipe != self.recipes[old[0]] or identity not in self.sources or obj is None):
+                raise ValueError(f"内置网格 {identity} 缺少原始身份或求值记录，无法安全重绑")
+            if edits and "材质" in edits.get(source, ()) and edits[source] <= {
+                    "材质", "名称", "translation", "rotation", "scale"}:
+                # 局部材质事务沿用原图元。最终标准 PBR 写入后再验证精度并同步旧配方。
+                extras[BINDING] = mesh
+                continue
+            if self.builtin_state(obj) != self.sources[identity]:
+                if "feathrise_builtin_source" in extras:
+                    raise ValueError(f"内置网格 {identity} 已有来源配方，不能自动覆盖")
+                # 与编辑器第一次真实网格编辑保持一致。原始参数留作来源，绝不用于覆盖新图元。
+                extras["feathrise_builtin_source"] = extras.pop(RECIPE)
+                extras.pop(BINDING)
+                self.converted.add(source)
                 continue
             parts = meshes[mesh]["primitives"]
-            if (len(parts) != 1 or "material" not in parts[0] or parts[0].get("targets")
-                    or set(parts[0]["attributes"]) - {"POSITION", "NORMAL"}):
-                continue
+            if (states[mesh] != self.states[old[0]] or len(parts) != 1
+                    or "material" not in parts[0] or parts[0].get("targets")
+                    or set(parts[0]["attributes"]) - {"POSITION", "NORMAL", "TEXCOORD_0"}):
+                raise ValueError(f"未编辑的内置网格 {identity} 在导出时发生变化，不能丢弃配方")
             material = surface(document["materials"][parts[0]["material"]])
-            if material and old[1] and np.allclose(old[1], material, atol=1e-7, rtol=1e-6):
-                extras[RECIPE], extras[BINDING] = recipe, mesh
+            if not material or not old[1] or not np.allclose(old[1], material, atol=1e-7, rtol=1e-6):
+                raise ValueError(f"未编辑的内置网格 {identity} 的材质不一致，不能丢弃配方")
+            if extras.get("feathrise_collision") != self.metadata.nodes[source].get("feathrise_collision"):
+                raise ValueError(f"内置网格 {identity} 的碰撞开关与配方不同，请在 Feathrise 中调整碰撞")
+            extras[BINDING] = mesh
         for node in document.get("nodes", ()):
             extras = node.get("extras") or {}
             if "feathrise_scene_id" in extras and GEOMETRY in extras:

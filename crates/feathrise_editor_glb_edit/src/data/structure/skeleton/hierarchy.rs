@@ -38,7 +38,40 @@ impl GlbStructure {
             return Err(error);
         }
         if rows.iter().all(|row| row.old_name == row.new_name) { return Err("骨骼名称没有变化".into()); }
+        self.remap_joint_profiles(&rows, None)?;
         self.write_content_names(&rows, &cancel)
+    }
+
+    /// 人形方案的左列和方案键指向另一份源资产，只有右列属于本骨架。按改名前的整组名称一次替换，
+    /// 否则两个关节对调会让两个部位都指向最后一个名字。删除有映射的骨骼须先明确重定向。
+    fn remap_joint_profiles(&mut self, renamed: &[ContentRename], removed: Option<usize>) -> Result<(), String> {
+        let Some(profiles) = self.json["asset"]["extras"].get(humanoid::retarget::MAPPINGS_KEY) else { return Ok(()); };
+        let malformed = "角色文件中的人形映射方案格式不受支持";
+        let mut originals = HashMap::new();
+        for id in joint_set(&self.json)? {
+            if let Some(name) = self.json["nodes"][id]["name"].as_str() {
+                originals.entry(name).and_modify(|i| *i = None).or_insert(Some(id));
+            }
+        }
+        let replacements: HashMap<_, _> = renamed.iter().map(|r| (r.item.id, &r.new_name)).collect();
+        let mut changes = Vec::new();
+        for key in profiles.as_object().ok_or(malformed)?.keys() {
+            let mut profile = humanoid::retarget::humanoid_profile(profiles, key)?.ok_or(malformed)?;
+            let mut changed = false;
+            for [_, target] in profile.values_mut() {
+                if target.is_empty() { continue; }
+                let id = originals.get(target.as_str()).copied().flatten()
+                    .ok_or_else(|| format!("人形映射的目标骨骼缺失或重名：{target}"))?;
+                if Some(id) == removed { return Err(format!("骨骼 {target} 仍被人形映射引用，请先修改映射")); }
+                if let Some(name) = replacements.get(&id) {
+                    target.clone_from(name);
+                    changed = true;
+                }
+            }
+            if changed { changes.push((key.clone(), profile)); }
+        }
+        for (key, profile) in changes { self.set_humanoid_profile(&key, &profile)?; }
+        Ok(())
     }
 
     pub(super) fn insert_joint(&mut self, node: usize, factor: f32, joints: &HashSet<usize>,
@@ -73,6 +106,7 @@ impl GlbStructure {
         edit: &mut BindingEdit) -> Result<Option<usize>, String> {
         let leaf_only = matches!(action, JointEdit::Delete { .. });
         let merge = matches!(action, JointEdit::MergeParent { .. });
+        self.remap_joint_profiles(&[], Some(node))?;
         let original = &self.json["nodes"][node];
         let children = indices(original, "children")?;
         if leaf_only && !children.is_empty() { return Err("仅能删除末端关节，中间骨请使用溶解或合并到父级".into()); }

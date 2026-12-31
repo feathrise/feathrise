@@ -146,11 +146,12 @@ fn clip_tools() -> impl Scene {
             @wrap_row() Node { width: percent(100), column_gap: px(2), flex_shrink: 0.0 }
             Children [
                 // 名称只用这一行的剩余宽度，切换到长骨骼名不能挤走右侧的还原按钮。
-                @property_home(PropertySection::Pose) Node { flex_basis: px(126), flex_grow: 1.0, max_width: px(230) }
+                @property_home(PropertySection::Pose) Node { flex_basis: px(150), flex_grow: 1.0, max_width: px(230) }
                 Children [
                     ~{PropertySection::Pose} @wrap_row() Node { width: percent(100), flex_wrap: FlexWrap::NoWrap }
                     Children [@icon(Icon::Bone, timeline::MUTED)--
-                        @label("", AnimationLabel::Bone) Node { flex_grow: 1.0 }--
+                        Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), overflow: Overflow::clip_x() }
+                        Children [@label("", AnimationLabel::Bone)]--
                         @step_button(AnimationAction::PreviousBone, Icon::Up, "上一节点")--
                         @step_button(AnimationAction::NextBone, Icon::Down, "下一节点")]
                 ]--

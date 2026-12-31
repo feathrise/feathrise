@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf}; // 水域JSON必须解析为当前场景私有目录内的确定目标。
 
 use feathrise_scene_content::{
-    SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset,
+    SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset, authoring_io::parse_json_bytes,
 }; // 首次水域或边界保存把新目录字节纳入同一回滚事务。
 
 use super::super::files::safe_scene_private_asset_path; // 自定义水JSON仍受当前场景私有目录约束。
@@ -19,7 +19,29 @@ pub(super) fn encode_heights(values: &[u16]) -> Vec<u8> {
     bytes
 }
 
-/// 旧动态场景首次保存河水或边界时生成全局目录的新字节；实际替换由整批事务最后执行。
+/// 同步主文件名称时只覆盖实际变化的字段。保留未修改的作者 JSON、未来字段和其他场景。
+pub(super) fn encode_name_sync<T: serde::Serialize + serde::de::DeserializeOwned>(
+    path: &Path, bytes: &[u8], next: &T, catalog_position: Option<usize>,
+) -> Result<Vec<u8>, String> {
+    let mut raw: serde_json::Value = parse_json_bytes(bytes).map_err(|e| e.to_string())?;
+    let target = match catalog_position {
+        Some(position) => &mut raw["scenes"][position],
+        None => &mut raw,
+    };
+    let current: T = serde_json::from_value(target.clone()).map_err(|e| e.to_string())?;
+    let before = serde_json::to_value(current).map_err(|e| e.to_string())?;
+    let after = serde_json::to_value(next).map_err(|e| e.to_string())?;
+    let fields = target.as_object_mut().ok_or("场景索引格式无效")?;
+    for key in before.as_object().ok_or("场景索引格式无效")?.keys() {
+        if after.get(key).is_none() { fields.remove(key); }
+    }
+    for (key, value) in after.as_object().ok_or("场景索引格式无效")? {
+        if before.get(key) != Some(value) { fields.insert(key.clone(), value.clone()); }
+    }
+    encode_json_bytes(path, &raw)
+}
+
+/// 场景名称同步和首次登记共用目录快照，实际替换由整批事务最后执行。
 pub(super) fn prepare_optional_catalog_bytes(
     root: &std::path::Path,
     draft: &EditorSceneDraft,
@@ -31,6 +53,7 @@ pub(super) fn prepare_optional_catalog_bytes(
     if !root_vegetation_registration // 旧Clipmap首次保存纳入相同目录事务。
         && !root_water.registration_required
         && !draft.boundary_catalog_registration_required
+        && !draft.scene_name_pending()
         && !draft.domain.as_ref().is_some_and(|domain| domain.registration_required())
     {
         return Ok(None); // 没有新增入口时不读取也不重写全局目录。
@@ -38,7 +61,7 @@ pub(super) fn prepare_optional_catalog_bytes(
     let catalog_path = root.join(SCENE_CATALOG_ASSET_PATH);
     let bytes = std::fs::read(&catalog_path)
         .map_err(|error| format!("读取场景目录{}失败：{error}", catalog_path.display()))?;
-    let mut catalog: SceneCatalogAsset = serde_json::from_slice(&bytes)
+    let mut catalog: SceneCatalogAsset = parse_json_bytes(&bytes)
         .map_err(|error| format!("解析场景目录{}失败：{error}", catalog_path.display()))?;
     if catalog.schema_version != SCENE_SCHEMA_VERSION {
         return Err(format!(
@@ -46,11 +69,12 @@ pub(super) fn prepare_optional_catalog_bytes(
             catalog.schema_version, SCENE_SCHEMA_VERSION
         ));
     }
-    let entry = catalog
+    let position = catalog
         .scenes
-        .iter_mut()
-        .find(|entry| entry.id == draft.scene_id)
+        .iter()
+        .position(|entry| entry.id == draft.scene_id)
         .ok_or_else(|| format!("场景目录不存在{}", draft.scene_id))?;
+    let entry = &mut catalog.scenes[position];
     if let Some(domain) = draft.domain.as_ref().filter(|domain| domain.registration_required()) {
         (domain.ops.register)(&*domain.value, entry)?;
     } // 只有实际安装的外部作者能登记自己的文档，普通场景保留旧入口。
@@ -94,7 +118,17 @@ pub(super) fn prepare_optional_catalog_bytes(
         }
         entry.boundary_path = Some(path); // 目录仍在正文完成后最后发布。
     }
-    let bytes = encode_json_bytes(&catalog_path, &catalog)?; // 目录序列化失败仍发生在任何事务暂存之前。
+    let bytes = if draft.scene_name_pending() {
+        if !entry.placements_glb || entry.folder != draft.folder
+            || draft.scene_index_name.as_ref() != Some(&entry.display_name)
+        {
+            return Err("场景目录名称或来源已变化，请重新打开场景".into());
+        }
+        entry.display_name.clone_from(&draft.manifest.display_name);
+        encode_name_sync(&catalog_path, &bytes, entry, Some(position))?
+    } else {
+        encode_json_bytes(&catalog_path, &catalog)?
+    };
     Ok(Some((catalog_path, bytes)))
 }
 

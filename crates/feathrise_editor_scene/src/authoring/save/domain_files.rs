@@ -2,8 +2,9 @@
 
 use super::transaction::PreparedWrite;
 use crate::authoring::EditorSceneDraft;
-use feathrise_scene_content::authoring_io::{
-    asset_path_collision_key, compare_content_hash, file_hash,
+use feathrise_scene_content::{
+    SCENE_CATALOG_ASSET_PATH, SCENE_MANIFEST_FILE_NAME, SceneManifestAsset,
+    authoring_io::{asset_path_collision_key, bytes_hash, compare_content_hash, file_hash, parse_json_bytes},
 };
 use std::path::{Path, PathBuf};
 
@@ -14,11 +15,34 @@ pub(super) struct DraftSourceSaveGuard {
     vegetation: Option<(PathBuf, String)>, // 首次Clipmap补登记不能覆盖打开后外部修改的私有植被JSON。
     water: Option<(PathBuf, String)>,      // 首次Clipmap补登记同样保护既有或打开后新建的水域JSON。
     catalog: Option<(PathBuf, String)>,    // 首次登记防止覆盖外部目录编辑。
+    manifest: Option<(PathBuf, String)>,
+    pub(super) name_source: Option<Vec<u8>>,
 }
 
 impl DraftSourceSaveGuard {
     pub(super) fn prepare(root: &Path, draft: &EditorSceneDraft) -> Result<Self, String> {
         let mut guard = Self::default(); // 各可选内容域共享同一个正式替换前守卫。
+        if let Some(index) = &draft.scene_index_name {
+            use crate::authoring::files::safe_asset_path;
+            let catalog_path = safe_asset_path(root, SCENE_CATALOG_ASSET_PATH)?;
+            let manifest_path = safe_asset_path(root, &format!(
+                "{}/{}", draft.folder.trim_end_matches('/'), SCENE_MANIFEST_FILE_NAME,
+            ))?;
+            let catalog_bytes = std::fs::read(&catalog_path).map_err(|e| format!("读取场景目录失败：{e}"))?;
+            let bytes = std::fs::read(&manifest_path).map_err(|e| format!("读取场景清单失败：{e}"))?;
+            let catalog = parse_json_bytes(&catalog_bytes).map_err(|e| format!("场景目录损坏：{e}"))?;
+            let manifest: SceneManifestAsset = parse_json_bytes(&bytes)
+                .map_err(|e| format!("场景清单损坏：{e}"))?;
+            feathrise_editor_scene_model::browser::scene_name::checked_position(
+                &catalog, &manifest, &draft.scene_id, &draft.folder, true, index,
+            )?;
+            if manifest.notes != draft.manifest.notes {
+                return Err("场景备注已变化，请重新打开场景".into());
+            }
+            guard.catalog = Some((catalog_path, bytes_hash(&catalog_bytes)));
+            guard.manifest = Some((manifest_path, bytes_hash(&bytes)));
+            if draft.scene_name_pending() { guard.name_source = Some(bytes); }
+        }
         let root_water = crate::authoring::terrain_documents::root_water::source(draft);
         let root_vegetation_hash = crate::authoring::terrain_documents::root_vegetation::source(draft)
             .and_then(|source| source.registration_source_hash); // 根槽停放时仍核验真正根文件。
@@ -39,9 +63,9 @@ impl DraftSourceSaveGuard {
             compare_content_hash(expected, &file_hash(&path)?)?; // 原文件存在状态与SHA-256在任何暂存前核对。
             guard.water = Some((path, expected.clone()));
         }
-        if root_vegetation_hash.is_some()
+        if guard.catalog.is_none() && (root_vegetation_hash.is_some()
             || root_water.registration_required
-            || draft.boundary_catalog_registration_required
+            || draft.boundary_catalog_registration_required)
         {
             // 任何新入口都不能丢并发目录编辑。
             let path = root.join(feathrise_scene_content::SCENE_CATALOG_ASSET_PATH); // 目录是事务最后写项。
@@ -66,6 +90,9 @@ impl DraftSourceSaveGuard {
     }
 
     pub(super) fn check(&self, path: &Path) -> Result<(), String> {
+        if let Some((target, expected)) = &self.manifest && path == target {
+            compare_content_hash(expected, &file_hash(target)?)?;
+        }
         if let Some((target, expected)) = &self.vegetation
             && path == target
         {
@@ -83,7 +110,10 @@ impl DraftSourceSaveGuard {
                 compare_content_hash(expected, &file_hash(target)?)?;
             }
         }
-        if let Some((target, expected)) = &self.catalog {
+        if let Some((target, expected)) = &self.catalog
+            && (path == target || self.manifest.as_ref().is_none_or(|(manifest, _)| path == manifest))
+        {
+            // 主 GLB 的名称只在清单、目录发布时复核，避免每张地形纹理重复扫描全局目录。
             compare_content_hash(expected, &file_hash(target)?)?;
         }
         Ok(()) // 最后目录替换之后不再调用钩子，检查的是同一原版本。

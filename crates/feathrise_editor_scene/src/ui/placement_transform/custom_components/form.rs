@@ -34,7 +34,9 @@ pub(super) fn show(
             form.button(&format!("＋ 添加 {}", short_name(id)), Action::Add(id.clone()));
         }
     } else if values.is_empty() {
-        form.label("连接工程 3D 后，显示工程注册的组件。");
+        // 只绑定编辑器提示，工程定义的组件 ID 与字段名始终按原文显示。
+        let hint = form.label("连接工程 3D 后，显示工程注册的组件。");
+        form.commands.entity(hint).insert(feathrise_editor_ui::localization::LocalizedText::new("placement.components.offline"));
     }
     for (id, data) in values {
         form.label(id);
@@ -49,7 +51,7 @@ pub(super) fn show(
                         pointer: String::new(),
                     },
                 ),
-                Err(reason) => form.label(&format!("字段定义已变化，保留原值 · {reason}")),
+                Err(reason) => { form.label(&format!("字段定义已变化，保留原值 · {reason}")); }
             }
         } else {
             form.label("当前工程未提供字段说明，原值随场景保留。");
@@ -71,13 +73,13 @@ struct Form<'a, 'w, 's> {
 }
 
 impl Form<'_, '_, '_> {
-    fn label(&mut self, label: &str) {
+    fn label(&mut self, label: &str) -> Entity {
         self.commands.spawn_scene(bsn! {
-            Text(label) TextLayout { linebreak: LineBreak::AnyCharacter }
+            Text(label) TextLayout { linebreak: LineBreak::WordOrCharacter }
             TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(11) }
             TextColor(theme::TEXT_PRIMARY)
             Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }
-        }).insert(ChildOf(self.panel));
+        }).insert(ChildOf(self.panel)).id()
     }
 
     fn button(&mut self, label: &str, action: Action) {

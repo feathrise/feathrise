@@ -49,7 +49,8 @@ fn install_pipeline(app: &mut App) {
 }
 
 fn install_resources(app: &mut App) {
-    app.init_resource::<resources::ThumbnailState>()
+    app.add_observer(demand::source_changed)
+        .init_resource::<resources::ThumbnailState>()
         .init_resource::<ThumbnailCache>()
         .init_resource::<ThumbnailWindow>()
         .init_resource::<SharedThumbnailDemand>();

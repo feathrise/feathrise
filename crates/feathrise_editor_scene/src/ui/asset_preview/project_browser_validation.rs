@@ -197,6 +197,8 @@ struct Run {
     stage_started: Instant,
     click: Option<(Entity, bool)>,
     first_directory_click: bool,
+    replay_cursor: Option<(Entity, Vec2)>,
+    cursor_restores: usize,
     initial_tools: Option<([Entity; 6], Entity)>,
     splitter_x: Option<DVec2>,
     tab: Option<(u64, usize)>,
@@ -277,15 +279,28 @@ pub fn install(app: &mut App, work: PathBuf, assets: PathBuf) -> Result<(), Stri
         contact_readback: None,
         field_step: 0,
         click: None, first_directory_click: false, initial_tools: None,
+        replay_cursor: None, cursor_restores: 0,
         splitter_x: None, tab: None, inspector_view: None, picker: None, playback: None,
         motion_model_frame: None, motion_readback: None, saved_motion: None, animation_revision: None,
         multi: Default::default(),
         capture: None, help_ready: None, replacement: None,
         replacement_revision: None, steps: Map::new(), screenshots: Map::new(),
     })
+    .add_systems(PreUpdate, hold_replay_cursor.before(bevy::ui::UiSystems::Focus))
     .add_systems(Update, fixture_focus.before(crate::SceneEditorSystemSet::Input))
     .add_systems(Last, drive);
     Ok(())
+}
+
+/// 后端可能在 Last 投递按键之后、下一帧命中检测之前重报系统光标。
+/// 仅在独占验收窗口恢复上一帧投递的位置，不移动系统鼠标，也不写入 UI 命中或导航状态。
+fn hold_replay_cursor(world: &mut World) {
+    let Some((window, expected)) = world.resource::<Run>().replay_cursor else { return; };
+    let Some(target) = world.get::<Window>(window) else { return; };
+    if target.physical_cursor_position() != Some(expected) {
+        move_cursor(world, window, expected.as_dvec2());
+        world.resource_mut::<Run>().cursor_restores += 1;
+    }
 }
 
 fn drive(world: &mut World) {
@@ -300,6 +315,8 @@ fn drive(world: &mut World) {
         } else {
             advance(world, &mut run)
         };
+        run.replay_cursor = world.query_filtered::<(Entity, &Window), With<PrimaryWindow>>()
+            .single(world).ok().and_then(|(id, window)| window.physical_cursor_position().map(|p| (id, p)));
         let error = match result {
             Ok(Some(Stage::Complete)) => {
                 run.stage = Stage::Complete;
@@ -364,6 +381,8 @@ fn drive(world: &mut World) {
                 "releasing":mesh.releasing_mouse(), "guards_mouse":mesh.guards_other_mouse(),
             })),
             "animation_diagnostic":super::animation::rig_animation_diagnostic(world),
+            "model_diagnostic":author::diagnostic(world, &run),
+            "cursor_restores":run.cursor_restores,
         });
         let written = evidence::report(&run.work.join("window.json"), &report);
         if let Err(error) = &written { error!("写入工程目录验收报告失败：{error}"); }

@@ -93,6 +93,64 @@ fn metadata_save_never_reads_height_sources_or_changes_mesh_lods() {
 }
 
 #[test]
+fn scene_rename_updates_standard_glb_name_and_rejects_another_owner() {
+    use feathrise_scene_content::{SceneId, ScenePlacementsAsset, authoring_io::bytes_hash};
+    let mut fixture = Fixture::new();
+    fixture.entry.placements_glb = true;
+    let catalog_path = fixture.root.join(SCENE_CATALOG_ASSET_PATH);
+    let mut catalog: SceneCatalogAsset = serde_json::from_slice(&fixture.bytes().0).unwrap();
+    catalog.scenes[0] = fixture.entry.clone();
+    std::fs::write(catalog_path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    let path = fixture.entry.placements_path();
+    let glb_path = fixture.root.join(&path);
+    let create = |scene_id| feathrise_scene_glb::write_scene_placements_glb(
+        &ScenePlacementsAsset { scene_id, ..Default::default() }, &path, None,
+    ).unwrap();
+    let other = create(SceneId::parse("SCENE-other").unwrap());
+    std::fs::write(&glb_path, &other).unwrap();
+    let before = fixture.bytes();
+    assert!(fixture.save("副本", "不应提交").is_err());
+    assert_eq!(fixture.bytes(), before);
+    assert_eq!(std::fs::read(&glb_path).unwrap(), other);
+    let original = create(fixture.entry.id.clone());
+    std::fs::write(&glb_path, &original).unwrap();
+    let result = fixture.save("新码头", "").unwrap();
+    let saved = std::fs::read(glb_path).unwrap();
+    assert_eq!(result.glb_hashes, Some((bytes_hash(&original), bytes_hash(&saved))));
+    assert!(feathrise_scene_glb::sync_scene_glb_names(&saved, fixture.entry.id.as_str(), "新码头").unwrap().is_none());
+}
+
+#[test]
+fn standard_scene_name_rejects_stale_form_and_allows_matching_index_repair() {
+    let mut fixture = Fixture::new();
+    fixture.entry.placements_glb = true;
+    let mut catalog: SceneCatalogAsset = serde_json::from_slice(&fixture.bytes().0).unwrap();
+    catalog.scenes[0] = fixture.entry.clone();
+    std::fs::write(fixture.root.join(SCENE_CATALOG_ASSET_PATH), serde_json::to_vec(&catalog).unwrap()).unwrap();
+    let relative = fixture.entry.placements_path();
+    let glb_path = fixture.root.join(&relative);
+    let original = feathrise_scene_glb::write_scene_placements_glb(
+        &feathrise_scene_content::ScenePlacementsAsset { scene_id: fixture.entry.id.clone(), ..Default::default() },
+        &relative, None,
+    ).unwrap();
+    let external = feathrise_scene_glb::sync_scene_glb_names(&original, fixture.entry.id.as_str(), "外部改名")
+        .unwrap().unwrap();
+    std::fs::write(&glb_path, &external).unwrap();
+    let before = fixture.bytes();
+    for name in ["原名称", "表单改名"] {
+        assert!(fixture.save(name, "试改备注").err().unwrap().contains("外部改名"));
+        assert_eq!(fixture.bytes(), before);
+        assert_eq!(std::fs::read(&glb_path).unwrap(), external);
+    }
+    let result = fixture.save("外部改名", "同步").unwrap();
+    assert!(result.glb_hashes.is_none());
+    assert_eq!(std::fs::read(glb_path).unwrap(), external);
+    let (catalog, manifest) = fixture.bytes();
+    assert_eq!(serde_json::from_slice::<SceneCatalogAsset>(&catalog).unwrap().scenes[0].display_name, "外部改名");
+    assert_eq!(serde_json::from_slice::<SceneManifestAsset>(&manifest).unwrap().display_name, "外部改名");
+}
+
+#[test]
 fn chinese_rename_publishes_catalog_and_manifest_together() {
     let fixture = Fixture::new();
     fixture.save("  中文新名称  ", "备注").unwrap();

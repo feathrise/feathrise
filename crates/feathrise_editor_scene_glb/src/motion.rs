@@ -2,6 +2,8 @@
 
 mod reader;
 mod writer;
+#[cfg(test)]
+mod tests;
 
 use feathrise_editor_glb_edit::data::{AnimationDocument, CapturedGlb, Clip, GlbExternalSnapshot, GlbStructure};
 use feathrise_editor_assets::glb_metadata::split_json;
@@ -13,7 +15,7 @@ use feathrise_editor_scene_model::{
     tree::{main_file::MainFile, mounted::MountedFile},
 };
 use feathrise_scene_content::{
-    SCENE_MOTION_MATERIAL_TRACKS_EXTRA as MATERIALS, SceneMotionMaterialTracks, ScenePlacementsAsset,
+    SCENE_MOTION_MATERIAL_TRACKS_EXTRA as MATERIALS, SceneMotionMaterialTrack, SceneMotionMaterialTracks, ScenePlacementsAsset,
     authoring_io::bytes_hash,
 };
 use serde::{Deserialize, Serialize};
@@ -105,6 +107,7 @@ impl SceneMotionGlb for SceneMotionDocument {
         };
         let ids = placements.placements.iter().map(|record| record.id.as_str()).collect();
         let nodes = placement_nodes(glb.source_structure().json(), &ids);
+        check_targets(input.clips, glb.source_structure().json(), &nodes, placements)?;
         let saved = writer::encode(&glb, placements.scene_id.as_str(), input, &nodes, &ids, placements_changed)?;
         let file = MainFile::new_with_previous(MountedFile::from_scene_bytes(path, &saved.bytes)?,
             &nodes, self.main_file().map(Arc::as_ref));
@@ -115,8 +118,10 @@ impl SceneMotionGlb for SceneMotionDocument {
         let (json, _) = split_json(bytes)?;
         let json: Value = serde_json::from_slice(json).map_err(|error| error.to_string())?;
         let ids = placements.placements.iter().map(|record| record.id.as_str()).collect();
+        let nodes = placement_nodes(&json, &ids);
+        check_targets(self.encoding_input().clips, &json, &nodes, placements)?;
         let file = MainFile::new_with_previous(MountedFile::from_scene_bytes(path, bytes)?,
-            &placement_nodes(&json, &ids), self.main_file().map(Arc::as_ref));
+            &nodes, self.main_file().map(Arc::as_ref));
         Ok(self.with_refreshed_file(file))
     }
 }
@@ -165,6 +170,42 @@ fn placement_nodes(json: &Value, ids: &HashSet<&str>) -> BTreeMap<usize, String>
         if let Some(id) = id.filter(|id| ids.contains(id.as_str())) { result.insert(index, id); }
     }
     result
+}
+
+fn material_targets<'a>(json: &Value, nodes: &BTreeMap<usize, String>, placements: &'a ScenePlacementsAsset)
+    -> HashSet<&'a str>
+{
+    let mut targets: HashSet<_> = placements.placements.iter().filter(|record| record.supports_scene_motion_material())
+        .map(|record| record.id.as_str()).collect();
+    let mut seen = HashSet::new();
+    for (&index, id) in nodes {
+        let node = &json["nodes"][index];
+        if !seen.insert(id.as_str()) || !SceneMotionMaterialTrack::supports_node(node["mesh"].is_u64(),
+            !node["skin"].is_null(), node["extras"]["feathrise_placement"].as_str())
+        {
+            targets.remove(id.as_str());
+        }
+    }
+    targets.retain(|id| seen.contains(id));
+    targets
+}
+
+fn check_targets(clips: &[SceneClip], json: &Value, nodes: &BTreeMap<usize, String>, placements: &ScenePlacementsAsset)
+    -> Result<(), String>
+{
+    let mut targets = None;
+    for track in clips.iter().flat_map(|item| item.tracks()).filter(|track| !track.material.is_empty()) {
+        let targets = targets.get_or_insert_with(|| material_targets(json, nodes, placements));
+        check_material(&track.placement_id, &track.material, targets)?;
+    }
+    Ok(())
+}
+
+fn check_material(id: &str, material: &SceneMotionMaterialTrack, targets: &HashSet<&str>) -> Result<(), String> {
+    if !targets.contains(id) {
+        return Err(format!("场景动画的材质目标 {id} 不存在、重复或不支持材质动画"));
+    }
+    material.validate().map_err(|error| format!("摆放 {id}：{error}"))
 }
 
 fn read_binding(json: &Value, source_index: usize, nodes: &BTreeMap<usize, String>) -> EditableClip {

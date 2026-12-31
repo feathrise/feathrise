@@ -31,6 +31,8 @@ pub struct SceneLoadRequest<'a> {
 /// 清单引用与摆放版本、源文件摘要、动画、文件夹必须来自同一轮文件读取。
 #[derive(Default)]
 pub struct LoadedScene {
+    /// 只有真实的 GLB 主场景名可以替代旧工程索引名。
+    pub standard_scene_name: Option<String>,
     /// 旧 JSON 没有磁盘摆放文件时保留 AssetServer 的记录。
     pub placements: Option<ScenePlacementsAsset>,
     pub folders: Arc<PlacementFolders>,

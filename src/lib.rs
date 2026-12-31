@@ -7,6 +7,7 @@ mod build_process;
 mod editor_frame_pacing;
 mod build_artifacts; // 所有开发启动共用独立版本副本，不占用下一轮Cargo输出。
 mod compiler_diagnostics;
+mod unique_json;
 mod code_iteration;
 mod project_export;
 mod cinematic_movie;

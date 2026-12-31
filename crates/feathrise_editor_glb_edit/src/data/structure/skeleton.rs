@@ -7,17 +7,22 @@ mod tests;
 #[cfg(any(test, feature = "runtime_test_support"))]
 pub(super) mod fixture;
 use super::*;
-use crate::data::{skeleton_mirror, verify_scene_mesh_edit};
+use crate::data::skeleton_mirror;
 use std::{collections::HashMap, sync::atomic::AtomicBool};
 
 /// 位移使用直属父节点的局部空间。根关节位于模型空间，骨长为父子关节之间的距离。
 #[derive(Clone, Debug)]
 pub enum JointEdit {
     Add { parent: Option<usize>, offset: Vec3 },
+    /// 作者提供完整静置坐标系。关节原点可以与父级重合，旋转和蒙皮槽仍有独立含义。
+    AddWorld { parent: usize, name: String, world: Mat4 },
     Rest { node: usize, translation: Vec3, rotation: Quat },
+    /// 调整当前骨骼的世界静置姿态，子级和附件保持原世界姿态，另有移动时各自提交。
+    RestWorld { node: usize, world: Mat4 },
     Reparent { node: usize, parent: Option<usize> },
     Mirror { node: usize },
     Rename { node: usize, name: String },
+    RenameSet { names: Vec<(usize, String)> },
     RenameBranch { node: usize, prefix: String, suffix: String },
     /// 在父关节到所选关节的骨段上插入，factor 从父关节起算。
     Insert { node: usize, factor: f32 },
@@ -44,11 +49,16 @@ pub(in crate::data) fn joint_set(doc: &Value) -> Result<HashSet<usize>, String> 
 impl GlbStructure {
     /// 失败只丢弃当前候选。返回新的活动关节下标，删除时回到仍在树中的父关节。
     pub fn edit_joint(&mut self, edit: JointEdit) -> Result<Option<usize>, String> {
-        verify_scene_mesh_edit(self)?;
-        if !self.partitioned_skin_sources()?.is_empty() {
-            return Err("该模型包含分片蒙皮，不能仅修改局部骨架".into());
+        let partitioned = !self.partitioned_skin_sources()?.is_empty();
+        if partitioned {
+            if !matches!(edit, JointEdit::RenameSet { .. }) {
+                return Err("该模型包含分片蒙皮，不能仅修改局部骨架".into());
+            }
+            // 统一按原关节编号改名，无需重切网格。改名前后核验实际的全部派生片与绑定。
+            self.author_skin_parts(&AtomicBool::new(false))?;
         }
-        if matches!(edit, JointEdit::Add { .. } | JointEdit::Insert { .. } | JointEdit::Mirror { .. }) {
+        if matches!(edit, JointEdit::Add { .. } | JointEdit::AddWorld { .. }
+            | JointEdit::Insert { .. } | JointEdit::Mirror { .. }) {
             // 镜像整条分支时只在追加前校验一次，避免逐骨重复解析集合。
             Self::check_bone_collection_indices(&self.json)?;
         }
@@ -72,16 +82,43 @@ impl GlbStructure {
                 };
                 Some(draft.append_joint(parent, name, Transform::from_translation(offset), &mut update)?)
             }
+            JointEdit::AddWorld { parent, name, world } => {
+                check(parent)?;
+                let pose = decompose(invert(self.node_world_matrix(parent)?)? * world)?;
+                Some(draft.append_joint(Some(parent), checked_name(&name)?.into(), pose, &mut update)?)
+            }
             JointEdit::Rest { node, translation, rotation } => {
                 check(node)?;
                 let transform = Transform { translation, rotation, ..draft.node_transform(node)? };
                 draft.change_rest(node, transform, &mut update)?;
                 Some(node)
             }
+            JointEdit::RestWorld { node, world } => {
+                check(node)?;
+                let before = self.node_transform(node)?;
+                let local = before.to_matrix() * invert(self.node_world_matrix(node)?)? * world;
+                let mut pose = decompose(local)?;
+                if !pose.scale.abs_diff_eq(before.scale, 1e-5) {
+                    return Err("静置坐标系包含缩放变化，无法保持蒙皮和动作".into());
+                }
+                pose.scale = before.scale;
+                if pose.rotation.abs_diff_eq(before.rotation, 1e-6) || (-pose.rotation).abs_diff_eq(before.rotation, 1e-6) {
+                    pose.rotation = before.rotation;
+                }
+                draft.compensate_rest(node, before, pose, &mut update)?;
+                Some(node)
+            }
             JointEdit::Rename { node, name } => {
                 check(node)?;
                 draft.rename_joints(vec![(node, name)])?;
                 Some(node)
+            }
+            JointEdit::RenameSet { names } => {
+                // rename_joints 在整组预检时只解码一次集合锁。
+                if names.iter().any(|(node, _)| !joints.contains(node)) { return Err("改名目标不是骨骼关节".into()); }
+                let first = names.first().map(|x| x.0);
+                draft.rename_joints(names)?;
+                first
             }
             JointEdit::RenameBranch { node, prefix, suffix } => {
                 check(node)?;
@@ -131,6 +168,12 @@ impl GlbStructure {
             draft.remove_bone_member(self, node)?;
         }
         draft.refresh_bindings(update)?;
+        if partitioned { draft.author_skin_parts(&AtomicBool::new(false))?; }
+        // 逆绑定和曲线会追加 BIN。只对原摘要有效、且已逐项验证未改变其他摆放的场景重绑摘要。
+        if let Some(marker) = self.scene_marker()? && self.trusted_geometry(marker)? {
+            draft.set_node_extra(marker, "feathrise_geometry_hash", Some(json!(draft.geometry_hash())))?;
+            feathrise_scene_glb::verify_scene_author_geometry_preserved(&self.encode()?, &draft.encode()?)?;
+        }
         *self = draft;
         Ok(selected)
     }

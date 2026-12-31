@@ -191,7 +191,12 @@ impl GlbStructure {
     }
 
     fn read_uv(&self, primitive: &Value, count: usize, cancel: &AtomicBool) -> Result<Option<Vec<Vec2>>, String> {
-        let Some(uv) = primitive["attributes"].get("TEXCOORD_0") else { return Ok(None); };
+        self.read_uv_layer(primitive, "TEXCOORD_0", count, cancel)
+    }
+
+    fn read_uv_layer(&self, primitive: &Value, name: &str, count: usize, cancel: &AtomicBool)
+        -> Result<Option<Vec<Vec2>>, String> {
+        let Some(uv) = primitive["attributes"].get(name) else { return Ok(None); };
         let attribute = self.read_vertex_accessor_cancellable(index_value(uv)?, cancel)?;
         if attribute.count != count || attribute.dimensions != 2 { return Err("UV 与顶点数量或维度不符".into()); }
         (0..count).map(|index| {
@@ -244,22 +249,53 @@ impl GlbStructure {
             }
         }
         if part.uv.as_ref() == Some(&uv) { return Ok(false); }
-        let attributes = &primitive["attributes"];
-        let old = attributes.get("TEXCOORD_0").map(index_value).transpose()?;
-        let template = old.unwrap_or(index_field(attributes, "POSITION")?);
+        let position = index_field(&primitive["attributes"], "POSITION")?;
         if vertices.len() != part.positions.len() {
             self.remap_part(draft, binary, primitive, &vertices, &indices, |base,name| base && name == "TEXCOORD_0")?;
         }
+        self.append_uv_layer(draft, binary, primitive, position, "TEXCOORD_0", &uv)?;
+        Ok(true)
+    }
+
+    /// 外部编辑的面角已按全部 UV 层拆分。原有层必须逐项回传，未改坐标继续引用原访问器。
+    pub(super) fn write_uv_layers(&self, draft: &mut Value, binary: &mut Vec<u8>, primitive: &mut Value,
+        old_count: usize, count: usize, layers: &[Vec<Vec2>], cancel: &AtomicBool) -> Result<bool, String> {
+        let attributes = primitive["attributes"].as_object().ok_or("缺少顶点属性")?;
+        for name in attributes.keys().filter(|k| k.starts_with("TEXCOORD_")) {
+            let layer = name["TEXCOORD_".len()..].parse::<usize>().map_err(|_| "UV 层编号无效")?;
+            if layer >= layers.len() || *name != format!("TEXCOORD_{layer}") {
+                return Err(format!("无法完整保留 UV 层 {name}"));
+            }
+        }
+        let position = index_field(&primitive["attributes"], "POSITION")?;
+        let mut changed = false;
+        for (index, uv) in layers.iter().enumerate() {
+            check_cancel(Some(cancel))?;
+            if uv.len() != count || uv.iter().any(|v| !v.is_finite()) {
+                return Err(format!("UV 层 {index} 的坐标无效或数量不符"));
+            }
+            let name = format!("TEXCOORD_{index}");
+            if self.read_uv_layer(primitive, &name, old_count, cancel)?.as_ref() != Some(uv) {
+                self.append_uv_layer(draft, binary, primitive, position, &name, uv)?;
+                changed = true;
+            }
+        }
+        Ok(changed)
+    }
+
+    fn append_uv_layer(&self, draft: &mut Value, binary: &mut Vec<u8>, primitive: &mut Value,
+        position: usize, name: &str, uv: &[Vec2]) -> Result<(), String> {
+        let old = primitive["attributes"].get(name).map(index_value).transpose()?;
         let values = uv.iter().flat_map(|coord| coord.to_array()).collect::<Vec<_>>();
-        let new = self.append_float_attribute(draft, binary, template, &values, 2, false)?;
+        let new = self.append_float_attribute(draft, binary, old.unwrap_or(position), &values, 2, false)?;
         if old.is_none() {
             // 只借用位置访问器的编码布局，不能把位置通道的名称和扩展元数据复制到 UV。
             let generated = draft["accessors"][new].as_object_mut().expect("新建访问器");
             generated.remove("name");
             generated.remove("extras");
         }
-        primitive["attributes"]["TEXCOORD_0"] = json!(new);
-        Ok(true)
+        primitive["attributes"][name] = json!(new);
+        Ok(())
     }
 
     /// 逐面分材质和 UV 拆点共用严格的角复制，不对颜色、骨骼、归一化整数或形态通道重新插值。

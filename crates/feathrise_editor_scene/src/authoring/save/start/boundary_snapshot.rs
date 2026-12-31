@@ -16,6 +16,7 @@ pub(super) fn snapshot(
         folder: source.folder.clone(), // 保留该领域既有快照与共享语义。
         water_asset_path: source.water_asset_path.clone(), // 保留该领域既有快照与共享语义。
         placement_glb_hash: source.placement_glb_hash.clone(),
+        scene_index_name: source.scene_index_name.clone(),
         source_glb_edits: source.source_glb_edits.clone(),
         glb_deletions: source.glb_deletions.clone(),
         manifest: source.manifest.clone(), // 保留该领域既有快照与共享语义。

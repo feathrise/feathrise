@@ -3,7 +3,7 @@
 use super::{LaunchTarget, TargetKind, targets::same_source};
 use crate::{
     authoring::{
-        EditorAuthoringSession, asset_target_with_mesh_collision, mesh_collision_enabled,
+        EditorAuthoringSession,
         blender_mesh::scene_drafts, load::MainSceneGlb, mesh_edit::{EditWorld, MeshEditState},
         placement_batch::PlacementBatchState,
     },
@@ -16,7 +16,7 @@ use bevy::{
     ecs::{message::MessageCursor, system::{SystemParam, SystemState}},
     gltf::Gltf, prelude::*, world_serialization::WorldAsset,
 };
-use feathrise_scene_content::{ScenePlacementAssetTarget, ScenePlacementRecord};
+use feathrise_scene_content::ScenePlacementRecord;
 
 pub(super) fn mesh_loaded(world: &World, handle: &Handle<WorldAsset>) -> Result<bool, String> {
     load_state(world.resource::<AssetServer>(), handle.id())
@@ -50,13 +50,8 @@ pub(super) fn adopt_mesh(
         .ok_or("原对象的模型已在 Feathrise 中更改")?;
     if before.asset_path == path { return Ok(true); }
     let before = before.clone();
-    // 碰撞开关和实例位姿仍取最新摆放记录，Blender 的节点局部变换留在 GLB 中。
-    let collision = mesh_collision_enabled(&before.asset_target).unwrap_or_default();
-    let after = ScenePlacementRecord {
-        asset_path: path.to_owned(),
-        asset_target: asset_target_with_mesh_collision(&ScenePlacementAssetTarget::Scene0, collision).unwrap_or_default(),
-        ..before.clone()
-    };
+    // 单件交接只换外链路径。完整场景目标上的动画控制器、碰撞和实例位姿属于最新摆放。
+    let after = ScenePlacementRecord { asset_path: path.to_owned(), ..before.clone() };
     author.world.commit_record(index, &before, &after, &mut author.session, &mut author.editor)?;
     placement.basis = after;
     author.editor.status = "已更新 Blender 模型，请保存场景".into();

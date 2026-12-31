@@ -69,7 +69,8 @@ enum Step {
     RotateTool, BeginTurn, Turn, ReleaseTurn, ReleaseAngleSnap, EditRotationProperty, RestoreRotationProperty,
     RotationTrack, KeyRotation, Undo, Redo, ScaleTrack, ScaleOrigin, KeyScaleOrigin, SeekScalePeak,
     ScaleTool, BeginScale, DragScale, ReleaseScale, KeyScale,
-    First, Play, Playback, Review, Verify, Material, SharedTimeline, Triggers, Walls, Save, ReleaseSave, Receipt, Capture, Finish, FailureImage,
+    First, Play, Playback, Review, Verify, Material, SharedTimeline, Triggers, Walls, Save, ReleaseSave, Receipt,
+    Capture, Finish(usize), EditReopenedMaterial, MaterialLayout(usize), FailureImage,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -828,13 +829,17 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
         Capture => {
             if !preview_ready_for(world, SCENE) || !at_peak(world, true) { return Ok(false); }
             request_screenshot(world, run.directory.join("scene-motion.png"));
-            run.step = Finish;
+            run.step = Finish(0);
         }
-        Finish => {
+        Finish(index) => {
             let Some(result) = screenshot_result(world) else { return Ok(false); };
             result?;
-            return Ok(true);
+            if !run.reopen || run.report["standard_mesh"] != true { return Ok(true); }
+            // 重开默认只读，先走正式按钮进入编辑，再核对材质输入框。
+            run.step = if index == 0 { EditReopenedMaterial } else { MaterialLayout(index) };
         }
+        EditReopenedMaterial => if enter_preview_edit(world, run)? { run.step = MaterialLayout(0); },
+        MaterialLayout(index) => return material::layout(world, run, index),
         FailureImage => if let Some(result) = screenshot_result(world) { result?; return Ok(true); },
     }
     Ok(false)
@@ -915,7 +920,7 @@ fn verify_report(world: &World, run: &Run) -> Result<Value, String> {
     let draft = session.draft.as_ref().ok_or("当前场景草稿丢失")?;
     let track = draft.motion.get(PLATFORM).ok_or("当前场景没有已保存的对象动画")?;
     let record = draft.placements.placements.iter().find(|record| record.id == PLATFORM).ok_or("缺少对象动画夹具")?;
-    material::verify_static(&record.asset_target)?;
+    material::verify_static(world, &record.asset_target)?;
     let material = material::saved_keys(&track.material)?;
     let times = |keys: &[_]| keys.iter().map(|key: &crate::authoring::scene_motion::SceneMotionKey| key.time).collect::<Vec<_>>();
     if draft.motion.dirty || world.resource::<SceneEditorState>().dirty
@@ -935,6 +940,7 @@ fn verify_report(world: &World, run: &Run) -> Result<Value, String> {
     }
     let pose = preview_transform(world).ok_or("场景动画画面缺少对象")?;
     Ok(json!({"passed":true,"reopened":run.reopen,"scene_id":draft.scene_id,"placement_id":PLATFORM,
+        "standard_mesh":!record.asset_target.is_builtin_mesh(),
         "track":track,"material":material,"duration_seconds":4.0,"playback":"ping_pong","auto_play":true,"translation":record.translation,
         "primary_clip_id":primary_id,"secondary_clip_id":secondary_id,
         "preview_translation":pose.translation(),"preview_rotation":pose.rotation().to_array(),

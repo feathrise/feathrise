@@ -93,6 +93,7 @@ struct Fixture {
     peer: ScenePlacementRecord,
     history_before: usize,
     blender_record: Option<ScenePlacementRecord>,
+    top_probe: Option<Value>,
     pulse: Option<Entity>,
     ui_pulse: Option<Entity>,
     evidence: Option<Task<Result<Value, String>>>,
@@ -141,6 +142,7 @@ pub(in crate::standalone) fn begin(world: &mut World, peer: ScenePlacementRecord
         peer,
         history_before,
         blender_record: None,
+        top_probe: None,
         pulse: None,
         ui_pulse: None,
         evidence: None,
@@ -240,6 +242,13 @@ fn drive(world: &mut World, fixture: &mut Fixture) -> Result<Option<Value>, Stri
             {
                 return Err("属性中的碰撞开启未还原完整摆放并产生独立撤销记录".into());
             }
+            // 取台阶顶面左半部中心，避开选中描边和界面遮挡。游戏端以同一世界点复核最终像素。
+            #[cfg(feature = "validation")]
+            {
+                let top = Vec3::from_array(current.translation) + Vec3::new(-1., STEP_PROFILE[0][1], 0.);
+                let (_, pixel) = crate::standalone::validation_fixture::scene_tree::viewport_point(world, top)?;
+                fixture.top_probe = Some(json!({"world":top.to_array(),"editor":pixel.to_array()}));
+            }
             capture(world, fixture.output.join("blender-roundtrip-feathrise.png"));
             fixture.stage = Step::WaitForCapture;
         }
@@ -276,7 +285,8 @@ fn drive(world: &mut World, fixture: &mut Fixture) -> Result<Option<Value>, Stri
                     "repeat_save_exact": true, "preview_step_shown": true,
                     "collision_inherited": true, "collision_toggled_via_properties": true,
                     "saved_record": current, "peer_record": fixture.peer, "placements_path": draft.placements_path(),
-                    "blender": proof?, "screenshot": "blender-roundtrip-feathrise.png", "os_input_verified": false
+                    "blender": proof?, "screenshot": "blender-roundtrip-feathrise.png",
+                    "top_probe":fixture.top_probe, "os_input_verified": false
                 });
                 return Ok(Some(proof));
             }

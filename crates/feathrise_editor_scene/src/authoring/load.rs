@@ -280,6 +280,7 @@ pub(crate) fn start_draft_load(
         object_folders: Default::default(),
         motion: Default::default(),
         placement_glb_hash: None,
+        scene_index_name: entry.placements_glb.then(|| entry.display_name.clone()),
         source_glb_edits: Default::default(),
         glb_deletions: Default::default(),
         portals: portals.clone(),
@@ -332,6 +333,7 @@ pub(crate) fn start_draft_load(
                 water_path: draft.water.as_ref().map(|_| draft.water_asset_path.as_str()),
                 surface: draft.surface.as_ref(),
             }).await?;
+            draft.adopt_scene_name(files.standard_scene_name)?;
             if let Some(placements) = files.placements { draft.placements = placements; }
             draft.object_folders = files.folders;
             draft.motion = files.motion;
@@ -582,7 +584,8 @@ pub(crate) fn poll_draft_load(
                 .draft
                 .as_ref()
                 .is_some_and(|draft| draft.vegetation_registration_source_hash.is_some()); // 打开旧图只建立明确待保存的目录补登记责任。
-            let loaded_migration = vegetation_registration_required // 空白旧图也必须能显式保存入口。
+            let name_pending = session.draft.as_ref().is_some_and(EditorSceneDraft::scene_name_pending);
+            let loaded_migration = name_pending || vegetation_registration_required // 空白旧图也必须能显式保存入口。
                 || migrated_layer_count > 0
                 || migrated_author_layer_count > 0
                 || water_registration_required
@@ -635,6 +638,11 @@ pub(crate) fn poll_draft_load(
                     "场景{scene_id}作者数据已就绪；植被绘制支持高度地形和体素地形"
                 )
             };
+            if let Some(draft) = session.draft.as_ref().filter(|_| name_pending) {
+                editor.status.push_str(&format!(
+                    "。已采用主 GLB 名称“{}”，保存后同步目录和清单", draft.manifest.display_name
+                ));
+            }
             crate::ui::scene_documents::restore_document(
                 &mut documents,
                 cached_document,

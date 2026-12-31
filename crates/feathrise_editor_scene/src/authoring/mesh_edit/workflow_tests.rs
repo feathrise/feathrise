@@ -28,7 +28,7 @@ pub(super) fn seed_redo(app: &mut App) {
     let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
     let edits = session.draft.as_ref().unwrap().source_glb_edits.clone();
     session.redo.push(EditorCommand::SourceGlbsChanged {
-        before: edits.clone(), after: edits, bytes: 0, coupled: None,
+        before: edits.clone(), after: edits, bytes: 0, sources: default(),
     });
 }
 

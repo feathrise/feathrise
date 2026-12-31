@@ -258,7 +258,7 @@ fn commit_mesh_part(
     match field {
         MeshPartField::PartId => part.part_id = parse_u32(value, "部件 ID")?,
         MeshPartField::MeshPath => part.mesh_path = required_text(value, "Mesh 路径")?,
-        MeshPartField::MaterialPath => part.material_path = required_text(value, "材质路径")?,
+        MeshPartField::MaterialPath => part.material_path = value.to_owned(), // 清空只解除固定材质，保留 Alpha 和双面覆盖。
         MeshPartField::TranslationX => part.transform.translation[0] = parse_f32(value, "平移 X")?,
         MeshPartField::TranslationY => part.transform.translation[1] = parse_f32(value, "平移 Y")?,
         MeshPartField::TranslationZ => part.transform.translation[2] = parse_f32(value, "平移 Z")?,

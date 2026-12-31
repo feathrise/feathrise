@@ -41,6 +41,10 @@ pub(super) fn execute_plain(
             if !destination.is_dir() { return Err("粘贴目标必须是文件夹".into()); }
             let sources = sources_checked(sources, &roots, control, &mut receipt.skipped, current)?;
             let moving = matches!(request.operation, FileOperation::Move { .. });
+            let copy_root = match (&request.operation, &request.references) {
+                (FileOperation::Copy { .. }, Some(ReferenceUpdate::Inspect(root))) => Some(checked(root, roots, true)?),
+                _ => None,
+            };
             // 整批先核对路径；不能复制一半之后才发现后面条目越界或移入自身后代。
             for (source, _) in &sources {
                 control.check()?;
@@ -87,7 +91,8 @@ pub(super) fn execute_plain(
                 let stage = stage_container.join("content");
                 let manifest_path = stage_container.join("source-manifest");
                 let published = (|| {
-                    let mut manifest = copy_tree(source, *stamp, &stage, &manifest_path, moving, control)?;
+                    let model_copy = copy_root.as_ref().and_then(|root| super::references::ModelCopy::new(root, source, &target));
+                    let mut manifest = copy_tree(source, *stamp, &stage, &manifest_path, moving, model_copy.as_ref(), control)?;
                     // 先核对完整暂存结果，再发布目标。跨卷移动发布前完成整树逐字节核验。
                     if moving { verify_cross_volume(source, &stage, &mut manifest, control, false)?; }
                     else { verify_unchanged(source, &mut manifest, control)?; }
@@ -426,6 +431,7 @@ fn copy_tree(
     destination: &Path,
     manifest_path: &Path,
     moving: bool,
+    model_copy: Option<&super::references::ModelCopy>,
     control: &Control<'_>,
 ) -> Result<Manifest, String> {
     let mut manifest = ManifestWriter::new(manifest_path.to_owned());
@@ -444,6 +450,11 @@ fn copy_tree(
             };
             let mut output = OpenOptions::new().create_new(true).write(true).open(&to)
                 .map_err(|error| format!("不能创建暂存文件 {}：{error}", to.display()))?;
+            if let Some(copy) = model_copy && copy.rebase(from, &mut output, &|| control.cancelled())? {
+                output.sync_all().map_err(|error| error.to_string())?;
+                control.update(Some(from), 0, metadata.len());
+                return manifest.push(entry);
+            }
             loop {
                 control.check()?;
                 let length = input.read(&mut buffer).map_err(|error| error.to_string())?;
@@ -627,7 +638,7 @@ mod lock_tests {
 
     fn copy_fixture(fixture: &Fixture, control: &Control<'_>) -> Result<Manifest, String> {
         copy_tree(&fixture.path("source"), FileEntryStamp::Untracked, &fixture.path("destination/copied"),
-            &fixture.path("destination/manifest"), true, control)
+            &fixture.path("destination/manifest"), true, None, control)
     }
 
     #[test]

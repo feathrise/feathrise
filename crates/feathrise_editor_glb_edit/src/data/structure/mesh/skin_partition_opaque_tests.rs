@@ -141,6 +141,41 @@ fn bone_collections_allow_repartition_only_for_verified_joint_members() {
 }
 
 #[test]
+fn scene_drafts_and_clip_material_tracks_check_only_the_retiring_references() {
+    let cancel = AtomicBool::new(false);
+    let mut source = GlbStructure::from_bytes(&fixture::partitioned().unwrap()).unwrap();
+    let generated = source.author_skin_parts(&cancel).unwrap().nodes[&0].parts[1].node;
+    let track = json!({"color":[{"time":0.0,"value":[0.2,0.3,0.4]}]});
+    source.json["extras"] = json!({
+        "feathrise_object_folders":["外层","内层"],"feathrise_object_folder_parents":{"内层":"外层"}
+    });
+    source.json["nodes"][4]["extras"]["feathrise_scene_animation_drafts"] = json!([{
+        "name":"效果","duration_seconds":1,"playback":"once","auto_play":false,
+        "feathrise_material_tracks":{"actor":track}
+    }]);
+    source.json["animations"] = json!([{"samplers":[],"channels":[],"extras":{
+        "feathrise_clip_id":"test","feathrise_material_tracks":{"node:0":track},
+        "feathrise_motion_triggers":[{"center":[0,0,0],"half_extents":[1,1,1],"enter":"play","exit":"stop"}]
+    }}]);
+    let clips = source.json["animations"].clone();
+    let marker = source.json["nodes"][4].clone();
+    for draft in [false, true] {
+        let mut bad = source.clone();
+        let owner = if draft { &mut bad.json["nodes"][4]["extras"]["feathrise_scene_animation_drafts"][0] }
+                    else { &mut bad.json["animations"][0]["extras"] };
+        owner["feathrise_material_tracks"] = json!({format!("node:{generated}"):track});
+        let before = bad.encode().unwrap();
+        assert!(merge_parts(&mut bad).unwrap_err().contains("附加数据"));
+        assert_eq!(bad.encode().unwrap(), before);
+    }
+    merge_parts(&mut source).unwrap();
+    let reopened = GlbStructure::from_bytes(&source.encode().unwrap()).unwrap();
+    assert_eq!(reopened.json["animations"], clips);
+    assert_eq!(reopened.json["nodes"][4], marker);
+    assert_eq!(reopened.author_skin_parts(&cancel).unwrap().nodes[&0].parts.len(), 1);
+}
+
+#[test]
 fn scene_marker_names_require_the_correct_location_and_type() {
     for wrong_location in [false, true] {
         let mut source = GlbStructure::from_bytes(&fixture::partitioned().unwrap()).unwrap();

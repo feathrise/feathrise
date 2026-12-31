@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::data::structure::mesh::position::tests;
+use crate::data::{EditFace, PrimitiveTopologyEdit, VertexSource};
 use base64::{Engine, engine::general_purpose::STANDARD};
 
 fn png() -> Arc<[u8]> {
@@ -20,6 +21,87 @@ fn reopen(glb: &GlbStructure) -> GlbStructure {
     let bytes = glb.encode().unwrap();
     bevy::gltf::gltf::Gltf::from_slice(&bytes).unwrap();
     GlbStructure::from_bytes(&bytes).unwrap()
+}
+
+#[test]
+fn surface_topology_splits_uv_corners_without_changing_the_sibling_or_old_seams() {
+    let mut glb = fixture();
+    let cancel = AtomicBool::new(false);
+    // 第二图元的两个面在几何上共用 0、2 号点，仅第二套 UV 在这两个点分离。
+    let sibling = glb.json["meshes"][0].clone();
+    glb.set_uv_seams(0, &[(0, 1)], true).unwrap();
+    let (old, indices) = glb.primitive_geometry(0, 1).unwrap();
+    let uv = glb.primitive_uv(0, 1).unwrap().unwrap();
+    let rows = [0, 1, 2, 3, 0, 2];
+    let points = rows.map(|i| old[i]);
+    let sources = rows.map(VertexSource::Original);
+    let edit = PrimitiveTopologyEdit { primitive: 1, expected_positions: &old, expected_indices: &indices,
+        positions: &points, vertices: &sources, indices: &[0,1,2,4,5,3] };
+    let mut layers = [rows.map(|i| uv[i]).to_vec(), rows.map(|i| uv[i]).to_vec()];
+    layers[1][4] += Vec2::X;
+    layers[1][5] -= Vec2::Y;
+    assert!(glb.replace_surface_topology(0, 1, &[edit], &[&layers], vec![], vec![(1,2),(1,3)], &cancel).unwrap());
+    let glb = reopen(&glb);
+    assert_eq!(glb.uv_seams(0).unwrap(), [(0,1),(1,2),(1,3)]);
+    assert_eq!(glb.json["meshes"][0], sibling);
+    let primitive = &glb.json["meshes"][1]["primitives"][1];
+    for (layer, expected) in layers.iter().enumerate() {
+        let values = glb.read_uv_layer(primitive, &format!("TEXCOORD_{layer}"), rows.len(), &cancel).unwrap().unwrap();
+        assert_eq!(&values, expected);
+    }
+    for path in ["/attributes/JOINTS_0","/attributes/WEIGHTS_0","/attributes/COLOR_0","/targets/0/POSITION"] {
+        let data = glb.read_vertex_accessor(index_value(primitive.pointer(path).unwrap()).unwrap()).unwrap();
+        assert_eq!(data.element(4).unwrap(), data.element(0).unwrap());
+        assert_eq!(data.element(5).unwrap(), data.element(2).unwrap());
+    }
+}
+
+#[test]
+fn surface_topology_interpolates_attributes_and_accepts_explicit_uv_and_new_polygon() {
+    let mut glb = fixture();
+    let (old, indices) = glb.primitive_geometry(0, 1).unwrap();
+    let mut points = old.clone();
+    // 一次会话内先插点，再沿法线方向移动。形态差量、颜色、蒙皮仍只按两端点插值。
+    let offset = Vec3::Z * 0.25;
+    points.push((old[0] + old[1]) * 0.5 + offset);
+    let mut vertices = (0..4).map(VertexSource::Original).collect::<Vec<_>>();
+    vertices.push(VertexSource::InterpolatedOffset { weights: vec![(0,0.5),(1,0.5)], offset });
+    let edit = PrimitiveTopologyEdit { primitive: 1, expected_positions: &old, expected_indices: &indices,
+        positions: &points, vertices: &vertices, indices: &[0,4,2,4,1,2,0,2,3] };
+    let mut uv = glb.primitive_uv(0, 1).unwrap().unwrap();
+    uv.push(Vec2::new(-0.25, 1.25));
+    let face = EditFace { primitive: 1, triangles: vec![0,1,2], boundary: vec![0,1,4,2,8] };
+    glb.replace_surface_topology(0, 0, &[edit], &[std::slice::from_ref(&uv)], vec![face.clone()],
+        vec![(1,0),(1,3)], &AtomicBool::new(false)).unwrap();
+    let glb = reopen(&glb);
+    assert_eq!(glb.checked_faces(1).unwrap(), [face]);
+    assert_eq!(glb.uv_seams(0).unwrap(), [(1,0),(1,3)]);
+    assert_eq!(glb.primitive_geometry(0, 1).unwrap().0, points);
+    assert_eq!(glb.primitive_uv(0, 1).unwrap().unwrap(), uv);
+    let primitive = &glb.json["meshes"][1]["primitives"][1];
+    let delta = glb.read_vertex_accessor(index_field(&primitive["targets"][0], "POSITION").unwrap()).unwrap();
+    assert_eq!(delta.element(4).unwrap(), delta.element(0).unwrap());
+    for (name, expected) in [("COLOR_0", [0.5, 0.5]), ("WEIGHTS_0", [0.625, 0.375])] {
+        let attr = glb.read_vertex_accessor(index_field(&primitive["attributes"], name).unwrap()).unwrap();
+        let row = attr.element(4).unwrap();
+        assert_eq!([0,1].map(|k| attr.component(row, k).unwrap()), expected);
+    }
+}
+
+#[test]
+fn surface_topology_rejects_missing_layers_and_invalid_seams_atomically() {
+    let mut glb = fixture();
+    let (points, indices) = glb.primitive_geometry(0, 1).unwrap();
+    let vertices = (0..4).map(VertexSource::Original).collect::<Vec<_>>();
+    let before = glb.encode().unwrap();
+    for (layers, edge) in [(vec![], 0), (vec![vec![Vec2::X; 4]], 2), (vec![vec![Vec2::X; 3]], 0)] {
+        let edit = PrimitiveTopologyEdit { primitive: 1, expected_positions: &points, expected_indices: &indices,
+            positions: &points, vertices: &vertices, indices: &indices };
+        let face = EditFace { primitive: 1, triangles: vec![0,1], boundary: vec![0,1,2,5] };
+        assert!(glb.replace_surface_topology(0, 0, &[edit], &[&layers], vec![face],
+            vec![(1, edge)], &AtomicBool::new(false)).is_err());
+        assert_eq!(glb.encode().unwrap(), before);
+    }
 }
 
 #[test]

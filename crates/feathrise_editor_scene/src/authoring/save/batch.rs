@@ -103,7 +103,7 @@ pub(super) async fn save_draft_with_volumes(
 ) -> Result<DraftSaveSuccess, DraftSaveError> {
     let verified_volumes = volumes.verify_async().await?; // CPU等值面校验完成前不持有作者IO锁，不创建stage。
     let (terrain_manifest, object_drafts, terrain_saved) = super::terrain_documents::prepare(&draft, terrain).await?;
-    let manifest_bytes = if let Some(manifest) = &terrain_manifest {
+    let manifest_bytes = if let Some(manifest) = &terrain_manifest && !draft.scene_name_pending() {
         let snapshot = manifest.clone();
         let target = workspace_asset_root().join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME);
         Some(bevy::tasks::AsyncComputeTaskPool::get().spawn(async move {
@@ -115,6 +115,11 @@ pub(super) async fn save_draft_with_volumes(
     draft.source_glb_edits.verify_scene(&draft.placements_path(), draft.placement_glb_hash.as_deref())?;
     (io.check_references)(&root, &draft.manifest, &draft.placements)?;
     let source_guard = super::domain_files::DraftSourceSaveGuard::prepare(&root, &draft)?;
+    let manifest_bytes = if let Some(bytes) = &source_guard.name_source {
+        let manifest = terrain_manifest.as_ref().unwrap_or(&draft.manifest);
+        let path = root.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME);
+        Some(super::write_helpers::encode_name_sync(&path, bytes, manifest, None)?)
+    } else { manifest_bytes };
     let glb_deletions = super::super::source_glbs::deletion::preflight(&root, &draft, glb_backend)?;
     let mut prepared = prepare_draft_writes(io, &root, &draft, global_environment)?;
     let mut terrain_reload_paths = Vec::new();
@@ -150,11 +155,23 @@ pub(super) async fn save_draft_with_volumes(
     // 私有画布和体积生成写项在此已全部合并，不能绕过根文档保留路径的零写入拒绝门。
     let relative = draft.placements_path();
     let placement_path = safe_asset_path(&root, &relative)?;
+    // 没有主文件写项时，清单发布前也要检查暂存期间是否发生了外部改名。
+    let name_target = if draft.scene_name_pending() {
+        Some(root.join(feathrise_scene_content::SCENE_CATALOG_ASSET_PATH))
+    } else if draft.scene_index_name.is_some() && prepared.placement_glb_hash.is_none() {
+        Some(root.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME))
+    } else { None };
     let check_source = |path: &Path| {
         source_guard.check(path)?;
         source_glbs.check_source(path)?;
         if path == placement_path && let Some(expected) = &draft.placement_glb_hash {
             check_scene_file(&draft.source_glb_edits, &relative, path, expected)?;
+        }
+        if name_target.as_deref() == Some(path) {
+            // 目录最后发布。主文件可能没有写项，也可能已在本批变更，按本批实际结果核验。
+            let expected = prepared.placement_glb_hash.as_ref().or(draft.placement_glb_hash.as_ref())
+                .ok_or("场景名称没有主 GLB 来源版本")?;
+            verify_placement_glb_hash(expected, &feathrise_scene_content::authoring_io::file_hash(&placement_path)?)?;
         }
         Ok(())
     };
@@ -450,6 +467,7 @@ fn prepare_placements_write<'a>(
     let previous = std::fs::read(&path).map_err(|error| format!("读取场景 GLB {} 失败：{error}", path.display()))?;
     let (placements_changed, hash, motion, adopted, bytes) = prepare_main_glb_write(
         &path, &previous, MainGlbDraft {
+            display_name: &draft.manifest.display_name,
             relative: &relative, expected, placements: &draft.placements, folders: &draft.object_folders,
             motion: &draft.motion, edits: &draft.source_glb_edits,
         },
@@ -460,6 +478,7 @@ fn prepare_placements_write<'a>(
 
 /// 普通保存与 Blender 交接使用同一个主 GLB 候选，写入者只决定本批有哪些目标文件。
 pub(in crate::authoring) struct MainGlbDraft<'a> {
+    pub display_name: &'a str,
     pub relative: &'a str,
     pub expected: &'a str,
     pub placements: &'a ScenePlacementsAsset,
@@ -474,9 +493,11 @@ pub(in crate::authoring) fn prepare_main_glb_write(
     Option<ScenePlacementsAsset>, Option<Vec<u8>>), String> {
     use feathrise_scene_content::authoring_io::bytes_hash;
     use feathrise_scene_glb::{read_scene_placements, replace_scene_author_placements};
-    let MainGlbDraft { relative, expected, placements, folders, motion, edits } = draft;
+    let MainGlbDraft { relative, display_name, expected, placements, folders, motion, edits } = draft;
     verify_placement_glb_hash(expected, &bytes_hash(&previous))?;
     let original = read_scene_placements(previous, relative)?;
+    let standard = feathrise_scene_glb::read_scene_glb_name(previous, placements.scene_id.as_str())?;
+    feathrise_editor_scene_model::browser::scene_name::check_main_name(standard, display_name, display_name)?;
     let source = edits.scene_version(relative);
     let encoded = source.map(|version| version.encoded_bytes()).transpose()?;
     let base = encoded.as_ref().map_or(previous, |bytes| bytes.as_slice());
@@ -499,15 +520,27 @@ pub(in crate::authoring) fn prepare_main_glb_write(
         replace_scene_author_placements(base, relative, &desired)?
             .ok_or("场景摆放变化未生成候选")?
     } else { base.to_vec() };
+    // 仅以本次修订前后活动摆放的差集作为删除依据，历史上已断开的节点不参与清理。
+    let mut removed = std::collections::HashSet::new();
+    if patch_placements {
+        removed.extend(staged.placements.iter().map(|record| record.id.as_str()));
+        for record in &desired.placements { removed.remove(record.id.as_str()); }
+    }
+    let pruned = motion.without_removed_material_targets(&removed);
+    let motion = pruned.as_ref().unwrap_or(motion);
     // 同一个文件同时含网格节点和动画。候选只发布一次，两个编辑域共用原子的冲突检查。
     let (mut glb, mut saved) = if motion.dirty {
         let (glb, saved) = motion.encode_glb(path, glb, &desired, false)?;
         (glb, Some(saved))
     } else { (glb, None) };
     // SDK 只断开场景边。等本批动画也合并完，再按最终引用回收空摆放，目录与落盘采用同一份结果。
-    let cleaned = patch_placements && clean_removed_placements(&mut glb, &staged, &desired)?;
+    let cleaned = clean_removed_placements(&mut glb, &removed)?;
     if folders_changed {
         glb = feathrise_editor_scene_glb::placement_folders::write_glb(&glb, folders)?;
+    }
+    // 动画、网格与 Blender 交接共用同一候选，旧文件也在首次实际写入时迁移名称。
+    if let Some(named) = feathrise_scene_glb::sync_scene_glb_names(&glb, placements.scene_id.as_str(), display_name)? {
+        glb = named;
     }
     if cleaned || (placements_changed && saved.is_none()) {
         saved = Some(saved.as_ref().unwrap_or(motion).refresh_file(path, &glb, &desired)?);
@@ -518,11 +551,8 @@ pub(in crate::authoring) fn prepare_main_glb_write(
     Ok((placements_changed, Some(digest), saved, adopted, Some(glb)))
 }
 
-fn clean_removed_placements(glb: &mut Vec<u8>, before: &ScenePlacementsAsset, after: &ScenePlacementsAsset) -> Result<bool, String> {
+fn clean_removed_placements(glb: &mut Vec<u8>, removed: &std::collections::HashSet<&str>) -> Result<bool, String> {
     use feathrise_editor_animation_model::data::GlbStructure;
-    use std::collections::HashSet;
-    let mut removed: HashSet<_> = before.placements.iter().map(|record| record.id.as_str()).collect();
-    for record in &after.placements { removed.remove(record.id.as_str()); }
     if removed.is_empty() { return Ok(false); }
     let mut document = GlbStructure::from_bytes(glb)?;
     match document.clean_loose_placements_matching(|id| removed.contains(id)) {
@@ -673,3 +703,7 @@ mod tests; // 保存纯预检与语义写入回归独立维护，生产批次文
 #[cfg(test)]
 #[path = "author_mesh_batch_tests.rs"]
 mod author_mesh_tests; // 网格、动画和文件夹必须经同一正式事务保存。
+
+#[cfg(test)]
+#[path = "scene_name_tests.rs"]
+mod scene_name_tests;

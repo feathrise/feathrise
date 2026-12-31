@@ -1,11 +1,12 @@
 //! 场景撤销与重做共用的命令栈。后台可冻结命令身份，编辑器仍可追加或撤销。
 
-use std::{collections::BTreeMap, ops::Index, sync::Arc};
+use feathrise_editor_project_browser_model::file_operations::path_key;
+use std::{collections::BTreeMap, ops::Index, path::{Path, PathBuf}, sync::Arc};
 
 /// 栈只需要知道一笔命令关联哪些文件，具体差异由作者域持有。
 pub trait HistoryEntry: Clone {
     fn couples_main_glb(&self) -> bool;
-    fn coupled_sources(&self) -> Option<&[String; 2]>;
+    fn glb_sources(&self) -> &[String];
 }
 
 pub struct HistoryStack<C> {
@@ -27,28 +28,37 @@ impl<C> Default for HistoryStack<C> {
 #[derive(Default)]
 struct CoupledHistory {
     main: usize,
-    sources: BTreeMap<String, usize>,
+    sources: BTreeMap<PathBuf, SourceCount>,
+}
+
+/// 撤销到干净版本后，旧的源文件仍可能被重做引用。单文件回填只剔除该源，联合操作必须整体处理。
+#[derive(Default)]
+struct SourceCount {
+    total: usize,
+    coupled: usize,
 }
 
 impl CoupledHistory {
     fn add(&mut self, command: &Arc<impl HistoryEntry>) {
         self.main += usize::from(command.couples_main_glb());
-        if let Some(paths) = command.coupled_sources() {
-            for path in paths {
-                *self.sources.entry(path.clone()).or_default() += 1;
-            }
+        let paths = command.glb_sources();
+        for path in paths {
+            let count = self.sources.entry(path_key(Path::new(path))).or_default();
+            count.total += 1;
+            count.coupled += usize::from(paths.len() > 1);
         }
     }
 
     fn remove(&mut self, command: &Arc<impl HistoryEntry>) {
         self.main -= usize::from(command.couples_main_glb());
-        if let Some(paths) = command.coupled_sources() {
-            for path in paths {
-                let count = self.sources.get_mut(path).expect("历史记录已登记来源");
-                *count -= 1;
-                if *count == 0 {
-                    self.sources.remove(path);
-                }
+        let paths = command.glb_sources();
+        for path in paths {
+            let key = path_key(Path::new(path));
+            let count = self.sources.get_mut(&key).expect("历史记录已登记来源");
+            count.total -= 1;
+            count.coupled -= usize::from(paths.len() > 1);
+            if count.total == 0 {
+                self.sources.remove(&key);
             }
         }
     }
@@ -132,7 +142,9 @@ impl<C: HistoryEntry> HistoryStack<C> {
         let other = std::mem::take(&mut other.coupled);
         self.coupled.main += other.main;
         for (path, count) in other.sources {
-            *self.coupled.sources.entry(path).or_default() += count;
+            let current = self.coupled.sources.entry(path).or_default();
+            current.total += count.total;
+            current.coupled += count.coupled;
         }
     }
 
@@ -151,7 +163,11 @@ impl<C: HistoryEntry> HistoryStack<C> {
         &self.entries
     }
     pub fn couples_glb(&self, path: &str, main: bool) -> bool {
-        main && self.coupled.main != 0 || self.coupled.sources.contains_key(path)
+        main && self.coupled.main != 0 || self.coupled.sources.get(&path_key(Path::new(path)))
+            .is_some_and(|count| count.coupled > 0)
+    }
+    pub fn touches_glb_source(&self, path: &str) -> bool {
+        self.coupled.sources.contains_key(&path_key(Path::new(path)))
     }
 
     fn changed(&mut self) {

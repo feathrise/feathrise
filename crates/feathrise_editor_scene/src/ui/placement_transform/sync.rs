@@ -32,7 +32,8 @@ pub(crate) fn sync_placement_transform_panel(
     session: Res<EditorAuthoringSession>, // 当前记录、修订和场景清单。
     settings: (Res<EditorSettings>, Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
         Option<Res<crate::ui::scene_motion::Workbench>>, Option<Res<crate::viewport::placement_move::PlacementMoveState>>,
-        Option<Res<crate::ui::scene_source_glb::SourceNodeInspector>>), // 网格、动画和灯光手势共享所选对象的属性。
+        Option<Res<crate::ui::scene_source_glb::SourceNodeInspector>>,
+        Option<Res<feathrise_editor_ui::localization::EditorLocale>>), // 网格、动画和灯光手势共享所选对象的属性。
     mut state: ResMut<PlacementTransformInputState>, // 吸附目标失效时收口模式，活动期间禁用数字框。
     mut fields: NumericFieldSync,
     mut panels: Query<
@@ -73,6 +74,7 @@ pub(crate) fn sync_placement_transform_panel(
     let moving = settings.3.as_deref();
     let source = settings.4.as_deref().filter(|source| source.visible);
     let axes = source.and_then(|source| source.axes.as_ref());
+    let locale = settings.5.as_deref().copied().unwrap_or_default();
     let settings = &settings.0;
     let relocation_valid = state.relocation_target.as_ref().is_none_or(|target| {
         editor.open
@@ -107,6 +109,11 @@ pub(crate) fn sync_placement_transform_panel(
     let editing_animation = animation_target.is_some();
     let animation_pose = animation_target.zip(record)
         .and_then(|((workbench, target), record)| workbench.pose_for(record, &target.scene_id));
+    // 普通网格的数值只供当前帧插键，切回静态属性后不开放配方写入。首图元未就绪时不显示假值。
+    let material_pose = record.is_some_and(|record| record.supports_scene_motion_material())
+        && animation_pose.is_some_and(|pose| pose.color().is_some() && pose.roughness().is_some());
+    let supported = |field: PlacementTransformField| record.is_some_and(|record| field.supported_by(record))
+        || material_pose && (field.material_color_axis().is_some() || field == PlacementTransformField::CuboidRoughness);
     let visible = editor.open && record.is_some(); // 重复ID、在途签名和无选择都完整收起。
     // 先选中对应对象才安装专用槽，后续属性切换复用同一数值输入树。
     if editor.open && let Some(record) = record && let Ok((panel, lights_installed, wind_installed)) = special_controls.single() {
@@ -133,7 +140,7 @@ pub(crate) fn sync_placement_transform_panel(
     for (slot, mut node) in &mut slots {
         let show = if axes.is_some() { slot.0.is_axis() } else {
             slot.0.available_in_mode(editing_animation) && (!slot.0.is_cutout() || has_cutout)
-                && record.is_some_and(|record| slot.0.supported_by(record))
+                && supported(slot.0)
         };
         let display = if show { Display::Flex } else { Display::None };
         if node.display != display {
@@ -153,7 +160,8 @@ pub(crate) fn sync_placement_transform_panel(
         } else {
             visible && (!cuboid_geometry || has_size_recipe)
                 && (!animation_rotation || rotation_xyz)
-                && section.is_none_or(|section| record.is_some_and(|record| section.supported_by(record)))
+                && section.is_none_or(|section| (material_pose && *section == PlacementPropertiesSection::Material)
+                    || record.is_some_and(|record| section.supported_by(record)))
         };
         let display = if show { Display::Flex } else { Display::None };
         if panel.display != display {
@@ -184,9 +192,10 @@ pub(crate) fn sync_placement_transform_panel(
             } // 身份与来源由概览承担，坐标由原公共字段实时回显。
         },
     );
+    let summary = locale.editor_notice(&summary);
     for mut text in &mut summaries {
         if text.as_str() != summary {
-            **text = summary.clone(); // 选择或真实记录变化时才触发文本重排。
+            summary.as_ref().clone_into(&mut text.0);
         }
     }
 
@@ -221,7 +230,7 @@ pub(crate) fn sync_placement_transform_panel(
             && node.map_or_else(|| context_editable && (!is_building || field.is_lod())
                 && field.available_in_mode(editing_animation)
                 && (!field.is_cutout() || has_cutout)
-                && record.is_some_and(|record| field.supported_by(record))
+                && supported(*field)
                 && animation_target.is_none_or(|(workbench, target)| !field.is_animation_pose()
                     || workbench.can_pose(&target.scene_id, &target.placement_id)), |node| node.enabled);
         let binding = if node.is_some() { super::TransformInputs::Source } else { super::TransformInputs::Placement };

@@ -30,6 +30,7 @@ enum Stage {
     Import { scene: scene_drafts::Inspection, opened: ImportedFile },
     Scene { task: scene_drafts::Pending, opened: Option<ImportedFile> },
     Model { save: model_drafts::Save, scene: scene_drafts::Inspection },
+    Saved(scene_drafts::HistoryPreparation),
     Retry,
 }
 
@@ -163,7 +164,7 @@ impl Pending {
             prompt.choice = None;
         }
         // 取消后只轮询已授权的作者事务。放弃前的启动门随句柄释放并中止实际子进程。
-        if self.cancelled && !matches!(stage, Stage::Scene { .. } | Stage::Model { .. }) {
+        if self.cancelled && !matches!(stage, Stage::Scene { .. } | Stage::Model { .. } | Stage::Saved(_)) {
             match stage {
                 Stage::Inspect(scene, _) | Stage::Choose(Drafts { scene, .. }) | Stage::Import { scene, .. } => {
                     scene.retire(world); // 仅退役草稿快照，进程门仍在本帧关闭。
@@ -250,15 +251,19 @@ impl Pending {
                     opened.discard_model(world, self.path())?;
                 }
                 let Some(receipt) = receipt else { return Ok(Some(Stage::Scene { task, opened })); };
-                self.model_receipt = None;
+                let from_model = self.model_receipt.take().is_some();
+                if let Some(hash) = receipt.saved_sha256 {
+                    if !from_model {
+                        crate::ui::asset_preview::draft_projection::model_source_published(world, self.path());
+                    }
+                    self.target.after_save(world, SavedSource::Sha256(hash));
+                    return Ok(Some(Stage::Saved(default())));
+                }
                 if self.cancelled { return Ok(None); }
                 if let Some(opened) = opened {
                     opened.launch.poll().ok_or("Blender 工作副本尚未就绪")??;
                     opened.launch.accept();
                     return Ok(None);
-                }
-                if let Some(hash) = receipt.saved_sha256 {
-                    self.target.after_save(world, Some(SavedSource::Sha256(hash)));
                 }
                 self.inspect(world, None)?
             }
@@ -269,15 +274,23 @@ impl Pending {
                     model_drafts::SaveProgress::Cancelled => return Ok(None),
                     // 即便随后取消打开，已经真正写回的主文件也要更新仍打开的场景作者基线。
                     model_drafts::SaveProgress::Saved(bytes) if scene.has_main_file() => {
-                        self.target.after_save(world, Some(SavedSource::Bytes(bytes.clone())));
+                        self.target.after_save(world, SavedSource::Bytes(bytes.clone()));
                         self.sync_model_main(world, scene, bytes)?
                     }
-                    model_drafts::SaveProgress::Saved(_) if self.cancelled => return Ok(None),
                     model_drafts::SaveProgress::Saved(bytes) => {
-                        self.target.after_save(world, Some(SavedSource::Bytes(bytes)));
-                        self.inspect(world, None)?
+                        self.target.after_save(world, SavedSource::Bytes(bytes));
+                        self.lease = Some(reserve_blender_for_handoff(world, self.path())?);
+                        Stage::Saved(default())
                     }
                 }
+            }
+            Stage::Saved(mut history) => {
+                // 写盘已生效。即使取消后续打开，其他标签也不能用重做复活旧来源。
+                let result = scene_drafts::poll_external_history(world, self.target.root(), self.path(), &mut history);
+                let Some(result) = result else { return Ok(Some(Stage::Saved(history))); };
+                result?;
+                if self.cancelled { return Ok(None); }
+                self.inspect(world, None)?
             }
             Stage::Retry => match choice {
                 Some(choice) => {

@@ -8,7 +8,7 @@ pub(super) use super::files::PreparedLaunch;
 use super::files::{BlenderIo, BlenderProcess, DirectPoll, Export, Finished, Launch, LaunchGate, LaunchSource, MainSceneProcess, PublishedMesh};
 use adoption::{Author, Reload, adopt_direct, adopt_mesh};
 use crate::{
-    authoring::{EditorSceneDraft, blender_mesh::scene_drafts::HistoryPreparation, load::MainSceneGlb},
+    authoring::{EditorSceneDraft, blender_mesh::scene_drafts::{self, HistoryPreparation}, load::MainSceneGlb},
     resources::SceneEditorState,
     ui::file_manager::{FileManagerState, extend_blender},
     workbench::WorkbenchModel,
@@ -19,6 +19,7 @@ use bevy::{
 };
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_scene_model::io::SceneIo;
+use feathrise_editor_thumbnails_model::ThumbnailSourceChanged;
 use feathrise_scene_content::{SceneId, ScenePlacementRecord};
 use std::{path::Path, sync::Arc, time::{Duration, Instant}};
 use targets::{PlacementState, TargetKind};
@@ -41,7 +42,7 @@ pub(crate) fn supports(draft: &EditorSceneDraft, record: &ScenePlacementRecord) 
     // 内嵌网格随主 GLB 整体交接。单件入口只接受真实的外链模型。
     record.asset_target.is_scene0()
         && Path::new(&record.asset_path).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
-        && record.asset_path != draft.placements_path()
+        && !scene_drafts::matches_path(&record.asset_path, &draft.placements_path())
 }
 
 #[derive(Default, Resource)]
@@ -113,6 +114,7 @@ enum Phase {
     ReadMain(Task<(MainSceneProcess, Result<MainSceneGlb, String>)>),
     Placement(BlenderProcess),
     Direct(MainSceneProcess),
+    RetireExternal(MainSceneProcess, String, HistoryPreparation),
     LoadMesh(BlenderProcess, bool, PublishedMesh, Handle<WorldAsset>),
     AdoptMain(MainSceneProcess, Option<MainSceneGlb>, HistoryPreparation),
     Reload(MainSceneProcess, Reload),
@@ -181,6 +183,22 @@ impl Job {
                 Some(done) => self.adopt_reply(world, close, done),
                 None => Some(Phase::Working(task)),
             },
+            Phase::RetireExternal(process, digest, mut history) => {
+                // 保留同一文件写入权，等所有打开的场景清理基于上版源文件的历史，再允许重载和后续编辑。
+                let result = match self.target.check_project(world) {
+                    Ok(()) => scene_drafts::poll_external_history(world, self.target.root(), self.target.path(), &mut history),
+                    Err(error) => Some(Err(error)),
+                };
+                match result {
+                    None => Some(Phase::RetireExternal(process, digest, history)),
+                    Some(Ok(())) => self.refresh_direct(world, close, process, digest),
+                    Some(Err(error)) => {
+                        if let Some(mut retire) = world.get_resource_mut::<crate::authoring::AuthoringRetirement>() { retire.push(history); }
+                        self.fail(world, close, process.directory(), error);
+                        None
+                    }
+                }
+            }
             Phase::ReadMain(mut task) => match check_ready(&mut task) {
                 None => Some(Phase::ReadMain(task)),
                 Some((process, Ok(file))) => Some(Phase::AdoptMain(process, Some(file), HistoryPreparation::default())),
@@ -295,6 +313,7 @@ impl Job {
             },
             Finished::MeshPublished(process, ended, result) => match result {
                 Ok(output) => {
+                    world.trigger(ThumbnailSourceChanged(output.relative.clone()));
                     let handle = world.resource::<AssetServer>().load(GltfAssetLabel::Scene(0).from_asset(output.relative.clone()));
                     Some(Phase::LoadMesh(process, ended, output, handle))
                 }
@@ -317,23 +336,12 @@ impl Job {
                     Some(Phase::Working(process.cleanup()))
                 }
                 Ok(DirectPoll::Exited(Ok(Some(digest)))) => {
-                    self.close_probe = None;
-                    if let Some(main) = &self.target.main {
-                        let source = self.target.root().join(&main.relative);
-                        let relative = main.relative.clone();
-                        let read_main_scene_glb = world.resource::<SceneIo>().read_main_scene_glb;
-                        Some(Phase::ReadMain(IoTaskPool::get().spawn(async move {
-                            let result = async {
-                                let mut file = read_main_scene_glb(source, relative).await?;
-                                if file.digest != digest { return Err("读取主场景时 GLB 已换代".into()); }
-                                file.prepare_adoption().await;
-                                Ok(file)
-                            }.await;
-                            (process, result)
-                        })))
-                    } else {
-                        self.refresh_direct(world, close, process)
+                    if let Some(path) = crate::ui::file_manager::receipt_relative_path(self.target.root(), self.target.path()) {
+                        world.trigger(ThumbnailSourceChanged(path));
                     }
+                    crate::ui::asset_preview::draft_projection::model_source_published(world, self.target.path());
+                    self.close_probe = None;
+                    Some(Phase::RetireExternal(process, digest, HistoryPreparation::default()))
                 }
                 Ok(DirectPoll::Exited(Err(error))) => {
                     self.fail(world, close, process.directory(), error);
@@ -348,7 +356,21 @@ impl Job {
         }
     }
 
-    fn refresh_direct(&mut self, world: &mut World, close: &mut CloseCheck, process: MainSceneProcess) -> Option<Phase> {
+    fn refresh_direct(&mut self, world: &mut World, close: &mut CloseCheck, process: MainSceneProcess, digest: String) -> Option<Phase> {
+        if let Some(main) = &self.target.main {
+            let source = self.target.root().join(&main.relative);
+            let relative = main.relative.clone();
+            let read_main_scene_glb = world.resource::<SceneIo>().read_main_scene_glb;
+            return Some(Phase::ReadMain(IoTaskPool::get().spawn(async move {
+                let result = async {
+                    let mut file = read_main_scene_glb(source, relative).await?;
+                    if file.digest != digest { return Err("读取主场景时 GLB 已换代".into()); }
+                    file.prepare_adoption().await;
+                    Ok(file)
+                }.await;
+                (process, result)
+            })));
+        }
         match Reload::start(world, &self.target) {
             Ok(Some(reload)) => Some(Phase::Reload(process, reload)),
             Ok(None) => Some(self.direct_ready(world, process)),

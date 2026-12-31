@@ -267,6 +267,13 @@ pub struct PreparedSceneMeshEdit {
 }
 
 impl SourceGlbEdits {
+    /// 名称事务不提交任何网格草稿，保留外链、摆放基线和其他来源的未保存修改。
+    pub fn accept_scene_rename(&mut self, path: &str, previous: &str, next: &str) {
+        if let Some(scene) = self.1.as_mut().filter(|s| s.path == path && s.hash == previous) {
+            Arc::make_mut(scene).hash = next.to_owned();
+        }
+    }
+
     /// 主场景沿用打开时冻结的摘要和外链，普通引用由来源文件事务独立捕获。
     pub fn scene_baseline(&self, path: &str) -> Option<(&str, &GlbExternalSnapshot)> {
         self.scene(path).map(|scene| (scene.hash.as_str(), &scene.external))
@@ -383,7 +390,16 @@ impl SourceGlbEdits {
 
     pub fn resolve_path(&self, path: &str, baseline: Option<&Self>) -> Self {
         let mut next = self.clone();
-        if next.0.contains_key(path) { Arc::make_mut(&mut next.0).remove(path); }
+        if next.0.contains_key(path) {
+            Arc::make_mut(&mut next.0).remove(path);
+        } else if cfg!(windows) {
+            // 从文件窗口返回时大小写、分隔符可与旧历史不同。重建历史在后台执行。
+            use feathrise_editor_project_browser_model::file_operations::path_key;
+            let wanted = path_key(Path::new(path));
+            if let Some(alias) = self.paths().find(|p| path_key(Path::new(p)) == wanted) {
+                Arc::make_mut(&mut next.0).remove(alias);
+            }
+        }
         if let Some(baseline) = baseline { next.1.clone_from(&baseline.1); }
         next
     }

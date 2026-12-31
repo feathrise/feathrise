@@ -67,12 +67,13 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
         }
         Move => {
             if !edit.input_ready() || edit.selected_count() != 1 || edit.releasing_mouse() { return Ok(None); }
+            if !cursor_ready(world, window, run.author.morph_cursor) { return Ok(None); }
             key(world, window, KeyCode::KeyG, Key::Character("g".into()), None);
             Drag
         }
         Drag => {
-            if !edit.moving() { return Ok(None); }
-            move_cursor(world, window, run.author.morph_cursor + DVec2::new(30.0, 12.0));
+            if !edit.validation_move_anchored() { return Ok(None); }
+            if !cursor_ready(world, window, run.author.morph_cursor + DVec2::new(30.0, 12.0)) { return Ok(None); }
             Falloff
         }
         Falloff => {

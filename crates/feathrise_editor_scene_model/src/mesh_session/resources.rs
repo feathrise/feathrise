@@ -291,6 +291,12 @@ impl MeshEditState {
             .is_some_and(|pick| pick.serial == self.validation_pick_press_serial)
     }
 
+    /// moving 也包括等候后台任务的状态，实窗拖动必须等实际手势已记录起点。
+    #[cfg(feature = "validation")]
+    pub fn validation_move_anchored(&self) -> bool {
+        self.movement.as_ref().is_some_and(|movement| movement.gesture.start_cursor.is_some())
+    }
+
     /// 手势诊断只读取已保存的输入和任务状态，不启动工作或修改验收结果。
     #[cfg(feature = "validation")]
     pub fn validation_motion_status(&self) -> String {

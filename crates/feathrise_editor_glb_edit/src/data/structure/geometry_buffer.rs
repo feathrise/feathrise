@@ -1,6 +1,9 @@
 //! 内存几何沿用文件中的访问器和绝对偏移。每个新属性单独持有字节，历史共享未变的块。
 //! 只在本进程分配的同一个槽上允许换值。磁盘读取没有这些凭据，不能覆盖来源数据。
 
+#[path = "geometry_publish.rs"]
+mod publish;
+
 use super::{GlbStructure, index_field, index_value, list, mesh::modifiers};
 use crate::data::writer::AppendBuffer;
 use bevy::gltf::gltf;
@@ -25,6 +28,7 @@ struct Slot {
     node: usize,
     mesh: usize,
     accessor: usize,
+    previous: Option<usize>,
     view: usize,
     offset: usize,
 }
@@ -245,7 +249,7 @@ impl GlbStructure {
             let view_id = list(&draft, "bufferViews")?.len();
             view["byteOffset"] = json!(offset);
             accessor["bufferView"] = json!(view_id);
-            let slot = Arc::new(Slot { node, mesh, accessor: id, view: view_id, offset });
+            let slot = Arc::new(Slot { node, mesh, accessor: id, previous, view: view_id, offset });
             blocks.push(GeometryBlock { slot, bytes: bytes.into() });
             super::push(&mut draft, "bufferViews", view);
             super::push(&mut draft, "accessors", accessor);

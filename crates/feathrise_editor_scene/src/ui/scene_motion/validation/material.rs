@@ -119,8 +119,11 @@ fn track(world: &World) -> Option<&SceneMotionMaterialTrack> {
 
 fn render_matches(world: &World, expected: [f32; 4]) -> bool {
     let Some(root) = world.resource::<Workbench>().pose.as_ref().map(|pose| pose.entity) else { return false; };
-    let Some(mesh_material) = world.get::<Children>(root).and_then(|children| children.iter()
-        .find_map(|child| world.get::<MeshMaterial3d<StandardMaterial>>(child))) else { return false; };
+    let root = world.get::<crate::ui::mesh_projection::instance_scan::PublishedMeshGroup>(root)
+        .map_or(root, |group| group.0);
+    let Some(mesh_material) = world.get::<MeshMaterial3d<StandardMaterial>>(root).or_else(||
+        world.get::<Children>(root)?.iter().find_map(|child| world.get::<MeshMaterial3d<StandardMaterial>>(child)))
+        else { return false; };
     let Some(material) = world.resource::<Assets<StandardMaterial>>().get(&mesh_material.0) else { return false; };
     let color = material.base_color.to_srgba();
     [(color.red * 255.0, expected[0]), (color.green * 255.0, expected[1]), (color.blue * 255.0, expected[2])]
@@ -130,6 +133,44 @@ fn render_matches(world: &World, expected: [f32; 4]) -> bool {
 
 pub(super) fn restored(world: &World) -> bool {
     at_frame(world, PEAK_FRAME) && render_matches(world, END)
+}
+
+/// 仅在独占的普通网格重开窗口切换语言和尺寸，核对正式材质输入及预览没有丢失。
+pub(super) fn layout(world: &mut World, run: &mut Run, index: usize) -> Result<bool, String> {
+    use feathrise_editor_core::{EditorLocalePreference, EditorSettings};
+    use feathrise_editor_ui::localization::EditorLocale;
+    let cases = [
+        (EditorLocale::Chinese, 1600., 930., "material-zh-wide.png"),
+        (EditorLocale::English, 1600., 930., "material-en-wide.png"),
+        (EditorLocale::English, 1240., 800., "material-en-narrow.png"),
+        (EditorLocale::Chinese, 1240., 800., "material-zh-narrow.png"),
+    ];
+    let Some(&(locale, width, height, name)) = cases.get(index) else {
+        run.report["material_layouts"] = json!(cases.map(|(_, _, _, name)| name));
+        return Ok(true);
+    };
+    let window = world.query_filtered::<Entity, With<PrimaryWindow>>().single(world).map_err(|e| e.to_string())?;
+    let mut primary = world.get_mut::<Window>(window).unwrap();
+    if (primary.width() - width).abs() > 1. || (primary.height() - height).abs() > 1. {
+        primary.set_maximized(false);
+        primary.resolution.set(width, height);
+        return Ok(false);
+    }
+    if *world.resource::<EditorLocale>() != locale {
+        world.resource_mut::<EditorSettings>().ui_locale = match locale {
+            EditorLocale::Chinese => EditorLocalePreference::Chinese,
+            EditorLocale::English => EditorLocalePreference::English,
+        };
+        return Ok(false);
+    }
+    if restored(world) && let Some(root) = reveal_property(world, window, ROUGHNESS)?
+        && world.get::<Children>(root).is_some_and(|children| children.iter().any(|id|
+            world.get::<Text>(id).is_some_and(|text| text.as_str() == locale.text("label.roughness"))))
+        && property_display(world, R, END[0]) && property_display(world, ROUGHNESS, END[3]) {
+        request_screenshot(world, run.directory.join(name));
+        run.step = super::Step::Finish(index + 1);
+    }
+    Ok(false)
 }
 
 pub(super) fn saved_keys(track: &SceneMotionMaterialTrack) -> Result<Value, String> {
@@ -147,7 +188,15 @@ pub(super) fn saved_keys(track: &SceneMotionMaterialTrack) -> Result<Value, Stri
     Ok(json!({"color_keys":track.color,"roughness_keys":track.roughness}))
 }
 
-pub(super) fn verify_static(asset: &feathrise_scene_content::ScenePlacementAssetTarget) -> Result<(), String> {
+pub(super) fn verify_static(world: &World, asset: &feathrise_scene_content::ScenePlacementAssetTarget) -> Result<(), String> {
+    if !asset.is_builtin_mesh() {
+        // 普通网格以源图元 PBR 为准。父进程另行回读主文件并逐字段核对标准材质。
+        let base = world.resource::<Workbench>().sampled.as_ref().ok_or("缺少普通网格采样")?.base_material;
+        let color = base.color.ok_or("普通网格未解析标准基础色")?;
+        if color.iter().zip(BASE).any(|(v, c)| (v * 255.0 - c).abs() > 0.1)
+            || base.roughness != Some(BASE[3]) { return Err(format!("普通网格的静态 PBR 与验收夹具不一致 {base:?}")); }
+        return Ok(());
+    }
     let expected = SceneMotionMaterialSample {
         color: Some([BASE[0], BASE[1], BASE[2]].map(|value| value / 255.0)),
         roughness: Some(BASE[3]),

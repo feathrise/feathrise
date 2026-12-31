@@ -18,6 +18,8 @@ mod recovery;
 mod in_place;
 #[path = "skin_partition_geometry.rs"]
 mod geometry;
+#[path = "skin_partition_edit.rs"]
+mod edit;
 pub use metadata::{GlbAuthorSkinParts, GlbAuthoringNode, GlbAuthoringView, GlbSkinPartSource, GlbSkinParts};
 
 use super::{
@@ -172,11 +174,10 @@ impl GlbStructure {
             in_place::try_replace(self, &authored, partitions, cancel)?
         };
         if let Some(staged) = staged {
-            *self = staged;
-            return Ok(());
+            return self.publish_partition_weights(staged, partitions);
         }
         let mut metadata = metadata::Writer::from_verified(self)?;
-        metadata.protect_retired_extras(&self.json, partitions, cancel)?;
+        metadata.protect_retired_extras(&self.json, partitions.iter().map(|p| p.node), cancel)?;
         let mut draft = self.json.clone();
         let mut seen = HashSet::new();
         for partition in partitions {
@@ -194,7 +195,18 @@ impl GlbStructure {
             self.write_partition(&mut draft, &mut output, &mut metadata, partition, cancel)?;
         }
         active(cancel)?;
-        metadata.finish(self, draft, output, cancel)
+        let staged = metadata.finish(self, draft, output, cancel)?;
+        self.publish_partition_weights(staged, partitions)
+    }
+
+    fn publish_partition_weights(&mut self, mut staged: Self, partitions: &[GlbSkinPartition<'_>]) -> Result<(), String> {
+        // 权重和逆绑定也在场景摘要覆盖的 BIN 中，不能因调权使其他对象的内置配方失效。
+        if let Some(first) = partitions.first()
+            && let Some((marker, hash)) = self.native_scene_hash(&staged, first.node)? {
+            staged.set_node_extra(marker, "feathrise_geometry_hash", Some(hash))?;
+        }
+        *self = staged;
+        Ok(())
     }
 
     fn write_partition(
@@ -389,12 +401,13 @@ impl GlbStructure {
         let original_skin_fields = attributes.keys()
             .filter(|key| key.starts_with("JOINTS_") || key.starts_with("WEIGHTS_")).count();
         // 新绑骨的保留网格只有原几何，完整作者权重来自宽关节行；实际绘制片仍必须有标准蒙皮属性。
+        // 调权或新顶点插值可能需要增加影响组。原窄表只提供历史来源，不能据此截断宽表。
         if !attributes.contains_key("POSITION")
-            || original_skin_fields != 0 && (original_skin_fields != rows.influence_sets * 2
-                || !(0..rows.influence_sets).all(|set| {
+            || original_skin_fields > rows.influence_sets * 2 || original_skin_fields % 2 != 0
+            || !(0..original_skin_fields / 2).all(|set| {
                     attributes.contains_key(&format!("JOINTS_{set}"))
                         && attributes.contains_key(&format!("WEIGHTS_{set}"))
-                }))
+                })
         {
             return Err("作者权重未覆盖源图元的所有影响组".into());
         }

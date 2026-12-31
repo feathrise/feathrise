@@ -114,7 +114,12 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
                     if i == 3 { lod.parts.truncate(1); }
                     for (j,part) in lod.parts.iter_mut().enumerate() {
                         part.mesh_path = format!("scene/material-slots.glb#Mesh0/Primitive{j}");
-                        part.material_path = if i == 0 && j == 0 { "scene/animation.glb#Material0".into() } else { format!("scene/material-slots.glb#Material{j}/std") };
+                        // 同一草稿覆盖跨文件旧标签、随图元加载和与原材质相同的显式固定引用。
+                        part.material_path = match (i, j) {
+                            (0, 0) => "scene/animation.glb#Material0".into(),
+                            (_, 1) => String::new(),
+                            _ => format!("scene/material-slots.glb#Material{j}/std"),
+                        };
                         part.transform.translation[0] = j as f32 * 0.4;
                         if j == 0 {
                             part.material_overrides.double_sided = Some(true);

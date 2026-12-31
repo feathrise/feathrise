@@ -18,6 +18,8 @@ struct Claims {
     skins: BTreeMap<usize, usize>,
     accessors: BTreeMap<usize, usize>,
     inverse_accessors: BTreeMap<usize, usize>,
+    detached: BTreeSet<usize>,
+    position_start: Option<usize>,
     views: BTreeMap<usize, Vec<usize>>,
     skin_joints: BTreeMap<usize, Value>,
     appended_views: Vec<Value>,
@@ -27,6 +29,21 @@ struct Claims {
 impl Claims {
     fn accessor(&self, index: usize) -> bool {
         self.accessors.contains_key(&index) || self.inverse_accessors.contains_key(&index)
+            || self.detached.contains(&index) || self.position_start.is_some_and(|start| index >= start)
+    }
+}
+
+impl GlbStructure {
+    /// 复用分片写入的引用和区间检查。新位置仅能被 POSITION 使用，旧位置应已无人引用。
+    pub(in crate::data::structure) fn detached_position_views(&self, slots: &[(usize, usize)], first: usize,
+        cancel: &AtomicBool) -> Result<bool, String> {
+        let mut claims = Claims { position_start: Some(first), ..Default::default() };
+        for &(accessor, view) in slots {
+            if !claims.detached.insert(accessor) || claims.views.insert(view, vec![accessor]).is_some() {
+                return Ok(false);
+            }
+        }
+        exclusive(self, &claims, &BTreeSet::new(), cancel)
     }
 }
 
@@ -367,7 +384,9 @@ fn exclusive(source: &GlbStructure, claims: &Claims, roots: &BTreeSet<usize>, ca
             let fields = primitive["attributes"].as_object().ok_or("图元属性无效")?;
             for (name, value) in fields {
                 let index = index_value(value)?;
-                if claims.inverse_accessors.contains_key(&index) { return Ok(false); }
+                if claims.inverse_accessors.contains_key(&index) || claims.detached.contains(&index)
+                    || (name != "POSITION" && claims.position_start.is_some_and(|start| index >= start))
+                { return Ok(false); }
                 if let Some(&owner) = claims.accessors.get(&index)
                     && (owner != id || !(name.starts_with("JOINTS_") || name.starts_with("WEIGHTS_")))
                 {
@@ -394,7 +413,8 @@ fn exclusive(source: &GlbStructure, claims: &Claims, roots: &BTreeSet<usize>, ca
     for (id, skin) in list(json, "skins")?.iter().enumerate() {
         active(cancel)?;
         if let Some(inverse) = skin.get("inverseBindMatrices").map(index_value).transpose()?
-            && (claims.accessors.contains_key(&inverse)
+            && (claims.accessors.contains_key(&inverse) || claims.detached.contains(&inverse)
+                || claims.position_start.is_some_and(|start| inverse >= start)
                 || claims.inverse_accessors.get(&inverse).is_some_and(|&owner| owner != id))
         {
             return Ok(false);

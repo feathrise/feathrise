@@ -13,6 +13,7 @@ pub type ReadMainSceneGlb =
     fn(PathBuf, String) -> Pin<Box<dyn Future<Output = Result<MainSceneGlb, String>> + Send>>;
 
 pub struct MainSceneGlb {
+    pub standard_scene_name: Option<String>,
     pub placements: ScenePlacementsAsset,
     pub digest: String,
     pub motion: SceneMotionDocument,

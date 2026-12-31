@@ -44,6 +44,10 @@ fn numeric_input_slot(field: PlacementTransformField) -> impl Scene {
 
 /// XYZ共用一行组标题，三个原数字根各占剩余空间的三分之一；不合并作者字段或精确输入事务。
 fn axis_row(label: &str, fields: [PlacementTransformField; 3]) -> impl Scene {
+    use feathrise_editor_ui::localization::LocalizedText;
+    // 这里标示姿势分量，和轨道同名。工具栏的「旋转」则是一个动词。
+    let caption = if label == "旋转" { LocalizedText::new("animation.channel.rotation") }
+        else { LocalizedText::label(label) };
     let cells = fields.into_iter().map(|field| bsn! {
         PlacementTransformInputSlot(field)
         Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), height: px(NUMERIC_FIELD_HEIGHT) }
@@ -51,7 +55,7 @@ fn axis_row(label: &str, fields: [PlacementTransformField; 3]) -> impl Scene {
     bsn! { Node { width: percent(100), min_width: px(0), column_gap: px(3), align_items: AlignItems::Center, flex_shrink: 0.0 }
         Children [
             // 侧栏变窄时三轴共享剩余空间，双字标签预留字宽和缩放取整余量。
-            Text(label) TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
+            Text(label) ~{caption} TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(ui_metrics::FONT_HINT) }
                 TextColor(colors::TEXT_MUTED) TextLayout::no_wrap()
                 Node { min_width: px(ui_metrics::FONT_HINT * 2.0 + 4.0), flex_shrink: 0.0 }--
             {cells}
@@ -99,6 +103,9 @@ pub(in crate::ui) fn property_button(
     marker: impl Component + Clone + Unpin,
     minimum_width: f32,
 ) -> impl Scene {
+    use feathrise_editor_ui::localization::LocalizedText;
+    let caption = if label == "继承全局" { LocalizedText::new("placement.inherit") }
+        else { LocalizedText::label(label) };
     bsn! {
         InteractionButton
         ~{marker}
@@ -117,7 +124,7 @@ pub(in crate::ui) fn property_button(
         BackgroundColor(colors::BUTTON_DEV_SMALL_NORMAL)
         BorderColor::all(colors::COPPER_BORDER_WEAK)
         Children [
-            Text(label) @feathrise_editor_ui::localization::label_scene(label)
+            Text(label) ~{caption}
             TextFont {
                 font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), // 统一中文字体避免按钮乱码。
                 font_size: px(ui_metrics::FONT_CONTROL), // 与同页网格属性按钮一致。
@@ -322,7 +329,6 @@ pub(crate) fn setup_placement_transform_numeric_inputs(
             .with_sensitivity(&settings, field.scrub_field());
         property.label = axis_label.unwrap_or(property.label);
         let options = property.options(NumericValue::F32(0.0)).with_style(style);
-        TransformInputs::Placement.mount(&mut commands, slot, field, font.clone(), options,
-            matches!(field, PlacementTransformField::WindZone(_)));
+        TransformInputs::Placement.mount(&mut commands, slot, field, font.clone(), options, axis_label.is_none());
     }
 }

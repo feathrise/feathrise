@@ -142,6 +142,7 @@ fn assemble_lod(
     presets: Res<VegetationPresetEditorState>,
     server: Res<AssetServer>,
     meshes: Res<Assets<Mesh>>,
+    parents: Res<Assets<bevy::gltf::GltfMesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut sources: ResMut<Sources>,
 ) {
@@ -162,7 +163,7 @@ fn assemble_lod(
         *active = Some((root, Assembly::default()));
     }
     let (_, build) = active.as_mut().unwrap();
-    assembly.step = build.step(&mut commands, &server, &meshes, &mut materials, &mut sources, &source, root, LAYER)
+    assembly.step = build.step(&mut commands, &server, &meshes, &parents, &mut materials, &mut sources, &source, root, LAYER)
         .transpose().map(|part| part.map(|part| LodPart {
             entity: part.entity,
             mesh: part.mesh,

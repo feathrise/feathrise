@@ -33,8 +33,11 @@ impl GlbStructure {
 
     /// 目录、动作和模型事务均对同一份冻结几何核验场景根摘要。
     pub fn trusted_geometry(&self, marker: usize) -> Result<bool, String> {
-        Ok(self.node_extra(marker, "feathrise_geometry_hash")?.and_then(Value::as_str)
-            .is_some_and(|expected| expected == self.geometry_hash()))
+        let Some(expected) = self.node_extra(marker, "feathrise_geometry_hash")?.and_then(Value::as_str)
+            else { return Ok(false); };
+        if expected == self.geometry_hash() { return Ok(true); }
+        // 标准 PBR 可单独更改。仅在摘要过期时，按 SDK 同一规则逐角复核所有创建配方。
+        feathrise_scene_glb::scene_has_verified_author_geometry(&self.json, &self.complete_binary())
     }
 
     /// 与 SDK 的原生节点重绑采用同一摘要和单内嵌缓冲约束。外部已改变的配方始终保持失效。
@@ -79,8 +82,13 @@ impl GlbStructure {
         self.clear_creation_parameters(node)
     }
 
-    /// 只移除目标的创建参数。节点身份、材质和其他对象仍由原生事务逐项核验。
+    /// 与 Blender 写回一致。停用的配方只作为编辑来源留存，禁止同时驱动标准网格。
     fn clear_creation_parameters(&mut self, node: usize) -> Result<(), String> {
+        if self.node_extra(node, "feathrise_builtin_source")?.is_some() {
+            return Err("目标已有内置网格来源，不能覆盖原配方".into());
+        }
+        let source = self.node_extra(node, "feathrise_builtin")?.cloned();
+        self.set_node_extra(node, "feathrise_builtin_source", source)?;
         self.set_node_extra(node, "feathrise_builtin", None)?;
         self.set_node_extra(node, "feathrise_builtin_mesh", None)
     }

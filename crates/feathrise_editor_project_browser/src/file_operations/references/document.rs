@@ -1,6 +1,7 @@
 //! 仅替换结构化资产字段的原文字节。场景 GLB 解开摆放 extras 的内层 JSON，保留全部其他块和二进制。
 
 use super::Moves;
+use feathrise_editor_assets::files::gltf_uri::{self, GltfUri};
 use feathrise_editor_assets::{glb_metadata, json_fields::{
     AuthoredAssetReference, AuthoredJsonDocument, placement_asset_field, placement_node, visit_strings,
 }};
@@ -8,6 +9,8 @@ pub(super) use feathrise_editor_assets::json_fields::authored_reference_document
 use feathrise_scene_content::ScenePlacementAssetTarget;
 use serde_json::Value;
 use std::{collections::{BTreeMap, BTreeSet}, fs::{self, File}, io::{self, Write}, ops::Range, path::{Component, Path, PathBuf}};
+
+pub(super) use gltf_uri::is_model;
 
 pub(super) struct Rewrite {
     pub count: usize,
@@ -79,21 +82,57 @@ impl<'a> SourcePaths<'a> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Mode { Inspect, Prepare, Copy, CrossRoot { whole: bool } }
+
+/// 文件窗逐顶层发布。副本只绑定同一暂存树中的新资源，其余已存在的依赖继续指向原件。
+pub(in crate::file_operations) struct ModelCopy {
+    root: PathBuf,
+    moves: Moves,
+    mode: Mode,
+}
+
+impl ModelCopy {
+    pub(in crate::file_operations) fn new(root: &Path, source: &Path, target: &Path) -> Option<Self> {
+        let inside = source.starts_with(root);
+        if !inside && !target.starts_with(root) { return None; }
+        let cross_root = inside != target.starts_with(root);
+        // 跨根没有可共用的相对基准，只允许目录内自足的外链，按原字节复制整组。
+        let mode = if cross_root { Mode::CrossRoot { whole: source == root } } else { Mode::Copy };
+        // 以被复制的目录为边界，拒绝先跳到父级再按原文件夹名绕回的 URI；冲突改名后它会指向别处。
+        let root = if cross_root && source.is_dir() { source } else if inside { root } else { source.parent()? }.to_owned();
+        let destination = if cross_root { source } else { target };
+        Some(Self { root, moves: Moves::from([(source.to_owned(), destination.to_owned())]), mode })
+    }
+
+    pub(in crate::file_operations) fn rebase(&self, path: &Path, output: &mut File, cancel: &dyn Fn() -> bool) -> Result<bool, String> {
+        if !is_model(path) { return Ok(false); }
+        let sources = SourcePaths::new(&self.root, &self.moves, false);
+        let updated = scan(path, path, &self.root, &self.moves, &|p| sources.verify(p), false, self.mode, cancel)
+            .map_err(|error| format!("无法复制模型 {}：{error}", path.display()))?;
+        if updated.unrepresentable { return Err(format!("模型外链无法随副本迁移：{}", path.display())); }
+        if updated.count == 0 { return Ok(false); }
+        updated.write(output)?;
+        Ok(true)
+    }
+}
+
 pub(super) fn rewrite(path: &Path, root: &Path, sources: &SourcePaths<'_>, exact: bool, cancel: &dyn Fn() -> bool) -> Result<Rewrite, String> {
-    scan(path, path, root, sources.moves, &|prefix| sources.verify(prefix), exact, false, cancel)
+    scan(path, path, root, sources.moves, &|prefix| sources.verify(prefix), exact, Mode::Inspect, cancel)
 }
 
 pub(super) fn rewrite_as(path: &Path, kind: &Path, root: &Path, moves: &Moves, sources: &BTreeMap<PathBuf, Option<PathBuf>>, exact: bool) -> Result<Rewrite, String> {
     // 磁盘写入时原路径可能已经失效。只采用该文档预检时实际核验过的路径前缀。
     scan(path, kind, root, moves, &|prefix| {
         sources.get(prefix).map(|alias| alias.clone().unwrap_or_else(|| prefix.to_owned()))
-    }, exact, true, &|| false)
+    }, exact, Mode::Prepare, &|| false)
 }
 
-fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn Fn(&Path) -> Option<PathBuf>, exact: bool, prepare: bool, cancel: &dyn Fn() -> bool) -> Result<Rewrite, String> {
+fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn Fn(&Path) -> Option<PathBuf>, exact: bool, mode: Mode, cancel: &dyn Fn() -> bool) -> Result<Rewrite, String> {
+    let prepare = !matches!(mode, Mode::Inspect);
     let glb = kind.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb"));
     let document_kind = AuthoredJsonDocument::from_path(kind);
-    let (bytes, tail) = if glb {
+    let (bytes, mut tail) = if glb {
         let (json, tail, len) = glb_metadata::json_prefix(path, u64::from(u32::MAX), None)?;
         (json, Some((tail, len)))
     } else {
@@ -107,11 +146,7 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
     let mut fragments = BTreeSet::new();
     let mut unrepresentable = false;
     let inspect_bindings = exact && !prepare;
-    let mut remap = |value: &str, reference: AuthoredAssetReference, fragments: &mut BTreeSet<String>| -> Option<Option<String>> {
-        let (physical, fragment) = value.find('#').map_or((value, ""), |i| value.split_at(i));
-        if physical.is_empty() || physical.contains(['\\', ':']) || physical.split('/').any(|c| c.is_empty() || c == "." || c == "..")
-            || !Path::new(physical).components().all(|c| matches!(c, Component::Normal(_))) { return None; }
-        let path = root.join(physical);
+    let mut moved_target = |path: &Path| -> Option<PathBuf> {
         let (prefix, source, target) = path.ancestors().take(if exact { 1 } else { usize::MAX }).find_map(|prefix| {
             let source = match sources.get(prefix) {
                 Some(alias) => alias.clone().unwrap_or_else(|| prefix.to_owned()),
@@ -125,6 +160,13 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
         if !sources.contains_key(prefix) {
             sources.insert(prefix.to_owned(), (source.as_path() != prefix).then_some(source));
         }
+        Some(target)
+    };
+    let mut remap = |value: &str, reference: AuthoredAssetReference, fragments: &mut BTreeSet<String>| -> Option<Option<String>> {
+        let (physical, fragment) = value.find('#').map_or((value, ""), |i| value.split_at(i));
+        if physical.is_empty() || physical.contains(['\\', ':']) || physical.split('/').any(|c| c.is_empty() || c == "." || c == "..")
+            || !Path::new(physical).components().all(|c| matches!(c, Component::Normal(_))) { return None; }
+        let target = moved_target(&root.join(physical))?;
         count += 1;
         if inspect_bindings && let Some(label) = fragment.strip_prefix('#') { fragments.insert(label.to_owned()); }
         let relative = target.strip_prefix(root).ok().and_then(Path::to_str);
@@ -141,7 +183,23 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
         else { None };
     let mut matched_records = Vec::new();
     let mut edits = Vec::new();
+    let model = is_model(kind);
+    let mut links = Vec::new();
+    let mut hashes = Vec::new();
     visit_strings(text, None, cancel, |pointer, key, value, range| {
+        if model {
+            if gltf_uri::is_resource(pointer) && !value.starts_with("data:") {
+                links.push((range, value.to_owned()));
+                return Ok(());
+            }
+            if !glb { return Ok(()); } // 文本 glTF 的普通 extras 不属于工程 JSON 字段。
+            if let Some(index) = pointer.strip_prefix("/nodes/")
+                .and_then(|p| p.strip_suffix("/extras/feathrise_geometry_hash"))
+                .and_then(|i| i.parse::<usize>().ok()) {
+                hashes.push((index, range, value.to_owned()));
+                return Ok(());
+            }
+        }
         let catalog_folder = is_catalog && key == "folder"
             && pointer.strip_prefix("/scenes/").and_then(|rest| rest.strip_suffix("/folder"))
                 .is_some_and(|index| index.parse::<usize>().is_ok());
@@ -150,6 +208,13 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
             let mut inner = Vec::new();
             visit_strings(value, None, cancel, |pointer, _, path, range| {
                 let Some(reference) = placement_asset_field(pointer) else { return Ok(()); };
+                if let Mode::CrossRoot { whole } = mode {
+                    // 摆放和控制器按工程根定位。离开原根后，普通文件副本没有场景登记可供重新绑定。
+                    if !path.is_empty() && !whole {
+                        return Err(format!("跨资产根复制无法保留工程引用 {path}，请整体复制工程"));
+                    }
+                    return Ok(());
+                }
                 if let Some(replacement) = remap(path, reference, &mut fragments) {
                     if inspect_bindings && pointer == "/asset_path" {
                         // GLB 子资产标签只约束模型替换，动画控制器是独立的 JSON 资产。
@@ -177,6 +242,55 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
         if let Some(next) = replacement { edits.push((range, json_string(&next)?)); }
         Ok(())
     }).map_err(|e| format!("无法解析引用文件 {}：{e}", path.display()))?;
+    // 文件本身和链接的目标都可能移动。只在最终相对路径改变时写回 URI，保持其他作者数据原文。
+    if !links.is_empty() {
+        let relative = |path: &Path| path.strip_prefix(root).ok()?.to_str().map(|s| s.replace('\\', "/"));
+        let owner = relative(kind).ok_or("模型路径不在资产根内")?;
+        let destination = moved_target(kind);
+        let next_owner = relative(destination.as_deref().unwrap_or(kind));
+        let before = edits.len();
+        for (range, value) in links {
+            let uri = match GltfUri::parse(&owner, &value) {
+                Ok(Some(uri)) => uri,
+                Err(error) if matches!(mode, Mode::Copy | Mode::CrossRoot { .. }) => return Err(format!("{value}：{error}")),
+                Err(_) if destination.is_some() => { unrepresentable = true; count += 1; continue; }
+                _ => continue,
+            };
+            let resource = moved_target(&root.join(&uri.resource));
+            if matches!(mode, Mode::CrossRoot { .. }) && (resource.is_none()
+                || !super::files::checked_entry(&root.join(&uri.resource), &[root.to_owned()]).is_ok_and(|(_, m)| m.is_file())) {
+                return Err(format!("跨资产根复制缺少外链 {}，请将模型与依赖放在同一文件夹后整目录复制", uri.resource));
+            }
+            if resource.is_none() && destination.is_none() { continue; }
+            let target = resource.as_deref().map_or_else(|| Some(uri.resource.clone()), relative);
+            let (Some(next_owner), Some(target)) = (&next_owner, target) else {
+                unrepresentable = true;
+                count += 1;
+                continue;
+            };
+            if let Some(updated) = uri.rebased(next_owner, &target) {
+                count += 1;
+                if prepare { edits.push((range, json_string(&updated)?)); }
+            }
+        }
+        if edits.len() != before {
+            edits.sort_by_key(|(range, _)| range.start);
+            if let Some((input, length)) = &mut tail && !hashes.is_empty() {
+                let old: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+                let new: Value = serde_json::from_str(&replace_ranges(text, &edits)).map_err(|e| e.to_string())?;
+                for (node, range, expected) in hashes {
+                    if !old["nodes"][node]["extras"]["feathrise_scene_id"].is_string() { continue; }
+                    if let Some(next) = feathrise_scene_glb::rebind_scene_uri_geometry_hash(
+                        &old, &new, &expected, input, *length,
+                        || if cancel() { Err("引用更新已取消".into()) } else { Ok(()) },
+                    )? {
+                        edits.push((range, json_string(&next)?));
+                    }
+                }
+                edits.sort_by_key(|(range, _)| range.start);
+            }
+        }
+    }
     // 字段顺序无关。只有命中正式摆放或建筑预设时才读取相邻绑定，普通模型清单保持原有语义。
     if !matched_records.is_empty() {
         let document: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;

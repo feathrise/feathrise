@@ -66,12 +66,11 @@ fn history_writes_locked_glb(files: &FileWriteReservations, draft: &crate::autho
     command: &EditorCommand, undoing: bool,
 ) -> bool {
     match command.unscoped() {
-        EditorCommand::SourceGlbsChanged { before, after, .. } => {
+        EditorCommand::SourceGlbsChanged { sources, .. } => {
             if files.blender_paths().next().is_none() { return false; }
             let root = feathrise_editor_core::workspace_asset_root();
-            // 一笔历史可跨两份 GLB。只核对发生变化的源，同版草稿不影响其他文件撤销。
-            before.paths().chain(after.paths()).any(|path|
-                before.differs_at(after, path) && files.blocks_blender(&root.join(path)))
+            // 提交时已核实变动来源，撤销和 Blender 交接复用同一份地址。
+            sources.iter().any(|path| files.blocks_blender(&root.join(path)))
         }
         // 红色删除同时修改摆放并计划删除外部源。重做要重新取得源权限，撤销只撤回删除意图。
         EditorCommand::CourtyardBatch(change) if !undoing && change.glb_delete.as_ref().is_some_and(|deletion|

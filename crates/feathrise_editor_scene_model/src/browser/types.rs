@@ -245,6 +245,8 @@ pub enum SceneEditTask {
 
 pub type SceneEditResult = (String, Result<EditedScene, String>);
 pub struct EditedScene {
+    /// 只有主文件确实替换时才返回旧、新摘要，供同版本的活动场景采用。
+    pub glb_hashes: Option<(String, String)>,
     pub id: SceneId,
     pub name: String,
     pub notes: String,

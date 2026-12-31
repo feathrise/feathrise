@@ -22,7 +22,7 @@ fn check_save(app: &App) {
     let path = root.join(&relative);
     let original = std::fs::read(&path).unwrap();
     let (_, _, _, adopted, bytes) = prepare_main_glb_write(&path, &original, MainGlbDraft {
-        relative: &relative, expected: draft.placement_glb_hash.as_ref().unwrap(), placements: &draft.placements,
+        display_name: &draft.manifest.display_name, relative: &relative, expected: draft.placement_glb_hash.as_ref().unwrap(), placements: &draft.placements,
         folders: &draft.object_folders, motion: &draft.motion, edits: &draft.source_glb_edits,
     }).unwrap();
     let saved = read_scene_placements(&bytes.unwrap(), &relative).unwrap();

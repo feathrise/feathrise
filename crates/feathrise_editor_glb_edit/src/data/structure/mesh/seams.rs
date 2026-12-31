@@ -26,6 +26,29 @@ fn next(corner: usize) -> usize {
     corner / 3 * 3 + (corner + 1) % 3
 }
 
+fn validate_boundaries(extras: &Value, parts: &[Primitive], hash: &str, edges: &[Edge]) -> Result<(), String> {
+    if let Some(data) = extras.get(super::polygons::KEY)
+        && let Ok(faces) = super::polygons::decode(data, parts, hash)
+    {
+        // 边界保存的是代表角，UV 拆点后可能与实际起始角不同。用该编辑面内的有向几何边核对。
+        let requested: HashSet<_> = edges.iter().copied().collect();
+        for face in faces {
+            let (positions, indices) = &parts[face.primitive];
+            let point = |i: usize| positions[indices[i] as usize];
+            for triangle in face.triangles {
+                for i in triangle * 3..triangle * 3 + 3 {
+                    if requested.contains(&(face.primitive, i)) && !face.boundary.iter().enumerate().any(|(j, &a)|
+                        point(a) == point(i) && point(face.boundary[(j+1) % face.boundary.len()]) == point(next(i)))
+                    {
+                        return Err("不能在多边面内部的三角对角线上标记 UV 接缝".into());
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn decode(data: &Value, parts: &[Primitive], hash: &str) -> Result<Vec<Edge>, String> {
     if data["version"] != 1 || data["hash"].as_str() != Some(hash) {
         return Err("网格的 UV 接缝已过期".into());
@@ -61,25 +84,7 @@ impl GlbStructure {
         validate(&parts, edges)?;
         let hash = digest(&parts);
         let extras = &object_at(&self.json, "meshes", index)?["extras"];
-        if marked && let Some(data) = extras.get(super::polygons::KEY)
-            && let Ok(faces) = super::polygons::decode(data, &parts, &hash)
-        {
-            // 边界保存的是代表角，UV 拆点后可能与实际起始角不同。用该编辑面内的有向几何边核对。
-            let requested: HashSet<_> = edges.iter().copied().collect();
-            for face in faces {
-                let (positions, indices) = &parts[face.primitive];
-                let point = |i: usize| positions[indices[i] as usize];
-                for triangle in face.triangles {
-                    for i in triangle * 3..triangle * 3 + 3 {
-                        if requested.contains(&(face.primitive, i)) && !face.boundary.iter().enumerate().any(|(j, &a)|
-                            point(a) == point(i) && point(face.boundary[(j+1) % face.boundary.len()]) == point(next(i)))
-                        {
-                            return Err("不能在多边面内部的三角对角线上标记 UV 接缝".into());
-                        }
-                    }
-                }
-            }
-        }
+        if marked { validate_boundaries(extras, &parts, &hash, edges)?; }
         let mut current = extras.get(KEY)
             .and_then(|data| decode(data, &parts, &hash).ok()).unwrap_or_default()
             .into_iter().collect::<BTreeSet<_>>();
@@ -97,10 +102,12 @@ impl GlbStructure {
         if edges.is_empty() { return self.publish_mesh_extra(node, index, KEY, None); }
         let parts = self.polygon_parts(index)?;
         validate(&parts, edges)?;
+        let hash = digest(&parts);
+        validate_boundaries(&object_at(&self.json, "meshes", index)?["extras"], &parts, &hash, edges)?;
         let mut sorted = edges.to_vec();
         sorted.sort_unstable();
         sorted.dedup();
-        self.publish_mesh_extra(node, index, KEY, encode(&sorted, &digest(&parts)))
+        self.publish_mesh_extra(node, index, KEY, encode(&sorted, &hash))
     }
 
     /// 图元尚未发布时，按已经核对过的输出位置和索引重建映射，避免二次分离整份网格。
@@ -142,7 +149,7 @@ fn origin(source: &VertexSource, primitive: usize) -> Option<Origin> {
         Original(i) | Smooth { source: i, .. } => return Some(Origin::Point(*i)),
         Offset { source, flipped, .. } => return Some(if *flipped { Origin::Mirror(*source) } else { Origin::Point(*source) }),
         MirroredX(i) => return Some(Origin::Mirror(*i)),
-        Interpolated(weights) | Reversed(weights) => weights,
+        Interpolated(weights) | InterpolatedOffset { weights, .. } | Reversed(weights) => weights,
         Refined { corner, .. } | Extruded { source: corner, side: None, .. } => return origin(corner, primitive),
         Beveled(corner) if corner.offset == bevy::math::Vec3::ZERO && corner.source.primitive == primitive => &corner.source.weights,
         Welded(points) => {

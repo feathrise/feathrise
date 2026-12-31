@@ -12,6 +12,10 @@ use bevy::prelude::*;
 #[derive(SystemSet, Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct SharedDemandSet;
 
+/// 保存方已核验并替换资产的实际内容，路径相对于当前工程的 assets 目录。
+#[derive(Event)]
+pub struct ThumbnailSourceChanged(pub String);
+
 #[derive(SystemSet, Debug, Clone, Copy, Hash, PartialEq, Eq)]
 pub struct ThumbnailPresentationSet;
 

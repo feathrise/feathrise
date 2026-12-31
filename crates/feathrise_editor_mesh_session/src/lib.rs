@@ -12,6 +12,7 @@ mod modeling;
 mod paint;
 mod surface;
 mod modifiers;
+pub use modifiers::evaluate as evaluate_mesh_modifiers;
 mod operation_preview;
 mod selection_geometry;
 mod uv_input;

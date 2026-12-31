@@ -265,7 +265,7 @@ fn external_mesh_geometry_and_uv_share_draft_history_and_save() {
     assert_eq!(std::fs::read(&image).unwrap(), b"unrelated replacement");
     std::fs::copy(fixture.join("albedo.png"), image).unwrap();
     session.push_bounded_history_retiring(EditorCommand::SourceGlbsChanged {
-        before: geometry, after, bytes, coupled: None,
+        before: geometry, after, bytes, sources: [target.path.clone()].into(),
     }, &mut Vec::new());
     drop(session);
 
@@ -479,6 +479,52 @@ fn author_mesh_motion_and_folders_share_checked_atomic_glb_save() {
 }
 
 #[test]
+fn deleting_a_placement_prunes_only_its_material_keys_without_an_animation_edit() {
+    use feathrise_scene_content::{SceneMotionMaterialTrack, ScenePlacementAssetTarget};
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.placement_glb_hash = Some(String::new());
+    let relative = draft.placements_path();
+    let path = temporary.path.join(&relative);
+    draft.placements.placements = ["remove", "keep"].map(|id| serde_json::from_value(json!({
+        "id":id, "asset_target":ScenePlacementAssetTarget::DEFAULT_CUBOID,
+        "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]
+    })).unwrap()).into();
+    let bytes = write_scene_placements_glb(&draft.placements, &relative, None).unwrap();
+    let mut motion = SceneMotionDocument::from_glb(&path, bytes.clone(), &draft.placements).unwrap();
+    motion.create("材质").unwrap();
+    for id in ["remove", "keep"] {
+        motion.replace(id, Some(SceneMotionTrack {
+            placement_id: id.into(), duration_seconds: 2., playback: SceneMotionPlayback::Once,
+            position: vec![], rotation: vec![], scale: vec![], collider: None, curves: Default::default(),
+            supports_material: true, material: SceneMotionMaterialTrack {
+                color: vec![SceneMotionKey { time: 1., value: [0.7, 0.2, 0.1] }], roughness: vec![],
+            },
+        }));
+    }
+    let (bytes, saved) = motion.encode_glb(&path, bytes, &draft.placements, false).unwrap();
+    assert!(!saved.dirty);
+    draft.placements.placements.remove(0);
+    let prepare = |motion| prepare_main_glb_write(&path, &bytes, MainGlbDraft {
+        display_name: &draft.manifest.display_name, relative: &relative, expected: &bytes_hash(&bytes),
+        placements: &draft.placements, folders: &draft.object_folders, motion, edits: &draft.source_glb_edits,
+    });
+    let (_, _, receipt, _, output) = prepare(&saved).unwrap();
+    let bytes_out = output.unwrap();
+    let placements = read_scene_placements(&bytes_out, &relative).unwrap();
+    let opened = SceneMotionDocument::from_glb(&path, bytes_out, &placements).unwrap();
+    for document in [&receipt.unwrap(), &opened] {
+        assert!(document.get("remove").is_none());
+        assert_eq!(document.get("keep"), saved.get("keep"));
+    }
+    // 已断开的历史目标不在本次删除清单中。禁止借这次删除把它也静默清掉。
+    let mut stale = saved.clone();
+    stale.replace("old-unmounted", saved.get("remove").cloned());
+    assert!(prepare(&stale).is_err_and(|error| error.contains("old-unmounted")));
+    assert!(saved.get("remove").is_some());
+}
+
+#[test]
 fn repeated_external_placement_removal_preserves_siblings_and_reclaims_nodes() {
     let temporary = super::super::tests::SaveTransactionTestDirectory::new();
     let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
@@ -502,7 +548,7 @@ fn repeated_external_placement_removal_preserves_siblings_and_reclaims_nodes() {
         }
         if step == 2 { motion.create("同批动画").unwrap(); }
         let (_, hash, saved, _, output) = prepare_main_glb_write(&path, &bytes, MainGlbDraft {
-            relative: &relative, expected: &bytes_hash(&bytes), placements: &draft.placements,
+            display_name: &draft.manifest.display_name, relative: &relative, expected: &bytes_hash(&bytes), placements: &draft.placements,
             folders: &draft.object_folders, motion: &motion, edits: &draft.source_glb_edits,
         }).unwrap();
         bytes = output.unwrap();

@@ -108,7 +108,7 @@ struct Pending {
     task: Task<Prepared>,
     cleaning_materials: bool,
     paths: [Option<PathBuf>; 2],
-    coupled: Option<[String; 2]>,
+    sources: Vec<String>,
     receipt: Option<ReceiptGuard>,
 }
 
@@ -354,7 +354,7 @@ mod receipt_tests {
             let _ = wait.recv();
             Err("另一笔源事务失败".to_owned())
         });
-        app.insert_resource(Editing(Some(Pending { scene, revision: 0, failure_revision: 0, before: SourceGlbEdits::default(), paths: default(), coupled: None,
+        app.insert_resource(Editing(Some(Pending { scene, revision: 0, failure_revision: 0, before: SourceGlbEdits::default(), paths: default(), sources: default(),
             task, cleaning_materials: false, receipt: None }), default()));
         app.world_mut().resource_mut::<EditorAuthoringSession>().source_glb_busy = true;
         {
@@ -409,7 +409,7 @@ mod receipt_tests {
             .init_resource::<feathrise_editor_core::PresetWorkspaceState>()
             .init_resource::<crate::authoring::AuthoringRetirement>()
             .insert_resource(Editing(Some(Pending { scene: scene.clone(), revision: 0, failure_revision: 0,
-                before: draft.source_glb_edits.clone(), paths: default(), coupled: None,
+                before: draft.source_glb_edits.clone(), paths: default(), sources: default(),
                 task, cleaning_materials: false, receipt: None }), default()))
             .insert_resource(EditorAuthoringSession { draft: Some(draft), source_glb_busy: true, ..default() })
             .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(scene.clone()), ..default() })
@@ -504,12 +504,13 @@ fn advance(
                         cleanup.map(|change| format!("已清理 {} 个未引用的摆放节点，可撤销。保存场景后生效，源文件保留", change.count))
                     };
                     draft.source_glb_edits = after.clone();
-                    let coupled = pending.coupled.filter(|paths| paths.iter().all(|path| pending.before.differs_at(&after, path)));
+                    let mut sources = pending.sources;
+                    sources.retain(|path| pending.before.differs_at(&after, path));
                     let command = EditorCommand::SourceGlbsChanged {
                         before: pending.before,
                         after,
                         bytes,
-                        coupled,
+                        sources: sources.into(),
                     };
                     // 仅成功采用的修改终止旧重做分支。空操作和拒收都保留原游标。
                     let retired = session.push_history_branch(command);
@@ -655,11 +656,10 @@ fn advance(
         SourceGlbOperation::Move(destination) => Some(root.join(&destination.path)),
         _ => None,
     }];
-    let coupled = match &operation {
-        SourceGlbOperation::Move(destination) if source.path != destination.path =>
-            Some([source.path.clone(), destination.path.clone()]),
-        _ => None,
-    };
+    let mut sources = vec![source.path.clone()];
+    if let SourceGlbOperation::Move(destination) = &operation && source.path != destination.path {
+        sources.push(destination.path.clone());
+    }
     if let Some(reason) = source_write_blocker(writes.as_deref(), &paths) {
         if let Some(guard) = receipt {
             reject_receipt(guard, reason, &mut receipts, &mut editing, &mut editor);
@@ -676,7 +676,7 @@ fn advance(
         task,
         cleaning_materials,
         paths,
-        coupled,
+        sources,
         receipt,
     });
     session.source_glb_busy = true;

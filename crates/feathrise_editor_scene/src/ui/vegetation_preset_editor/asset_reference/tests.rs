@@ -102,6 +102,27 @@ fn mesh_reference_changes_only_the_selected_field() {
     assert_eq!(state.tabs[0].draft.descriptor, expected); // 半径、距离、材质、变换、来源及其他LOD均保持原样。
 }
 
+#[test]
+fn clearing_material_releases_only_the_override_and_allows_reassignment() {
+    let mut state = state(true);
+    let mut workspace = state.single_tab_workspace();
+    let field = PresetField::MeshPart { lod: 0, part: 0, field: MeshPartField::MaterialPath };
+    let draft = &mut state.tabs[0].draft;
+    let original = draft.descriptor.clone();
+    let mut expected = original.clone();
+    let VegetationPresetRuntime::Mesh { lods, .. } = &mut expected.runtime else { unreachable!() };
+    let saved = std::mem::take(&mut lods[0].parts[0].material_path);
+    assert!(!saved.is_empty());
+    let before = draft.mesh_revision;
+    draft.write(field, "  ").unwrap();
+    assert_eq!(draft.descriptor, expected);
+    assert_ne!(draft.mesh_revision, before);
+    assert_eq!(draft.value(field).unwrap(), "");
+    let target = freeze_target(&state, workspace.active_tab, state.tabs[0].id, field).unwrap();
+    apply_value(&mut state, &mut workspace, &target, &saved).unwrap();
+    assert_eq!(state.tabs[0].draft.descriptor, original);
+}
+
 #[test] // 自由备注不是资产，不能被定位或使用选中误解释为路径。
 fn notes_are_not_asset_references() {
     // 来源只在内部保留，不再提供资产编辑动作。

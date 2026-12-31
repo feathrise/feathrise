@@ -3,10 +3,9 @@
 //! 官方 CLI 在 --json-output 下把 StructuredOutput 放进末条 tracing 记录的 json 字符串；
 //! stdin 热补丁入口只接受 BuildsFinished.client。源码、会话和文件内容身份仍由调用方绑定。
 
-use serde::de::{self, MapAccess, SeqAccess, Visitor};
-use serde::Deserialize;
-use serde_json::{Map, Number, Value};
-use std::{fmt, path::{Component, Path, PathBuf}, sync::Arc};
+use crate::unique_json::UniqueValue;
+use serde_json::{Map, Value};
+use std::{path::{Component, Path, PathBuf}, sync::Arc};
 
 pub(crate) const MAX_COMPILER_OUTPUT_BYTES: usize = 8 * 1024 * 1024;
 
@@ -231,42 +230,6 @@ fn parse_json(bytes: &[u8]) -> Result<Value, String> {
     if bytes.len() > MAX_COMPILER_OUTPUT_BYTES { return Err("dx JSON 超过 8 MiB".into()); }
     serde_json::from_slice::<UniqueValue>(bytes).map(|value| value.0)
         .map_err(|error| format!("dx JSON 无效或包含重复字段：{error}"))
-}
-
-/// Value 默认覆盖同名键；跳表地址与构建字段必须拒绝重复，不能让后者偷偷替换前者。
-struct UniqueValue(Value);
-impl<'de> Deserialize<'de> for UniqueValue {
-    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct Unique;
-        impl<'de> Visitor<'de> for Unique {
-            type Value = UniqueValue;
-            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result { f.write_str("没有重复键的 JSON") }
-            fn visit_bool<E: de::Error>(self, value: bool) -> Result<Self::Value, E> { Ok(UniqueValue(Value::Bool(value))) }
-            fn visit_i64<E: de::Error>(self, value: i64) -> Result<Self::Value, E> { Ok(UniqueValue(Value::Number(value.into()))) }
-            fn visit_u64<E: de::Error>(self, value: u64) -> Result<Self::Value, E> { Ok(UniqueValue(Value::Number(value.into()))) }
-            fn visit_f64<E: de::Error>(self, value: f64) -> Result<Self::Value, E> {
-                Number::from_f64(value).map(|value| UniqueValue(Value::Number(value))).ok_or_else(|| E::custom("非有限数字"))
-            }
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<Self::Value, E> { Ok(UniqueValue(Value::String(value.into()))) }
-            fn visit_string<E: de::Error>(self, value: String) -> Result<Self::Value, E> { Ok(UniqueValue(Value::String(value))) }
-            fn visit_none<E: de::Error>(self) -> Result<Self::Value, E> { Ok(UniqueValue(Value::Null)) }
-            fn visit_unit<E: de::Error>(self) -> Result<Self::Value, E> { Ok(UniqueValue(Value::Null)) }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-                let mut values = Vec::new();
-                while let Some(value) = seq.next_element::<UniqueValue>()? { values.push(value.0); }
-                Ok(UniqueValue(Value::Array(values)))
-            }
-            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let mut values = Map::new();
-                while let Some(name) = map.next_key::<String>()? {
-                    if values.contains_key(&name) { return Err(de::Error::custom(format!("重复字段 {name}"))); }
-                    values.insert(name, map.next_value::<UniqueValue>()?.0);
-                }
-                Ok(UniqueValue(Value::Object(values)))
-            }
-        }
-        deserializer.deserialize_any(Unique)
-    }
 }
 
 #[cfg(test)]

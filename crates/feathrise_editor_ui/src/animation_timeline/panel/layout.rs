@@ -23,7 +23,7 @@ fn label(host: Host, caption: Caption) -> impl Scene {
     };
     let size = match caption {
         Caption::Row(_, true) => 8.0,
-        Caption::Current(_) => metrics::FONT_HINT,
+        Caption::Current(_) | Caption::ActiveChannel => metrics::FONT_HINT,
         _ => metrics::FONT_CONTROL,
     };
     bsn! { ~{host} ~{caption} Text("") Pickable::IGNORE ~{FocusPolicy::Pass}
@@ -116,7 +116,8 @@ fn ruler(host: Host, height: f32) -> impl Scene {
     let heading: Box<dyn Scene> = match host {
         Host::Animation => Box::new(bsn! { @timeline::caption_cell() Node { column_gap: px(2) }
             Children [
-                @label(host, Caption::ActiveChannel) Node { flex_grow: 1.0, flex_basis: px(0) }--
+                Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), overflow: Overflow::clip_x() }
+                Children [@label(host, Caption::ActiveChannel)]--
                 @button(host, Action::CollapseAll) Node { width: px(20), height: px(20) }--
                 @button(host, Action::ExpandAll) Node { width: px(20), height: px(20) }
             ] }),

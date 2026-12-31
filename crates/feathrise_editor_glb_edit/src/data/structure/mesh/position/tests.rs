@@ -253,6 +253,47 @@ fn repeated_moves_share_the_frozen_bin_and_keep_only_live_position_data() {
 }
 
 #[test]
+fn reopened_positions_reuse_only_exclusive_file_ranges() {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut source = fixture();
+    source.chunks.retain(|chunk| chunk.kind != 0x0ab1_23cd);
+    source.json["accessors"][0].as_object_mut().unwrap().remove("extras");
+    source.json["accessors"][0].as_object_mut().unwrap().remove("name");
+    source.json["bufferViews"][0]["target"] = json!(34962);
+    // 第二节点仍使用旧位置。单独移动第一个时不能覆盖另一份几何。
+    let shared = move_parts(&source, &[0, 1]);
+    assert_eq!(shared.encode_position_update(&cancel).unwrap(), shared.encode().unwrap());
+    source.json["nodes"][1] = json!({"name":"spare"});
+    let split = move_parts(&source, &[0]);
+    assert_eq!(split.encode_position_update(&cancel).unwrap(), split.encode().unwrap());
+
+    let mut current = source.clone();
+    for i in 1..=6 {
+        let moved = move_parts(&current, &[0, 1]);
+        current = GlbStructure::from_bytes(&moved.encode_position_update(&cancel).unwrap()).unwrap();
+        assert_eq!(current.json["bufferViews"], source.json["bufferViews"]);
+        assert_eq!(current.json["meshes"], source.json["meshes"]);
+        assert_eq!(&current.binary[48..], &source.binary[48..]);
+        assert_eq!(current.primitive_geometry(0, 1).unwrap().0[0].z, i as f32);
+        assert_eq!(source.primitive_geometry(0, 0).unwrap().0[0].z, 0.);
+    }
+
+    // 其他图元以外的引用、交叠的缓冲和无法解释的私有编号均回到保留前缀的写法。
+    let edited = move_parts(&source, &[0, 1]);
+    for pointer in ["/bufferViews/1/byteOffset", "/accessors/1/bufferView",
+        "/meshes/0/primitives/0/targets/0/POSITION"] {
+        let mut aliased = edited.clone();
+        *aliased.json.pointer_mut(pointer).unwrap() = json!(0);
+        assert_eq!(aliased.encode_position_update(&cancel).unwrap(), aliased.encode().unwrap());
+    }
+    let mut opaque = edited.clone();
+    opaque.json["extras"] = json!({"privateBuffer":0});
+    assert_eq!(opaque.encode_position_update(&cancel).unwrap(), opaque.encode().unwrap());
+    cancel.store(true, std::sync::atomic::Ordering::Release);
+    assert!(edited.encode_position_update(&cancel).is_err());
+}
+
+#[test]
 fn position_transaction_preserves_shared_mesh_and_authored_attributes() {
     let mut glb = fixture();
     let before_json = glb.json.clone();

@@ -287,7 +287,8 @@ pub(super) fn create_scene(
             &format!("{folder_relative}/{SCENE_PLACEMENTS_GLB_FILE_NAME}"),
             None,
         )?;
-        atomic_write(&folder.join(SCENE_PLACEMENTS_GLB_FILE_NAME), &placement_glb)?;
+        let named = feathrise_scene_glb::sync_scene_glb_names(&placement_glb, scene_id.as_str(), &display_name)?;
+        atomic_write(&folder.join(SCENE_PLACEMENTS_GLB_FILE_NAME), named.as_deref().unwrap_or(&placement_glb))?;
         if request.terrain_mode != NewSceneTerrainMode::Empty {
             let surface_folder = folder.join("surface");
             let (surface_indices, surface_weights) = empty_new_scene_surface_sources(); // 新场景不自动涂绘，空层全零权重着色为白模。

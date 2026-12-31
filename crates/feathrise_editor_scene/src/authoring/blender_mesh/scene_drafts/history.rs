@@ -193,11 +193,11 @@ fn project(
     let mut kept = Vec::with_capacity(history.len());
     // 从当前状态沿历史向外投影。相邻前后版本共用同一身份，继续复用原撤销入口的精确校验。
     for (index, command) in history.into_iter().enumerate().rev() {
-        if let EditorCommand::SourceGlbsChanged { before, after, bytes, coupled } = command.as_ref() {
+        if let EditorCommand::SourceGlbsChanged { before, after, bytes, sources } = command.as_ref() {
             let next = if undoing { before } else { after }.resolve_path(path, baseline);
             if !cursor.same_staged_versions(&next) {
                 let (before, after) = if undoing { (next.clone(), cursor) } else { (cursor, next.clone()) };
-                kept.push(Arc::new(EditorCommand::SourceGlbsChanged { before, after, bytes: *bytes, coupled: coupled.clone() }));
+                kept.push(Arc::new(EditorCommand::SourceGlbsChanged { before, after, bytes: *bytes, sources: sources.clone() }));
                 cursor = next;
             } else { removed.push(index); }
         } else if main && command.edits_main_glb() { removed.push(index); }

@@ -6,6 +6,22 @@ use bevy::tasks::{IoTaskPool, futures::check_ready};
 use feathrise_scene_content::SceneAssetKind;
 use feathrise_editor_thumbnails_model::{SharedThumbnailDemand, ThumbnailCache, ThumbnailLodOwner, ThumbnailWindow};
 
+/// 原子替换可以保持原长度和修改时间。收到确切的写回回执时不能仅依赖下一次文件戳检查。
+pub(super) fn source_changed(
+    event: On<feathrise_editor_thumbnails_model::ThumbnailSourceChanged>,
+    mut state: ResMut<ThumbnailState>,
+    mut cache: ResMut<ThumbnailCache>,
+) {
+    let path = &event.event().0;
+    cache.remove(path);
+    if state.paths.contains(path) {
+        // 先使在途检查与 GPU 任务失效，旧结果不能在同帧或重开卡片后重新发布。
+        state.epoch = state.epoch.wrapping_add(1);
+        state.inspect_after = 0.0;
+        state.reload_paths.insert(path.clone());
+    }
+}
+
 pub fn sync_demand(
     catalog: Res<ThumbnailWindow>,
     time: Res<Time<Real>>,

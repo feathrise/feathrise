@@ -1,12 +1,14 @@
-//! 只核对和更新目录及场景清单中的名称与备注，不重新生成地形和场景内容。
+//! 场景资料与主 GLB 的标准场景名同批发布，备注更新不触碰 GLB 和地形。
 use bevy::{prelude::*, tasks::IoTaskPool};
 use feathrise_editor_assets::files::safe_asset_path;
 use feathrise_editor_scene_model::browser::{
     folders::normalize_scene_name, resources::SceneFolderPersistence,
+    scene_name::{check_main_name, checked_position},
     types::{EditedScene, SceneEditRequest, SceneEditTarget, SceneEditTask},
 };
 use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 use feathrise_scene_content::{
+    authoring_io::{bytes_hash, file_hash, parse_json_bytes},
     SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, SceneCatalogEntry, SceneManifestAsset,
 };
 use std::path::Path;
@@ -29,37 +31,24 @@ pub fn edit_on_disk(
     notes: &str,
 ) -> Result<EditedScene, String> {
     let name = normalize_scene_name(name)?;
+    // 与整图保存、创建、复制和删除串行，防止资料表单和目录登记同时发布。
+    let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(root)?;
     let catalog_path = safe_asset_path(root, SCENE_CATALOG_ASSET_PATH)?;
     let catalog_bytes =
         std::fs::read(&catalog_path).map_err(|error| format!("读取场景目录失败：{error}"))?;
     let catalog: SceneCatalogAsset =
-        serde_json::from_slice(&catalog_bytes).map_err(|error| format!("场景目录损坏：{error}"))?;
-    if catalog.schema_version != feathrise_scene_content::SCENE_SCHEMA_VERSION
-        || catalog
-            .scenes
-            .iter()
-            .filter(|entry| entry.id == expected.id)
-            .count()
-            != 1
-    {
-        return Err("场景目录版本或场景唯一身份无效".into());
-    }
-    let entry = catalog
-        .scenes
-        .iter()
-        .find(|entry| entry.id == expected.id)
-        .ok_or("待编辑场景已从目录移除")?;
-    if entry.folder != expected.folder || entry.display_name != expected.display_name {
-        return Err("场景名称或目录已被其他操作修改，请刷新后重试".into());
-    }
-    let manifest_relative = entry.manifest_path();
+        parse_json_bytes(&catalog_bytes).map_err(|error| format!("场景目录损坏：{error}"))?;
+    let manifest_relative = expected.manifest_path();
     let manifest_path = safe_asset_path(root, &manifest_relative)?;
     let manifest_bytes =
         std::fs::read(&manifest_path).map_err(|error| format!("读取场景清单失败：{error}"))?;
-    let manifest: SceneManifestAsset = serde_json::from_slice(&manifest_bytes)
+    let manifest: SceneManifestAsset = parse_json_bytes(&manifest_bytes)
         .map_err(|error| format!("场景清单损坏：{error}"))?;
-    if manifest.schema_version != feathrise_scene_content::SCENE_SCHEMA_VERSION
-        || manifest.id != target.id
+    let position = checked_position(
+        &catalog, &manifest, &expected.id, &expected.folder, expected.placements_glb, &expected.display_name,
+    )?;
+    let entry = &catalog.scenes[position];
+    if manifest.id != target.id
         || manifest.display_name != target.original_name
         || manifest.notes != target.original_notes
     {
@@ -67,14 +56,9 @@ pub fn edit_on_disk(
     }
     // 仅覆盖资料字段，保留磁盘上的完整网格和LOD；不加载高度源或创建运行时几何候选。
     let mut catalog_value: serde_json::Value =
-        serde_json::from_slice(&catalog_bytes).map_err(|error| error.to_string())?;
+        parse_json_bytes(&catalog_bytes).map_err(|error| error.to_string())?;
     let mut manifest_value: serde_json::Value =
-        serde_json::from_slice(&manifest_bytes).map_err(|error| error.to_string())?;
-    let position = catalog
-        .scenes
-        .iter()
-        .position(|entry| entry.id == expected.id)
-        .ok_or("目标场景已不存在")?;
+        parse_json_bytes(&manifest_bytes).map_err(|error| error.to_string())?;
     catalog_value["scenes"][position]["display_name"] = name.clone().into();
     manifest_value["display_name"] = name.clone().into();
     if notes.is_empty() {
@@ -96,17 +80,38 @@ pub fn edit_on_disk(
             serde_json::to_vec_pretty(&catalog_value).map_err(|error| error.to_string())?,
         ));
     }
-    // 同一事务保留目录与清单的精确字节基线，外部更新仍会阻止部分发布并回滚。
+    // 先写可回滚的主 GLB，再发布目录。每次替换都比对本批读取的确切版本。
+    let mut glb_baseline = None;
+    let mut glb_hashes = None;
+    if entry.placements_glb {
+        let path = safe_asset_path(root, &entry.placements_path())?;
+        let bytes = std::fs::read(&path).map_err(|e| format!("读取主场景失败：{e}"))?;
+        // 只改备注也要确认仍在编辑同一份场景资料，不能把旧表单中的名称写回索引。
+        let standard = feathrise_scene_glb::read_scene_glb_name(&bytes, entry.id.as_str())?;
+        check_main_name(standard, &entry.display_name, &name)?;
+        let before = bytes_hash(&bytes);
+        if name_changed
+            && let Some(next) = feathrise_scene_glb::sync_scene_glb_names(&bytes, entry.id.as_str(), &name)?
+        {
+            glb_hashes = Some((before.clone(), bytes_hash(&next)));
+            writes.insert(0, PreparedWrite::new(path.clone(), next));
+        }
+        glb_baseline = Some((path, before));
+    }
     commit_prepared_writes_checked(writes, |_, path| {
         if std::fs::read(&catalog_path).map_err(|error| error.to_string())? != catalog_bytes {
             return Err("场景目录已被外部修改，已停止资料编辑".to_owned());
         }
-        let baseline = if path == catalog_path {
-            &catalog_bytes
-        } else {
-            &manifest_bytes
-        };
-        if std::fs::read(path).map_err(|error| error.to_string())? != *baseline {
+        if let Some((glb, before)) = &glb_baseline {
+            // 主文件排在首项。其余索引发布时复核新版本，无写项时始终核对原版本。
+            let expected = if path == glb { before } else {
+                glb_hashes.as_ref().map_or(before, |(_, after)| after)
+            };
+            if file_hash(glb)? != *expected {
+                return Err("主场景已被外部修改，已停止资料编辑".into());
+            }
+        }
+        if path == manifest_path && std::fs::read(path).map_err(|error| error.to_string())? != manifest_bytes {
             return Err(format!("{}已被外部修改，已停止资料编辑", path.display()));
         }
         Ok(())
@@ -117,6 +122,7 @@ pub fn edit_on_disk(
         name,
         notes: notes.into(),
         name_changed,
+        glb_hashes,
         manifest_path: manifest_relative,
     })
 }

@@ -33,6 +33,7 @@ pub(super) async fn load_scene(request: SceneLoadRequest<'_>) -> Result<LoadedSc
     let path = safe_asset_path(root, &placement_path)?;
     if placement_glb {
         let MainSceneGlb {
+            standard_scene_name,
             placements,
             digest,
             motion,
@@ -44,6 +45,7 @@ pub(super) async fn load_scene(request: SceneLoadRequest<'_>) -> Result<LoadedSc
         if placements.scene_id != manifest.id {
             return Err("摆放 GLB 属于另一场景".into());
         }
+        loaded.standard_scene_name = standard_scene_name;
         loaded.placements = Some(placements);
         loaded.folders = folders;
         loaded.motion = motion;

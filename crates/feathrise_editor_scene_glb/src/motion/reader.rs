@@ -9,9 +9,8 @@ pub(super) fn read(file: Arc<MountedFile>, glb: &AnimationDocument, placements: 
         .iter()
         .map(|record| record.id.as_str())
         .collect();
-    let material_targets = placements.placements.iter().filter(|record| record.asset_target.is_builtin_mesh())
-        .map(|record| record.id.as_str()).collect();
     let nodes = placement_nodes(glb.source_structure().json(), &ids);
+    let material_targets = material_targets(glb.source_structure().json(), &nodes, placements);
     let file = MainFile::new(file, &nodes);
     let mut clips = Vec::new();
     let mut original = BTreeMap::new();
@@ -37,6 +36,7 @@ pub(super) fn read(file: Arc<MountedFile>, glb: &AnimationDocument, placements: 
             .and_then(Value::as_str)
             .filter(|id| valid_clip_text(id))
             .map_or_else(|| format!("scene-clip-{index}"), str::to_owned);
+        check_material_fields(glb.clip_extra(index, MATERIALS))?;
         let materials = glb.clip_extra(index, MATERIALS).map(SceneMotionMaterialTracks::deserialize)
             .transpose().map_err(|error| format!("场景动画材质无效：{error}"))?.unwrap_or_default();
         let duration_seconds = glb
@@ -50,7 +50,7 @@ pub(super) fn read(file: Arc<MountedFile>, glb: &AnimationDocument, placements: 
             .max(clip.channels.iter().filter(|c| nodes.contains_key(&c.node)
                 && matches!(c.path.as_str(), "translation" | "rotation" | "scale"))
                 .filter_map(|c| c.keys.last()).map(|key| key.time).fold(0.0, f32::max))
-            .max(material_end(&materials, &ids)?);
+            .max(material_end(&materials, &material_targets)?);
         let duration_seconds = if duration_seconds > 0.0 { duration_seconds } else { 1.0 / 30.0 };
         let playback = glb
             .clip_extra(index, PLAYBACK)
@@ -73,14 +73,14 @@ pub(super) fn read(file: Arc<MountedFile>, glb: &AnimationDocument, placements: 
         } else {
             Vec::new()
         };
-        let tracks = read_tracks(glb, Some(clip), &nodes, timing, materials, &ids, &material_targets);
+        let tracks = read_tracks(glb, Some(clip), &nodes, timing, materials, &material_targets);
         let binding = read_binding(glb.source_structure().json(), index, &nodes);
         if original.insert(id.clone(), binding).is_some() {
             return Err("主场景 GLB 的动画片段 ID 重复".into());
         }
         clips.push(SceneClip::decoded(id, clip.name.clone(), timing, tracks, regions));
     }
-    let empty = load_drafts(glb.source_structure().json(), placements.scene_id.as_str());
+    let empty = load_drafts(glb.source_structure().json(), placements.scene_id.as_str())?;
     for (index, empty) in empty.into_iter().enumerate() {
         let id = empty
             .id
@@ -90,9 +90,9 @@ pub(super) fn read(file: Arc<MountedFile>, glb: &AnimationDocument, placements: 
             return Err("主场景的空动画片段 ID 重复".into());
         }
         let mut timing = empty.timing;
-        timing.duration_seconds = timing.duration_seconds.max(material_end(&empty.feathrise_material_tracks, &ids)?);
+        timing.duration_seconds = timing.duration_seconds.max(material_end(&empty.feathrise_material_tracks, &material_targets)?);
         if empty.regions.iter().any(|r| !r.valid()) { return Err("动画草稿含无效触发区域".into()); }
-        let tracks = read_tracks(glb, None, &nodes, timing, empty.feathrise_material_tracks, &ids, &material_targets);
+        let tracks = read_tracks(glb, None, &nodes, timing, empty.feathrise_material_tracks, &material_targets);
         clips.push(SceneClip::decoded(id, empty.name, timing, tracks, empty.regions));
     }
     Ok(SceneMotionDocument::from_decoded(file, external, original, clips))
@@ -107,39 +107,52 @@ fn legacy_clip<'a>(glb: &'a AnimationDocument, nodes: &BTreeMap<usize, String>) 
         return None;
     }
     glb.clips.iter().find(|clip| clip.channels.iter().any(|channel|
-        nodes.contains_key(&channel.node) && matches!(channel.path.as_str(), "translation" | "rotation" | "scale")))
+        nodes.contains_key(&channel.node) && matches!(channel.path.as_str(), "translation" | "rotation" | "scale"))
+        && !glb.clip_extra(clip.source_index, MATERIALS).and_then(Value::as_object)
+            .is_some_and(|tracks| tracks.keys().any(|id| SceneMotionMaterialTrack::is_model_target(id))))
 }
 
-fn read_empty_clip(json: &Value, scene_id: &str) -> Option<EmptySceneAnimation> {
-    let entry = json["nodes"].get(scene_marker(json, scene_id)?)?
-        .get("extras")?.get(SCENE_ANIMATION_DRAFT_EXTRA)?;
-    let empty = EmptySceneAnimation::deserialize(entry).ok()?;
-    let duration = empty.timing.duration_seconds;
-    (!empty.name.trim().is_empty() && duration.is_finite() && duration > 0.0).then_some(empty)
-}
-
-fn load_drafts(json: &Value, scene_id: &str) -> Vec<EmptySceneAnimation> {
-    let Some(marker) = scene_marker(json, scene_id) else {
-        return Vec::new();
-    };
-    if let Some(entries) = json["nodes"][marker]["extras"][DRAFTS].as_array() {
-        return entries
-            .iter()
-            .filter_map(|value| EmptySceneAnimation::deserialize(value).ok())
-            .filter(|entry| {
-                valid_clip_text(&entry.name)
-                    && entry.timing.duration_seconds.is_finite()
-                    && entry.timing.duration_seconds > 0.0
-            })
-            .collect();
+// 场景保存会重建已接管的材质通道。未知属性不能被反序列化忽略后再覆盖写回。
+fn check_material_fields(value: Option<&Value>) -> Result<(), String> {
+    if let Some(tracks) = value.and_then(Value::as_object) {
+        for (id, track) in tracks {
+            let Some(channels) = track.as_object() else { continue; };
+            if channels.iter().any(|(name, keys)| !matches!(name.as_str(), "color" | "roughness")
+                || keys.as_array().is_some_and(|keys| keys.iter().any(|key| key.as_object().is_some_and(|fields|
+                    fields.keys().any(|name| !matches!(name.as_str(), "time" | "value"))))))
+            {
+                return Err(format!("摆放 {id} 的材质动画含未知字段，无法无损重存"));
+            }
+        }
     }
-    read_empty_clip(json, scene_id).into_iter().collect()
+    Ok(())
 }
 
-fn material_end(materials: &SceneMotionMaterialTracks, ids: &HashSet<&str>) -> Result<f32, String> {
+fn load_drafts(json: &Value, scene_id: &str) -> Result<Vec<EmptySceneAnimation>, String> {
+    let Some(marker) = scene_marker(json, scene_id) else { return Ok(Vec::new()); };
+    let extras = &json["nodes"][marker]["extras"];
+    // 纯材质片段没有标准动画通道，全部关键帧都可能只在这里。损坏时不能当作空时间轴重存。
+    let entries: &[Value] = match (extras.get(DRAFTS), extras.get(SCENE_ANIMATION_DRAFT_EXTRA)) {
+        (Some(_), Some(_)) => return Err("场景动画草稿同时存在单条和列表两种来源".into()),
+        (Some(list), None) => list.as_array().ok_or("场景动画草稿列表无效")?,
+        (None, Some(entry)) => std::slice::from_ref(entry),
+        _ => &[],
+    };
+    entries.iter().map(|value| {
+        check_material_fields(value.get(MATERIALS))?;
+        let entry = EmptySceneAnimation::deserialize(value).map_err(|error| format!("场景动画草稿无效：{error}"))?;
+        let duration = entry.timing.duration_seconds;
+        if !valid_clip_text(&entry.name) || !duration.is_finite() || duration <= 0.0 {
+            return Err("场景动画草稿的名称或时长无效".into());
+        }
+        Ok(entry)
+    }).collect()
+}
+
+fn material_end(materials: &SceneMotionMaterialTracks, targets: &HashSet<&str>) -> Result<f32, String> {
     let mut end: f32 = 0.0;
-    for (id, track) in materials.iter().filter(|(id, _)| ids.contains(id.as_str())) {
-        track.validate().map_err(|error| format!("摆放 {id}：{error}"))?;
+    for (id, track) in materials {
+        check_material(id, track, targets)?;
         end = end.max(track.end_seconds());
     }
     Ok(end)
@@ -151,7 +164,6 @@ fn read_tracks(
     nodes: &BTreeMap<usize, String>,
     timing: SceneMotionTiming,
     materials: SceneMotionMaterialTracks,
-    ids: &HashSet<&str>,
     material_targets: &HashSet<&str>,
 ) -> Vec<Arc<SceneMotionTrack>> {
     let new_track = |id: &str| SceneMotionTrack {
@@ -167,8 +179,7 @@ fn read_tracks(
         collider: None,
     };
     let mut tracks: BTreeMap<_, _> = materials.into_iter().filter_map(|(id, material)| {
-        (ids.contains(id.as_str()) && !material.is_empty())
-            .then(|| (id.clone(), SceneMotionTrack { material, ..new_track(&id) }))
+        (!material.is_empty()).then(|| (id.clone(), SceneMotionTrack { material, ..new_track(&id) }))
     }).collect();
     for channel in clip.into_iter().flat_map(|clip| &clip.channels) {
         let Some(id) = nodes

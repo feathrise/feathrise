@@ -18,6 +18,39 @@ fn blade_requires_applied_node_transform() {
     ))); // Blade无节点平移字段，不能丢失作者位移。
 }
 
+#[test]
+fn imported_parts_follow_their_own_primitive_instead_of_freezing_a_material() {
+    let mut meshes = Assets::<GltfMesh>::default();
+    let mesh = meshes.add(GltfMesh {
+        index: 3,
+        name: "树冠".into(),
+        primitives: vec![bevy::gltf::GltfPrimitive {
+            index: 0,
+            parent_mesh_index: 3,
+            name: "叶片".into(),
+            mesh: Handle::default(),
+            material: Some(Handle::default()),
+            extras: None,
+            material_extras: None,
+        }],
+        extras: None,
+    });
+    let mut work = GltfInspectionWork {
+        source_path: "models/tree.glb".into(),
+        purpose: InspectionPurpose::CreateMesh,
+        queue: default(),
+        visited_nodes: default(),
+        blade_mesh_paths: vec![],
+        blade_error: None,
+        mesh_parts: vec![],
+    };
+    let job = InspectionJob::Primitive { mesh, transform: Transform::IDENTITY, index: 0 };
+    process_job(&mut work, job, &Assets::default(), &meshes).unwrap();
+    let part = &work.mesh_parts[0];
+    assert_eq!(part.mesh_path, "models/tree.glb#Mesh3/Primitive0");
+    assert!(part.material_path.is_empty());
+}
+
 /// 独立载入生产预设，不需要运行时注册表或加载作者模型。
 fn draft_state(mesh: bool) -> VegetationPresetEditorState {
     let catalog: VegetationPresetCatalogAsset = serde_json::from_str(include_str!(concat!(

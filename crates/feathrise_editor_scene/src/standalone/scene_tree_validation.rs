@@ -1303,7 +1303,7 @@ fn canvas(world: &mut World) -> Result<(Entity, bevy::math::DVec2, Vec2), String
     Ok((window, center, size))
 }
 
-pub(super) fn viewport_point(world: &mut World, point: Vec3) -> Result<(Entity, bevy::math::DVec2), String> {
+pub(in crate::standalone) fn viewport_point(world: &mut World, point: Vec3) -> Result<(Entity, bevy::math::DVec2), String> {
     let (window, center, size) = canvas(world)?;
     let view = world.resource::<SceneEditorViewportState>();
     let pose = world.get::<Transform>(view.camera).ok_or("缺少真实视口姿态")?;

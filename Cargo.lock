@@ -3531,8 +3531,12 @@ dependencies = [
  "feathrise_editor_animation_model",
  "feathrise_editor_assets",
  "feathrise_editor_file_access",
+ "feathrise_editor_glb_model",
+ "feathrise_editor_mesh",
+ "feathrise_editor_mesh_session",
  "feathrise_editor_project_browser_model",
  "feathrise_scene_content",
+ "serde",
  "serde_json",
 ]
 

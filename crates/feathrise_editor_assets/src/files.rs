@@ -11,6 +11,7 @@ use feathrise_scene_content::{
 };
 
 pub mod identity;
+pub mod gltf_uri;
 
 static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0); // 只用于临时文件唯一后缀。
 

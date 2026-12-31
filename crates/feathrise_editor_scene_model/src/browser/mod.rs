@@ -4,6 +4,7 @@ pub mod constants;
 pub mod folders;
 pub mod lookup;
 pub mod resources;
+pub mod scene_name;
 pub mod selection;
 pub mod types;
 

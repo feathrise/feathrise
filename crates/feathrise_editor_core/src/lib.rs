@@ -8,6 +8,9 @@ pub mod preset_catalog;
 pub mod retirement; // 作者快照和候选资产统一交给同一个后台析构槽。
 pub mod viewport; // 场景与 GLB 使用同一套三维视口状态和相机数学。
 
+/// 原生文档重排和 Blender 会话共用的字段归属、版本和引用策略。清单版本不改变旧 GLB 的磁盘格式。
+pub const GLB_FIELDS_JSON: &str = include_str!("glb_fields.json");
+
 mod status;
 pub use status::{EditorStatusKind, EditorStatusOperation, EditorStatusTarget};
 

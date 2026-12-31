@@ -125,6 +125,10 @@ impl GlbStructure {
         active(cancel)?;
         drop(verified);
         drop(view);
+        // 所有物理片和作者映射已共同核验。只续接原来有效的场景摘要，避免旁边的内置网格丢失配方。
+        if let Some((marker, hash)) = self.native_scene_hash(&staged, node)? {
+            staged.set_node_extra(marker, "feathrise_geometry_hash", Some(hash))?;
+        }
         *self = staged;
         Ok(true)
     }

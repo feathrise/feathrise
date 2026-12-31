@@ -60,6 +60,16 @@ fn resource_pointer(value: &Value) -> bool {
         && parts.next().is_some_and(|s| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit()))
 }
 
+/// 和 Blender 使用同一份内嵌清单。没有显式声明可重排的字段一律交由专门的引用处理器。
+pub(in crate::data::structure) fn transfer_rule(kind: &str, key: &str) -> &'static Value {
+    static FIELDS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(|| {
+        let registry: Value = serde_json::from_str(feathrise_editor_core::GLB_FIELDS_JSON).expect("GLB 字段清单无效");
+        assert_eq!(registry["revision"], 1);
+        registry
+    });
+    &FIELDS["owners"][kind][key]
+}
+
 /// 已知配方中的序号只在原对象内有意义，修改器基础网格和材质轨道另有显式重映射。
 /// 未知结构可能携带另一张表的编号，不能把它原样写入已有资源的目标。
 pub(super) fn private_fields(kind: &str, value: &Value) -> Result<(), String> {
@@ -68,20 +78,23 @@ pub(super) fn private_fields(kind: &str, value: &Value) -> Result<(), String> {
     if extras.is_null() || extras.is_boolean() || extras.is_string() && !resource_pointer(extras) { return Ok(()); }
     for (key, property) in extras.as_object().ok_or("无法证明私有 /extras 不含文件索引")? {
         let safe = match (kind, key.as_str()) {
-            ("nodes", "feathrise_joint" | "feathrise_joint_bridge" | "feathriseJointLimit" | "feathriseJoint"
-                | "feathrise_mesh_properties" | "feathriseGarment") => true,
-            ("nodes", "feathrise_folder") => property.is_boolean(),
-            ("nodes", "feathrise_scene_id" | "feathrise_scene_version" | "feathrise_geometry_hash" |
-                "feathrise_id" | "feathrise_builtin" | "feathrise_builtin_mesh" | "feathrise_placement" |
-                "feathrise_collision" | "feathrise_rect_light" | "feathrise_wind_zone" | "feathrise_motion_collider" |
-                "feathrise_scene_animation" | "feathrise_empty_placement_slot") => true,
             ("accessors", "tag") => property.is_number() || property.is_string(),
-            ("meshes", "targetNames" | "feathriseTopology" | "feathriseUvSeams" | mesh::modifiers::KEY) => true,
-            ("animations", "feathrise_scene_animation" | "feathrise_clip_id" | "feathrise_autoplay"
-                | "feathrise_duration" | "feathrise_playback" | "feathriseEvents" | TRACKS) => true,
-            ("animations", "feathriseRigBaked") => property.is_boolean(),
-            ("materials", "feathriseMaterialNodes") => true,
-            (_, key) if key.starts_with("feathrise") => false,
+            ("meshes", "targetNames") => true,
+            (_, key) if key.starts_with("feathrise") || key.starts_with("FEATHRISE_") => {
+                let rule = transfer_rule(kind, key);
+                if let Some(versions) = rule["versions"].as_array() {
+                    // 旧文件存在无版本的缓存记录，仍由原有的资源处理器决定是否可用。
+                    let version = if key == "feathrise_scene_version" { Some(property) } else { property.get("version") };
+                    if version.is_some_and(|v| !versions.contains(v)) {
+                        return Err(format!("无法重映射未知版本 /extras/{key}"));
+                    }
+                }
+                match rule["transfer"].as_str() {
+                    Some("local" | "scene") => true,
+                    Some("bool") => property.is_boolean(),
+                    _ => false,
+                }
+            }
             _ => property.is_null() || property.is_boolean() || property.is_string() && !resource_pointer(property),
         };
         if !safe { return Err(format!("无法安全重映射私有引用 /extras/{key}")); }
@@ -101,8 +114,7 @@ pub(super) fn portable_node(node: &Value) -> Result<(), String> {
     plain_kind("nodes", node)?;
     if let Some(fields) = node["extras"].as_object() {
         for key in fields.keys() {
-            if key.starts_with("feathrise_") && !matches!(key.as_str(),
-                "feathrise_joint" | "feathrise_joint_bridge" | "feathrise_mesh_properties" | "feathrise_folder") {
+            if transfer_rule("nodes", key)["transfer"] == "scene" {
                 return Err(format!("场景私有引用 /extras/{key} 无法独立重排"));
             }
         }
@@ -504,4 +516,21 @@ pub(super) fn material_targets(clip: &Value) -> Result<Vec<(&str, usize)>, Strin
     tracks.keys().filter_map(|key| key.strip_prefix("node:").map(|raw| {
         raw.parse::<usize>().map(|node| (key.as_str(), node)).map_err(|_| format!("材质轨道 {key} 的节点号无效"))
     })).collect()
+}
+
+#[test]
+fn registry_keeps_scene_ids_local_and_refuses_unknown_reference_formats() {
+    use serde_json::json;
+    let scene = json!({"extras":{"feathrise_scene_version":2,"feathrise_id":"box"}});
+    assert!(private_fields("nodes", &scene).is_ok());
+    assert!(portable_node(&scene).is_err());
+    assert!(portable_node(&json!({"extras":{"feathrise_joint":true,"feathrise_folder":true}})).is_ok());
+    assert!(portable_node(&json!({"extras":{"feathrise_folder":1}})).is_err());
+    assert!(private_fields("nodes", &json!({"extras":{"feathrise_scene_version":3}})).is_err());
+    assert!(private_fields("nodes", &json!({"extras":{"feathriseFuture":"value"}})).is_err());
+    assert!(private_fields("meshes", &json!({"extras":{"feathriseJoint":"Hips"}})).is_err());
+    for version in [1, 2, 3] {
+        let mesh = json!({"extras":{"feathriseModifiers":{"version":version}}});
+        assert_eq!(private_fields("meshes", &mesh).is_ok(), version <= 2);
+    }
 }

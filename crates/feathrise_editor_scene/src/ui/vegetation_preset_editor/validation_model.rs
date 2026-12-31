@@ -4,7 +4,7 @@ use super::*;
 use crate::ui::vegetation_preset_editor::{PresetLodThumbnail, types::MeshLodField};
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
 use feathrise_scene::author_view::ShadingView;
-use feathrise_scene_content::VegetationPresetRuntime;
+use feathrise_scene_content::{MeshPresetMaterialSource, VegetationPresetRuntime};
 
 #[derive(Resource, Default)]
 struct CollisionReadback(Option<usize>);
@@ -243,6 +243,7 @@ fn ready(world: &mut World, run: &mut Run, lod: usize, part: Option<usize>) -> R
     }
     let server = world.resource::<AssetServer>();
     let materials = world.resource::<Assets<StandardMaterial>>();
+    let mut refs = Vec::new();
     for (child, p) in children.iter().zip(source.parts) {
         let mesh = world
             .get::<Mesh3d>(child)
@@ -252,10 +253,16 @@ fn ready(world: &mut World, run: &mut Run, lod: usize, part: Option<usize>) -> R
         let material = world
             .get::<MeshMaterial3d<StandardMaterial>>(child)
             .ok_or("部件缺少材质句柄")?;
-        let source_material = server
-            .get_handle::<StandardMaterial>(p.material_path.clone())
-            .or_else(|| server.get_handle::<StandardMaterial>(format!("{}/std", p.material_path)))
-            .ok_or("指定的源材质未发布")?;
+        let path = match p.material_source()? {
+            MeshPresetMaterialSource::Explicit(path) => path,
+            MeshPresetMaterialSource::Primitive(source) => {
+                let handle = server.get_handle::<bevy::gltf::GltfMesh>(source.mesh.clone()).ok_or("源网格未加载")?;
+                let mesh = world.resource::<Assets<bevy::gltf::GltfMesh>>().get(&handle).ok_or("源网格未发布")?;
+                source.material_path(mesh)?
+            }
+        };
+        refs.push(json!({"mesh":p.mesh_path, "material":path.to_string(), "override":p.material_path}));
+        let source_material = server.get_handle::<StandardMaterial>(path).ok_or("指定的源材质未发布")?;
         let actual = materials.get(&material.0).ok_or("部件材质未发布")?;
         let original = materials.get(&source_material).ok_or("源材质未发布")?;
         let alpha = match p.material_overrides.alpha_mode {
@@ -282,11 +289,6 @@ fn ready(world: &mut World, run: &mut Run, lod: usize, part: Option<usize>) -> R
         }
     }
     run.evidence.insert(format!("lod_{lod}_geometry"), json!(state.status));
-    let refs: Vec<_> = source
-        .parts
-        .iter()
-        .map(|p| json!({"mesh":p.mesh_path, "material":p.material_path}))
-        .collect();
     run.evidence.insert(
         format!("lod_{lod}_{}", part.map_or("all".into(), |p| p.to_string())),
         json!(refs),

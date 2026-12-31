@@ -166,7 +166,8 @@ fn read_descriptor_bytes(path: &Path) -> Result<Vec<u8>, String> {
 
 /// 先发布并复核新清单，再删除旧清单；失败时回退新文件，让旧工程保持可打开。
 fn migrate_legacy_descriptor(root: &Path, legacy_raw: &[u8]) -> Result<(), String> {
-    let value: serde_json::Value = parse_descriptor(LEGACY_DESCRIPTOR, legacy_raw)?;
+    // 未知插件配置同样属于作者数据，普通 Value 会在转换前丢掉同名键的前值。
+    let crate::unique_json::UniqueValue(value) = parse_descriptor(LEGACY_DESCRIPTOR, legacy_raw)?;
     let source = serialize_descriptor(&value)
         .map_err(|error| format!("旧工程清单无法转换为 TOML：{error}"))?;
     let migrated = source.into_bytes();
@@ -174,6 +175,10 @@ fn migrate_legacy_descriptor(root: &Path, legacy_raw: &[u8]) -> Result<(), Strin
         return Err("迁移后的工程清单超过 64 KiB 上限".into());
     }
     let _: ProjectManifest = parse_descriptor(TOML_DESCRIPTOR, &migrated)?;
+    // 强类型清单只识别启动字段。删除旧 JSON 前还要复核插件字段及其嵌套值也能完整往返。
+    if parse_descriptor::<serde_json::Value>(TOML_DESCRIPTOR, &migrated)? != value {
+        return Err("旧工程清单无法无损转换为 TOML，已保留原 JSON".into());
+    }
     let target = root.join(TOML_DESCRIPTOR);
     crate::startup_store::replace_project_file(&target, &migrated, false, || {
         if find_descriptor_name(root)? != Some(LEGACY_DESCRIPTOR) {
@@ -380,6 +385,22 @@ mod tests {
         assert_eq!(project, open(&fixture.0).unwrap());
         assert_eq!(project, open(&descriptor).unwrap());
         assert!(open(&fixture.0.join("Cargo.toml")).unwrap_err().contains(TOML_DESCRIPTOR));
+    }
+
+    #[test]
+    fn ambiguous_legacy_plugin_keys_do_not_create_toml_or_discard_original_json() {
+        let fixture = Fixture::new();
+        fixture.write_legacy_manifest(LEGACY_SDK_ABI, "Cargo.toml");
+        let legacy = fixture.0.join(LEGACY_DESCRIPTOR);
+        // 转义不同但解码相同的字段名，嵌套在启动清单类型不认识的数组里。
+        let plugin = r#""plugin":[{"keep":true,"\u006beep":false}]"#;
+        let text = fs::read_to_string(&legacy).unwrap().replace(r#""keep":true"#, plugin);
+        let original = format!("\u{feff}{text}");
+        fs::write(&legacy, &original).unwrap();
+        let error = open_for_editor(&fixture.0).unwrap_err();
+        assert!(error.contains("重复字段 keep"), "{error}");
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), original);
+        assert!(!fixture.0.join(TOML_DESCRIPTOR).exists());
     }
 
     #[test]

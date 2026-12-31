@@ -1,6 +1,7 @@
 //! 文件整理的两阶段引用事务。确认的是当前实际目标和文件版本；目录、冲突命名和部分移动均以真实回执为准。
 
 mod document;
+pub(super) use document::ModelCopy;
 mod relink;
 #[cfg(test)]
 mod tests;
@@ -18,6 +19,10 @@ pub(super) fn execute(
     receipt: &mut FileOperationReceipt, current: &mut Option<PathBuf>,
 ) -> Result<(), String> {
     let root = match update { ReferenceUpdate::Inspect(root) => root, ReferenceUpdate::Confirm(old) | ReferenceUpdate::FilesOnly(old) => &old.root };
+    // 复制只改暂存副本，原模型及其他文档均不动，不弹移动原件的确认。
+    if matches!(request.operation, FileOperation::Copy { .. }) {
+        return files::execute_plain(request, roots, control, receipt, current, None);
+    }
     if matches!(request.operation, FileOperation::Relink { .. }) {
         return relink::execute(request, root, roots, update, control, receipt);
     }
@@ -130,11 +135,9 @@ fn inspect(root: PathBuf, operation: &FileOperation, moves: Moves, control: &Con
     let mut labels = std::collections::BTreeSet::new();
     let mut unrepresentable = false;
     let sources = document::SourcePaths::new(&root, &moves, relink);
-    let mut dirs = Vec::new();
-    for name in ["config", "scenes"] {
-        let path = root.join(name);
-        if path.try_exists().map_err(|e| e.to_string())? { files::reject_link_chain(&path)?; dirs.push(path); }
-    }
+    // 场景和预设仍按原有目录识别。普通模型可在资产根任意子目录，外链相对模型自身寻址。
+    let mut dirs = vec![root.clone()];
+    let authored = [root.join("config"), root.join("scenes")];
     while let Some(dir) = dirs.pop() {
         control.check()?;
         files::reject_link_chain(&dir)?;
@@ -144,8 +147,15 @@ fn inspect(root: PathBuf, operation: &FileOperation, moves: Moves, control: &Con
             let metadata = fs::symlink_metadata(&path).map_err(|e| e.to_string())?;
             if files::reject_link(&path, &metadata).is_err() { continue; }
             if metadata.is_dir() { dirs.push(path); continue; }
-            if !document::supported(&path) && !(relink && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json"))) { continue; }
-            let output = document::rewrite(&path, &root, &sources, relink, &|| control.cancelled())?;
+            let model = document::is_model(&path);
+            let required = authored.iter().any(|folder| path.starts_with(folder))
+                && (document::supported(&path) || relink && path.extension().is_some_and(|e| e.eq_ignore_ascii_case("json")));
+            if !model && !required { continue; }
+            let output = match document::rewrite(&path, &root, &sources, relink, &|| control.cancelled()) {
+                // 与场景复制一致，未完成的普通素材不应阻断无关文件操作。正式场景仍严格检查。
+                Err(_) if !required && !control.cancelled() => continue,
+                result => result?,
+            };
             if output.count != 0 {
                 labels.extend(output.fragments);
                 unrepresentable |= output.unrepresentable;

@@ -109,6 +109,8 @@ pub enum SourceVersion {
     #[default]
     Current,
     Stamp(FileEntryStamp),
+    // 从文件窗口或 GLB 树打开已加载的主场景时，同时保护目录条目身份与场景的磁盘基线。
+    StampedHash(FileEntryStamp, String),
     Hash(String),
     // 认领编辑器真实回执。摘要在 IO 任务计算，大小随模型变化的操作不进入输入帧。
     Saved(Arc<[u8]>),

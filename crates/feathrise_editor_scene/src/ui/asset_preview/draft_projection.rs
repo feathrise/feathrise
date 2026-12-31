@@ -369,7 +369,7 @@ fn watch_source(
     // 不让候选反复取消和重建。已确认的源文件修改仍立即阻止采用旧版本。
     if !reload && (!source.recheck_images || projecting || editor.busy()) { return; }
     source.recheck_images = false;
-    mark_model_changed(&mut editor, &mut preview, &absolute, reload);
+    mark_model_changed(&mut editor, &absolute, reload.then_some(&mut *preview));
 }
 
 #[cfg(test)]
@@ -377,15 +377,32 @@ pub(super) fn install_source_watch_for_tests(app: &mut App) {
     app.init_resource::<DraftProjection>().add_systems(Update, watch_source.before(AnimationSystems::Drive));
 }
 
-fn mark_model_changed(editor: &mut AnimationEditorState, preview: &mut AssetPreviewState,
-    path: &std::path::Path, invalidate_display: bool) {
+/// 停放的模型标签没有活动画布，收不到该画布的资产事件。写回回执按路径命中这些会话，
+/// 仍由同一模型文档任务复核磁盘。未写入或只复制到另一文件时不得提前丢弃历史。
+pub(crate) fn model_source_published(world: &mut World, path: &std::path::Path) {
+    let Some(editor) = world.get_resource::<AnimationEditorState>() else { return; };
+    let targets: Vec<_> = editor.sessions.source_sessions(path)
+        .map(|(path, session)| (path.to_owned(), session.document.clone())).collect();
+    if targets.is_empty() { return; }
+    world.resource_scope(|world, mut editor: Mut<AnimationEditorState>| {
+        let mut preview = world.get_resource_mut::<AssetPreviewState>();
+        for (path, document) in targets {
+            let displayed = preview.as_deref_mut().filter(|preview| preview.displayed_document.as_ref()
+                .is_some_and(|shown| Arc::ptr_eq(&shown.document, &document)));
+            mark_model_changed(&mut editor, &path, displayed);
+        }
+        editor.changed();
+    });
+}
+
+fn mark_model_changed(editor: &mut AnimationEditorState, path: &std::path::Path, preview: Option<&mut AssetPreviewState>) {
     // 外部动作播放时 current 指向动作文件；磁盘事件属于画布中的模型文件。
     if let Some(session) = editor.sessions.get_mut(path) {
         session.source_changed = true;
         session.external_change_confirmed = false;
         // 失败后不会逐帧重试；只有新的真实文件事件才能允许下一轮重验。
         if editor.failed.as_deref() == Some(path) { editor.failed = None; }
-        if !invalidate_display { return; }
+        let Some(preview) = preview else { return; };
         if let Some(displayed) = preview.displayed_document.as_mut() { displayed.valid = false; }
         preview.status = "源文件已更新，正在核对磁盘版本".into();
     }
@@ -929,6 +946,26 @@ mod tests {
     }
 
     #[test]
+    fn blender_publication_requires_a_disk_recheck_in_the_parked_model_session_only() {
+        use std::path::Path;
+        let mut editor = AnimationEditorState { active: Some("active.glb".into()), ..default() };
+        editor.sessions.insert("active.glb".into(), Session::new(document("active.glb")));
+        let parked = Session::new(document("parked.glb"));
+        let before = parked.document.clone();
+        editor.sessions.insert("parked.glb".into(), parked);
+        editor.failed = Some("parked.glb".into());
+        let mut world = World::new();
+        world.insert_resource(editor);
+        model_source_published(&mut world, Path::new(if cfg!(windows) { "PARKED.GLB" } else { "parked.glb" }));
+        let editor = world.resource::<AnimationEditorState>();
+        let parked = &editor.sessions[Path::new("parked.glb")];
+        assert!(parked.source_changed && !parked.external_change_confirmed && !parked.dirty());
+        assert!(Arc::ptr_eq(&parked.document, &before), "复核前保留原文档和历史");
+        assert!(editor.failed.is_none());
+        assert!(!editor.sessions[Path::new("active.glb")].source_changed);
+    }
+
+    #[test]
     fn external_motion_projects_the_model_document_and_rejects_its_hot_change() {
         let root = Entity::PLACEHOLDER;
         let model = Session::new(document("model.glb"));
@@ -958,7 +995,7 @@ mod tests {
         assert!(Arc::ptr_eq(&version.document, &target));
         assert!(!Arc::ptr_eq(&version.document, &motion_source));
         editor.failed = Some("model.glb".into());
-        mark_model_changed(&mut editor, &mut preview, std::path::Path::new("model.glb"), true);
+        mark_model_changed(&mut editor, std::path::Path::new("model.glb"), Some(&mut preview));
         assert!(wanted(&preview, &workspace, &editor, &host, None, None).is_none());
         assert!(editor.failed.is_none(), "新文件事件应允许失败后的下一次重验");
         assert!(!editor.sessions[std::path::Path::new("motion.glb")].source_changed);

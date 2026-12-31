@@ -9,7 +9,7 @@ mod smooth;
 use super::super::{GlbStructure, index_field, index_value, list, object_at, publish_node_mesh, push};
 use super::{accessor::{AttributeData, check_cancel}, append_indices, append_indices_checked,
     position::{flatten_vec3, same_indices_checked, same_positions_checked}};
-use bevy::prelude::Vec3;
+use bevy::prelude::{Vec2, Vec3};
 use serde_json::{Value, json};
 use std::{collections::HashSet, sync::atomic::AtomicBool};
 
@@ -25,6 +25,8 @@ pub enum VertexSource {
     /// 阵列、内壳和倒角的保留面沿用原角属性。内壳同时反转面朝向与切线手性。
     Offset { source: usize, offset: Vec3, flipped: bool },
     Interpolated(Vec<(usize, f64)>),
+    /// 同一次编辑中先插点再平移。偏移只作用于基础位置，不会重复叠加到形态差量上。
+    InterpolatedOffset { weights: Vec<(usize, f64)>, offset: Vec3 },
     /// 差集内壁取自反向的来源三角。合并已处理法线和切线，此处只反查有向边，属性仍按原角插值。
     Reversed(Vec<(usize, f64)>),
     /// 镜像复制保留原图元角的 UV、色彩和关节；坐标、方向、形态差值沿局部 X 反射。
@@ -97,7 +99,7 @@ impl GlbStructure {
         check_cancel(Some(cancel))?;
         // 组成三角和编辑面是一笔事务。即使后者校验失败，也不能只采用前者。
         let mut next = self.clone();
-        let changed = next.replace_mesh_topology_checked(node, mesh, edits, cancel)?;
+        let changed = next.replace_mesh_topology_checked(node, mesh, edits, None, cancel)?;
         let mut polygons = Vec::new();
         for face in faces {
             check_cancel(Some(cancel))?;
@@ -117,11 +119,39 @@ impl GlbStructure {
         expected_mesh: usize,
         edits: &[PrimitiveTopologyEdit<'_>],
     ) -> Result<bool, String> {
-        self.replace_mesh_topology_checked(node, expected_mesh, edits, &AtomicBool::new(false))
+        self.replace_mesh_topology_checked(node, expected_mesh, edits, None, &AtomicBool::new(false))
+    }
+
+    /// 输入图元已按全部 UV 层拆好属性角。只替换这些图元的编辑面和缝，其余图元沿用原身份。
+    pub fn replace_surface_topology(&mut self, node: usize, mesh: usize, edits: &[PrimitiveTopologyEdit<'_>],
+        uv: &[&[Vec<Vec2>]], mut faces: Vec<super::EditFace>, mut seams: Vec<(usize, usize)>,
+        cancel: &AtomicBool) -> Result<bool, String> {
+        check_cancel(Some(cancel))?;
+        let affected = edits.iter().map(|e| e.primitive).collect::<HashSet<_>>();
+        if edits.is_empty() || edits.len() != uv.len() || faces.iter().any(|f| !affected.contains(&f.primitive))
+            || seams.iter().any(|(p, _)| !affected.contains(p)) {
+            return Err("表面编辑的图元、UV、面或接缝引用不一致".into());
+        }
+        let extras = &object_at(&self.json, "meshes", mesh)?["extras"];
+        if extras.get(super::polygons::KEY).is_some() || extras.get(super::seams::KEY).is_some() {
+            let old = self.mesh_editing_metadata(mesh, &self.polygon_parts(mesh)?)?;
+            if old.stale { return Err("原图元的编辑面或 UV 接缝已过期".into()); }
+            faces.extend(old.faces.into_iter().filter(|f| !affected.contains(&f.primitive)));
+            seams.extend(old.seams.into_iter().filter(|(p, _)| !affected.contains(p)));
+        }
+        // 面、UV、接缝和顶点属性指向同一批角。最后一项校验失败也不能留下前几项改动。
+        let mut next = self.clone();
+        let changed = next.replace_mesh_topology_checked(node, mesh, edits, Some(uv), cancel)?;
+        let regrouped = next.set_edit_faces_checked(node, &faces, Some(cancel))?;
+        let marked = next.replace_uv_seams(node, &seams)?;
+        check_cancel(Some(cancel))?;
+        if !changed && !regrouped && !marked { return Ok(false); }
+        *self = next;
+        Ok(true)
     }
 
     fn replace_mesh_topology_checked(&mut self, node: usize, expected_mesh: usize,
-        edits: &[PrimitiveTopologyEdit<'_>], cancel: &AtomicBool) -> Result<bool, String> {
+        edits: &[PrimitiveTopologyEdit<'_>], uv: Option<&[&[Vec<Vec2>]]>, cancel: &AtomicBool) -> Result<bool, String> {
         check_cancel(Some(cancel))?;
         let mesh_index = self.node(node)?.mesh.ok_or("所选节点没有网格")?;
         if mesh_index != expected_mesh {
@@ -187,7 +217,7 @@ impl GlbStructure {
                     if matches!(vertex, VertexSource::MirroredX(_)) { expected.x = -expected.x; }
                     let offset = match vertex {
                         VertexSource::Extruded { .. } => return false, // 挤出已逐角核对顶帽和侧壁。
-                        VertexSource::Offset { offset, .. } => *offset,
+                        VertexSource::Offset { offset, .. } | VertexSource::InterpolatedOffset { offset, .. } => *offset,
                         VertexSource::Beveled(corner) => corner.offset,
                         _ => Vec3::ZERO,
                     };
@@ -198,12 +228,21 @@ impl GlbStructure {
             }
             changed.push((edit, primitive, weights, extrusion, bevel, foreign));
         }
-        if !directions && changed.is_empty() { return Ok(false); }
+        if !directions && changed.is_empty() && uv.is_none() { return Ok(false); }
         let shared = self.mesh_is_shared(mesh_index)?;
         let mut mesh = original_mesh.clone();
         let mut draft = self.json.clone();
         let mut output = self.append_output()?;
         let mut binary = &mut output.bytes;
+        if let Some(layers) = uv {
+            if directions { return Err("方向工具和显式 UV 写入不能共用一笔拓扑改动".into()); }
+            let mut wrote_uv = false;
+            for (edit, values) in edits.iter().zip(layers) {
+                wrote_uv |= self.write_uv_layers(&mut draft, binary, &mut mesh["primitives"][edit.primitive],
+                    edit.expected_positions.len(), edit.positions.len(), values, cancel)?;
+            }
+            if !wrote_uv && changed.is_empty() { return Ok(false); }
+        }
         // 方向工具共用角权重和形态方向写入。翻面还要按新绕序恢复缝的起始角。
         if directions {
             if !smooth::write(self, primitives, edits, &mut mesh, &mut draft, binary)? { return Ok(false); }
@@ -260,6 +299,7 @@ impl GlbStructure {
             for (name, source_index) in attribute_accessors {
                 check_cancel(Some(cancel))?;
                 if name == "POSITION" || name.starts_with("JOINTS_") || name.starts_with("WEIGHTS_")
+                    || (uv.is_some() && name.starts_with("TEXCOORD_"))
                 {
                     continue;
                 }
@@ -425,7 +465,8 @@ impl GlbStructure {
             mesh["primitives"][edit.primitive]["mode"] = json!(4);
         }
         check_cancel(Some(cancel))?;
-        self.stage_topology_seams(mesh_index, &mut mesh, edits)?;
+        // 若调用者同时提交了实际面角和缝，直接使用新映射，避免先按旧拓扑推测。
+        if uv.is_none() { self.stage_topology_seams(mesh_index, &mut mesh, edits)?; }
         publish_node_mesh(&mut draft, node, mesh_index, mesh, shared)?;
         self.adopt_output(draft, output)?;
         Ok(true)
@@ -530,7 +571,8 @@ impl VertexSource {
             Self::Original(index) | Self::MirroredX(index) | Self::Recalculated(index)
             | Self::Flipped(index) | Self::Smooth { source: index, .. }
             | Self::Offset { source: index, .. } => vec![(*index, 1.0)],
-            Self::Interpolated(values) | Self::Reversed(values) => values.clone(),
+            Self::Interpolated(values) | Self::InterpolatedOffset { weights: values, .. }
+            | Self::Reversed(values) => values.clone(),
             Self::Extruded { source, .. } => {
                 if matches!(source.as_ref(), Self::Extruded { .. }) {
                     return Err("挤出顶点不能嵌套来源".into());

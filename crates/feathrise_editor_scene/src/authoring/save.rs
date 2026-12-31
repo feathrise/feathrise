@@ -240,6 +240,7 @@ pub(crate) fn poll_draft_save(
                     || super::terrain_documents::root_vegetation::source(draft)
                         .is_some_and(|source| source.registration_source_hash.is_some())
                     || root_water.registration_required
+                    || draft.scene_name_pending()
                     || draft.boundary_catalog_registration_required; // 两类新入口都通过同一目录原子替换发布。
                 water_catalog_registration_required = root_water.registration_required; // 清脏前冻结真正根水的登记责任。
                 boundary_asset_path = draft.boundaries.as_ref().map(|_| draft.boundary_asset_path());
@@ -252,6 +253,9 @@ pub(crate) fn poll_draft_save(
                     SCENE_MANIFEST_FILE_NAME
                 )); // 保存总会原子写入完整清单，显式重载避免文件监听合并延迟玩法天空交接。
                 manifest_snapshot = Some(draft.manifest.clone()); // 清理环境脏位前冻结本次成功保存的完整正式值。
+                if let Some(index) = draft.scene_index_name.as_mut() {
+                    index.clone_from(&draft.manifest.display_name);
+                }
                 if let Some(hash) = placement_glb_hash {
                     draft.placement_glb_hash = Some(hash); // 只采用本次事务确认落盘的精确版本。
                 }

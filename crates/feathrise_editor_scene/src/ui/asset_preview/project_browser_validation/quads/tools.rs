@@ -35,6 +35,13 @@ fn verify_modifier(bytes: &[u8]) -> Result<Value, String> {
 
 pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: Tool) -> Result<Option<Step>, String> {
     use Tool::*;
+    // 按下与释放之间工具栏会因修改器求值重新布局。只有原按钮确认点击才等下一版；
+    // 未命中的释放仍须核对原文档与面数，再从悬停开始。已受理的切换绝不重发。
+    if let Some((button, next)) = run.author.modifier_release.take()
+        && world.get::<feathrise_editor_ui::EditorButtonClick>(button).is_some_and(|click| click.is_clicked())
+    {
+        return Ok(Some(next));
+    }
     let source = run.assets.join(QUADS);
     let edit = world.resource::<MeshEditState>();
     let animation = world.resource::<AnimationEditorState>();
@@ -62,14 +69,23 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: To
                 Evaluated | Base => {
                     let base = step == Base;
                     if edit.modifiers().is_none_or(|m| m.subdivisions != 1 || m.show_base != base)
-                        || edit.mesh_counts() != Some(if base { QUADRANGLES } else { SUBDIVIDED }) { return Ok(None); }
+                        || edit.mesh_counts() != Some(if base { QUADRANGLES } else { SUBDIVIDED })
+                        || session.is_none_or(|s| s.cursor != run.author.mesh_cursor + if base { 3 } else { 2 })
+                    { return Ok(None); }
                     (MeshEditAction::Modifier(ModifierAction::ToggleBase), if base { Resumed } else { Base })
                 }
                 Remove => (MeshEditAction::Modifier(ModifierAction::Remove), Removed),
                 _ => unreachable!(),
             };
-            let button = validation_mesh_button(world, Some(command));
+            // 修改器求值结束与工具栏恢复可交互可能跨帧，不能把禁用状态下的释放算成操作成功。
+            let button = validation_mesh_button(world, Some(command))
+                .filter(|&id| world.get::<InteractionDisabled>(id).is_none());
+            let target = run.click.map(|(id, _)| id).or(button);
             if !click_entity(world, run, window, button) { return Ok(None); }
+            if matches!(step, Evaluated | Base) {
+                run.author.modifier_release = target.map(|id| (id, Step::Model(next)));
+                return Ok(None);
+            }
             next
         }
         Capture => {

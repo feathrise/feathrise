@@ -387,11 +387,19 @@ impl Writer {
         })
     }
 
-    pub(super) fn protect_retired_extras(&self, json: &Value, partitions: &[GlbSkinPartition<'_>],
+    pub(super) fn protect_retired_extras(&self, json: &Value, roots: impl Iterator<Item = usize>,
         cancel: &AtomicBool) -> Result<(), String> {
-        if partitions.iter().any(|partition| self.entries.contains_key(&partition.node))
-            && let Some(field) = references::opaque_extras(json, cancel)?
-        {
+        let mut retired = BTreeSet::new();
+        let mut changed = false;
+        for root in roots {
+            let Some(entry) = self.entries.get(&root) else { continue; };
+            changed = true;
+            for part in list(entry, "parts")?.iter().skip(1) {
+                active(cancel)?;
+                retired.insert(index_field(part, "node")?);
+            }
+        }
+        if changed && let Some(field) = references::opaque_extras(json, &retired, cancel)? {
             return Err(format!("附加数据 {field} 可能引用旧分片资源，当前无法安全重分片；草稿已保留"));
         }
         Ok(())
@@ -471,11 +479,11 @@ impl Writer {
 
     pub(super) fn finish(
         mut self,
-        source: &mut GlbStructure,
+        source: &GlbStructure,
         draft: Value,
         output: AppendBuffer,
         cancel: &AtomicBool,
-    ) -> Result<(), String> {
+    ) -> Result<GlbStructure, String> {
         let mut staged = source.clone();
         staged.adopt_output(draft, output)?;
         if staged
@@ -499,8 +507,7 @@ impl Writer {
             push(&mut staged.json, "extensionsUsed", json!(EXTENSION));
         }
         active(cancel)?;
-        *source = staged;
-        Ok(())
+        Ok(staged)
     }
 }
 
@@ -568,7 +575,7 @@ pub(super) fn entries(json: &Value) -> Result<&[Value], String> {
     list(extension, "nodes")
 }
 
-fn vertex_count(json: &Value, primitive: &Value) -> Result<usize, String> {
+pub(super) fn vertex_count(json: &Value, primitive: &Value) -> Result<usize, String> {
     let position = index_field(&primitive["attributes"], "POSITION")?;
     index_field(object_at(json, "accessors", position)?, "count")
 }

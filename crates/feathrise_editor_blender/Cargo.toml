@@ -11,12 +11,17 @@ test-support = []
 
 [dependencies]
 bevy = { workspace = true }
+feathrise_editor_animation_model = { workspace = true }
 feathrise_editor_assets = { workspace = true }
 feathrise_editor_file_access = { workspace = true }
+feathrise_editor_glb_model = { workspace = true }
+feathrise_editor_mesh = { workspace = true }
+feathrise_editor_mesh_session = { workspace = true }
 feathrise_editor_project_browser_model = { workspace = true }
 feathrise_scene_content = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 feathrise_scene_glb = { workspace = true }
-feathrise_editor_animation_model = { workspace = true }
-serde_json = { workspace = true }
+feathrise_editor_animation_model = { workspace = true, features = ["runtime_test_support"] }

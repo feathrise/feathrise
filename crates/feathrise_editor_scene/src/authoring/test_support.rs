@@ -116,6 +116,7 @@ pub fn test_heightfield_draft(heights: Arc<Vec<u16>>) -> EditorSceneDraft {
         preserved_asset_paths: Default::default(),
         folder: "scenes/EDGE-TEST".to_owned(),
         placement_glb_hash: None,
+        scene_index_name: None,
         object_folders: Default::default(),
         source_glb_edits: Default::default(),
         glb_deletions: Default::default(),

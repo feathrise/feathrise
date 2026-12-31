@@ -6,6 +6,8 @@ use serde_json::json;
 
 #[path = "structured_targets.rs"]
 mod structured_targets;
+#[path = "uri_tests.rs"]
+mod uri_tests;
 
 fn make_scene(asset_path: &str, scene_id: &str) -> Vec<u8> {
     let node = json!({"name":"实例", "extras":{"feathrise_id":"i",

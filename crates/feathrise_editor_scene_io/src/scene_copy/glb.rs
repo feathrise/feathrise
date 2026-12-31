@@ -6,13 +6,12 @@ use super::{
     filesystem::{self, CopyEntry},
 };
 use feathrise_editor_assets::{
-    files::decode_gltf_uri, glb_metadata, json_fields::AuthoredJsonDocument,
+    files::gltf_uri::GltfUri, glb_metadata, json_fields::AuthoredJsonDocument,
 };
 use serde_json::Value;
-use sha2::{Digest, Sha256};
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::Seek,
     sync::atomic::AtomicBool,
 };
 
@@ -63,13 +62,8 @@ pub(super) fn copy(
     {
         // 新素材相对路径也参与参数化网格摘要。只有原本匹配的配方才随合法路径调整移动摘要。
         let previous = serde_json::from_slice(&json).map_err(|error| error.to_string())?;
-        if let Some(next) = rebound_geometry_hash(
-            &mut input,
-            tail,
-            cancelled,
-            geometry_digest(&previous),
-            geometry_digest(&document),
-            expected,
+        if let Some(next) = feathrise_scene_glb::rebind_scene_uri_geometry_hash(
+            &previous, &document, expected, &mut input, tail, || check_cancelled(cancelled),
         )? {
             document["nodes"][index]["extras"][GEOMETRY_HASH] = Value::String(next);
         }
@@ -102,6 +96,9 @@ fn rebind_scene_root(documents: &Documents, document: &mut Value) -> Result<usiz
         return Err("场景 GLB 格式版本无效".into());
     }
     documents.set_owner(marker, "feathrise_scene_id")?;
+    feathrise_scene_glb::set_scene_glb_name(
+        document, documents.target.id.as_str(), &documents.target.display_name,
+    )?;
     for node in document["nodes"]
         .as_array_mut()
         .ok_or("场景 GLB 缺少节点数组")?
@@ -124,67 +121,6 @@ fn rebind_scene_root(documents: &Documents, document: &mut Value) -> Result<usiz
     Ok(index)
 }
 
-fn geometry_digest(document: &Value) -> Sha256 {
-    let mut hash = Sha256::new();
-    for key in [
-        "buffers",
-        "bufferViews",
-        "accessors",
-        "meshes",
-        "materials",
-        "textures",
-        "images",
-    ] {
-        hash.update(document[key].to_string());
-    }
-    hash
-}
-
-fn rebound_geometry_hash(
-    input: &mut File,
-    tail: u64,
-    cancelled: &AtomicBool,
-    mut old: Sha256,
-    mut next: Sha256,
-    expected: &str,
-) -> Result<Option<String>, String> {
-    let start = input.stream_position().map_err(|error| error.to_string())?;
-    if tail >= 8 {
-        let mut header = [0; 8];
-        input
-            .read_exact(&mut header)
-            .map_err(|error| error.to_string())?;
-        if &header[4..] == b"BIN\0" {
-            let mut remaining = u32::from_le_bytes(header[..4].try_into().unwrap()) as u64;
-            if remaining > tail - 8 {
-                return Err("场景 GLB 二进制块长度无效".into());
-            }
-            let mut buffer = [0; 64 * 1024];
-            while remaining != 0 {
-                check_cancelled(cancelled)?;
-                let size = (buffer.len() as u64).min(remaining) as usize;
-                input
-                    .read_exact(&mut buffer[..size])
-                    .map_err(|error| error.to_string())?;
-                old.update(&buffer[..size]);
-                next.update(&buffer[..size]);
-                remaining -= size as u64;
-            }
-        }
-    }
-    input
-        .seek(SeekFrom::Start(start))
-        .map_err(|error| error.to_string())?;
-    let digest_hex = |digest: Sha256| {
-        digest
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>()
-    };
-    Ok((digest_hex(old) == expected).then(|| digest_hex(next)))
-}
-
 pub(super) fn rewrite_uris(paths: &CopyPaths, entry: &CopyEntry, document: &mut Value) -> bool {
     let mut changed = false;
     for key in ["buffers", "images"] {
@@ -205,51 +141,7 @@ pub(super) fn rewrite_uris(paths: &CopyPaths, entry: &CopyEntry, document: &mut 
 }
 
 fn rebased_uri(paths: &CopyPaths, entry: &CopyEntry, uri: &str) -> Option<String> {
-    let (uri, suffix) = uri
-        .find(['?', '#'])
-        .map_or((uri, ""), |index| uri.split_at(index));
-    let relative = decode_gltf_uri(uri).ok()?;
-    if relative.starts_with('/') || relative.contains([':', '\0', '\\']) {
-        return None;
-    }
-    let source = resolve_relative(&entry.source, &relative)?;
-    let target = paths.rebase(&source).unwrap_or(source);
-    if resolve_relative(&entry.target, &relative).as_deref() == Some(target.as_str()) {
-        return None;
-    }
-    // 文件夹深度不同或链接越过另一个已复制的 SDK 目录时，仍将 URI 指向同一逻辑素材。
-    let (parent, _) = entry.target.rsplit_once('/')?;
-    let common = parent
-        .split('/')
-        .zip(target.split('/'))
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut path = "../".repeat(parent.split('/').count() - common);
-    path.push_str(&target.split('/').skip(common).collect::<Vec<_>>().join("/"));
-    let mut encoded = String::new();
-    for byte in path.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
-            encoded.push(byte as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(encoded, "%{byte:02X}");
-        }
-    }
-    encoded.push_str(suffix);
-    Some(encoded)
-}
-
-fn resolve_relative(owner: &str, relative: &str) -> Option<String> {
-    let (parent, _) = owner.rsplit_once('/')?;
-    let mut components = parent.split('/').collect::<Vec<_>>();
-    for component in relative.split('/') {
-        match component {
-            "" | "." => {}
-            ".." => {
-                components.pop()?;
-            }
-            _ => components.push(component),
-        }
-    }
-    Some(components.join("/"))
+    let uri = GltfUri::parse(&entry.source, uri).ok()??;
+    let target = paths.rebase(&uri.resource);
+    uri.rebased(&entry.target, target.as_deref().unwrap_or(&uri.resource))
 }

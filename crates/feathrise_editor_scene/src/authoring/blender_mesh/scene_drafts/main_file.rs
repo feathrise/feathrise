@@ -61,7 +61,7 @@ impl SaveMain {
             let staged = self.edits.only_path(&relative);
             let frozen = staged.as_ref().map(|edits| SourceGlbSave::prepare(&root, edits)).transpose()?;
             let (_, digest, _, _, bytes) = prepare_main_glb_write(&path, &basis.bytes, MainGlbDraft {
-                relative: &relative, expected, placements: &desired, folders: &self.folders,
+                display_name: &self.manifest.display_name, relative: &relative, expected, placements: &desired, folders: &self.folders,
                 motion: &self.motion, edits: &self.edits,
             })?;
             if let Some(bytes) = bytes {
@@ -242,6 +242,9 @@ fn update_slot(
     change: impl FnOnce(&mut EditorAuthoringSession),
 ) {
     let order = history.order.take();
+    // 外部源在 Blender 原地换代时，若只有重做记录失效，当前场景并未修改，保留各自脏状态。
+    let history_only = slot.session(world).and_then(|session| session.draft.as_ref())
+        .is_some_and(|draft| draft.source_glb_edits.same_working_copy(&history.edits));
     let update = |session: &mut EditorAuthoringSession| {
         let draft = session.draft.as_mut().expect("已核对文档");
         let previous = std::mem::replace(&mut draft.source_glb_edits, history.edits);
@@ -262,6 +265,7 @@ fn update_slot(
             let mut documents = world.resource_mut::<SceneDocuments>();
             let snapshot = documents.parked.get_mut(&slot.scene).expect("已核对停放文档");
             let (dirty, retired) = update(&mut snapshot.session);
+            let dirty = if history_only { snapshot.dirty } else { dirty };
             snapshot.dirty = dirty;
             let order = std::mem::replace(&mut snapshot.history_order, order.expect("已冻结停放标签的历史顺序"));
             (snapshot.session.draft.as_ref().unwrap().manifest.display_name.clone(), dirty, (retired, Some(order)))
@@ -272,7 +276,7 @@ fn update_slot(
         let (dirty, retired) = update(&mut world.resource_mut::<EditorAuthoringSession>());
         let global = world.get_resource::<crate::authoring::GlobalEnvironmentAuthoringState>()
             .is_some_and(|state| state.dirty);
-        if let Some(mut editor) = world.get_resource_mut::<SceneEditorState>() { editor.dirty = dirty || global; }
+        if !history_only && let Some(mut editor) = world.get_resource_mut::<SceneEditorState>() { editor.dirty = dirty || global; }
         (retired, None)
     };
     retire(world, retired);

@@ -67,6 +67,8 @@ pub struct EditorSceneDraft {
     pub(crate) glb_deletions: super::source_glbs::deletion::GlbDeletions,
     /// 存在摘要时，摆放直接写回场景 GLB；摘要来自实际打开的字节。
     pub(crate) placement_glb_hash: Option<String>,
+    /// 主 GLB 打开时目录和清单共同的索引名。草稿显示名可以已采用文件中的新名称。
+    pub(crate) scene_index_name: Option<String>,
     pub(crate) portals: ScenePortalsAsset,
     pub domain: Option<super::domain_documents::SceneDomainDocument>, // 普通场景不定义外部作者正文。
     pub(crate) preserved_asset_paths: Arc<[String]>, // 未安装适配时仍保护原目录登记的文件。
@@ -133,6 +135,25 @@ pub struct EditorSceneDraft {
 }
 
 impl EditorSceneDraft {
+    pub(crate) fn adopt_scene_name(&mut self, name: Option<String>) -> Result<(), String> {
+        if let Some(index) = &self.scene_index_name
+            && index != &self.manifest.display_name
+        {
+            return Err(format!(
+                "场景目录名称“{index}”与清单名称“{}”冲突，请核对后重新打开",
+                self.manifest.display_name
+            ));
+        }
+        if let Some(name) = name {
+            self.manifest.display_name = name;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn scene_name_pending(&self) -> bool {
+        self.scene_index_name.as_ref().is_some_and(|index| index != &self.manifest.display_name)
+    }
+
     pub(crate) fn boundary_asset_path(&self) -> String {
         self.boundary_catalog_path.clone().unwrap_or_else(|| {
             let folder = self.folder.trim_end_matches('/');
@@ -396,7 +417,7 @@ impl EditorAuthoringSession {
     /// 文档暂停只读取固定脏位；完整历史是否含场景命令在后台交接中判定。
     pub(crate) fn has_scene_data_changes(&self) -> bool {
         let draft_dirty = self.draft.as_ref().is_some_and(|draft| {
-            draft.motion.dirty || draft.domain_dirty() || draft.stored_terrain_changes()
+            draft.scene_name_pending() || draft.motion.dirty || draft.domain_dirty() || draft.stored_terrain_changes()
                 || draft.terrain_dirty
                 || draft.surface_dirty
                 || draft.puddles_dirty // 积水编辑同样进入统一关闭与切换场景保存门。
@@ -415,7 +436,7 @@ impl EditorAuthoringSession {
     /// 稀疏高度已经独立落盘后，判断是否还需要继续旧的联合场景保存事务。
     pub(crate) fn has_non_sparse_scene_changes(&self) -> bool {
         let draft_dirty = self.draft.as_ref().is_some_and(|draft| {
-            draft.motion.dirty || draft.domain_dirty() || draft.stored_terrain_changes()
+            draft.scene_name_pending() || draft.motion.dirty || draft.domain_dirty() || draft.stored_terrain_changes()
                 || draft.terrain_dirty
                 || draft.surface_dirty
                 || draft.puddles_dirty

@@ -27,6 +27,13 @@ pub(crate) fn begin_scene_edit(
     if entry.display_name != target.original_name {
         return Err("场景名称已变化，请重新打开资料".into());
     }
+    // 主网格草稿仍以改名前的 GLB 为来源，不能先替换其磁盘版本再让旧草稿覆盖。
+    if name != entry.display_name && entry.placements_glb
+        && session.draft.as_ref().is_some_and(|draft| draft.scene_id == entry.id
+            && draft.source_glb_edits.scene_version(&entry.placements_path()).is_some())
+    {
+        return Err("主场景网格还有未保存的修改，请先保存网格再改场景名".into());
+    }
     persistence.rename_task = Some(SceneEditTask::Queued(Box::new(SceneEditRequest {
         root: workspace_asset_root(), entry, target: target.clone(), name, notes: notes.to_owned(),
     })));
@@ -69,7 +76,17 @@ pub(crate) fn poll_scene_edit(
                 .filter(|draft| draft.scene_id == result.id)
             {
                 draft.manifest.display_name.clone_from(&result.name);
+                if let Some(index) = draft.scene_index_name.as_mut() {
+                    index.clone_from(&result.name);
+                }
                 draft.manifest.notes.clone_from(&result.notes);
+                if let Some((before, after)) = &result.glb_hashes
+                    && draft.placement_glb_hash.as_ref() == Some(before) {
+                    let path = draft.placements_path();
+                    draft.source_glb_edits.accept_scene_rename(&path, before, after);
+                    draft.placement_glb_hash = Some(after.clone());
+                    asset_server.reload(path);
+                }
             }
             if let Some(registry) = registry.as_deref() {
                 if result.name_changed

@@ -7,6 +7,33 @@ use feathrise_scene_content::SceneAssetKind;
 use std::sync::Arc;
 
 #[test]
+fn published_model_invalidates_same_stamp_and_late_inspection() {
+    let mut world = World::new();
+    let path = "gltf/test.glb".to_owned();
+    let mut cache = ThumbnailCache::default();
+    for key in [&path[..], "other.glb"] {
+        cache.insert(key.into(), CacheEntry {
+            source: Ok(source(1)), result: ThumbnailResult::Ready(Handle::default()), used: 1,
+        });
+    }
+    world.insert_resource(current_state());
+    world.insert_resource(cache);
+    world.add_observer(source_changed);
+    world.trigger(feathrise_editor_thumbnails_model::ThumbnailSourceChanged(path.clone()));
+    let mut state = world.remove_resource::<ThumbnailState>().unwrap();
+    let mut cache = world.remove_resource::<ThumbnailCache>().unwrap();
+    let inspect = |epoch| InspectionResult { epoch, sources: vec![(path.clone(), Ok(source(1)))] };
+    adopt_inspection(&mut state, &mut cache, inspect(2));
+    assert!(!cache.contains_key(&path));
+    assert!(matches!(cache["other.glb"].result, ThumbnailResult::Ready(_)));
+    let epoch = state.epoch;
+    adopt_inspection(&mut state, &mut cache, inspect(epoch));
+    assert!(matches!(cache[&path].result, ThumbnailResult::Queued));
+    assert!(state.reload_paths.contains(&path));
+    assert!(!state.job_current(&cache, &job(None)));
+}
+
+#[test]
 fn late_or_closed_page_does_not_adopt_inspection() {
     let mut state = current_state();
     let mut cache = ThumbnailCache::default();

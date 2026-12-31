@@ -149,7 +149,7 @@ impl LaunchTarget {
         Ok(())
     }
 
-    pub(in crate::authoring::blender_mesh) fn after_save(&mut self, world: &World, saved: Option<SavedSource>) {
+    pub(in crate::authoring::blender_mesh) fn after_save(&mut self, world: &World, saved: SavedSource) {
         if let Some(main) = &mut self.main
             && let Ok((draft, _)) = main.scene.current(world)
             && let Some(hash) = draft.placement_glb_hash.clone()
@@ -157,18 +157,8 @@ impl LaunchTarget {
             main.expected = hash;
         }
         self.version = match saved {
-            Some(SavedSource::Sha256(hash)) => SourceVersion::Hash(hash),
-            Some(SavedSource::Bytes(bytes)) => SourceVersion::Saved(bytes),
-            None => {
-                // 只在保存自己的主 GLB 后认领该标签已采用的正式版本。文件行的旧戳不再代表本次保存。
-                if let Some(main) = &self.main
-                    && let Ok((draft, _)) = main.scene.current(world)
-                    && let Some(hash) = draft.placement_glb_hash.clone()
-                {
-                    self.version = SourceVersion::Hash(hash);
-                }
-                return;
-            }
+            SavedSource::Sha256(hash) => SourceVersion::Hash(hash),
+            SavedSource::Bytes(bytes) => SourceVersion::Saved(bytes),
         };
     }
 }
@@ -230,7 +220,12 @@ fn collect_file(world: &mut World, path: PathBuf, stamp: FileEntryStamp) {
         let scene = SceneOrigin::capture(world, &id)?;
         Some(MainSource { scene, relative, expected })
     });
-    submit(world, LaunchTarget { project, root, path, version: SourceVersion::Stamp(stamp), kind: TargetKind::File, main });
+    // GLB 树的文件绑定没有目录戳，仍须和场景树使用同一份主文件摘要。
+    let version = match &main {
+        Some(main) => SourceVersion::StampedHash(stamp, main.expected.clone()),
+        None => SourceVersion::Stamp(stamp),
+    };
+    submit(world, LaunchTarget { project, root, path, version, kind: TargetKind::File, main });
 }
 
 fn submit(world: &mut World, target: LaunchTarget) {
@@ -279,6 +274,45 @@ mod tests {
     use super::*;
     use crate::{authoring::test_heightfield_draft, ui::scene_documents::SceneDocumentSnapshot};
     use feathrise_scene_content::ScenePlacementAssetTarget;
+
+    #[test]
+    fn published_placement_rebinds_the_source_without_resetting_controller_collision_or_new_pose() {
+        use crate::authoring::{EditorCommand, mesh_edit::MeshEditState, placement_batch::PlacementBatchState};
+        use bevy::{ecs::system::SystemState, world_serialization::WorldAsset};
+        let (mut app, _, _) = crate::viewport::placement_move::interaction_tests::app();
+        app.init_asset::<WorldAsset>().init_resource::<MeshEditState>().init_resource::<PlacementBatchState>();
+        let world = app.world_mut();
+        let (scene, basis, latest) = {
+            let mut session = world.resource_mut::<EditorAuthoringSession>();
+            let draft = session.draft.as_mut().unwrap();
+            let record = &mut draft.placements.placements[0];
+            record.asset_target = ScenePlacementAssetTarget::Scene {
+                collision: false, animation_controller: Some("controllers/actor.animation_controller.json".into()),
+            };
+            let basis = record.clone();
+            record.translation[1] += 1.0;
+            record.asset_target = asset_target_with_mesh_collision(&record.asset_target, true).unwrap();
+            (draft.scene_id.clone(), basis, record.clone())
+        };
+        let mut target = LaunchTarget {
+            project: None, root: "fixture".into(), path: "fixture/gltf/test.glb".into(),
+            version: SourceVersion::Current, main: None,
+            kind: TargetKind::Placement(Placement {
+                scene: SceneOrigin::capture(world, &scene).unwrap(),
+                action: BlenderMeshAction { scene_id: scene, placement_id: basis.id.clone() }, index: 0, basis,
+            }),
+        };
+        assert!(matches!(target.placement_state(world), Ok(PlacementState::Active)));
+        let mut author = SystemState::new(world);
+        let path = "scenes/2/models/exported.glb";
+        assert!(super::super::adopt_mesh(world, &mut author, &mut target, path, false).unwrap());
+        let session = world.resource::<EditorAuthoringSession>();
+        let expected = ScenePlacementRecord { asset_path: path.into(), ..latest.clone() };
+        assert_eq!(session.draft.as_ref().unwrap().placements.placements[0], expected);
+        assert!(world.resource::<SceneEditorState>().dirty);
+        assert!(matches!(session.undo.last(), Some(EditorCommand::PlacementChanged { before, after, .. })
+            if before == &latest && after == &expected));
+    }
 
     #[test]
     fn blender_placement_waits_for_the_original_parked_document_and_rejects_a_reopened_tab() {

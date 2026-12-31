@@ -651,6 +651,12 @@ label.height-and-placement	高度与落点	Height and Placement
 help.snap-to-ground-waits-for-a-viewport	吸附地面会等待中央视口单击，并按首次摆放规则命中真实地形。跟随地形会归零离地偏移；固定高度保留模式并采用命中Y。	Snap to Ground waits for a viewport click and uses the same terrain query as placement. Follow Terrain resets the ground offset. Fixed Height uses the hit Y value and keeps the current mode.
 label.follow-terrain	跟随地形	Follow Terrain
 label.fixed-height	固定高度	Fixed Height
+placement.height	高度	Height
+placement.offset	跟随地形 · 离地 {offset} m	Follow Terrain · Offset {offset} m
+placement.size	尺寸	Size
+placement.inherit	继承全局	Inherit
+placement.components	自定义组件	Custom Components
+placement.components.offline	连接工程 3D 后，显示工程注册的组件。	Connect to Project 3D to see registered components.
 label.snap-to-ground	吸附地面	Snap to Ground
 label.rotate-building-90	建筑旋转 90°	Rotate Building 90°
 label.geometry	几何	Geometry
@@ -996,6 +1002,12 @@ animation.events.next	下一事件	Next Event
 animation.events.remove	删除事件	Delete Event
 animation.exit	退出编辑	Exit Edit
 animation.edit	编辑动画	Edit Clip
+animation.scene.open	编辑场景动画	Edit Scene Animation
+animation.scene.copy_id	复制动画 ID	Copy Clip ID
+animation.scene.auto	自动播放	Autoplay
+animation.scene.manual	手动播放	Manual Play
+animation.range.current	当前帧	Frame
+animation.range.end	结束帧	End
 animation.summary	{index}/{count} · {duration}秒	{index}/{count} · {duration}s
 animation.channel.current	当前通道	Active
 animation.channel.bones	骨骼	Bones

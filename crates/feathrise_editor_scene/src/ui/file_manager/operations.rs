@@ -357,7 +357,7 @@ pub(super) fn creation_extension_matches(action: FileAction, value: &str) -> boo
 
 fn submit(state: &mut FileManagerState, operation: FileOperation) {
     let references = match &operation {
-        FileOperation::Rename { .. } | FileOperation::Move { .. } | FileOperation::Relink { .. } => state.asset_root.clone().map(ReferenceUpdate::Inspect),
+        FileOperation::Rename { .. } | FileOperation::Move { .. } | FileOperation::Copy { .. } | FileOperation::Relink { .. } => state.asset_root.clone().map(ReferenceUpdate::Inspect),
         _ => None,
     };
     stage(state, operation, references);

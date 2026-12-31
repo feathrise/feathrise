@@ -17,16 +17,28 @@ pub(in crate::ui) struct PreviewPose {
     parent: Option<Entity>,
     source: Transform,
     applied: Transform,
-    material: bool,
+    material: Option<Entity>,
 }
 
 /// 动画与演出共用摆放的实时活动门。恢复仍只归还原父节点上由本次试播写过的分量。
 #[derive(SystemParam)]
 pub(in crate::ui) struct Roots<'w, 's> {
     pub(in crate::ui) placements: PlacementRoots<'w, 's>,
+    published: Query<'w, 's, &'static crate::ui::mesh_projection::instance_scan::PublishedMeshGroup>,
+    groups: Query<'w, 's, (&'static ChildOf, &'static crate::ui::mesh_projection::NodeSurfaceGroup,
+        &'static Transform), Without<ScenePlacementInstance>>,
     pub(in crate::ui) poses: Query<'w, 's, (
         &'static mut Transform, Option<&'static ChildOf>, Option<&'static InheritedVisibility>,
     ), (With<ScenePlacementInstance>, Without<SceneEditorCamera>)>,
+}
+
+impl Roots<'_, '_> {
+    fn material_root(&self, root: Entity) -> Option<Entity> {
+        // 多图元作者预览只可接管已经整组发布的可视节点。正式根和单图元直接持有目录。
+        let Ok(group) = self.published.get(root) else { return Some(root); };
+        let (parent, owner, pose) = self.groups.get(group.0).ok()?;
+        (owner.node == root && parent.parent() == root && *pose == Transform::IDENTITY).then_some(group.0)
+    }
 }
 
 impl PreviewPose {
@@ -35,11 +47,11 @@ impl PreviewPose {
     ) -> Self {
         let source = *transform;
         transform.set_if_neq(applied);
-        Self { entity, parent: parent.map(ChildOf::parent), source, applied, material: false }
+        Self { entity, parent: parent.map(ChildOf::parent), source, applied, material: None }
     }
 
     pub(in crate::ui) fn restore(self, roots: &mut Roots, materials: &mut SceneMotionMaterialOverrides) {
-        if self.material { materials.apply(self.entity, default()); }
+        if let Some(group) = self.material { materials.apply(group, default()); }
         if let Ok((mut transform, parent, _)) = roots.poses.get_mut(self.entity)
             && parent.map(ChildOf::parent) == self.parent
         {
@@ -98,7 +110,7 @@ pub(in crate::ui) fn sample(track: Option<&SceneMotionTrack>, seconds: f64, reco
     let (translation, rotation_degrees, scale) = track.sample(seconds, base.translation, base.rotation_degrees, base.scale);
     SceneAnimationFramePose {
         translation, rotation_degrees, scale,
-        material: if base.base_material.is_empty() { default() } else { track.material.sample(seconds) },
+        material: if super::supports_material(record) { track.material.sample(seconds) } else { default() },
         ..base
     }
 }
@@ -140,8 +152,12 @@ pub(in crate::ui) fn publish_animation(
     if transform.translation != applied.translation { transform.translation = applied.translation; }
     if transform.rotation != applied.rotation { transform.rotation = applied.rotation; }
     if transform.scale != applied.scale { transform.scale = applied.scale; }
-    materials.apply(root, pose.material);
-    Some(PreviewPose { entity: root, parent, source, applied, material: !pose.material.is_empty() })
+    let material = roots.material_root(root).filter(|_| !pose.material.is_empty());
+    if let Some(old) = previous.and_then(|value| value.material).filter(|old| Some(*old) != material) {
+        materials.apply(old, default());
+    }
+    if let Some(group) = material { materials.apply(group, pose.material); }
+    Some(PreviewPose { entity: root, parent, source, applied, material })
 }
 
 fn publish(
@@ -199,7 +215,16 @@ pub(super) fn apply(
         workbench.seconds = position;
         if ended { workbench.playing = false; }
     }
-    let result = selected.filter(|_| motion_ready).map(|record| sample(motion.get(&record.id), workbench.seconds, record));
+    let result = selected.filter(|_| motion_ready).map(|record| {
+        let mut pose = sample(motion.get(&record.id), workbench.seconds, record);
+        if pose.base_material.is_empty() && super::supports_material(record)
+            && let Some(group) = root_for(record, scene, &session, &index, &roots)
+                .and_then(|root| roots.material_root(root))
+        {
+            pose.base_material = materials.base(group);
+        }
+        pose
+    });
     workbench.sampled = result;
     let selected_id = selected.map(|record| record.id.as_str());
     for track in motion.tracks() {
@@ -274,6 +299,39 @@ mod tests {
         app.world_mut().run_system_once(apply).unwrap();
         assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::new(2.0, 4.0, 4.0));
         (app, root, scene, clip)
+    }
+
+    #[test]
+    fn direct_mesh_preview_only_overrides_keyed_or_edited_channels() {
+        use feathrise_scene_content::{SceneMotionKey, SceneMotionMaterialSample};
+        let (mut app, _, scene, _) = fixture();
+        let mut record = crate::viewport::placement_move::interaction_tests::record();
+        record.asset_target = ScenePlacementAssetTarget::Mesh {
+            mesh: 5, materials: [Some(0), Some(1)].repeat(3).into(), collision: true,
+        };
+        let mut track = SceneMotionTrack {
+            placement_id: record.id.clone(), duration_seconds: 2.0, playback: default(), position: vec![],
+            rotation: vec![], scale: vec![], curves: default(), material: default(), supports_material: true, collider: None,
+        };
+        let mut workbench = app.world_mut().resource_mut::<Workbench>();
+        let base = SceneMotionMaterialSample { color: Some([0.2, 0.3, 0.4]), roughness: Some(0.7) };
+        let mut pose = sample(Some(&track), 1.0, &record);
+        pose.base_material = base;
+        workbench.sampled = Some(pose);
+        let shown = workbench.pose_for(&record, &scene).unwrap();
+        assert_eq!(shown.color(), base.color);
+        assert!(shown.material.is_empty(), "首图元的显示值不能直接覆盖其他图元");
+        track.material.roughness.push(SceneMotionKey { time: 1.0, value: [0.1, 0.0, 0.0] });
+        let mut pose = sample(Some(&track), 1.0, &record);
+        pose.base_material = base;
+        workbench.sampled = Some(pose);
+        let shown = workbench.pose_for(&record, &scene).unwrap();
+        assert_eq!(shown.roughness(), Some(0.1));
+        assert_eq!(shown.material.color, None);
+        assert!(workbench.set_material_color(&scene, &record.id, [0.2, 0.6, 0.4]));
+        assert_eq!(workbench.pose_for(&record, &scene).unwrap().material.color, Some([0.2, 0.6, 0.4]));
+        record.asset_target = ScenePlacementAssetTarget::Scene0;
+        assert!(sample(Some(&track), 1.0, &record).material.is_empty());
     }
 
     #[test]

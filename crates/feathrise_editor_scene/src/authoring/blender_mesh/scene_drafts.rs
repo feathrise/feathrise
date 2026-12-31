@@ -3,14 +3,14 @@
 use std::{path::{Path, PathBuf}, sync::Arc};
 
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready}};
-use feathrise_editor_project_browser_model::file_operations::platform_path;
+use feathrise_editor_file_access::receipt_relative_path;
+use feathrise_editor_project_browser_model::file_operations::path_key;
 use feathrise_editor_scene_model::io::SceneIo;
 use feathrise_scene_content::{ContentAuthorLock, SceneId, ScenePlacementsAsset, authoring_io::bytes_hash};
 use feathrise_scene_save::authoring_transaction::commit_prepared_writes_checked;
 
 use crate::{authoring::{
     AuthoringRetirement, EditorAuthoringSession, EditorSceneDraft,
-    files::asset_path_collision_key,
     load::MainSceneGlb,
     placement_deletion::PreparedPlacementDeletions,
     resources::PlacementPreviewHandoffSnapshot,
@@ -112,18 +112,8 @@ fn open_drafts(world: &World) -> impl Iterator<Item = (Slot, &EditorAuthoringSes
     active.into_iter().chain(parked)
 }
 
-fn relative_path(root: &Path, path: &Path) -> Option<String> {
-    let (root, path) = (platform_path(root), platform_path(path));
-    let root_parts = root.components().count();
-    let ancestor = path.ancestors().find(|part| part.components().count() == root_parts)?;
-    if asset_path_collision_key(ancestor) != asset_path_collision_key(&root) { return None; }
-    let relative = path.strip_prefix(ancestor).ok()?.to_str()?.replace('\\', "/");
-    (!relative.is_empty()).then_some(relative)
-}
-
-fn matches_path(actual: &str, wanted: &str) -> bool {
-    actual == wanted || cfg!(windows)
-        && asset_path_collision_key(Path::new(actual)) == asset_path_collision_key(Path::new(wanted))
+pub(super) fn matches_path(actual: &str, wanted: &str) -> bool {
+    actual == wanted || path_key(Path::new(actual)) == path_key(Path::new(wanted))
 }
 
 fn main_path(draft: &EditorSceneDraft, relative: &str) -> Option<String> {
@@ -133,7 +123,7 @@ fn main_path(draft: &EditorSceneDraft, relative: &str) -> Option<String> {
 }
 
 pub(super) fn source_scene(world: &World, root: &Path, path: &Path) -> Option<(SceneId, String)> {
-    let relative = relative_path(root, path)?;
+    let relative = receipt_relative_path(root, path)?;
     open_drafts(world).find_map(|(slot, session, _)|
         Some((slot.scene, main_path(session.draft.as_ref()?, &relative)?)))
 }
@@ -201,7 +191,7 @@ pub(super) struct Inspection {
 
 /// 盘点只按一次打开请求和一个目标路径展开。主场景摆放分帧捕获后在后台和磁盘比对。
 pub(super) fn inspect(world: &World, root: &Path, path: &Path) -> Result<Inspection, String> {
-    let relative = relative_path(root, path);
+    let relative = receipt_relative_path(root, path);
     let mut inspection = Inspection {
         root: root.to_owned(), model_receipt: None, relative: relative.clone(), active: active_revision(world),
         parked: world.get_resource::<SceneDocuments>().map(|documents| documents.parked.revision().clone()),
@@ -227,14 +217,49 @@ pub(super) fn inspect(world: &World, root: &Path, path: &Path) -> Result<Inspect
                 if inspection.capture.is_some() { return Err("多个场景文档使用同一个主 GLB".into()); }
                 inspection.capture = Some(MainCapture { owner: slot, path, placement: PlacementSaveCapture::default() });
             }
-        } else if let Some(path) = draft.source_glb_edits.paths()
-            .find(|path| matches_path(path, &relative)) {
+        } else {
+            // 一笔联合变更全部撤销后，两份工作副本都可能为空，重做仍会同时写两个来源。
+            main_file::verify_history(session, &relative, false)?;
+            let mut staged = draft.source_glb_edits.paths().filter(|path| matches_path(path, &relative));
+            let Some(path) = staged.next() else { continue; };
+            if staged.next().is_some() { return Err("场景内有多个路径别名指向同一 GLB 草稿，不能分别写入".into()); }
             inspection.versions.push(FileVersion::capture(world, session, path, false));
-            main_file::verify_history(session, path, false)?;
             inspection.owners.push(Owner { slot, path: path.clone(), main_file: false });
         }
     }
     Ok(inspection)
+}
+
+/// 原地出件或保存确认已改写文件，才失效外链的旧重做版本。未写盘退出、取消、单件另存均不清历史。
+pub(super) fn poll_external_history(
+    world: &mut World, root: &Path, path: &Path, history: &mut HistoryPreparation,
+) -> Option<Result<(), String>> {
+    // 标签后台切换时历史暂时不在活动或停放槽；关闭请求本身不妨碍采用，不能与保存门互等。
+    if world.get_resource::<SceneDocuments>().is_some_and(|docs| docs.history_task.is_some() || docs.pending_history.is_some()) {
+        return None;
+    }
+    let Some(relative) = receipt_relative_path(root, path) else { return Some(Ok(())); };
+    let mut owners = Vec::new();
+    for (slot, session, _) in open_drafts(world) {
+        let Some(draft) = &session.draft else { continue; };
+        if main_path(draft, &relative).is_some() { continue; } // 主场景采用会连同摆放、目录和动画一起整理。
+        if !session.undo.touches_glb_source(&relative) && !session.redo.touches_glb_source(&relative) { continue; }
+        if session.saving { return None; }
+        if draft.source_glb_edits.paths().any(|p| matches_path(p, &relative)) {
+            return Some(Err("接收 Blender 导出时发现新源草稿，已保留当前版本".into()));
+        }
+        owners.push(Owner { slot, path: relative.clone(), main_file: false });
+    }
+    let prepared = history.poll(world, &owners, None)?;
+    Some(prepared.and_then(|()| {
+        for owner in &owners {
+            main_file::verify_preview_source(world, &owner.slot, &owner.path)?;
+        }
+        for (owner, prepared) in owners.iter().zip(history.take()) {
+            main_file::retire_source_draft(world, &owner.slot, &owner.path, prepared)?;
+        }
+        Ok(())
+    }))
 }
 
 impl Inspection {

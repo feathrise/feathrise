@@ -9,6 +9,7 @@ use std::{
 
 mod summary;
 pub use summary::{GlbSummary, read_summary};
+pub use feathrise_editor_core::GLB_FIELDS_JSON;
 
 pub const MAX_MODEL_BYTES: u64 = 256 * 1024 * 1024;
 

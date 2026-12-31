@@ -4,6 +4,8 @@ use super::*;
 use crate::build_artifacts::{self, PublishedBundle, RuntimeFile};
 use std::{fs, path::PathBuf, sync::mpsc};
 
+mod model_assets;
+
 pub(super) struct Fixture {
     root: PathBuf,
     pub(super) project: Project,

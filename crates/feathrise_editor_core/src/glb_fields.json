@@ -1,0 +1,65 @@
+{
+  "revision": 1,
+  "owners": {
+    "root": {
+      "feathrise_object_folders": {"mode": "property"},
+      "feathrise_object_folder_parents": {"mode": "property"},
+      "feathriseBoneCollections": {"mode": "collections"},
+      "feathriseRig": {"mode": "rig"}
+    },
+    "asset": {
+      "feathriseHumanoidMappings": {"mode": "profiles"}
+    },
+    "nodes": {
+      "feathrise_scene_id": {"mode": "identity", "transfer": "scene"},
+      "feathrise_scene_version": {"mode": "identity", "versions": [2], "transfer": "scene"},
+      "feathrise_geometry_hash": {"mode": "geometry", "transfer": "scene"},
+      "feathrise_id": {"mode": "identity", "transfer": "scene"},
+      "feathrise_placement": {"mode": "jsonString", "transfer": "scene"},
+      "feathrise_builtin": {"mode": "jsonString", "transfer": "scene"},
+      "feathrise_builtin_mesh": {"mode": "geometry", "transfer": "scene"},
+      "feathrise_builtin_source": {"mode": "jsonString", "transfer": "local"},
+      "feathrise_collision": {"mode": "property", "transfer": "scene"},
+      "feathrise_rect_light": {"mode": "property", "transfer": "scene"},
+      "feathrise_wind_zone": {"mode": "property", "transfer": "scene"},
+      "feathrise_motion_collider": {"mode": "property", "transfer": "scene"},
+      "feathrise_scene_animation": {"mode": "property", "transfer": "scene"},
+      "feathrise_scene_animation_draft": {"mode": "draft"},
+      "feathrise_scene_animation_drafts": {"mode": "drafts"},
+      "feathrise_empty_placement_slot": {"mode": "property", "transfer": "scene"},
+      "feathrise_folder": {"mode": "property", "transfer": "bool"},
+      "feathrise_joint": {"mode": "property", "transfer": "local"},
+      "feathrise_joint_bridge": {"mode": "property", "transfer": "local"},
+      "feathriseJoint": {"mode": "property", "transfer": "local"},
+      "feathriseJointLimit": {"mode": "property", "transfer": "local"},
+      "feathriseGarment": {"mode": "property", "transfer": "local"},
+      "feathrise_mesh_properties": {"mode": "property", "transfer": "local"}
+    },
+    "animations": {
+      "feathriseEvents": {"mode": "clip", "transfer": "local"},
+      "feathriseRigBaked": {"mode": "clip", "transfer": "bool"},
+      "feathrise_clip_id": {"mode": "clip", "transfer": "local"},
+      "feathrise_scene_animation": {"mode": "clip", "transfer": "local"},
+      "feathrise_duration": {"mode": "clip", "transfer": "local"},
+      "feathrise_autoplay": {"mode": "clip", "transfer": "local"},
+      "feathrise_playback": {"mode": "clip", "transfer": "local"},
+      "feathrise_motion_triggers": {"mode": "clip"},
+      "feathrise_source_extras": {"mode": "clip"},
+      "feathrise_material_tracks": {"mode": "tracks", "transfer": "local"}
+    },
+    "meshes": {
+      "feathriseTopology": {"mode": "geometry", "versions": [1], "transfer": "local"},
+      "feathriseUvSeams": {"mode": "geometry", "versions": [1], "transfer": "local"},
+      "feathriseModifiers": {"mode": "bufferRefs", "versions": [1, 2], "transfer": "local"}
+    },
+    "materials": {
+      "feathriseMaterialNodes": {"mode": "material", "versions": [1], "transfer": "local"}
+    },
+    "extensions": {
+      "FEATHRISE_skin_partitions": {"mode": "bufferRefs", "versions": [1]}
+    },
+    "nodeExtensions": {
+      "FEATHRISE_rigging_stage": {"mode": "staging"}
+    }
+  }
+}

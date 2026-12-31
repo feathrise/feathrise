@@ -3,7 +3,7 @@
 use super::*;
 use std::{collections::{BTreeMap, HashMap}, sync::atomic::{AtomicBool, Ordering}};
 
-/// 每个顶点按四个 u16 关节索引和四个 f32 权重交错排列。
+/// 每组按全部顶点排列，组内每个顶点为四个 u16 关节索引和四个 f32 权重。不得省略原有影响组。
 pub struct GlbWeightUpdate<'a> {
     /// 网格可由不同节点及蒙皮共同引用；只修改本节点的作者数据。
     pub node: usize,
@@ -89,8 +89,9 @@ impl GlbStructure {
         let mut edited = BTreeMap::<usize, (usize, Value)>::new();
         for update in updates {
             active(cancel)?;
-            if !seen.insert((update.node, update.primitive))
-                || update.count.checked_mul(24) != Some(update.bytes.len())
+            let width = update.count.checked_mul(24).filter(|&n| n > 0).ok_or("权重图元顶点数量无效")?;
+            if !seen.insert((update.node, update.primitive)) || update.bytes.is_empty()
+                || update.bytes.len() % width != 0
             { return Err("权重图元重复或数据长度无效".into()); }
             let node = object_at(&self.json, "nodes", update.node)?;
             if index_field(node, "mesh")? != update.mesh || index_field(node, "skin")? != update.skin {
@@ -107,12 +108,30 @@ impl GlbStructure {
                     return Err("草稿顶点数与原图元不一致".into());
                 }
             }
-            let (joints, weights) = append_weight_set(&mut json, &mut output, update.bytes, update.count, cancel)?;
+            let channels = attributes.keys().filter(|k| k.starts_with("JOINTS_") || k.starts_with("WEIGHTS_")).count();
+            if channels % 2 != 0 || channels / 2 > update.bytes.len() / width {
+                return Err("权重写入没有保留全部关节影响组".into());
+            }
             let (source, draft) = edited.entry(update.node).or_insert_with(|| (update.mesh, mesh.clone()));
             if *source != update.mesh { return Err("同一节点的网格身份不一致".into()); }
-            let attributes = &mut draft["primitives"][update.primitive]["attributes"];
-            attributes["JOINTS_0"] = json!(joints);
-            attributes["WEIGHTS_0"] = json!(weights);
+            let target = &mut draft["primitives"][update.primitive]["attributes"];
+            for (set, bytes) in update.bytes.chunks_exact(width).enumerate() {
+                let (joints, weights) = append_weight_set(&mut json, &mut output, bytes, update.count, cancel)?;
+                for (prefix, index) in [("JOINTS", joints), ("WEIGHTS", weights)] {
+                    let field = format!("{prefix}_{set}");
+                    if set < channels / 2 {
+                        let old = index_value(attributes.get(&field).ok_or("原蒙皮影响组编号不连续")?)?;
+                        let source = object_at(&self.json, "accessors", old)?;
+                        if index_field(source, "count")? != update.count || source.get("extensions").is_some() {
+                            return Err("原蒙皮访问器长度或扩展无法安全迁移".into());
+                        }
+                        for key in ["name", "extras"] {
+                            if let Some(value) = source.get(key) { json["accessors"][index][key] = value.clone(); }
+                        }
+                    }
+                    target[field] = json!(index);
+                }
+            }
         }
         // 计数包含未显示场景的节点。一次线性扫描保护所有共享网格与蒙皮引用。
         let mut references: HashMap<usize, usize> = edited.values().map(|(mesh, _)| (*mesh, 0)).collect();
@@ -199,6 +218,12 @@ impl GlbStructure {
         }
         active(cancel)?;
         // 首 buffer 是外链时由公共编码器新增 data URI，不改变原索引或写回外部文件。
-        self.adopt_output(json, output)
+        let mut draft = self.clone();
+        draft.adopt_output(json, output)?;
+        if let Some((marker, hash)) = self.native_scene_hash(&draft, updates[0].node)? {
+            draft.set_node_extra(marker, "feathrise_geometry_hash", Some(hash))?;
+        }
+        *self = draft;
+        Ok(())
     }
 }

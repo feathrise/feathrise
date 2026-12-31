@@ -128,6 +128,22 @@ impl CheckedFolder<'_> {
 
     fn read(&self, folder: &Path, visible_layer: bool) -> Result<DirectoryLayer, String> {
         check_cancelled(self.cancelled)?;
+        match std::fs::read_dir(folder) {
+            Ok(entries) => self.read_entries(folder, visible_layer, entries),
+            Err(_) if !visible_layer && matches!(self.scope, FolderScope::ProjectDiscovery { .. }) => {
+                // 目录可能禁止列举，但允许按已知名称访问清单。
+                Ok(DirectoryLayer {
+                    has_manifest: directory_has_manifest(folder, self.manifest_names()),
+                    ..Default::default()
+                })
+            }
+            Err(error) => Err(format!("读取{}目录{}失败：{error}", self.scope.entry_label(), folder.display())),
+        }
+    }
+
+    fn read_entries(&self, folder: &Path, visible_layer: bool,
+        directory: impl IntoIterator<Item = std::io::Result<std::fs::DirEntry>>,
+    ) -> Result<DirectoryLayer, String> {
         let scope = self.scope;
         let root = self.root;
         let root_label = scope.root_label();
@@ -138,17 +154,6 @@ impl CheckedFolder<'_> {
             discovery_system_directories(folder, std::env::consts::OS)
         } else {
             &[]
-        };
-        let directory = match std::fs::read_dir(folder) {
-            Ok(directory) => directory,
-            Err(_) if discovery && !visible_layer => {
-                // 目录可能禁止列举，但允许按已知名称访问清单。
-                return Ok(DirectoryLayer {
-                    has_manifest: directory_has_manifest(folder, manifest_names),
-                    ..Default::default()
-                });
-            }
-            Err(error) => return Err(format!("读取{entry_label}目录{}失败：{error}", folder.display())),
         };
         let mut layer = DirectoryLayer::default();
         let mut incomplete = false;
@@ -206,6 +211,7 @@ impl CheckedFolder<'_> {
                     incomplete = true;
                     continue;
                 }
+                Err(error) if entry_vanished(&path, &error) => continue,
                 Err(error) => return Err(format!("读取{}元数据失败：{error}", path.display())),
             };
             // 递归筛选不跟随重解析点，避免循环、重复目录和目录范围意外扩张。
@@ -220,7 +226,11 @@ impl CheckedFolder<'_> {
             }
             // 工程选择只交回路径，宿主打开时另行校验；只读浏览磁盘时避免逐项打开受保护目录。
             if !discovery {
-                let resolved = path.canonicalize().map_err(|error| format!("解析{}失败：{error}", path.display()))?;
+                let resolved = match path.canonicalize() {
+                    Ok(resolved) => resolved,
+                    Err(error) if entry_vanished(&path, &error) => continue,
+                    Err(error) => return Err(format!("解析{}失败：{error}", path.display())),
+                };
                 if !resolved.starts_with(root) {
                     return Err(format!("{entry_label}目录项越过{root_label}根：{}", path.display()));
                 }
@@ -547,6 +557,15 @@ fn discovery_system_directories(folder: &Path, os: &str) -> &'static [&'static s
     }
 }
 
+/// 目录枚举后，场景保存可能把暂存文件原子改名。只跳过确实消失的目录项，
+/// 不把断链、权限错误或整个目录丢失当成正常的空结果。
+fn entry_vanished(path: &Path, error: &std::io::Error) -> bool {
+    error.kind() == std::io::ErrorKind::NotFound
+        && std::fs::symlink_metadata(path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        && path.parent().is_some_and(|folder| std::fs::symlink_metadata(folder)
+            .is_ok_and(|metadata| metadata.is_dir() && !is_link(&metadata)))
+}
+
 fn is_link(metadata: &Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -560,6 +579,40 @@ fn is_link(metadata: &Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scene_save_renaming_a_listed_stage_does_not_hide_the_cinematic() {
+        use std::{fs, io::ErrorKind, time::{SystemTime, UNIX_EPOCH}};
+        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().canonicalize().unwrap()
+            .join(format!("feathrise-scan-{}-{nonce}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let stage = root.join(".scene.scene_manifest.json.scene-save-27608-8-1.stage");
+        let manifest = root.join("scene.scene_manifest.json");
+        let cinematic = root.join("intro.cinematic.json");
+        fs::write(&stage, b"{}").unwrap();
+        fs::write(&cinematic, b"{}").unwrap();
+        let folder = CheckedFolder { root: &root, asset_root: Some(&root), scope: FolderScope::Assets, cancelled: None };
+        // 先冻结系统枚举结果，再发布新文件。Windows 深层枚举可返回旧元数据，
+        // 此时只有随后校验真实路径才能观察到文件消失。
+        let list = || fs::read_dir(&root).unwrap().collect::<Vec<_>>();
+        let visible = list();
+        let nested = list();
+        fs::rename(&stage, &manifest).unwrap();
+        for (top, entries) in [(true, visible), (false, nested)] {
+            let layer = folder.read_entries(&root, top, entries).unwrap();
+            assert_eq!(layer.entries.len(), 1);
+            assert_eq!(layer.entries[0].path, cinematic);
+        }
+        assert_eq!(folder.read(&root, true).unwrap().entries.len(), 2);
+        assert!(!entry_vanished(&stage, &ErrorKind::PermissionDenied.into()));
+        assert!(!entry_vanished(&manifest, &ErrorKind::NotFound.into()));
+        fs::remove_file(cinematic).unwrap();
+        fs::remove_file(manifest).unwrap();
+        fs::remove_dir(&root).unwrap();
+        assert!(!entry_vanished(&stage, &ErrorKind::NotFound.into()));
+        assert!(folder.read(&root, true).is_err());
+    }
 
     #[test]
     fn asset_extensions_have_typed_editor_roles() {

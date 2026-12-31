@@ -276,6 +276,38 @@ fn rename_updates_track_labels_and_failed_edits_do_not_replace_the_document() {
 }
 
 #[test]
+fn world_rest_keeps_children_bindings_and_curves_and_profile_swap_uses_original_names() {
+    let mut glb = source(true, true).source_structure().clone();
+    glb.json["asset"]["extras"]["feathriseHumanoidMappings"] = json!({
+        "source":{"a":["Arm","Arm"],"b":["Hand","Palm"],"c":["",""]}
+    });
+    let doc = load(glb.encode().unwrap());
+    let new_world = Mat4::from_rotation_translation(Quat::from_rotation_x(0.5), Vec3::Y);
+    let moved = edit(&doc, RestWorld { node: 1, world: new_world });
+    unchanged(&doc, &moved);
+    assert!(moved.source_structure().node_world_matrix(1).unwrap().abs_diff_eq(new_world, 1e-6));
+    let renamed = edit(&moved, RenameSet { names: vec![(1, "Palm".into()), (2, "Arm".into())] });
+    unchanged(&doc, &renamed);
+    assert_eq!(renamed.source_structure().json()["asset"]["extras"]["feathriseHumanoidMappings"]["source"],
+        json!({"a":["Arm","Palm"],"b":["Hand","Arm"],"c":["",""]}));
+    let extra = Mat4::from_translation(Vec3::new(2., 1., 0.));
+    let added = edit(&renamed, AddWorld { parent: 2, name: "Ext".into(), world: extra });
+    assert!(added.source_structure().node_world_matrix(5).unwrap().abs_diff_eq(extra, 1e-6));
+    unchanged(&doc, &edit(&added, Delete {node: 5}));
+    rejected(&renamed, [RestWorld { node: 1, world: Mat4::from_scale(Vec3::splat(2.)) }]);
+}
+
+#[test]
+fn deleting_unused_joint_preserves_profile_until_target_is_explicitly_reassigned() {
+    let mut glb = source(false, false).source_structure().clone();
+    glb.edit_joint(Reparent {node:2, parent:Some(0)}).unwrap();
+    glb.json["asset"]["extras"]["feathriseHumanoidMappings"] = json!({"src":{"a":["Arm","Arm"]}});
+    let saved = glb.encode().unwrap();
+    assert!(glb.edit_joint(Delete {node:1}).unwrap_err().contains("人形映射"));
+    assert_eq!(glb.encode().unwrap(), saved);
+}
+
+#[test]
 fn rest_and_reparent_protect_the_animated_chain_and_only_accept_exact_conversions() {
     let doc = source(true, true);
     let rest = |translation| Rest {node:1, translation, rotation:Quat::from_rotation_x(0.7)};

@@ -1,10 +1,10 @@
 //! 带骨架、形态键和动画的 GLB 通过公共点边面工作台建模，并核对真实渲染与落盘。
 
-use super::{Run, author::{self, Fixture}, asset_row, capture, click, click_animation, click_entity, evidence::sha256, key, move_cursor, skin_pick, visible};
+use super::{Run, author::{self, Fixture, cursor_ready}, asset_row, capture, click, click_animation, click_entity, evidence::sha256, key, move_cursor, skin_pick, visible};
 use super::super::{gltf_tree, types::AssetPreviewCanvas};
 use crate::{
     authoring::mesh_edit::{MeshEditState, MeshElementKind},
-    standalone::validation_fixture::{canvas_sampled_cursor, key_state},
+    standalone::validation_fixture::key_state,
     ui::sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarState, SceneEditorSidebarTabButton},
 };
 use bevy::{
@@ -81,12 +81,6 @@ pub(super) fn source_unchanged(run: &mut Run, message: &'static str) -> Result<b
     let Some(result) = run.skin.readback.as_mut().and_then(check_ready) else { return Ok(false); };
     run.skin.readback = None;
     result.map(|_| true)
-}
-
-fn cursor_ready(world: &mut World, window: Entity, cursor: DVec2) -> bool {
-    if canvas_sampled_cursor::<AssetPreviewCanvas>(world, window, cursor) { return true; }
-    move_cursor(world, window, cursor.round());
-    false
 }
 
 pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: Stage) -> Result<Option<Stage>, String> {
@@ -245,7 +239,7 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, stage: S
             Stage::Move
         }
         Stage::Move | Stage::MoveAgain => {
-            if !world.resource::<MeshEditState>().moving() { return Ok(None); }
+            if !world.resource::<MeshEditState>().validation_move_anchored() { return Ok(None); }
             if stage == Stage::Move {
                 let pick = run.skin.pick.as_ref().ok_or("缺少静置形态拾取目标")?;
                 let Some(error) = skin_pick::handle_error(world, pick.world) else { return Ok(None); };

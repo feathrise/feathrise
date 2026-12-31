@@ -132,6 +132,29 @@ fn read_model(path: &Path) -> AnimationDocument {
     AnimationDocument::from_glb_bytes(path, fs::read(path).unwrap()).unwrap()
 }
 
+#[test]
+fn standard_scene_name_loads_external_change_without_writing_indices() {
+    let dir = project();
+    let root = &dir.0;
+    let request = validated_creation_request("新院", "", "", "", NewSceneTerrainMode::Empty).unwrap();
+    (SCENE_IO.create)(root, request).unwrap();
+    let scene = entry(root, "新院");
+    let path = root.join(scene.placements_path());
+    let original = fs::read(&path).unwrap();
+    let manifest = fs::read(root.join(scene.manifest_path())).unwrap();
+    let catalog = fs::read(root.join(SCENE_CATALOG_ASSET_PATH)).unwrap();
+    assert_eq!(load(root, &scene).unwrap().standard_scene_name.as_deref(), Some("新院"));
+    let external = feathrise_scene_glb::sync_scene_glb_names(&original, scene.id.as_str(), "外部改名")
+        .unwrap().unwrap();
+    fs::write(&path, &external).unwrap();
+    let opened = load(root, &scene).unwrap();
+    assert_eq!(opened.standard_scene_name.as_deref(), Some("外部改名"));
+    assert_eq!(opened.placement_glb_hash, Some(bytes_hash(&external)));
+    assert_eq!(fs::read(&path).unwrap(), external);
+    assert_eq!(fs::read(root.join(scene.manifest_path())).unwrap(), manifest);
+    assert_eq!(fs::read(root.join(SCENE_CATALOG_ASSET_PATH)).unwrap(), catalog);
+}
+
 /// 用正式创建和保存入口生成带真实动画二进制、私有摆放和外链图片的主文件。
 fn saved_scene(root: &Path) -> SceneCatalogEntry {
     let request = validated_creation_request("新院", "", "", "", NewSceneTerrainMode::Empty).unwrap();

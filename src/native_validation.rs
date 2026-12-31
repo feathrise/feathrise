@@ -17,6 +17,9 @@ mod material_import;
 #[path = "native_validation_geometry.rs"]
 mod geometry;
 #[cfg(windows)]
+#[path = "native_validation_blender.rs"]
+mod blender;
+#[cfg(windows)]
 #[path = "native_validation_scene_mesh.rs"]
 mod scene_mesh;
 #[path = "native_validation_environment.rs"]
@@ -318,6 +321,10 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                     return Err("工程运行未通过原F12返回处理器完成回程".into());
                 }
                 verify_placement(&game, proof)?;
+                if blender_mesh {
+                    let evidence = blender::visible_step(&output, &work.join("game-f12"), &proof["blender_mesh"], &game)?;
+                    steps.push(json!({"stage":"blender_visible_step","passed":true,"report":evidence}));
+                }
                 verify_game_presets(&game, presets)?;
                 verify_scene_tools(root, &game, &proof["scene_tools"])?;
                 if !mesh_roundtrip { author_tools::verify(root, &game, &proof["author_tools"])?; }

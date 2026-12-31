@@ -235,19 +235,13 @@ fn process_job(
                         work.source_path, primitive.parent_mesh_index, primitive.index
                     )
                 });
-            let material_path = primitive
-                .material
-                .as_ref()
-                .and_then(Handle::path)
-                .map(|path| format!("{path}/std"))
-                .unwrap_or_else(|| format!("{}#DefaultMaterial/std", work.source_path));
             let part_id = u32::try_from(work.mesh_parts.len())
                 .map_err(|_| "单个GLTF的Mesh部件数量超过u32数据格式范围".to_owned())?;
             work.mesh_parts.push(MeshPresetPart {
                 part_id,
                 mesh_path: mesh_path.clone(),
                 mesh_derivation: MeshPresetMeshDerivation::Direct, // 新导入的作者几何默认原样使用，派生代理由详细编辑器显式开启。
-                material_path,
+                material_path: String::new(), // 新部件跟随源图元。仅作者明确选材质时才固定路径。
                 material_overrides: MeshPresetMaterialOverrides::default(), // 不猜 GLTF 材质需要 Alpha 或双面覆盖。
                 transform: part_transform,
                 casts_shadow: true,

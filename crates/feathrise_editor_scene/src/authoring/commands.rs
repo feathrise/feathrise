@@ -95,8 +95,8 @@ pub enum EditorCommand {
         before: super::source_glbs::SourceGlbEdits,
         after: super::source_glbs::SourceGlbEdits,
         bytes: usize,
-        /// 同时修改两份文件的来源，单文件交接据此保护跨文件撤销。
-        coupled: Option<[String; 2]>,
+        /// 只登记这笔命令实际改变的路径。即使撤销后草稿为空，也要保护重做中的来源。
+        sources: Arc<[String]>,
     },
     /// 显式建筑整平把placement与真实GLB顶点差分绑定为一条不可拆分事务。
     BuildingTerrainChanged(Box<BuildingTerrainChange>), // Box避免扩大每条普通历史命令的栈尺寸。
@@ -192,10 +192,10 @@ impl feathrise_editor_scene_model::history::HistoryEntry for EditorCommand {
         }
     }
 
-    fn coupled_sources(&self) -> Option<&[String; 2]> {
+    fn glb_sources(&self) -> &[String] {
         match self.unscoped() {
-            Self::SourceGlbsChanged { coupled, .. } => coupled.as_ref(),
-            _ => None,
+            Self::SourceGlbsChanged { sources, .. } => sources,
+            _ => &[],
         }
     }
 

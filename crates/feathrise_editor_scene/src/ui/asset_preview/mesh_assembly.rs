@@ -15,13 +15,12 @@ use bevy::{
         primitives::Aabb,
         visibility::{NoAutoAabb, RenderLayers},
     },
-    gltf::Gltf,
+    gltf::{Gltf, GltfMesh},
     gizmos::config::{GizmoConfigGroup, GizmoConfigStore},
     light::NotShadowCaster,
     prelude::*,
-    render::render_resource::Face,
 };
-use feathrise_scene_content::{MeshPresetAlphaMode, MeshPresetMaterialOverrides, VegetationPresetCollision};
+use feathrise_scene_content::{MeshPresetMaterialOverrides, MeshPresetMaterialSource, VegetationPresetCollision};
 use std::collections::{HashMap, HashSet};
 
 /// 源文件换代时同时撤销当前组合与各档快照。建立强引用可避免私有材质副本提前释放其源材质。
@@ -104,6 +103,7 @@ pub(super) fn retire_parts(mut commands: Commands, roots: Query<(Entity, Option<
 struct Pending {
     mesh: Handle<Mesh>,
     material: Handle<StandardMaterial>,
+    material_path: String,
     bounds: AssetPreviewPrimitiveBoundsScan,
 }
 
@@ -131,17 +131,7 @@ fn preview_material(
         return Some(source.clone());
     }
     let mut value = value.clone();
-    if let Some(alpha) = overrides.alpha_mode {
-        value.alpha_mode = match alpha {
-            MeshPresetAlphaMode::Opaque => AlphaMode::Opaque,
-            MeshPresetAlphaMode::Mask { cutoff } => AlphaMode::Mask(cutoff),
-            MeshPresetAlphaMode::Blend => AlphaMode::Blend,
-        };
-    }
-    if let Some(double) = overrides.double_sided {
-        value.double_sided = double;
-        value.cull_mode = (!double).then_some(Face::Back);
-    }
+    overrides.apply(&mut value);
     Some(materials.add(value))
 }
 
@@ -188,6 +178,7 @@ impl Assembly {
         commands: &mut Commands,
         server: &AssetServer,
         meshes: &Assets<Mesh>,
+        parents: &Assets<GltfMesh>,
         materials: &mut Assets<StandardMaterial>,
         sources: &mut Sources,
         source: &MeshPreview,
@@ -196,39 +187,38 @@ impl Assembly {
     ) -> Result<Option<Part>, String> {
         let part = source.parts.get(self.count).ok_or("当前档没有可预览的部件")?;
         if self.pending.is_none() {
-            let path = |s: &str| {
-                AssetPath::try_parse(s)
-                    .map(|p| p.into_owned())
-                    .map_err(|_| format!("无效的子资产路径：{s}"))
-            };
-            let mesh = sources.resolve::<Mesh>(server, path(&part.mesh_path)?)?;
-            let material_path = path(&part.material_path)?;
-            // 旧目录保存 GLTF 材质标签，当前 Bevy 从同一标签的 /std 取得 PBR 材质。
-            let material_path = match material_path.label() {
-                Some(label)
-                    if label == "DefaultMaterial"
-                        || label
-                            .strip_prefix("Material")
-                            .is_some_and(|id| id.parse::<usize>().is_ok()) =>
-                {
-                    material_path.clone().with_label(format!("{label}/std"))
+            let path = AssetPath::try_parse(&part.mesh_path)
+                .map_err(|_| format!("无效的子资产路径：{}", part.mesh_path))?;
+            let mesh = sources.resolve::<Mesh>(server, path.into_owned())?;
+            let material_path = match part.material_source()? {
+                MeshPresetMaterialSource::Explicit(path) => path,
+                MeshPresetMaterialSource::Primitive(source) => {
+                    let Some(parent) = sources.resolve::<GltfMesh>(server, source.mesh.clone())? else {
+                        return Ok(None);
+                    };
+                    let id = parent.id().untyped();
+                    if !asset_ready(server, id, &part.mesh_path).inspect_err(|_| { sources.failed.insert(id); })? {
+                        return Ok(None);
+                    }
+                    let parent = parents.get(&parent).ok_or_else(|| format!("源网格 {} 未发布", source.mesh))?;
+                    source.material_path(parent)?
                 }
-                _ => material_path,
             };
-            let material = sources.resolve::<StandardMaterial>(server, material_path)?;
+            let material = sources.resolve::<StandardMaterial>(server, material_path.clone())?;
             let (Some(mesh), Some(material)) = (mesh, material) else {
                 return Ok(None);
             };
             self.pending = Some(Pending {
                 mesh,
                 material,
+                material_path: material_path.to_string(),
                 bounds: default(),
             });
         }
         let pending = self.pending.as_mut().unwrap();
         for (id, path) in [
             (pending.mesh.id().untyped(), &part.mesh_path),
-            (pending.material.id().untyped(), &part.material_path),
+            (pending.material.id().untyped(), &pending.material_path),
         ] {
             match asset_ready(server, id, path) {
                 Ok(true) => {}
@@ -302,6 +292,7 @@ pub(super) fn advance_preview(
     mut commands: Commands,
     server: Res<AssetServer>,
     meshes: Res<Assets<Mesh>>,
+    parents: Res<Assets<GltfMesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     mut sources: ResMut<Sources>,
     workspace: Res<PresetWorkspaceState>,
@@ -333,6 +324,7 @@ pub(super) fn advance_preview(
         &mut commands,
         &server,
         &meshes,
+        &parents,
         &mut materials,
         &mut sources,
         &source,

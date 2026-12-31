@@ -3,12 +3,14 @@
 # 依赖：Blender 4.0+ 内置 glTF 和由编辑器准备的导出脚本。
 
 import hashlib
+import errno
 import json
 import os
 import runpy
 import shutil
 import struct
 import sys
+import textwrap
 import uuid
 from pathlib import Path
 
@@ -33,7 +35,13 @@ def load_exporter(path):
     if not callable(set_target) or not callable(clear_target):
         raise RuntimeError("项目 Blender 插件缺少受检导出入口。")
 
-    def export_candidate(candidate, args, polygons, restore=None):
+    def export_candidate(candidate, args, polygons, save_as=False):
+        # Ctrl+S 可在编辑模式中触发。先同步 BMesh，在插件切帧前判断真实变更。
+        for obj in bpy.context.objects_in_mode_unique_data or ():
+            if obj.type == "MESH" and obj.mode == "EDIT":
+                obj.update_from_editmode()
+        original = polygons.original
+        edits = original.changes(save_as) if original else None
         # 插件会捕获内部错误。只向本次独占候选导出，核对实际图元后再随动画一起发布。
         try:
             set_target(candidate)
@@ -43,16 +51,45 @@ def load_exporter(path):
             clear_target()
         check_export(candidate)
         document, offset = read_glb_json(candidate)
-        changed = restore(document) if restore else False
-        if polygons.finish(candidate, document, offset) or changed:
-            write_glb_json(candidate, document, offset)
+        if polygons.needs_author():
+            polygons.publish_author(candidate, document, initial_digest)
+            check_export(candidate)
+            return True
+        if edits == {}:
+            if polygons.import_issue:
+                raise ValueError(polygons.import_issue)
+            original.restore(candidate)
+            check_export(candidate)
+            return False
+        changed = polygons.metadata.restore(document)
+        changed = polygons.finish(candidate, document, offset, edits) or changed
+        binary = None
+        if edits:
+            polygons.metadata.verify(document, polygons.edited_materials if save_as else (), polygons.converted)
+            document, offset, binary = polygons.merge_edits(candidate, document, offset, edits)
+        if edits or changed:
+            write_glb_json(candidate, document, offset, binary)
+            # 校验真正待发布的文件。拒收只丢弃独占候选，下一次保存仍从原始身份重新计算。
+            check_export(candidate)
+            saved, start = read_glb_json(candidate)
+            if binary is not None:
+                with candidate.open("rb") as stream:
+                    stream.seek(start + 8)
+                    if stream.read(len(binary)) != binary:
+                        raise RuntimeError("二进制网格回读失败，原文件已保留。")
+            if saved != document:
+                raise RuntimeError("GLB 回读与已核对的候选不一致，原文件已保留。")
+            document = saved
+        polygons.metadata.verify(document, polygons.edited_materials if save_as else (), polygons.converted)
+        return False
     return export_candidate, saved_path
 
 
-def import_model(source, builtin_seed, require_mesh=True, original=None):
+def import_model(source, builtin_seed, require_mesh=True, scene_id=None):
     for obj in tuple(bpy.context.scene.objects):
         bpy.data.objects.remove(obj, do_unlink=True)
-    polygons = PolygonSession(source, *(original or read_glb_json(source)))
+    original, offset = read_glb_json(source)
+    polygons = PolygonSession(source, original, offset, builtin_seed, scene_id)
     with polygons.active("Import"):
         if "FINISHED" not in bpy.ops.import_scene.gltf(filepath=str(source)):
             raise RuntimeError(f"Blender 无法导入 GLB：{source}")
@@ -69,6 +106,7 @@ def import_model(source, builtin_seed, require_mesh=True, original=None):
                         del obj[key]
     view_layer = bpy.context.view_layer
     view_layer.update()  # 刷新移除场景标记后的活动对象列表。
+    polygons.freeze()
     meshes = [obj for obj in view_layer.objects if obj.type == "MESH" and obj.visible_get()]
     if not meshes:
         if require_mesh:
@@ -103,7 +141,7 @@ def frame_model(span):
 
 def check_export(path):
     if not path.is_file() or path.stat().st_size < 20:
-        raise RuntimeError(f"保存后未生成新的 GLB：{path}")
+        raise RuntimeError("保存后未生成有效 GLB，请检查目标盘空间、写入权限及会话 stdout.log 中的导出失败原因")
     with path.open("rb") as file:
         header = struct.unpack("<4sII", file.read(12))
     if header != (b"glTF", 2, path.stat().st_size):
@@ -119,10 +157,119 @@ def initial_digest(path):
 
 
 def publish_receipt(directory, revision, state, baseline, detail=""):
-    # 就绪回执最后替换；Feathrise 依据它区分未保存、完整出件和导出失败。
+    # fsync 捕获延迟写错误。替换正式文件前必须先在独占目录留下本次候选摘要。
     temporary = directory / ".save.version.tmp"
-    temporary.write_text(f"{revision}\n{state}\n{baseline}\n{detail}", encoding="utf-8")
+    with temporary.open("w", encoding="utf-8") as stream:
+        stream.write(f"{revision}\n{state}\n{baseline}\n{detail}")
+        stream.flush()
+        os.fsync(stream.fileno())
     os.replace(temporary, directory / "save.version")
+    (directory / ".save.interrupted").unlink(missing_ok=True)
+
+
+class SourceConflict(RuntimeError):
+    """原件已变更，不能通过再次点击保存来覆盖另一个版本。"""
+
+
+def report_failure(error, blend, committed=False, blend_failed=False):
+    reason = " ".join(str(error).splitlines())
+    if isinstance(error, OSError) and (error.errno == errno.ENOSPC or getattr(error, "winerror", None) == 112):
+        reason = "磁盘空间不足，请释放工作目录和目标目录所在磁盘的空间"
+    if blend_failed:
+        action = "请勿关闭窗口。检查空间和写入权限后重新保存 Blend"
+    elif committed:
+        action = "GLB 已发布，回执未完成。请保留工作副本并在本窗口再次保存"
+    elif isinstance(error, SourceConflict):
+        action = "未替换 GLB。请保留工作副本，回到 Feathrise 重新打开源文件并核对两份修改"
+    else:
+        action = "未替换 GLB。请保留工作副本，修正问题后在原窗口再次保存。若会话已退出，请参照中断恢复.txt"
+    message = f"{reason}。{action}。工作副本路径 {blend}"
+    try:
+        print(f"[Feathrise 建模] 保存未完成：{message}", file=sys.stderr, flush=True)
+    except OSError:
+        pass  # 日志与回执可能在同一个满盘卷，仍要在实际窗口提示用户。
+    if not bpy.app.background:
+        manager = bpy.context.window_manager
+        window = bpy.context.window or next(iter(manager.windows), None)
+        if window is not None:
+            def draw(menu, _context):
+                for part in (reason, action, str(blend)):
+                    for line in textwrap.wrap(part, 54):
+                        menu.layout.label(text=line)
+            try:
+                with bpy.context.temp_override(window=window):
+                    manager.popup_menu(draw, title="Feathrise 保存未完成", icon="ERROR")
+            except RuntimeError:
+                pass  # 窗口正在关闭时仍需完成错误回执。
+    return message
+
+
+class SaveProgress:
+    """主文件和单件共用一次保存的回执，避免 Blender 在 save_post 前退出时沿用旧成功状态。"""
+
+    def __init__(self, directory, baseline, saved_path, owns):
+        self.directory, self.baseline = directory, baseline
+        self.revision, self.inflight = 0, None
+
+        @bpy.app.handlers.persistent
+        def before(*args):
+            blend = saved_path(args)
+            if blend and owns(blend):
+                self.begin(blend)
+
+        @bpy.app.handlers.persistent
+        def failed(*args):
+            if self.inflight:
+                self.fail("Blender 未能保存工作副本", self.inflight, blend_failed=True)
+
+        bpy.app.handlers.save_pre.append(before)
+        if hasattr(bpy.app.handlers, "save_post_fail"):
+            bpy.app.handlers.save_post_fail.append(failed)
+        publish_receipt(directory, 0, "ready", baseline)
+
+    def begin(self, blend):
+        self.revision += 1
+        self.inflight = blend
+        try:
+            publish_receipt(self.directory, self.revision, "writing", self.baseline, str(blend))
+            self.error = None
+        except OSError as error:
+            self.error = error
+            # 满盘时同目录改名通常仍能完成。让上一次 ready 失效，绝不能据它清除新工作副本。
+            try:
+                os.replace(self.directory / "save.version", self.directory / ".save.interrupted")
+            except OSError:
+                try:
+                    (self.directory / ".save.interrupted").touch()
+                except OSError:
+                    pass  # 储存介质完全不可写时，save_post 仍会给出明确失败提示。
+
+    def check(self, blend):
+        if self.inflight != blend:
+            self.begin(blend)  # 旧版回调可能只在 save_post 才提供首次保存的路径。
+        if self.error:
+            raise self.error
+
+    def prepare(self, candidate):
+        with candidate.open("rb+") as stream:
+            os.fsync(stream.fileno())
+        digest = initial_digest(candidate)
+        publish_receipt(self.directory, self.revision, "publishing", self.baseline, digest)
+        return digest
+
+    def finish(self, digest):
+        publish_receipt(self.directory, self.revision, "ready", self.baseline, digest)
+        self.inflight = None
+
+    def fail(self, error, blend, committed=False, blend_failed=False):
+        self.inflight = None
+        message = report_failure(error, blend, committed, blend_failed)
+        if committed:
+            return  # 替换后断电或满盘，编辑器仍可按 publishing 摘要核对已经落盘的 GLB。
+        try:
+            publish_receipt(self.directory, self.revision, "error", self.baseline, message)
+        except OSError as receipt_error:
+            print(f"[Feathrise 建模] 回执写入失败：{receipt_error}", file=sys.stderr, flush=True)
 
 
 def read_glb_json(path):
@@ -134,116 +281,26 @@ def read_glb_json(path):
         return json.loads(stream.read(size)), 20 + size
 
 
-def main_scene_extras(data, scene_id):
-    # 完整场景保存必须保留目录登记的根标记，否则禁止覆盖可用的游戏场景。
-    nodes = data["nodes"]
-    roots = data["scenes"][data.get("scene", 0)]["nodes"]
-    extras = [nodes[index].get("extras") or {} for index in roots]
-    markers = [values for values in extras if "feathrise_scene_id" in values]
-    if len(markers) != 1 or markers[0]["feathrise_scene_id"] != scene_id:
-        raise RuntimeError(f"主场景根标记丢失或不属于 {scene_id}。")
-    return markers[0]
-
-
-def action_bindings():
-    for obj in bpy.context.scene.objects:
-        animation = obj.animation_data
-        if animation is None:
-            continue
-        if animation.action is not None:
-            yield None, animation.action
-        for track in animation.nla_tracks:
-            for strip in track.strips:
-                if strip.action is not None:
-                    yield track.name, strip.action
-
-
-def tag_scene_animations(source_count, metadata, marker):
-    tracks = getattr(bpy.context.scene, "gltf2_animation_tracks", ())
-    if len(tracks) != source_count:
-        return set()
-    # Blender 的导入页签顺序对应原 GLB。动作携带真实来源，即使之后在 Blender 改名。
-    identities = {tracks[index].name: index for index in metadata}
-    tagged = set()
-    for name, action in action_bindings():
-        if name in identities:
-            index = identities[name]
-            action[marker] = index
-            tagged.add(index)
-    return tagged
-
-
-def clip_signature(document, clip):
-    # 仅对可核对到稳定摆放的通道按名称匹配，避免把播放设置赋给同名新动作。
-    name = clip.get("name")
-    if not name:
-        return None
-    channels = []
-    for channel in clip["channels"]:
-        target = channel["target"]
-        if "node" not in target:
-            return None
-        node = document["nodes"][target["node"]]
-        identity = (node.get("extras") or {}).get("feathrise_id")
-        if not identity:
-            return None
-        channels.append((identity, target["path"]))
-    return name, tuple(sorted(channels))
-
-
-def restore_scene_animations(signatures, result, metadata, marker, tagged):
-    if not metadata:
-        return False
-    live = {action.get(marker) for _, action in action_bindings()}
-    expected = metadata.keys() - (tagged - live)
-    matched = set()
-    changed = False
-    for clip in result.get("animations", ()):
-        extras = clip.get("extras") or {}
-        index = extras.pop(marker, None)
-        if index is None:
-            candidates = signatures.get(clip_signature(result, clip), [])
-            if len(candidates) != 1 or candidates[0] not in expected:
-                continue
-            index = candidates[0]
-        if index not in expected or index in matched:
-            raise RuntimeError("无法唯一验证主场景动画片段，原 GLB 已保留。")
-        matched.add(index)
-        extras.update(metadata[index])
-        clip["extras"] = extras
-        changed = True
-    if expected != matched:
-        raise RuntimeError("导出缺少仍在使用的主场景动画，原 GLB 已保留。")
-    return changed
-
-
-def restore_scene_animation_draft(draft, root, animations):
-    if draft is None:
-        return False
-    owner = "feathrise_scene_animation"
-    key = "feathrise_scene_animation_draft"
-    owner_changed = root.get(owner) is not True
-    root[owner] = True
-    # Blender 新增的普通片段保留各自的身份。只有明确拥有的实际通道才接替空草稿。
-    if any(clip.get("channels") and (clip.get("extras") or {}).get(owner) is True for clip in animations):
-        return (root.pop(key, None) is not None) or owner_changed
-    if root.get(key) == draft:
-        return owner_changed
-    root[key] = draft
-    return True
-
-
-def write_glb_json(path, data, old_header_size):
-    # 只写已验证的暂存 GLB 的 JSON，BIN 和其它块逐字节复制，原采样器无需换算。
+def write_glb_json(path, data, old_header_size, binary=None):
+    # 原采样器保持原始字节。只有实际网格修改会追加 BIN 数据，其它块始终原样复制。
     encoded = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     encoded += b" " * (-len(encoded) % 4)
     trailing_size = path.stat().st_size - old_header_size
     temporary = path.with_name(f".{uuid.uuid4().hex}.glb")
     try:
         with path.open("rb") as source, temporary.open("xb") as output:
+            source.seek(old_header_size)
+            if binary is not None:
+                size, kind = struct.unpack("<I4s", source.read(8))
+                if kind != b"BIN\0" or size > len(binary):
+                    raise ValueError("无法安全追加网格数据，原文件已保留")
+                source.seek(size, 1)
+                trailing_size += len(binary) - size
             output.write(struct.pack("<4sIII4s", b"glTF", 2, 20 + len(encoded) + trailing_size, len(encoded), b"JSON"))
             output.write(encoded)
-            source.seek(old_header_size)
+            if binary is not None:
+                output.write(struct.pack("<I4s", len(binary), b"BIN\0"))
+                output.write(binary)
             shutil.copyfileobj(source, output, 1024 * 1024)
         os.replace(temporary, path)
     finally:
@@ -257,107 +314,90 @@ def restore_mode(active, mode):
             bpy.ops.object.mode_set(mode=mode)
 
 
-def scene_restore(original, scene_id):
-    # 主场景也可直接从文件管理器打开，两个入口共用相同的根和动画身份保护。
-    root = main_scene_extras(original, scene_id)
-    version = root["feathrise_scene_version"]
-    draft = root.get("feathrise_scene_animation_draft")
-    animations = original.get("animations", ())
-    metadata, signatures = {}, {}
-    for index, clip in enumerate(animations):
-        extra = {key: value for key, value in (clip.get("extras") or {}).items() if key.startswith("feathrise_")}
-        if extra:
-            metadata[index] = extra
-        signature = clip_signature(original, clip)
-        if signature is not None:
-            signatures.setdefault(signature, []).append(index)
-    marker = f"feathrise_session_{uuid.uuid4().hex}"
-    tagged = tag_scene_animations(len(animations), metadata, marker)
-
-    def restore(document):
-        root = main_scene_extras(document, scene_id)
-        if root["feathrise_scene_version"] != version:
-            raise RuntimeError("导出的主场景格式版本不同。")
-        clips_changed = restore_scene_animations(signatures, document, metadata, marker, tagged)
-        draft_changed = restore_scene_animation_draft(draft, root, document.get("animations", ()))
-        return clips_changed or draft_changed
-    return restore
-
-
 def open_asset_file(directory, source, plugin_path, frozen=None, main_scene_id=None):
     # 主场景在临时 Blend 中编辑并写回原路径；独立文件仍由 Blender 首次保存时询问 Blend 路径。
     source = source.resolve()
     expected = initial_digest(source)
     if frozen is not None and expected != frozen:
         raise RuntimeError("打开前源 GLB 已换代，请回到 Feathrise 重新选择。")
-    baseline, revision = expected, 0
-    original, offset = read_glb_json(source)
+    baseline = expected
+    published = {}
     export_candidate, saved_path = load_exporter(plugin_path)
-    scenes = original.get("scenes", ())
-    scene_index = original.get("scene", 0)
-    roots = scenes[scene_index].get("nodes", ()) if 0 <= scene_index < len(scenes) else ()
-    nodes = original.get("nodes", ())
-    markers = [(nodes[index].get("extras") or {}).get("feathrise_scene_id") for index in roots
-               if "feathrise_scene_id" in (nodes[index].get("extras") or {})]
-    span, polygons = import_model(source, builtin_seed=False, require_mesh=False, original=(original, offset))
+    span, polygons = import_model(source, builtin_seed=False, require_mesh=False, scene_id=main_scene_id)
     if span is not None:
         frame_model(span)
-    restore = scene_restore(original, main_scene_id or markers[0]) if main_scene_id or markers else None
     working_copy = directory / "model.blend" if main_scene_id else None
     if working_copy and "FINISHED" not in bpy.ops.wm.save_as_mainfile(filepath=str(working_copy), check_existing=False):
         raise RuntimeError("无法创建主场景工作副本。")
     if initial_digest(source) != expected:
         raise RuntimeError("导入期间 GLB 已被其他程序修改，请重新打开。")
 
+    def owns(blend):
+        return blend == working_copy if working_copy else (
+            blend.suffix.casefold() == ".blend" and blend.with_suffix(".glb").resolve() == source
+        )
+
+    progress = SaveProgress(directory, baseline, saved_path, owns)
+
     @bpy.app.handlers.persistent
     def saved(*args):
         blend = saved_path(args)
         if blend is None or blend.suffix.casefold() != ".blend" or (working_copy and blend != working_copy):
             return
-        nonlocal expected, revision
+        nonlocal expected
         target = source if working_copy else blend.with_suffix(".glb")
         same_source = target.resolve() == source
         candidate = target.with_name(f".{target.stem}.{uuid.uuid4().hex}.glb")
         active = bpy.context.view_layer.objects.active
         mode = active.mode if active else "OBJECT"
+        committed = False
         try:
             if same_source:
-                revision += 1
-                publish_receipt(directory, revision, "writing", baseline)
+                progress.check(blend)
+            elif target.exists() and published.get(target) != initial_digest(target):
+                raise RuntimeError("同名 GLB 已存在或已被修改，请换名保存。")
+            if initial_digest(source) != expected:
+                raise SourceConflict("源 GLB 已被其他程序修改")
+            native = export_candidate(candidate, args, polygons, save_as=not same_source)
+            next_digest = progress.prepare(candidate) if same_source else initial_digest(candidate)
+            if same_source and expected == baseline and next_digest != baseline:
                 if initial_digest(source) != expected:
-                    raise RuntimeError("源 GLB 已被其他程序修改，未覆盖原文件。")
-            export_candidate(candidate, args, polygons, restore)
+                    raise SourceConflict("导出期间源 GLB 已被其他程序修改")
+                if not native:
+                    polygons.freeze_source(baseline)
+                if polygons.original:
+                    polygons.original.freeze_source()
+            # 冻结原件和持久化回执都可能耗时，最终核对应紧邻替换。
+            if initial_digest(source) != expected:
+                raise SourceConflict("导出期间源 GLB 已被其他程序修改")
             if same_source:
-                next_digest = initial_digest(candidate)
-                if initial_digest(source) != expected:
-                    raise RuntimeError("导出期间源 GLB 已被其他程序修改，未覆盖原文件。")
-                os.replace(candidate, source)
+                if next_digest != expected:
+                    os.replace(candidate, source)
                 expected = next_digest
-                publish_receipt(directory, revision, "ready", baseline, expected)
+                committed = True
+                progress.finish(expected)
             else:
-                os.replace(candidate, target)
+                # 另存首次发布不能覆盖未知文件。后续仅可更新本会话上次发布的版本。
+                if target in published:
+                    if initial_digest(target) != published[target]:
+                        raise RuntimeError("另存目标在导出期间已改变。")
+                    os.replace(candidate, target)
+                elif os.name == "nt":
+                    os.rename(candidate, target)  # Windows 上目标已存在时失败，也适用于不支持硬链接的卷。
+                else:
+                    os.link(candidate, target)
+                published[target] = next_digest
             print(f"[Feathrise 建模] 已更新 GLB：{target}", flush=True)
         except Exception as error:
             if same_source:
-                publish_receipt(directory, revision, "error", baseline, str(error))
-            print(f"[Feathrise 建模] GLB 导出失败：{error}", file=sys.stderr, flush=True)
-            if not bpy.app.background:
-                message = str(error)
-                manager = bpy.context.window_manager
-                window = bpy.context.window or next(iter(manager.windows), None)
-                if window is not None:
-                    # save_post 可能没有当前窗口，回到实际窗口上下文才能显示错误。
-                    with bpy.context.temp_override(window=window):
-                        manager.popup_menu(
-                            lambda menu, _context: menu.layout.label(text=message),
-                            title="GLB 导出失败", icon="ERROR",
-                        )
+                progress.fail(error, blend, committed)
+            else:
+                report_failure(error, blend)
         finally:
             candidate.unlink(missing_ok=True)
             restore_mode(active, mode)
 
     bpy.app.handlers.save_post.append(saved)
-    publish_receipt(directory, revision, "ready", baseline)
     print(f"[Feathrise 建模] 已导入 GLB：{source}", flush=True)
 
 
@@ -371,57 +411,71 @@ def start_session(directory, source, plugin_path):
         bpy.app.use_userpref_skip_save_on_exit = True
     bpy.context.preferences.filepaths.temporary_directory = str(directory)
     builtin_seed = source == directory / "input.glb"
-    expected = os.environ.get("FEATHRISE_BLENDER_PLACEMENT_SHA256")
-    if expected is not None and initial_digest(source) != expected:
+    expected = os.environ.get("FEATHRISE_BLENDER_PLACEMENT_SHA256") or initial_digest(source)
+    if initial_digest(source) != expected:
         raise RuntimeError("打开前源 GLB 已换代，请回到 Feathrise 重新选择。")
     # 新建的独立 GLB 是合法空场景，从空白画布开始建模。内置种子仍须导入网格。
     span, polygons = import_model(source, builtin_seed, require_mesh=builtin_seed)
-    if expected is not None and initial_digest(source) != expected:
+    if initial_digest(source) != expected:
         raise RuntimeError("导入期间 GLB 已被其他程序修改，请重新打开。")
     if span is not None:
         frame_model(span)
 
     handlers = bpy.app.handlers.save_post
-    def write_model(*args):
+    def write_model(args, progress=None):
         candidate = directory / f".{uuid.uuid4().hex}.glb"
         try:
+            if initial_digest(source) != expected:
+                raise SourceConflict("外链源 GLB 已被修改")
             export_candidate(candidate, args, polygons)
+            digest = progress.prepare(candidate) if progress else initial_digest(candidate)
+            if initial_digest(source) != expected:
+                raise SourceConflict("导出期间外链源 GLB 已被修改")
             os.replace(candidate, glb_path)
+            return digest
         finally:
             candidate.unlink(missing_ok=True)
 
-    handlers.append(write_model)
+    # Blender 会自行捕获 save_post 异常。初次验证仍须把真正的插件错误传给启动方。
+    initial_errors = []
+    def initial_save(*args):
+        try:
+            write_model(args)
+        except Exception as error:
+            initial_errors.append(error)
+
+    handlers.append(initial_save)
     try:
         result = bpy.ops.wm.save_as_mainfile(filepath=str(blend_path), check_existing=False)
     finally:
-        handlers.remove(write_model)
+        handlers.remove(initial_save)
+    if initial_errors:
+        raise initial_errors[0]
     if "FINISHED" not in result or not blend_path.is_file() or blend_path.stat().st_size == 0:
         raise RuntimeError("Blender 未生成会话文件。")
     check_export(glb_path)
     baseline = initial_digest(glb_path)
     glb_path.unlink()  # 初始出件只验证插件就绪，不能进入场景历史。
-    revision = 0
+    progress = SaveProgress(directory, baseline, saved_path, lambda blend: blend == blend_path)
 
     @bpy.app.handlers.persistent
     def saved(*args):
         if saved_path(args) != blend_path:
             return  # 仅本会话的保存可以返回场景，作者仍可另存长期源稿。
-        nonlocal revision
-        revision += 1
         active = bpy.context.view_layer.objects.active
         mode = active.mode if active else "OBJECT"
+        committed = False
         try:
-            publish_receipt(directory, revision, "writing", baseline)
-            write_model(*args)
-            publish_receipt(directory, revision, "ready", baseline)
+            progress.check(blend_path)
+            digest = write_model(args, progress)
+            committed = True
+            progress.finish(digest)
         except Exception as error:
-            print(f"[Feathrise 建模] 回传失败：{error}", file=sys.stderr, flush=True)
-            publish_receipt(directory, revision, "error", baseline, str(error))
+            progress.fail(error, blend_path, committed)
         finally:
             restore_mode(active, mode)
 
     handlers.append(saved)
-    publish_receipt(directory, revision, "ready", baseline)
     print(f"[Feathrise 建模] 已打开：{blend_path}", flush=True)
 
 

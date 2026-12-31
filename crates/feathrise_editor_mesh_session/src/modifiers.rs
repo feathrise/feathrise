@@ -56,7 +56,8 @@ fn adjust(value: u32, delta: i8) -> Result<u32, String> {
     value.checked_add(delta as u32).ok_or_else(|| "修改器参数超出范围".into())
 }
 
-fn evaluate(ops: &feathrise_editor_mesh_model::TopologyOperations, draft: &mut GlbStructure, node: usize, index: usize, world: Mat4, settings: MeshModifiers,
+/// 内部建模和 Blender 回传共用同一求值顺序、属性插值和拓扑写回。
+pub fn evaluate(ops: &feathrise_editor_mesh_model::TopologyOperations, draft: &mut GlbStructure, node: usize, index: usize, world: Mat4, settings: MeshModifiers,
     cancel: &AtomicBool) -> Result<(), String> {
     use ModifierStep::*;
     // 镜像在实体化之前焊接中缝。阵列放在最后，避免接触处改变单件的拓扑与法线。

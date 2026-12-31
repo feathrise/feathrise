@@ -7,7 +7,7 @@ use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
     authoring::mesh_edit::{MeshEditAction, MeshEditState, MeshElementKind},
     components::SceneEditorActionButton,
-    standalone::validation_fixture::key_state,
+    standalone::validation_fixture::{canvas_sampled_cursor, key_state},
     types::EditorAction,
     ui::{
         file_manager_validation::{pointer_click, right_click},
@@ -156,6 +156,7 @@ pub(super) struct Witness {
     morph_node: Option<Entity>,
     morph_cursor: DVec2,
     mesh_cursor: usize,
+    modifier_release: Option<(Entity, quads::Step)>,
     mesh_counts: [usize; 3],
     mesh_before: Vec<[f32; 3]>,
     mesh_after: Vec<[f32; 3]>,
@@ -169,7 +170,7 @@ impl Witness {
     pub(super) fn new(original: Vec<u8>, original_quads: Vec<u8>) -> Self {
         Self { original, original_quads, pointer: None, tab: None, viewport_distances: [0.0; 2], mesh_view: default(),
             rows: Vec::new(), readback: None, disk: None,
-            morph_generation: 0, morph_node: None, morph_cursor: DVec2::ZERO, mesh_cursor: 0, mesh_counts: [0; 3],
+            morph_generation: 0, morph_node: None, morph_cursor: DVec2::ZERO, mesh_cursor: 0, modifier_release: None, mesh_counts: [0; 3],
             mesh_before: Vec::new(), mesh_after: Vec::new(), mesh_topology: Vec::new(),
             uv_before: Vec::new(), uv_after: Vec::new(), paint_before: Vec::new() }
     }
@@ -277,6 +278,20 @@ pub(super) fn advance(
                 return Err("中央 GLB 视口仍显示小预览的缩放、重置或倍率控件".into());
             }
             let Some(distance) = camera_distance(world) else { return Ok(None); };
+            // 标签可先显示 Scene0，再恢复视角和正式草稿。等相机、文档和布局属于同一帧，
+            // 避免滚轮作用在上一份视角，或被本帧的首次自动取景覆盖。
+            let preview = world.resource::<super::AssetPreviewState>();
+            let navigation = world.resource::<AssetPreviewNavigation>();
+            let editor = world.resource::<super::AnimationEditorState>();
+            if !navigation.framed || world.resource::<super::AssetPreviewWorkspace>().restore_view
+                || !preview.render_visible || editor.busy()
+                || editor.sessions.get(&run.assets.join(fixture.path()))
+                    .is_none_or(|s| preview.modeling_base_document(&s.document).is_none())
+                || (distance - navigation.view.extent).abs() > navigation.view.extent * 1e-4
+            { return Ok(None); }
+            let Ok(center) = world.query_filtered::<&UiGlobalTransform, With<AssetPreviewCanvas>>()
+                .single(world).map(|layout| layout.translation.round()) else { return Ok(None); };
+            if !cursor_ready(world, window, center.as_dvec2()) { return Ok(None); }
             if !zoom_viewport(world, window, 1.0) { return Ok(None); }
             run.author.viewport_distances[0] = distance;
             Stage::FrameViewport
@@ -627,12 +642,7 @@ pub(super) fn advance(
                 item.kind == feathrise_editor_animation_model::data::ContentKind::Node && item.id == 0
             }) { return Ok(None); }
             let Some((_, cursor)) = triangle_cursor(world, fixture, run) else { return Ok(None); };
-            let over = world.query_filtered::<&RelativeCursorPosition, With<AssetPreviewCanvas>>()
-                .single(world).is_ok_and(|cursor| cursor.cursor_over());
-            if !over {
-                move_cursor(world, window, cursor);
-                return Ok(None);
-            }
+            if !cursor_ready(world, window, cursor) { return Ok(None); }
             let source = run.assets.join(PATH);
             let animation = world.resource::<super::AnimationEditorState>();
             let Some(session) = animation.sessions.get(&source).filter(|_| !animation.busy()) else { return Ok(None); };
@@ -665,15 +675,18 @@ pub(super) fn advance(
             let state = world.resource::<MeshEditState>();
             if state.kind != MeshElementKind::Face || state.selected_count() == 0 { return Ok(None); }
             run.author.mesh_counts[2] = state.selected_count();
-            if !capture(world, run, "standalone-glb-mesh-elements.png")? { return Ok(None); }
+            // 截图独占写入；取景或指针换帧时只等命中，不覆盖已经取得的证据。
+            let name = "standalone-glb-mesh-elements.png";
+            if !run.screenshots.contains_key(name) && !capture(world, run, name)? { return Ok(None); }
             let Some(positions) = reopened_positions(world) else { return Ok(None); };
             run.author.mesh_before = positions;
+            if !cursor_ready(world, window, run.author.morph_cursor) { return Ok(None); }
             key(world, window, KeyCode::KeyG, Key::Character("g".into()), None);
             Stage::MeshMove
         }
         Stage::MeshMove => {
-            if !world.resource::<MeshEditState>().moving() { return Ok(None); }
-            move_cursor(world, window, run.author.morph_cursor + DVec2::new(35.0, 15.0));
+            if !world.resource::<MeshEditState>().validation_move_anchored() { return Ok(None); }
+            if !cursor_ready(world, window, run.author.morph_cursor + DVec2::new(35.0, 15.0)) { return Ok(None); }
             Stage::MeshPreview
         }
         Stage::MeshPreview => {
@@ -712,12 +725,13 @@ pub(super) fn advance(
             Stage::MeshRestart
         }
         Stage::MeshRestart => {
+            if !cursor_ready(world, window, run.author.morph_cursor) { return Ok(None); }
             key(world, window, KeyCode::KeyG, Key::Character("g".into()), None);
             Stage::MeshMoveAgain
         }
         Stage::MeshMoveAgain => {
-            if !world.resource::<MeshEditState>().moving() { return Ok(None); }
-            move_cursor(world, window, run.author.morph_cursor + DVec2::new(35.0, 15.0));
+            if !world.resource::<MeshEditState>().validation_move_anchored() { return Ok(None); }
+            if !cursor_ready(world, window, run.author.morph_cursor + DVec2::new(35.0, 15.0)) { return Ok(None); }
             Stage::MeshConfirm
         }
         Stage::MeshConfirm => {
@@ -1001,6 +1015,13 @@ fn morph_hash(run: &Run) -> Result<&str, String> {
         .ok_or_else(|| "缺少网格建模前的形态键保存摘要".into())
 }
 
+/// 键盘启动移动时，窗口和画布都要先采到起点，否则首个落点会被当作拖动起点。
+pub(super) fn cursor_ready(world: &mut World, window: Entity, cursor: DVec2) -> bool {
+    if canvas_sampled_cursor::<AssetPreviewCanvas>(world, window, cursor) { return true; }
+    move_cursor(world, window, cursor.round());
+    false
+}
+
 /// 移到原画布后发送窗口滚轮事件，建模取景与骨架手柄验收共用同一导航入口。
 pub(super) fn zoom_viewport(world: &mut World, window: Entity, y: f32) -> bool {
     let Ok((layout, cursor, interaction)) = world.query_filtered::<
@@ -1023,6 +1044,26 @@ pub(super) fn frame_button(world: &mut World) -> Option<Entity> {
             (*host == ViewportHost::Asset && action.0 == EditorAction::FrameScene && !layout.is_empty() && !disabled)
                 .then_some(entity)
         })
+}
+
+/// 出错时同时记录文件、工作网格、视口三方的真实状态，便于区分加载、交接和交互问题。
+pub(super) fn diagnostic(world: &World, run: &Run) -> Value {
+    let view = world.resource::<AssetPreviewNavigation>();
+    let preview = world.resource::<super::AssetPreviewState>();
+    let edit = world.resource::<MeshEditState>();
+    let session = world.resource::<super::AnimationEditorState>().current();
+    json!({
+        "camera_distance":camera_distance(world), "measured_distances":run.author.viewport_distances,
+        "extent":view.view.extent, "framed":view.framed, "orthographic":view.view.orthographic,
+        "restoring":world.resource::<super::AssetPreviewWorkspace>().restore_view,
+        "visible":preview.render_visible, "history_start":run.author.mesh_cursor,
+        "mesh_cursor":run.author.morph_cursor.to_array(), "nav_captured":view.mouse_captured,
+        "buttons":format!("{:?}", world.resource::<ButtonInput<MouseButton>>()),
+        "displayed":session.is_some_and(|s| preview.modeling_base_document(&s.document).is_some()),
+        "edit_matches":session.is_some_and(|s| edit.owns_file_document(s)),
+        "projecting_gesture":world.resource::<super::super::surface_projection::SurfaceProjection>().showing_gesture(),
+        "counts":edit.mesh_counts(), "evaluated":edit.evaluated(),
+    })
 }
 
 fn camera_distance(world: &World) -> Option<f32> {

@@ -18,6 +18,9 @@ use crate::{
 
 use super::*;
 
+#[path = "entry_tests.rs"]
+mod entries;
+
 struct Fixture(PathBuf);
 
 impl Fixture {
@@ -85,11 +88,76 @@ fn wait<T>(mut poll: impl FnMut() -> Option<Result<T, String>>) -> T {
 }
 
 fn source_command(before: SourceGlbEdits, after: SourceGlbEdits) -> EditorCommand {
-    let mut paths = before.paths().chain(after.paths()).filter(|path| before.differs_at(&after, path))
-        .collect::<std::collections::BTreeSet<_>>().into_iter();
-    let coupled = paths.next().zip(paths.next()).map(|(a, b)| [a.clone(), b.clone()]);
-    drop(paths);
-    EditorCommand::SourceGlbsChanged { before, after, bytes: 1024, coupled }
+    let sources = before.paths().chain(after.paths()).filter(|path| before.differs_at(&after, path))
+        .collect::<std::collections::BTreeSet<_>>().into_iter().cloned().collect();
+    EditorCommand::SourceGlbsChanged { before, after, bytes: 1024, sources }
+}
+
+#[test]
+fn an_external_export_retires_only_its_redo_in_active_and_parked_tabs() {
+    let fixture = Fixture::new();
+    fixture.model("a.glb");
+    fixture.model("b.glb");
+    let original = SourceGlbEdits::default();
+    let a = fixture.stage(&original, "a.glb", "旧来源");
+    let ab = fixture.stage(&a, "b.glb", "另一份模型");
+    // 已撤销两步，重做时会先恢复 A、再恢复 B；当前两份草稿都没有 A。
+    let session = |id: &str| {
+        let mut draft = test_heightfield_draft(Arc::new(vec![0; 121]));
+        draft.scene_id = SceneId::parse(id).unwrap();
+        draft.source_glb_edits = original.clone();
+        let mut session = EditorAuthoringSession { draft: Some(draft), ..default() };
+        session.redo.push(source_command(a.clone(), ab.clone()));
+        session.redo.push(source_command(original.clone(), a.clone()));
+        session
+    };
+    let parked = SceneId::parse("PARKED").unwrap();
+    let mut documents = SceneDocuments::default();
+    documents.upsert(parked.clone(), "停放场景".into(), false);
+    let mut snapshot = SceneDocumentSnapshot::with_test_session(session("PARKED"));
+    snapshot.dirty = false;
+    documents.parked.insert(parked.clone(), snapshot);
+    let mut world = World::new();
+    world.insert_resource(documents);
+    world.insert_resource(session("ACTIVE"));
+    world.insert_resource(SceneEditorState { dirty: true, ..default() });
+    let relative = if cfg!(windows) { "A.GLB" } else { "a.glb" };
+    let path = fixture.0.join(relative);
+    assert!(!inspect(&world, &fixture.0, &path).unwrap().has_drafts());
+    assert_eq!(world.resource::<EditorAuthoringSession>().redo.len(), 2);
+    let mut history = HistoryPreparation::default();
+    wait(|| poll_external_history(&mut world, &fixture.0, &path, &mut history));
+    let parked = world.resource::<SceneDocuments>().parked.get(&parked).unwrap();
+    assert!(!parked.dirty && world.resource::<SceneEditorState>().dirty);
+    for session in [&parked.session, world.resource::<EditorAuthoringSession>()] {
+        assert_eq!(session.redo.len(), 1);
+        assert!(!session.redo.touches_glb_source(relative) && session.redo.touches_glb_source("b.glb"));
+        let Some(EditorCommand::SourceGlbsChanged { before, after, .. }) = session.redo.last() else {
+            panic!("另一份模型仍可重做");
+        };
+        session.draft.as_ref().unwrap().source_glb_edits.verify_current(before).unwrap();
+        assert!(after.version("a.glb").is_none() && !after.differs_at(&ab, "b.glb"));
+    }
+}
+
+#[test]
+fn a_fully_undone_cross_source_move_protects_both_files_before_launch() {
+    let fixture = Fixture::new();
+    fixture.model("a.glb");
+    fixture.model("b.glb");
+    let draft = test_heightfield_draft(Arc::new(vec![0; 121]));
+    let original = draft.source_glb_edits.clone();
+    let a = fixture.stage(&original, "a.glb", "跨来源甲");
+    let ab = fixture.stage(&a, "b.glb", "跨来源乙");
+    let mut session = EditorAuthoringSession { draft: Some(draft), ..default() };
+    session.redo.push(source_command(original, ab));
+    let mut world = World::new();
+    world.insert_resource(session);
+    for name in ["a.glb", "b.glb"] {
+        assert!(inspect(&world, &fixture.0, &fixture.0.join(name)).err().unwrap().contains("跨文件"));
+    }
+    world.resource_mut::<EditorAuthoringSession>().redo.pop();
+    assert!(inspect(&world, &fixture.0, &fixture.0.join("a.glb")).is_ok());
 }
 
 #[test]
@@ -320,7 +388,7 @@ fn model_tab_save_refreshes_the_open_main_scene_from_its_exact_disk_receipt() {
 }
 
 #[test]
-fn both_open_commands_reconcile_a_previously_saved_model_tab() {
+fn scene_tree_glb_tree_and_file_manager_reconcile_a_previously_saved_model_tab() {
     use crate::{authoring::blender_mesh::{handoff, systems}, ui::{
         asset_preview::DocumentState, file_manager::{ExtraAction, ExtraRequest, FileManagerContextRequest},
     }, workbench::WorkbenchModel};
@@ -370,10 +438,19 @@ fn both_open_commands_reconcile_a_previously_saved_model_tab() {
     let world = app.world_mut();
     // 只验到作者采用边界。如果错误绕过旧基线，原关闭门也会挡住测试中的外部进程。
     world.resource_mut::<systems::BlenderMeshSession>().prepare_close();
-    for file_window in [false, true] {
+    for entry in ["场景树", "GLB 树", "文件管理器"] {
         world.insert_resource(handoff::Handoffs::default());
         world.insert_resource(EditorAuthoringSession { draft: Some(original.clone()), ..default() });
-        if file_window {
+        if entry == "GLB 树" {
+            use crate::ui::{asset_preview::gltf_tree::TreeItemBinding, scene_context_menu::{SceneContextMenuState, SceneMenuAction}};
+            let binding = TreeItemBinding {
+                path: relative.clone(), asset_root: fixture.0.clone(), tab: 9, revision: 11, generation: 3,
+            };
+            world.init_resource::<SceneContextMenuState>();
+            world.resource_mut::<SceneContextMenuState>().asset_ready = Some((binding, SceneMenuAction::EditInBlender));
+            world.run_system_once(systems::collect_file_requests).unwrap();
+            world.resource_mut::<SceneContextMenuState>().asset_ready = None;
+        } else if entry == "文件管理器" {
             world.write_message(ExtraRequest { action: ExtraAction::Blender, target: FileManagerContextRequest {
                 position: Vec2::ZERO, directory: fixture.0.clone(), open_directory: fixture.0.clone(),
                 sources: vec![path.clone()].into(), is_directory: Some(false),

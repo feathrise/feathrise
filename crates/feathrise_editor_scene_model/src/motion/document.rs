@@ -390,6 +390,22 @@ impl SceneMotionDocument {
     pub fn has_placement_track(&self, placement: &str) -> bool {
         self.clips.items.iter().any(|clip| clip.track(placement).is_some())
     }
+
+    /// 只处理本次从活动场景明确移除的目标，绝不以“当前找不到”代替删除记录。
+    /// 仅删除摆放时也要重写指向它的材质键，否则下次打开会出现悬空的稳定 ID。
+    pub fn without_removed_material_targets(&self, removed: &HashSet<&str>) -> Option<Self> {
+        if removed.is_empty() { return None; }
+        let matches = |track: &Arc<SceneMotionTrack>| !track.material.is_empty() && removed.contains(track.placement_id.as_str());
+        let mut candidate = None;
+        for (index, clip) in self.clips.items.iter().enumerate() {
+            if !clip.tracks.iter().any(matches) { continue; }
+            let next = candidate.get_or_insert_with(|| self.clone());
+            let item = &mut Arc::make_mut(&mut next.clips).items[index];
+            Arc::make_mut(&mut item.tracks).retain(|track| !matches(track));
+            next.dirty = true;
+        }
+        candidate
+    }
     /// 烘焙摆放变换前检查所有片段；只有变换曲线会与烘焙冲突。
     pub fn has_transform_track(&self, placement: &str) -> bool {
         self.clips.items

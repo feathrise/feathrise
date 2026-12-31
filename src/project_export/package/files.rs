@@ -117,6 +117,7 @@ impl Plan {
             for directory in tree.directories { self.add_directory(relative.join(directory))?; }
             for file in tree.files { self.add_file(root.join(&file), relative.join(file), control)?; }
         }
+        super::model_dependencies::validate(project, self, control)?;
         #[cfg(windows)]
         { self.saved_icon = super::icon::source(project, descriptor, self, control)?; }
         Ok(())

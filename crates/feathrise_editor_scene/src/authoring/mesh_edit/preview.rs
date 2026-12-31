@@ -105,7 +105,8 @@ impl<'w, 's> EditWorld<'w, 's> {
         draft.source_glb_edits = change.after.clone();
         // 首笔转换和后续源编辑都从当前游标分叉。旧分支可能持有整份 GLB，随裁剪历史后台释放。
         let retired = session.push_history_branch(EditorCommand::SourceGlbsChanged {
-            before: change.before, after: change.after, bytes: change.bytes, coupled: None,
+            sources: [change.source.path].into(),
+            before: change.before, after: change.after, bytes: change.bytes,
         });
         if !retired.is_empty() { self.retire(retired); }
         session.mark_placement_structure_changed(editor);

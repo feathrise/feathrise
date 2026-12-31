@@ -97,37 +97,40 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, step: St
                 return Ok(None);
             }
             let Some(cursor) = project_point(world, Vec3::ZERO) else { return Ok(None); };
-            if !world.query_filtered::<&RelativeCursorPosition, With<AssetPreviewCanvas>>()
-                .single(world).is_ok_and(|cursor| cursor.cursor_over()) {
-                move_cursor(world, window, cursor);
-                return Ok(None);
-            }
+            if !cursor_ready(world, window, cursor) { return Ok(None); }
             key(world, window, KeyCode::Tab, Key::Tab, None);
             Face(true)
         }
         Navigate(button, frame) => {
             // 首次从工具栏进入零选点状态。真实按下、移动、松开分别跨帧，确保相机捕获会被网格读取。
-            if frame == 0 && button == MouseButton::Right && (!edit.input_ready() || edit.releasing_mouse()) {
-                return Ok(None);
-            }
+            if frame == 0 && (!ready(TRIANGLES, 0) || !preview.render_visible
+                || world.resource::<AssetPreviewWorkspace>().restore_view
+                || world.resource::<crate::resources::SceneEditorNumericScrubMouseGuard>().blocked()
+                || world.resource::<ButtonInput<MouseButton>>().get_just_released().next().is_some())
+            { return Ok(None); }
             if !edit.input_ready() || edit.kind != MeshElementKind::Vertex || edit.selected_count() != 0 {
                 return Err(format!("网格编辑中拖动视角丢失了点模式或选区：{button:?}，阶段 {frame}"));
             }
             let nav = *world.resource::<AssetPreviewNavigation>();
             match frame {
                 0 => {
+                    // 从工具栏返回时布局和窗口指针可能仍在上一帧，按下前核对实际交互画布。
                     let Some(cursor) = project_point(world, Vec3::ZERO) else { return Ok(None); };
+                    if !cursor_ready(world, window, cursor) || !nav.framed
+                        || !world.query_filtered::<&UiInteraction, With<AssetPreviewCanvas>>()
+                            .single(world).is_ok_and(|interaction| *interaction != UiInteraction::None)
+                    { return Ok(None); }
                     run.author.mesh_view = nav.view;
-                    move_cursor(world, window, cursor);
+                    move_cursor(world, window, cursor.round());
+                    window_event(world, MouseButtonInput { window, button, state: ButtonState::Pressed });
                 }
-                1 => window_event(world, MouseButtonInput { window, button, state: ButtonState::Pressed }),
-                2 => {
+                1 => {
                     if nav.drag.map(|drag| drag.button()) != Some(button) {
                         return Err(format!("模型视口未捕获 {button:?} 导航"));
                     }
                     world.write_message(MouseMotion { delta: Vec2::new(32., -16.) });
                 }
-                3 => window_event(world, MouseButtonInput { window, button, state: ButtonState::Released }),
+                2 => window_event(world, MouseButtonInput { window, button, state: ButtonState::Released }),
                 _ => {
                     if nav.dragging() { return Ok(None); }
                     let before = run.author.mesh_view;

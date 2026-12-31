@@ -27,7 +27,7 @@ struct AutoPlayCaption;
 
 fn label(text: &str, tone: Color) -> impl Scene {
     bsn! {
-        Text(text)
+        Text(text) @feathrise_editor_ui::localization::label_scene(text)
         TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)),
             font_size: px(metrics::FONT_CONTROL) }
         TextColor(tone) ~{FocusPolicy::Pass}
@@ -261,7 +261,8 @@ pub(super) fn project(
 
 fn sync(
     mut commands: Commands, editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, context: Context, state: Res<Workbench>,
-    mut panels: Query<(&mut Node, &Panel)>, mut captions: Query<&mut Text, With<AutoPlayCaption>>,
+    mut panels: Query<(&mut Node, &Panel)>,
+    mut captions: Query<&mut feathrise_editor_ui::localization::LocalizedText, With<AutoPlayCaption>>,
     mut buttons: Query<(Entity, &SceneMotionButton, Has<InteractionDisabled>, &UiInteraction, &mut BackgroundColor), With<InteractionButton>>,
 ) {
     let scene = context.scene(&editor, &session);
@@ -305,7 +306,7 @@ fn sync(
         if background.0 != color { background.0 = color; }
     }
     for mut text in &mut captions {
-        let value = if timing.auto_play { "自动播放" } else { "手动播放" };
-        if text.0 != value { value.clone_into(&mut text.0); }
+        let key = if timing.auto_play { "animation.scene.auto" } else { "animation.scene.manual" };
+        text.set_if_neq(feathrise_editor_ui::localization::LocalizedText::new(key));
     }
 }

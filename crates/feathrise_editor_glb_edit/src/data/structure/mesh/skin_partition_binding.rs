@@ -37,6 +37,80 @@ fn matrix_component(data: Option<&AttributeData>, slot: usize, component: usize)
     }
 }
 
+impl GlbStructure {
+    /// 未提供逆绑定时，重分片和标准 glTF 读取都使用单位矩阵。
+    pub fn skin_inverse_bindposes(&self, skin: usize, cancel: &AtomicBool) -> Result<Vec<Mat4>, String> {
+        let skin = object_at(&self.json, "skins", skin)?;
+        let count = list(skin, "joints")?.len();
+        let data = matrices(self, skin, count, false, cancel)?;
+        let mut out = Vec::new();
+        out.try_reserve_exact(count).map_err(|_| "无法为蒙皮逆绑定分配空间")?;
+        for slot in 0..count {
+            if slot % 4096 == 0 { active(cancel)?; }
+            let mut values = [0.0; 16];
+            for (index, value) in values.iter_mut().enumerate() {
+                *value = matrix_component(data.as_ref(), slot, index)?;
+            }
+            out.push(Mat4::from_cols_array(&values));
+        }
+        Ok(out)
+    }
+}
+
+fn check_accessors(joints: &AttributeData, weights: &AttributeData, count: usize) -> Result<(), String> {
+    if joints.count != count || joints.dimensions != 4 || joints.normalized
+        || !matches!(joints.component_type, 5121 | 5123)
+        || weights.count != count || weights.dimensions != 4
+        || !matches!((weights.component_type, weights.normalized),
+            (5126, false) | (5121 | 5123, true)) {
+        return Err("蒙皮关节或权重访问器格式无效".into());
+    }
+    Ok(())
+}
+
+impl GlbStructure {
+    /// 普通蒙皮按与 GlbWideWeights 相同的布局读取所有影响组，供逐行改权及需要时升级分片。
+    pub fn skin_weight_rows(&self, mesh: usize, primitive: usize, cancel: &AtomicBool)
+        -> Result<(usize, Vec<u8>), String> {
+        let primitive = list(object_at(&self.json, "meshes", mesh)?, "primitives")?
+            .get(primitive).ok_or("作者权重图元已失效")?;
+        let fields = primitive["attributes"].as_object().ok_or("网格无顶点属性")?;
+        let count = super::metadata::vertex_count(&self.json, primitive)?;
+        let channels = fields.keys().filter(|name| name.starts_with("JOINTS_") || name.starts_with("WEIGHTS_")).count();
+        if channels == 0 || channels % 2 != 0 || count == 0 { return Err("原网格没有完整蒙皮影响组".into()); }
+        let sets = channels / 2;
+        let width = sets.checked_mul(32).ok_or("作者权重行长度溢出")?;
+        let size = count.checked_mul(width).ok_or("作者权重表长度溢出")?;
+        let mut out = Vec::new();
+        for set in 0..sets {
+            active(cancel)?;
+            let load = |name: &str| {
+                let index = index_value(fields.get(&format!("{name}_{set}")).ok_or("蒙皮组编号不连续")?)?;
+                self.read_vertex_accessor_cancellable(index, cancel)
+            };
+            let joints = load("JOINTS")?;
+            let weights = load("WEIGHTS")?;
+            check_accessors(&joints, &weights, count)?;
+            if set == 0 {
+                out.try_reserve_exact(size).map_err(|_| "无法分配原网格作者权重")?;
+                out.resize(size, 0);
+            }
+            for (row, output) in out.chunks_exact_mut(width).enumerate() {
+                if row % 4096 == 0 { active(cancel)?; }
+                let (ids, values) = output.split_at_mut(width / 2);
+                for col in 0..4 {
+                    let start = set * 16 + col * 4;
+                    let joint = joints.component(joints.element(row)?, col)? as u32;
+                    let weight = weights.component(weights.element(row)?, col)? as f32;
+                    ids[start..start + 4].copy_from_slice(&joint.to_le_bytes());
+                    values[start..start + 4].copy_from_slice(&weight.to_le_bytes());
+                }
+            }
+        }
+        Ok((sets, out))
+    }
+}
+
 /// 写分片前先证明调用方提供的逆绑定就是冻结作者 skin 的矩阵。
 pub(super) fn verify_author_matrices(source: &GlbStructure, skin: &Value, supplied: &[Mat4],
     cancel: &AtomicBool) -> Result<(), String> {
@@ -102,13 +176,7 @@ pub(super) fn verify_skin_piece(source: &GlbStructure, author_skin: &Value, actu
         partition_accessor(source, weights_index)?;
         let joints = source.read_vertex_accessor_cancellable(joints_index, cancel)?;
         let actual_weights = source.read_vertex_accessor_cancellable(weights_index, cancel)?;
-        if joints.count != count || joints.dimensions != 4 || joints.normalized
-            || !matches!(joints.component_type, 5121 | 5123)
-            || actual_weights.count != count || actual_weights.dimensions != 4
-            || !matches!((actual_weights.component_type, actual_weights.normalized),
-                (5126, false) | (5121 | 5123, true)) {
-            return Err("分片关节或权重访问器格式无效".into());
-        }
+        check_accessors(&joints, &actual_weights, count)?;
         for local in 0..count {
             if local % 4096 == 0 { active(cancel)?; }
             let vertex = mapped(vertices, local)?;
