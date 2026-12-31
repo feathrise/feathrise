@@ -1914,7 +1914,7 @@ save.list.project_result	上次工程保存	Project save results
 save.list.current_result	上次保存	Last save
 save.list.documents_result	上次保存文件草稿	File draft save results
 save.list.all	本次保存全部	Save all
-save.list.plan	待保存 · 保存全部包括其他标签的草稿	Pending changes · Save all includes drafts in other tabs
+save.list.plan	待保存 · 「保存并关闭」或「保存并退出」会一并保存其他标签的草稿	Pending changes · Use Save and Close or Save and Quit to include drafts in other tabs
 save.list.includes	将保存	To save
 save.list.current	保存当前	Save current
 save.list.others	其他草稿	Other draft
