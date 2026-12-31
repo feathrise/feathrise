@@ -11,7 +11,7 @@ pub fn file(row: &SaveFile) -> Value {
 }
 
 /// 保存序号可能先于采用回执推进。等到该票主文件出现再验同批各项，不能借用上一笔成功记录。
-pub(crate) fn scene_save_files(world: &World, key: &str, revision: u64, ticket: u64)
+pub(crate) fn scene_save_files(world: &World, key: &str, revision: u64, ticket: u64, height_ticket: Option<u64>)
     -> Result<Option<Vec<Value>>, String>
 {
     let report = world.get_resource::<ProjectSaveReport>().ok_or("缺少保存清单")?;
@@ -19,20 +19,35 @@ pub(crate) fn scene_save_files(world: &World, key: &str, revision: u64, ticket: 
         return Err(format!("场景保存请求与本次票号 {ticket} 不符"));
     }
     let draft = world.resource::<EditorAuthoringSession>().draft().ok_or("保存后缺少场景草稿")?;
-    let scene = feathrise_editor_core::workspace_asset_root().join(draft.placements_path());
+    let root = feathrise_editor_core::workspace_asset_root();
+    let scene = root.join(draft.placements_path());
     let Some(main) = report.files().find(|row| row.path == scene && row.document.ticket == ticket) else { return Ok(None); };
     let doc = &main.document;
-    if report.in_queue() || report.scope() != SaveScope::Current || doc.kind != SaveKind::Scene
+    if report.scope() != SaveScope::Current || doc.kind != SaveKind::Scene
         || doc.key != std::path::Path::new(key) || doc.revision != revision {
         return Err(format!("清单不属于本次保存 {key} 修订 {revision}：{doc:?}"));
     }
+    // 整平地基先写稀疏高度清单，再续接场景保存。必须等整批终态，失败行交给故障宿主核对。
+    if report.in_queue() || report.files().any(|row|
+        matches!(row.state, SaveState::Planned | SaveState::Running | SaveState::PendingAdoption))
+    {
+        return Ok(None);
+    }
+    let height = draft.terrain_manifest().terrain.height_path.as_ref().map(|path| root.join(path));
+    let mut seen = std::collections::BTreeSet::new();
+    let mut ground = false;
     for row in report.files() {
-        if &row.document != doc || row.operation != SaveOperation::Write {
-            return Err(format!("场景夹具混入其他作者或非写入操作：{row:?}"));
-        }
-        if matches!(row.state, SaveState::Planned | SaveState::Running | SaveState::PendingAdoption) {
-            return Ok(None);
+        if !seen.insert(feathrise_scene_content::authoring_io::asset_path_collision_key(&row.path)) { return Err(format!("重复的场景保存目标：{}", row.path.display())); }
+        let valid = if Some(&row.path) == height.as_ref() {
+            let expected = height_ticket.ok_or("本次保存不应写入稀疏高度清单")?;
+            ground = true;
+            row.document.kind == doc.kind && row.document.key == doc.key && row.document.revision == revision
+                && row.document.ticket == expected && row.state == SaveState::Written
+        } else { &row.document == doc };
+        if !valid || row.operation != SaveOperation::Write {
+            return Err(format!("保存目标的文档、操作或高度回执不符：{row:?}"));
         }
     }
+    if height_ticket.is_some() && !ground { return Err("最终清单未列出本轮整平地基的高度文件".into()); }
     Ok(Some(report.files().map(|row| file(&row)).collect()))
 }

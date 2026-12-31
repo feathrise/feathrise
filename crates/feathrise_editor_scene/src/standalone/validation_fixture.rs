@@ -867,7 +867,7 @@ fn drive(world: &mut World) {
                 if clean && !handoff {
                     #[cfg(feature = "validation")]
                     if scene_tree::placement_copy_only() {
-                        match super::save_receipts::scene_save_files(world, &proof.scene_id, proof.author_revision_after, proof.final_ticket) {
+                        match super::save_receipts::scene_save_files(world, &proof.scene_id, proof.author_revision_after, proof.final_ticket, None) {
                             Ok(Some(files)) => proof.save_files = files,
                             Ok(None) => { fixture.phase = Phase::Saving; return; }
                             Err(error) => { fail(&mut fixture, error); return; }

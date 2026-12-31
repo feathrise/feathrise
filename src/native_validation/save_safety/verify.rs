@@ -117,6 +117,57 @@ fn check_receipt(desired: &Value, receipt: &Value, success: bool) -> Result<(), 
     Ok(())
 }
 
+/// SDK 登记顺序才是替换顺序。暂存失败没有 entries，仍按真实 targets 逐件对照作者清单。
+fn check_files(mode: &str, assets: &Path, first: &Value, batch: &Value, result: &Value, receipt: &Value) -> Result<(), String> {
+    use feathrise_editor_assets::files::safe_asset_path;
+    use feathrise_scene_content::authoring_io::asset_path_collision_key as key;
+    let launch = &first["launch"];
+    let desired = &first["current"];
+    let ticket = desired["save_ticket"].as_u64().ok_or("缺少保存前票号")?.wrapping_add(1);
+    let revision = desired["revision"].as_u64().ok_or("缺少保存前修订")?;
+    if batch["mode"] != mode || result["mode"] != mode || receipt["save_ticket"] != ticket
+        || [batch, result, receipt].iter().any(|v| v["pid"] != launch["pid"] || v["nonce"] != launch["nonce"])
+    {
+        return Err("作者清单与本次首窗或 SDK 事务身份不符".into());
+    }
+    let failure = match mode {
+        "control" if result["success"] == true && result.get("error") == Some(&Value::Null) => None,
+        "stage-error" | "replace-error" if result["success"] == false => {
+            let cause = result["error"].as_str().filter(|s| !s.trim().is_empty()).ok_or("缺少 SDK 故障原文")?;
+            let phase = if mode == "stage-error" { "暂存" } else { "替换" };
+            Some(format!("{phase}失败：{cause}"))
+        }
+        _ => return Err(format!("{mode} 不应收到此事务结果或作者清单")),
+    };
+    let targets = batch["targets"].as_array().ok_or("缺少 SDK 批次目标")?;
+    let fault = targets.iter().position(|path| path == joint::SOURCES[1]).ok_or("批次缺少第二份源")?;
+    let mut files = BTreeMap::new();
+    for row in receipt["files"].as_array().ok_or("缺少作者逐文件回执")? {
+        let raw = row["target"].as_str().ok_or("作者回执缺少目标路径")?;
+        let path = Path::new(raw);
+        if !path.is_absolute() || raw.split(['/', '\\']).any(|part| matches!(part, "." | ".."))
+            || row["document"] != "M1-SAMPLE" || row["kind"] != "Scene" || row["operation"] != "Write"
+            || row["revision"] != revision || row["ticket"] != ticket
+            || row["reason"].as_str().is_none_or(|s| s.trim().is_empty()) || files.insert(key(path), row).is_some()
+        {
+            return Err(format!("作者清单路径、文档、原因、修订或票号不符：{row}"));
+        }
+    }
+    for (index, target) in targets.iter().enumerate() {
+        let path = safe_asset_path(assets, target.as_str().ok_or("SDK 批次路径非文本")?)?;
+        let row = files.remove(&key(&path)).ok_or_else(|| format!("作者清单漏列 {target}"))?;
+        // Windows 可能残留未发布的硬链接备份。正式目标的回滚状态与残件身份由原 audit 分别核账。
+        let state = if failure.is_none() { "Written" } else if index == fault { "Failed" }
+            else if mode == "replace-error" && index < fault { "RolledBack" } else { "Skipped" };
+        let detail = if state == "Failed" { failure.as_deref() } else { None };
+        if row["state"] != state || row["detail"] != json!(detail) {
+            return Err(format!("{mode} 的 {target} 应为 {state}，实收 {row}"));
+        }
+    }
+    if !files.is_empty() { return Err("作者清单存在批次之外的目标".into()); }
+    Ok(())
+}
+
 pub(super) fn batch(project: &project::Project, first: &Value, second: &Value, mode: &str) -> Result<Value, String> {
     let assets = project.root.join("assets");
     let output = project.root.parent().unwrap().join("editor-1");
@@ -160,6 +211,7 @@ pub(super) fn batch(project: &project::Project, first: &Value, second: &Value, m
     } else {
         let receipt = read(&path)?;
         check_receipt(desired, &receipt, mode == "control")?;
+        check_files(mode, &assets, first, &record, &read(&output.join("v2-result.json"))?, &receipt)?;
         receipt
     };
     Ok(json!({"yaw":yaw,"placements":positions,"loaded_nodes":names,"editor_save":receipt,
@@ -169,6 +221,58 @@ pub(super) fn batch(project: &project::Project, first: &Value, second: &Value, m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn joint_files_use_sdk_order_and_the_original_failure() {
+        let root = std::env::temp_dir().join("T3-联合保存").join("assets");
+        let first = json!({"launch":{"pid":9,"nonce":"run"},"current":{"save_ticket":6,"revision":4}});
+        let targets = [fixture::SAMPLE_SCENE_GLB, joint::SOURCES[0], joint::SOURCES[1], "tail.json"];
+        let row = |i: usize, state: &str| json!({"target":root.join(targets[i]),"reason":"场景联动",
+            "document":"M1-SAMPLE","kind":"Scene","ticket":7,"revision":4,"operation":"Write","state":state,"detail":null});
+        // 故意让作者行逆序。第一份源和主场景都在故障项之前，末项尚未尝试。
+        let mut receipt = json!({"pid":9,"nonce":"run","save_ticket":7,
+            "files":[row(3,"Skipped"),row(2,"Failed"),row(1,"RolledBack"),row(0,"RolledBack")]});
+        let check = |mode: &str, r: &Value| {
+            let batch = json!({"pid":9,"nonce":"run","mode":mode,"targets":targets});
+            let result = json!({"pid":9,"nonce":"run","mode":mode,"success":mode=="control",
+                "error":(mode!="control").then_some("原始故障")});
+            check_files(mode, &root, &first, &batch, &result, r)
+        };
+        receipt["files"][1]["detail"] = json!("替换失败：原始故障");
+        check("replace-error", &receipt).unwrap();
+        assert!(check("stage-error", &receipt).is_err());
+        assert!(check("interrupt", &receipt).is_err());
+        for (field, wrong) in [("pid",json!(8)), ("nonce",json!("old")), ("save_ticket",json!(6))] {
+            let mut stale = receipt.clone();
+            stale[field] = wrong;
+            assert!(check("replace-error", &stale).is_err(), "{field}");
+        }
+        for (field, wrong) in [("ticket",json!(6)), ("revision",json!(3)), ("document",json!("other")),
+            ("kind",json!("Global")), ("operation",json!("Delete")), ("reason",json!(" ")),
+            ("state",json!("PendingAdoption")), ("state",json!("Uncertain")), ("detail",Value::Null),
+            ("detail",json!("替换失败：另一事务")), ("target",json!(root.join("SCENE/SAFETY-A.GLB"))),
+            ("target",json!(format!("{}/../assets/{}", root.display(), joint::SOURCES[1]))), ("target",json!(joint::SOURCES[1]))] {
+            let mut stale = receipt.clone();
+            stale["files"][1][field] = wrong;
+            assert!(check("replace-error", &stale).is_err(), "{field}");
+        }
+        receipt["files"][1]["detail"] = json!("暂存失败：原始故障");
+        assert!(check("stage-error", &receipt).is_err());
+        for i in [2usize, 3] { receipt["files"][i]["state"] = json!("Skipped"); }
+        check("stage-error", &receipt).unwrap();
+        assert!(check("control", &receipt).is_err());
+        for file in receipt["files"].as_array_mut().unwrap() {
+            file["state"] = json!("Written");
+            file["detail"] = Value::Null;
+        }
+        check("control", &receipt).unwrap();
+        let mut extra = row(0, "Written");
+        extra["target"] = json!(root.join("other.glb"));
+        receipt["files"].as_array_mut().unwrap().push(extra);
+        assert!(check("control", &receipt).is_err());
+        receipt["files"].as_array_mut().unwrap().truncate(3);
+        assert!(check("control", &receipt).is_err());
+    }
 
     #[test]
     fn require_live_drafts_and_the_exact_ended_game() {

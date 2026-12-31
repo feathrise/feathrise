@@ -53,6 +53,7 @@ fn scene_snapshot(world: &World) -> Result<Value, String> {
     let draft = session.draft.as_ref().filter(|d| d.scene_id.as_str() == "M1-SAMPLE"
         && editor.selected_scene_id.as_ref() == Some(&d.scene_id)).ok_or("已换出联合保存场景")?;
     Ok(json!({
+        "save_ticket":world.resource::<crate::authoring::DraftSaveTask>().ticket,
         "revision":session.revision,"sequence":session.successful_save_sequence,"dirty":editor.dirty,
         "status":editor.status,"undo":session.undo.len(),"yaw":draft.manifest.environment.skybox_yaw_degrees,
         "placements":draft.placements.placements.iter().map(|p| (&p.id, p.translation)).collect::<Vec<_>>(),
@@ -151,6 +152,10 @@ impl Driver {
             {
                 return Ok(None);
             }
+            if self.pending["save_ticket"] != world.resource::<crate::authoring::DraftSaveTask>().ticket
+                || self.pending["revision"] != world.resource::<EditorAuthoringSession>().revision {
+                return Err("联合保存点击前票号或草稿已改变".into());
+            }
             self.pressed = scene_format_validation::cube_save::press_save(world)?;
             return Ok(None);
         }
@@ -165,8 +170,16 @@ impl Driver {
         if session.successful_save_sequence == before && !editor.status.contains("保存失败") {
             return Ok(None);
         }
-        let observed = scene_snapshot(world)?;
-        if session.successful_save_sequence != before + u64::from(control) || editor.dirty == control
+        // 保存序号与失败提示可能早于清单投影。只读本次场景票的终态，强退时不会产生作者回执。
+        let ticket = self.pending["save_ticket"].as_u64().ok_or("缺少联合保存前票号")?.wrapping_add(1);
+        let revision = self.pending["revision"].as_u64().ok_or("缺少联合保存前修订")?;
+        let Some(files) = super::save_receipts::scene_save_files(world, "M1-SAMPLE", revision, ticket, None)?
+            else { return Ok(None) };
+        let mut observed = scene_snapshot(world)?;
+        observed["pid"] = json!(std::process::id());
+        observed["nonce"] = Value::String(std::env::var("FEATHRISE_V2_SAVE_NONCE").map_err(|_| "缺少联合保存首窗身份")?);
+        observed["files"] = Value::Array(files);
+        if session.successful_save_sequence != before.wrapping_add(u64::from(control)) || editor.dirty == control
             || (!control && ["sources", "placements", "yaw", "undo"].iter()
                 .any(|&key| observed[key] != self.pending[key])) {
             return Err(format!("联合保存回执与草稿不一致：{observed}"));
