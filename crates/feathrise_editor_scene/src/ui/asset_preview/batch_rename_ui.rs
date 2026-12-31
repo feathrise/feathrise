@@ -3,6 +3,7 @@ use super::structure_edits::batch_rename::{BatchRename, RenameAction, RenameDisp
 use crate::{SceneEditorSystemSet, components::SceneEditorRoot, ui::scene::FONT_PATH, workbench::WorkbenchFloatingPanel};
 use bevy::{input::mouse::MouseWheel, input_focus::InputFocus, prelude::*, text::EditableText,
     ui::{FocusPolicy, InteractionDisabled, RelativeCursorPosition}};
+#[cfg(any(test, feature = "validation"))]
 use feathrise_editor_animation_model::data::ContentItem;
 use feathrise_editor_core::{EditorSettings, EditorTextInput, EditorTextInputGuard, editor_scroll_delta};
 use feathrise_editor_documents_model::ui_layout::input_pending;
@@ -17,12 +18,16 @@ pub(crate) enum BatchRenameAction { Affix, Check, Apply, Cancel }
 #[derive(Component, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BatchRenameField { Prefix, Suffix, Name(usize) }
 
+// 普通编辑按 Slot 和输入字段定位行。只有回归检查需要反查 GLB 原编号。
+#[cfg(any(test, feature = "validation"))]
 #[derive(Component)]
 pub(crate) struct RenameRow(pub ContentItem);
+#[cfg(feature = "validation")]
 #[derive(Component)]
 pub(crate) struct RenameOriginal(pub ContentItem);
+// 冲突提示清空依赖 With<RenameConflict>，普通构建也必须保留这个标记。
 #[derive(Component)]
-pub(crate) struct RenameConflict(pub ContentItem);
+pub(crate) struct RenameConflict(#[cfg(feature = "validation")] pub ContentItem);
 
 #[derive(Component)]
 struct Panel { ticket: u64, locale: EditorLocale, font: Handle<Font> }

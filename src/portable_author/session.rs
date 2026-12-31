@@ -180,17 +180,25 @@ impl HostSession {
         self.token == token
     }
 
-    #[cfg(all(test, feature = "validation"))]
-    pub(super) fn owned_fixture_target(&self) -> EmbedTarget {
-        EmbedTarget {
-            directory: self.directory.clone(),
-            token: self.token.clone(),
+    // 普通回归和 GPU 验收都连接自己创建的会话，不读取用户工作台的进程环境。
+    #[cfg(test)]
+    pub(super) fn owned_fixture(case: &str) -> (Self, EmbedTarget) {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let host = Self::new(&format!("{case}-{}-{stamp}", std::process::id())).unwrap();
+        let target = EmbedTarget {
+            directory: host.directory.clone(),
+            token: host.token.clone(),
             #[cfg(unix)]
             pid: unsafe { libc::getppid() } as u32,
             #[cfg(windows)]
             pid: std::process::id(),
-        }
+        };
+        (host, target)
     }
+
     pub(crate) fn ready(&self) -> bool {
         self.first_frame
     }
@@ -324,20 +332,7 @@ mod tests {
 
     #[test]
     fn accepted_input_socket_uses_background_blocking_io_and_round_trips_both_directions() {
-        let token = format!(
-            "input-fixture-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        );
-        let mut host = HostSession::new(&token).unwrap();
-        let target = EmbedTarget {
-            directory: host.directory.clone(),
-            pid: std::process::id(),
-            token,
-        };
+        let (mut host, target) = HostSession::owned_fixture("input-fixture");
         let author = AuthorSession::open(&target).unwrap();
         let since = Instant::now();
         while host.input.is_none() {

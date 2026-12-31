@@ -274,7 +274,35 @@ pub(crate) fn clear(world: &mut World) {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{author, resources::EmbeddedAuthorStatus, session::AuthorSession};
     use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn connected_author_cannot_replace_the_workbench_before_its_first_frame() {
+        // 故意不启动 RenderApp。真实输入通道已经连通，也不能让黑屏候选接管工作台。
+        let (mut session, target) = HostSession::owned_fixture("first-frame");
+        let mut source = App::new();
+        source.init_resource::<Assets<Image>>();
+        author::install_session(&mut source, AuthorSession::open(&target).unwrap(), target.pid);
+        let status = source.world().resource::<EmbeddedAuthorStatus>();
+        assert!(status.attached && !status.ready && status.hwnd.is_none());
+
+        let mut parent = App::new();
+        install(&mut parent);
+        parent.world_mut().spawn((Window::default(), PrimaryWindow));
+        let since = Instant::now();
+        while session.input.is_none() {
+            poll(&mut session, parent.world_mut(), false).unwrap();
+            assert!(since.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!session.ready());
+        assert!(activate(&mut session, parent.world_mut()).is_err());
+        let surface = parent.world().resource::<HostSurface>();
+        assert!(surface.token.is_none() && surface.entity.is_none());
+    }
+
     #[test]
     fn frame_dimensions_reject_malformed_or_unbounded_results() {
         assert!(

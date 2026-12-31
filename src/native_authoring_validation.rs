@@ -1,30 +1,37 @@
 //! 显式有限验收：通过普通地表动作、官方文本与实际后台保存留下可重开复核的证据。
 
-use feathrise_editor_ui::UiInteraction;
+// 普通宿主测试复用保存判定和真实未保存草稿。窗口动作与验收资源只由显式验收安装。
+#[cfg(feature = "validation")]
 #[path = "native_authoring_validation_domains.rs"]
 mod domains;
 #[cfg(feature = "validation")]
 mod layout;
+#[cfg(feature = "validation")]
 mod resources;
 mod types;
 
 #[cfg(test)]
-pub(crate) use domains::dirty_surface_fixture;
-pub(crate) use resources::NativeAuthoringValidation;
-use types::Phase;
-pub(crate) use types::{AuthoringReport, PresetProof};
-pub(super) use types::{Domain, Pulse};
+pub(crate) use tests::dirty_surface_fixture;
+use types::{Domain, PresetProof};
 
+#[cfg(feature = "validation")]
+pub(crate) use resources::NativeAuthoringValidation;
+#[cfg(feature = "validation")]
+use types::{AuthoringReport, Phase, Pulse};
+#[cfg(feature = "validation")]
 use bevy::prelude::*;
 #[cfg(feature = "validation")]
+use feathrise_editor_ui::UiInteraction;
+#[cfg(feature = "validation")]
 use feathrise_editor_scene::game_authoring::scene_api::validation as scene_validation;
+#[cfg(feature = "validation")]
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 
+#[cfg(feature = "validation")]
 pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf) {
-    #[cfg(feature = "validation")]
     let (surface_layer_startup, surface_tree_startup, surface_tree_toggles, surface_tree_reopen, surface_tree_preset) = {
         let mode = std::env::var("FEATHRISE_SURFACE_LAYER_STARTUP_VALIDATION");
         (matches!(mode.as_deref(), Ok("1" | "tree" | "tree-buttons" | "tree-buttons-reopen" | "tree-preset")),
@@ -32,14 +39,10 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
             mode.as_deref() == Ok("tree-buttons"), mode.as_deref() == Ok("tree-buttons-reopen"),
             mode.as_deref() == Ok("tree-preset"))
     };
-    #[cfg(not(feature = "validation"))]
-    let (surface_layer_startup, surface_tree_startup, surface_tree_toggles, surface_tree_reopen, surface_tree_preset) =
-        (false, false, false, false, false);
     let measure_surface_open = surface_tree_preset
         && std::env::var("FEATHRISE_SURFACE_PRESET_OPEN_TIMING").as_deref() == Ok("1");
     let edit = !measure_surface_open
         && (surface_tree_preset || std::env::var("NEW_EDITOR_NATIVE_SMOKE_AUTHORING").as_deref() == Ok("1"));
-    #[cfg(feature = "validation")]
     let (layout_capture, layout_error) = if surface_layer_startup {
         (None, layout::owned_output_directory(&project_root).err())
     } else if edit && std::env::var(layout::ENABLED).as_deref() == Ok("1") {
@@ -50,12 +53,8 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
     } else {
         (None, None)
     };
-    #[cfg(not(feature = "validation"))]
-    let layout_error = None;
-    #[cfg(feature = "validation")]
     let surface_paint = surface_tree_preset && !measure_surface_open && layout_error.is_none()
         && std::env::var("FEATHRISE_SURFACE_PRESET_PAINT_VALIDATION").as_deref() == Ok("1");
-    #[cfg(feature = "validation")]
     if surface_paint {
         scene_validation::install_surface_comparison(app);
     }
@@ -102,11 +101,8 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
             error: layout_error,
             brush_radius_before: None,
             brush_radius_after: None,
-            #[cfg(feature = "validation")]
             surface_layer_startup: None,
-            #[cfg(feature = "validation")]
             layout_captures: Vec::new(),
-            #[cfg(feature = "validation")]
             preview_repeats_during_enlarge: None,
             presets: Vec::new(),
         },
@@ -116,11 +112,8 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
         index: 0,
         tab: None,
         pulse: None,
-        #[cfg(feature = "validation")]
         tile_gesture: None,
-        #[cfg(feature = "validation")]
         layout_capture,
-        #[cfg(feature = "validation")]
         surface_tree_startup: surface_tree_startup.then(|| if surface_tree_preset {
             scene_validation::SurfaceTreeStartup::with_preset(measure_surface_open)
         } else if surface_tree_reopen {
@@ -130,17 +123,13 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
         } else {
             scene_validation::SurfaceTreeStartup::default()
         }),
-        #[cfg(feature = "validation")]
         surface_paint,
-        #[cfg(feature = "validation")]
         measure_surface_save: surface_tree_preset && !measure_surface_open
             && std::env::var("FEATHRISE_SURFACE_PRESET_SAVE_TIMING").as_deref() == Ok("1"),
-        #[cfg(feature = "validation")]
         surface_save_timing: None,
         started: Instant::now(),
         phase_frames: 0,
     });
-    #[cfg(feature = "validation")]
     if edit {
         app.add_systems(
             First,
@@ -151,11 +140,11 @@ pub(crate) fn install(app: &mut App, project_root: PathBuf, asset_root: PathBuf)
     }
 }
 
+#[cfg(feature = "validation")]
 impl NativeAuthoringValidation {
     pub(crate) fn report(&self) -> &AuthoringReport {
         &self.report
     }
-    #[cfg(feature = "validation")]
     pub(crate) fn checks_surface_layer_startup(&self) -> bool {
         matches!(self.report.mode, "ordinary_surface_startup_observation" | "ordinary_surface_tree_startup_observation"
             | "ordinary_surface_tree_preset_edit_save" | "ordinary_surface_tree_preset_open_timing")
@@ -705,8 +694,8 @@ fn record_surface_save_timing(world: &mut World, fixture: &mut NativeAuthoringVa
 /// 原后台成功回执、当前稳定ID、正式目录新摘要必须同时成立，不能把内存名字变了算作保存。
 fn save_confirmed(
     proof: &PresetProof,
-    tab: &domains::TabFact,
-    fact: &domains::CatalogFact,
+    tab: &types::TabFact,
+    fact: &types::CatalogFact,
     expected: &str,
 ) -> bool {
     !tab.dirty
@@ -724,6 +713,39 @@ fn save_confirmed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use feathrise_editor_surface_model::SurfacePresetEditorState;
+    use feathrise_scene_content::SurfacePresetDescriptor;
+
+    pub(crate) fn dirty_surface_fixture() -> SurfacePresetEditorState {
+        use feathrise_editor_surface_model::types::{SurfaceDraft, SurfaceDraftMode};
+        // 真实普通作者类型和基线差异；不使用临时游戏预设或人为dirty标记。
+        let descriptor = SurfacePresetDescriptor {
+            id: "close-surface".into(),
+            aliases: Vec::new(),
+            label: "未保存地表".into(),
+            base_color_srgba: [0.5, 0.5, 0.5, 1.0],
+            base_color_texture_path: None,
+            normal_texture_path: None,
+            arm_height_texture_path: None,
+            tile_meters: 2.0,
+            normal_strength: 1.0,
+            normal_y_flip: false,
+            height_blend_strength: 0.0,
+            perceptual_roughness: 0.8,
+            metallic: 0.0,
+            crater_response: 1.0,
+            projection: feathrise_scene_content::SurfaceProjection::WorldXz,
+        };
+        let mut state = SurfacePresetEditorState::default();
+        state.open_draft(SurfaceDraft::new(
+            SurfaceDraftMode::Edit {
+                original_id: descriptor.id.clone(),
+            },
+            descriptor,
+        ));
+        state.tabs[0].draft.descriptor.label.push_str("·修改");
+        state
+    }
 
     #[test]
     fn authoring_proof_rejects_unsaved_stale_and_different_identity() {
@@ -747,7 +769,8 @@ mod tests {
             write_confirmed: false,
             tab_closed: false,
         };
-        let mut tab = domains::TabFact {
+        let mut tab = types::TabFact {
+            #[cfg(feature = "validation")]
             id: 1,
             name: "新".into(),
             tile_meters: 6.25,
@@ -756,7 +779,7 @@ mod tests {
             dirty: false,
             writing: false,
         };
-        let mut fact = domains::CatalogFact {
+        let mut fact = types::CatalogFact {
             id: "item".into(),
             name: "新".into(),
             tile_meters: 6.25,

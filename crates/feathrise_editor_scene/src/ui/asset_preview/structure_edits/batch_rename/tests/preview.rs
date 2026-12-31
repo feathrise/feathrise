@@ -2,7 +2,7 @@
 use super::{BatchRename, ContentRename, RenameStage, node};
 use super::super::RenameAction;
 use crate::{SceneEditorSystemSet, components::SceneEditorRoot, ui::asset_preview::batch_rename_ui::{
-    self, BatchRenameAction, BatchRenameField, RenameRow,
+    self, BatchRenameAction, BatchRenameField, RenameConflict, RenameRow,
 }};
 use bevy::{asset::AssetPlugin, input::mouse::MouseWheel, input_focus::{FocusCause, InputFocus},
     prelude::*, text::{EditableText, FontCx, LayoutCx, TextEdit}};
@@ -68,6 +68,12 @@ fn scrolling_keeps_only_visible_names_and_rebinds_original_ids() {
     }).collect::<Vec<_>>();
     ids.sort_unstable();
     assert_eq!(ids, [9_998, 9_999]);
+    // 普通构建的冲突标记不带 GLB 编号。改动相邻行后，原提示仍要在同一控件上清空。
+    let conflict = world.query_filtered::<(Entity, &Text), With<RenameConflict>>().iter(world)
+        .find(|(_, text)| !text.0.is_empty()).expect("末行应有预检冲突").0;
+    world.resource_mut::<BatchRename>().edit(9_998, "修正".into());
+    app.update();
+    assert!(app.world().get::<Text>(conflict).expect("输入不重建行").0.is_empty());
 }
 
 #[test]

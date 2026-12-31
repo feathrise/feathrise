@@ -1,7 +1,9 @@
 //! 普通作者验收的状态、当前范围与动作身份；历史RPG报告不作为本轮依据。
 
+#[cfg(feature = "validation")]
 use bevy::prelude::Entity;
 use serde::Serialize;
+#[cfg(feature = "validation")]
 use std::path::PathBuf;
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -10,6 +12,7 @@ pub(crate) enum Domain {
     Surface,
 }
 
+#[cfg(feature = "validation")]
 impl Domain {
     pub(super) const ALL: [Self; 1] = [Self::Surface];
     pub(super) fn label(self) -> &'static str {
@@ -67,6 +70,7 @@ impl PresetProof {
     }
 }
 
+#[cfg(feature = "validation")]
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct AuthoringReport {
     pub(super) schema: u32,
@@ -80,18 +84,16 @@ pub(crate) struct AuthoringReport {
     pub(super) brush_radius_before: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) brush_radius_after: Option<f32>,
-    #[cfg(feature = "validation")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) surface_layer_startup: Option<serde_json::Value>,
-    #[cfg(feature = "validation")]
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(super) layout_captures: Vec<super::layout::LayoutProof>,
-    #[cfg(feature = "validation")]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) preview_repeats_during_enlarge: Option<f32>,
     pub(super) presets: Vec<PresetProof>,
 }
 
+#[cfg(feature = "validation")]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Phase {
     Waiting,
@@ -116,12 +118,12 @@ pub(super) enum Phase {
     WaitSave,
     Close,
     WaitClose,
-    #[cfg(feature = "validation")]
     WaitSurfacePaint,
     Complete,
     Failed,
 }
 
+#[cfg(feature = "validation")]
 pub(crate) struct Pulse {
     pub(super) entity: Entity,
     pub(super) synthetic: bool,
@@ -134,6 +136,7 @@ pub(super) struct CatalogFact {
     pub hash: String,
 }
 pub(super) struct TabFact {
+    #[cfg(feature = "validation")]
     pub id: u64,
     pub name: String,
     pub tile_meters: f32,

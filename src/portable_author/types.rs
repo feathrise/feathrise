@@ -17,6 +17,8 @@ pub(crate) struct EmbedTarget {
     pub token: String,
 }
 
+// 目标类型也是共享帧与输入测试的协议，只有读取工作台进程环境属于 Unix 入口。
+#[cfg(unix)]
 impl EmbedTarget {
     pub(crate) fn from_env() -> Result<Option<Self>, String> {
         let Some(directory) = std::env::var_os("FEATHRISE_WORKSPACE_SESSION") else {

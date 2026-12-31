@@ -89,8 +89,19 @@ pub(super) fn row(
     let id = format!("{}[{}]", row.item.kind.key(), row.item.id);
     commands.spawn(cell(0)).with_child(label(font, &id, colors::TEXT_MUTED));
     let old = if row.old_name.is_empty() { locale.editor_label("未命名") } else { row.old_name.as_str() };
-    commands.spawn(cell(1)).with_child((RenameOriginal(row.item), label(font, old, colors::TEXT_PRIMARY)));
-    commands.spawn(cell(2)).with_child((RenameRow(row.item), field(font, BatchRenameField::Name(index), &row.new_name)));
+    commands.spawn(cell(1)).with_child((
+        #[cfg(feature = "validation")]
+        RenameOriginal(row.item),
+        label(font, old, colors::TEXT_PRIMARY),
+    ));
+    commands.spawn(cell(2)).with_child((
+        #[cfg(any(test, feature = "validation"))]
+        RenameRow(row.item),
+        field(font, BatchRenameField::Name(index), &row.new_name),
+    ));
     let reason = if checked { row.conflict.as_deref().unwrap_or("") } else { "" };
-    commands.spawn(cell(3)).with_child((RenameConflict(row.item), label(font, &locale.editor_notice(reason), colors::DANGER_TEXT)));
+    commands.spawn(cell(3)).with_child((
+        RenameConflict(#[cfg(feature = "validation")] row.item),
+        label(font, &locale.editor_notice(reason), colors::DANGER_TEXT),
+    ));
 }

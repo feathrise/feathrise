@@ -24,8 +24,12 @@ struct NativeWindowPrepare;
 #[derive(ScheduleLabel, Debug, Clone, PartialEq, Eq, Hash)]
 struct RenderSurface;
 
+// 只有 Unix 从子进程环境启动离屏作者。Windows 正式入口使用原生子窗口，
+// GPU 验收则直接向同一个 install_session 传入本轮持有的会话。
+#[cfg(unix)]
 pub(crate) struct EmbeddedAuthorPlugin;
 
+#[cfg(unix)]
 impl Plugin for EmbeddedAuthorPlugin {
     fn build(&self, app: &mut App) {
         let target = match EmbedTarget::from_env() {

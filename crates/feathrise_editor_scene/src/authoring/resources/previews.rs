@@ -158,9 +158,10 @@ pub(crate) struct TerrainLiveApplyState {
     pub(crate) active_mesh: Option<Handle<Mesh>>, // 与碰撞同修订的编辑器预览Mesh强句柄。
     pub(crate) active_collider: Option<Collider>, // 可在GLB热重载覆盖后重新安装的实际拓扑Trimesh。
     pub(crate) ready: bool, // 正式primitive已同时观察到正确Mesh、Collider和作者标记。
-    #[cfg(any(test, feature = "runtime_test_support"))]
+    // 只有本包的旧网格重建测试会写入失败记录。RPG 夹具只消费实际采用的候选。
+    #[cfg(test)]
     pub(crate) failed_scene_id: Option<SceneId>, // 最近一次确定失败所属场景，避免稳定帧无限重试。
-    #[cfg(any(test, feature = "runtime_test_support"))]
+    #[cfg(test)]
     pub(crate) failed_revision: Option<u64>, // 最近一次确定失败修订；新笔划会自然解除失败门。
     pub(crate) candidate_epoch: u64, // 同图同修订候选失效重建后，外部消费者仍能识别新的采用生命周期。
     /// 保存成功后保留内存候选强句柄，直到运行时同一新代次全套派生值就绪。
@@ -183,14 +184,14 @@ impl TerrainLiveApplyState {
             && self.has_candidate(scene_id, revision) // 不能拿上一笔划的完整结果冒充当前草稿。
     }
 
-    /// 当前地形修订已经确定构建失败时，保存请求必须停止等待并归还作者输入。
-    #[cfg(any(test, feature = "runtime_test_support"))]
+    /// 旧网格回归用场景与修订号共同识别已失败的重建。
+    #[cfg(test)]
     pub(crate) fn failed_for(&self, scene_id: &SceneId, revision: u64) -> bool {
         self.failed_scene_id.as_ref() == Some(scene_id) && self.failed_revision == Some(revision)
     }
 
-    /// 仅退休有限网格夹具建立GLB交接；正式高度地形已统一采用Clipmap分页源。
-    #[cfg(any(test, feature = "runtime_test_support"))]
+    /// 只有包内测试发起旧网格的 GLB 交接，外部夹具仍可运行同一套候选采用系统。
+    #[cfg(test)]
     pub(crate) fn begin_file_handoff(
         &mut self,
         scene_id: SceneId,
@@ -211,7 +212,7 @@ impl TerrainLiveApplyState {
     }
 
     /// 当前关闭请求是否仍需等待同一个场景的文件权威交接。
-    #[cfg(any(test, feature = "runtime_test_support"))]
+    #[cfg(test)]
     pub(crate) fn file_handoff_pending_for(&self, scene_id: &SceneId, revision: u64) -> bool {
         self.file_handoff.as_ref().is_some_and(|handoff| {
             &handoff.scene_id == scene_id && handoff.terrain_revision == revision
@@ -228,8 +229,8 @@ impl TerrainLiveApplyState {
         self.candidate_epoch = self.candidate_epoch.wrapping_add(1); // 轻量生命周期票据不持有或复制整图数据。
     }
 
-    /// 场景生命周期结束时撤销接管身份。
-    #[cfg(any(test, feature = "runtime_test_support"))]
+    /// 包内回归在场景结束时一并撤销接管身份和失败记录。
+    #[cfg(test)]
     pub(crate) fn invalidate(&mut self) {
         self.desired_scene_id = None; // 迟到任务完成后因身份不匹配直接丢弃。
         self.discard_candidate(); // 旧场景联合候选不得进入下一张动态场景。
@@ -263,8 +264,10 @@ mod terrain_live_apply_tests {
         state.failed_revision = Some(8);
         assert!(state.failed_for(&scene_id, 8)); // 确定失败同样严格绑定场景和修订。
         assert!(!state.failed_for(&scene_id, 7)); // 旧失败不得阻止另一高度修订。
+        assert!(!state.failed_for(&other, 8)); // 相同修订号也不能把失败传给另一场景。
         state.invalidate(); // 生命周期结束应释放联合候选。
         assert!(!state.ready_for(&scene_id, 7)); // 失效后旧完成证据不得残留。
+        assert!(!state.failed_for(&scene_id, 8)); // 重开原场景时允许再次重建。
     }
 
     #[test]

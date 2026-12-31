@@ -1,7 +1,7 @@
 //! 普通地表作者的有限验收适配；投递真实动作、操作官方文本控件，不维护另一套草稿或保存逻辑。
 
 use feathrise_editor_ui::UiInteraction;
-pub(super) use super::types::{CatalogFact, TabFact};
+use super::types::{CatalogFact, TabFact};
 use super::{Domain, Pulse};
 use bevy::{
     input::keyboard::{Key, KeyboardInput},
@@ -17,13 +17,10 @@ use feathrise_editor_surface_model::{
 };
 use sha2::{Digest, Sha256};
 
-#[cfg(feature = "validation")]
 use crate::native_editor::numeric_validation as numeric;
-#[cfg(feature = "validation")]
 use feathrise_editor_ui::{
     ActiveNumericInput, ActiveNumericInputScrub, NumericInputScrubConfig, NumericInputValue,
 };
-#[cfg(feature = "validation")]
 use feathrise_editor_surface_model::components::SurfaceNumericInput;
 
 /// 只对自有夹具的一个有限描述符取内容摘要；不扫描目录或克隆贴图/场景像素。
@@ -171,7 +168,6 @@ pub(super) fn save(world: &mut World, _: Domain) -> Option<Pulse> {
 }
 
 /// 记录共享保存控件的实际颜色和禁用状态，区分后台任务、正式采用和完成后的空闲样式。
-#[cfg(feature = "validation")]
 pub(super) fn save_visual(world: &mut World, id: &str) -> Option<(&'static str, f32, bool)> {
     let state = world.resource::<SurfacePresetEditorState>();
     let phase = if !state.saving_preset(id) { "idle" } else if state.write_task.is_some() {
@@ -182,7 +178,6 @@ pub(super) fn save_visual(world: &mut World, id: &str) -> Option<(&'static str, 
     Some((phase, (color.red - color.green) * color.alpha, disabled))
 }
 
-#[cfg(feature = "validation")]
 fn tile_field(world: &mut World, tab_id: u64) -> Option<Entity> {
     world
         .query_filtered::<(Entity, &SurfaceNumericInput), Without<feathrise_editor_ui::NumericInputDisabled>>()
@@ -192,7 +187,6 @@ fn tile_field(world: &mut World, tab_id: u64) -> Option<Entity> {
         })
 }
 
-#[cfg(feature = "validation")]
 pub(super) struct TileGesture {
     field: Entity,
     window: Entity,
@@ -204,7 +198,6 @@ pub(super) struct TileGesture {
     step: GestureStep,
 }
 
-#[cfg(feature = "validation")]
 #[derive(Clone, Copy)]
 enum GestureStep {
     Position,
@@ -213,7 +206,6 @@ enum GestureStep {
     Release,
 }
 
-#[cfg(feature = "validation")]
 impl TileGesture {
     pub(super) fn new(
         world: &mut World,
@@ -359,7 +351,6 @@ impl TileGesture {
 
 }
 
-#[cfg(feature = "validation")]
 pub(super) fn submit_tile_meters(world: &mut World, tab_id: u64, number: f32) -> Result<(), String> {
     let field = tile_field(world, tab_id).ok_or("平铺滑块在单击后失效")?;
     if world.resource::<ActiveNumericInput>().entity != Some(field) {
@@ -434,36 +425,4 @@ pub(super) fn submit_name(world: &mut World) -> Result<(), String> {
         window,
     });
     Ok(())
-}
-
-#[cfg(test)]
-pub(crate) fn dirty_surface_fixture() -> SurfacePresetEditorState {
-    use feathrise_editor_surface_model::types::{SurfaceDraft, SurfaceDraftMode};
-    // 真实普通作者类型和基线差异；不使用临时游戏预设或人为dirty标记。
-    let descriptor = SurfacePresetDescriptor {
-        id: "close-surface".into(),
-        aliases: Vec::new(),
-        label: "未保存地表".into(),
-        base_color_srgba: [0.5, 0.5, 0.5, 1.0],
-        base_color_texture_path: None,
-        normal_texture_path: None,
-        arm_height_texture_path: None,
-        tile_meters: 2.0,
-        normal_strength: 1.0,
-        normal_y_flip: false,
-        height_blend_strength: 0.0,
-        perceptual_roughness: 0.8,
-        metallic: 0.0,
-        crater_response: 1.0,
-        projection: feathrise_scene_content::SurfaceProjection::WorldXz,
-    };
-    let mut state = SurfacePresetEditorState::default();
-    state.open_draft(SurfaceDraft::new(
-        SurfaceDraftMode::Edit {
-            original_id: descriptor.id.clone(),
-        },
-        descriptor,
-    ));
-    state.tabs[0].draft.descriptor.label.push_str("·修改");
-    state
 }

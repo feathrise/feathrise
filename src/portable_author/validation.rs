@@ -158,16 +158,7 @@ fn original_editor_ui_shared_frames_input_and_resize() {
     );
     assert!(output.is_absolute());
     std::fs::create_dir(&output).expect("报告目录必须是本轮新建，禁止复用旧结果");
-    let token = format!(
-        "portable-validation-{}-{}",
-        std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-    );
-    let mut session = HostSession::new(&token).unwrap();
-    let target = session.owned_fixture_target();
+    let (mut session, target) = HostSession::owned_fixture("portable-validation");
     let mut source = app(true);
     source.world_mut().spawn(Camera2d);
     source
