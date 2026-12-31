@@ -846,11 +846,13 @@ mod tests {
 
     #[test]
     fn selecting_another_bones_key_updates_the_pose_target() {
-        let (mut app, track) = fixture(Some(2));
+        // 根网格的位移、颜色、粗糙度占三行，下一行是子骨骼分组，再下一行才是其缩放轨。
+        let child_row = 4;
+        let (mut app, track) = fixture(Some(child_row));
         {
             let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
             let session = state.current_mut().unwrap();
-            assert_eq!(session.visible_channels()[2], Some(1));
+            assert_eq!(session.visible_channels()[child_row], Some(1));
             session.selected_node = Some(0);
         }
         pointer_button(&mut app, track, true);

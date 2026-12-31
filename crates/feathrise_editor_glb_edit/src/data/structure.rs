@@ -533,6 +533,9 @@ impl GlbStructure {
         if loose_placements::animation_targets(&self.json)?.contains(&index) {
             return Err("此节点仍被动画引用，不能删除".into());
         }
+        if list(&self.json, "nodes")?.iter().any(|node| node["extras"]["feathrise_detached_anchor"].as_u64() == Some(index as u64)) {
+            return Err("此节点仍是待恢复摆放的锚点，不能删除".into());
+        }
         let parent = Hierarchy::read(&self.json)?.parent(index)?;
         self.ensure_bones_unlocked([Some(index), parent.node()].into_iter().flatten())?;
         detach(&mut self.json, parent, index);

@@ -6,11 +6,31 @@ use super::{
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
 use feathrise_editor_glb_save::DiskVersion;
+use feathrise_scene_glb::references::{inspect_glb_references, repair_glb_references};
 use serde_json::{Value, json};
 use std::{collections::HashSet, path::Path, sync::{Arc, atomic::{AtomicBool, Ordering}}};
 
 #[cfg(test)]
 thread_local! { static ENCODED_GLB_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+impl super::GlbStructure {
+    /// 正式发布前共用同一份 SDK 引用检查。只允许为原件已经孤立的目标补路径，
+    /// 本次编辑断开的节点必须拒绝，不能靠自动归档把误删变成一次“保存成功”。
+    /// 无修复时直接复用调用方的完整候选，避免为大型 BIN 再分配一份内存。
+    pub fn publication_repair(original: &[u8], candidate: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        // 读取原始字节也检查重复 JSON 键。重新编码后同名字段或越界引用可能已消失，
+        // 不能用这个结果倒推被覆盖的原件完整。
+        let missing = inspect_glb_references(original)?.missing_bindings;
+        let checked = inspect_glb_references(candidate)?;
+        if checked.missing_bindings.is_empty() { return Ok(None); }
+        let previous: HashSet<_> = missing.into_iter().map(|binding| (binding.node, binding.root)).collect();
+        if let Some(lost) = checked.missing_bindings.iter().find(|b| !previous.contains(&(b.node, b.root))) {
+            return Err(format!("本次编辑使 animations[{}].channels[{}] 的目标 nodes[{}] 失去场景路径，请恢复层级或先处理动画引用",
+                lost.animation, lost.channel, lost.node));
+        }
+        repair_glb_references(candidate).map(Some)
+    }
+}
 
 #[cfg(test)]
 pub(super) fn take_glb_encodes() -> usize {
@@ -227,7 +247,7 @@ impl AnimationDocument {
         &self, path: &Path, permit: impl Fn() -> Result<(), String>,
     ) -> (Result<Self, String>, bool) {
         let disk = self.disk_version();
-        let (encoded, published) = disk.write_checked(path, &|| self.encode(), &permit);
+        let (encoded, published) = disk.write_checked(path, &|| self.encode_for_save(), &permit);
         // 回读核验复用实际写入的编码字节。发布后即使重开失败也必须告知宿主刷新磁盘。
         let result = encoded.and_then(|expected| {
             let saved = Self::load(path)?;
@@ -307,7 +327,12 @@ impl AnimationDocument {
 
     /// 保存只作用于已加载的原文件；成功后会话重新读取以建立下一次保存的精确字节基线。
     pub fn save(&self, path: &Path) -> Result<(), String> {
-        self.disk_version().write_checked(path, &|| self.encode(), &|| Ok(())).0.map(drop)
+        self.disk_version().write_checked(path, &|| self.encode_for_save(), &|| Ok(())).0.map(drop)
+    }
+
+    fn encode_for_save(&self) -> Result<Vec<u8>, String> {
+        let bytes = self.encode()?;
+        Ok(super::GlbStructure::publication_repair(self.disk_bytes(), &bytes)?.unwrap_or(bytes))
     }
 
     /// 在后台生成含动画、材质与结构草稿的完整 GLB，供保存和整根预览共同使用。

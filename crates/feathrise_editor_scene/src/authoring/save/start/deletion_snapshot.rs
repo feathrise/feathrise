@@ -87,11 +87,11 @@ impl DeletionSaveCapture {
     }
 
     /// 所有可能拒绝启动IO的门都通过后，直接移动完整弱票数组，不复制或提前释放整批。
-    pub(super) fn take(&mut self, session: &EditorAuthoringSession) -> Option<Vec<PlacementDeletionSnapshot>> {
-        if session.placement_deletions.is_empty() { return Some(Vec::new()); }
+    pub(super) fn take(&mut self, session: &EditorAuthoringSession) -> Option<(Vec<PlacementDeletionSnapshot>, std::collections::HashSet<String>)> {
+        if session.placement_deletions.is_empty() { return Some(Default::default()); }
         if !self.prepared.as_ref().is_some_and(|prepared| prepared.matches(session)) { return None; }
         let mut completed = self.prepared.take().expect("已检查删除候选完整且身份匹配");
-        Some(completed.prepared.take())
+        Some((completed.prepared.take(), completed.prepared.deleted_ids))
     }
 
     fn retire(&mut self, obsolete: CapturedDeletionSnapshot, retirement: Option<&mut AuthoringRetirement>) {

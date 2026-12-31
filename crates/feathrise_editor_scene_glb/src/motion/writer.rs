@@ -2,6 +2,7 @@
 
 use super::*;
 use feathrise_editor_scene_model::motion::SceneMotionInput;
+use feathrise_scene_glb::references::{inspect_glb_references, repair_document, validate_document};
 
 pub(super) struct EncodedMotion {
     pub bytes: Vec<u8>,
@@ -20,11 +21,19 @@ pub(super) fn encode(
     let structure = glb.source_structure();
     let marker = scene_marker(structure.json(), scene_id).ok_or("场景 GLB 根身份已变化")?;
     let retain_geometry = structure.trusted_geometry(marker)?;
-    let bindings = bindings(input.original, structure.json(), nodes, placements_changed);
+    // 原访问器越界等错误必须在追加新采样器之前暴露，不能恰好命中新编号。
+    let repair = !inspect_glb_references(glb.disk_bytes())?.missing_bindings.is_empty();
+    let bindings = bindings(input.original, structure.json(), nodes, placements_changed)?;
     let original_slots: BTreeMap<_, _> =
         bindings.iter().map(|(&id, &index)| (index, id)).collect();
 
     let clips = input.clips;
+    let retained: HashSet<_> = clips.iter().map(SceneClip::id).collect();
+    for (id, old) in input.original {
+        if !retained.contains(id.as_str()) && old.channels.iter().any(|(target, _)| target.is_none()) {
+            return Err(format!("片段 {id} 含其他场景、骨骼或扩展的只读轨道，删除整段会丢失数据，请先撤销删除"));
+        }
+    }
     let mut encoded = Vec::new();
     let mut plan = Vec::with_capacity(clips.len());
     let mut colliders = BTreeMap::new();
@@ -78,6 +87,8 @@ pub(super) fn encode(
     let bytes = glb.encode_scene_clips(
         encoded.iter().map(|clip| (clip, json!({}))),
         |json, bin, encoded| {
+            // 仅修复原文件已有的孤立目标。即使原片段将被删除，也必须先核验旧引用。
+            if repair { repair_document(json)?; }
             let root = json.as_object_mut().ok_or("场景 GLB 结构无效")?;
             let original = root
                 .remove("animations")
@@ -91,7 +102,7 @@ pub(super) fn encode(
             let mut empty = Vec::new();
             let mut encoded = encoded.into_iter();
             for (item, (slot, source, edited, rebuilt)) in clips.iter().zip(plan) {
-                // 借用只读草稿，已删除摆放的轨道只在最终回执中移除。此处使用同一组有效 ID。
+                // 显式删除摆放时，材质轨道由场景批次在确认删除意图后统一处理。
                 let materials: BTreeMap<_, _> = item.tracks().iter()
                     .filter(|track| !track.material.is_empty() && ids.contains(track.placement_id.as_str()))
                     .map(|track| (track.placement_id.as_str(), &track.material)).collect();
@@ -170,6 +181,7 @@ pub(super) fn encode(
                 extras.insert(DRAFTS.into(), json!(empty));
             }
 
+            validate_document(json)?;
             saved_original = json["animations"]
                 .as_array()
                 .into_iter()
@@ -177,10 +189,8 @@ pub(super) fn encode(
                 .enumerate()
                 .filter(|(_, entry)| entry["extras"][OWNER].as_bool() == Some(true))
                 .filter_map(|(index, entry)| {
-                    Some((
-                        entry["extras"][CLIP_ID].as_str()?.to_owned(),
-                        read_binding(json, index, nodes),
-                    ))
+                    let id = entry["extras"][CLIP_ID].as_str()?;
+                    retained.contains(id).then(|| (id.to_owned(), read_binding(json, index, nodes)))
                 })
                 .collect();
             Ok(())
@@ -194,41 +204,43 @@ fn bindings<'a>(
     json: &Value,
     nodes: &BTreeMap<usize, String>,
     placements_changed: bool,
-) -> BTreeMap<&'a str, usize> {
-    let explicit: BTreeMap<_, _> = json["animations"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-        .filter(|(_, clip)| clip["extras"][OWNER].as_bool() == Some(true))
-        .filter_map(|(index, clip)| Some((clip["extras"][CLIP_ID].as_str()?, index)))
-        .collect();
-    let ids = nodes.values().map(String::as_str).collect();
-    original
-        .iter()
-        .filter_map(|(id, old)| {
-            let index = explicit.get(id.as_str()).copied().or_else(|| {
-                if !placements_changed {
-                    return Some(old.source_index);
-                }
-                rebind(old, json, nodes, &ids)
-                    .map(|clip| clip.source_index)
-            })?;
-            Some((id.as_str(), index))
-        })
-        .collect()
-}
-
-fn rebind(old: &EditableClip, json: &Value, nodes: &BTreeMap<usize, String>, ids: &HashSet<&str>) -> Option<EditableClip> {
-    let kept = old.channels.iter().filter(|(id, _)| id.as_deref().is_none_or(|id| ids.contains(id)));
-    if kept.clone().next().is_none() { return None; }
-    let clips = json["animations"].as_array()?;
-    clips.iter().enumerate()
-        .filter(|(_, entry)| entry["name"].as_str() == old.name.as_deref())
-        .map(|(index, _)| read_binding(json, index, nodes)).find(|candidate| {
-            candidate.owned == old.owned && candidate.samplers == old.samplers
-                && candidate.channels.iter().eq(kept.clone())
-        })
+) -> Result<BTreeMap<&'a str, usize>, String> {
+    let clips = json["animations"].as_array().map_or(&[][..], Vec::as_slice);
+    let mut explicit = BTreeMap::new();
+    for (index, clip) in clips.iter().enumerate() {
+        if clip["extras"][OWNER].as_bool() == Some(true)
+            && let Some(id) = clip["extras"][CLIP_ID].as_str()
+            && explicit.insert(id, index).is_some()
+        {
+            return Err(format!("场景动画片段 ID {id} 重复，无法安全合并"));
+        }
+    }
+    let mut bound = BTreeMap::new();
+    let mut used = HashSet::new();
+    for (id, old) in original {
+        let matches = |index: usize| {
+            if old.owned && clips[index]["extras"][CLIP_ID].as_str().is_some_and(|current|
+                valid_clip_text(current) && current != id)
+            {
+                return false;
+            }
+            let current = read_binding(json, index, nodes);
+            current.name == old.name && current.owned == old.owned
+                && current.samplers == old.samplers && current.channels == old.channels
+        };
+        let index = match explicit.get(id.as_str()) {
+            Some(&index) => matches(index).then_some(index),
+            None if placements_changed => {
+                let mut found = (0..clips.len()).filter(|&index| matches(index));
+                found.next().filter(|_| found.next().is_none())
+            }
+            None => (old.source_index < clips.len() && matches(old.source_index)).then_some(old.source_index),
+        };
+        let index = index.filter(|&slot| used.insert(slot))
+            .ok_or_else(|| format!("场景动画片段 {id} 的来源、目标或采样器已改变，无法安全重绑，请检查引用后重新打开"))?;
+        bound.insert(id.as_str(), index);
+    }
+    Ok(bound)
 }
 
 fn refresh_geometry_hash(json: &mut Value, bin: &[u8], marker: usize) {
@@ -277,57 +289,66 @@ fn merge_channels(
             _ => None,
         })
         .unwrap_or_default();
-    channels.retain(|channel| {
-        let target = &channel["target"];
-        let node = target["node"]
-            .as_u64()
-            .and_then(|node| usize::try_from(node).ok());
-        !node.is_some_and(|node| nodes.contains_key(&node))
-            || !matches!(
-                target["path"].as_str(),
-                Some("translation" | "rotation" | "scale")
-            )
-    });
-    // 只保留未改轨道实际使用的原采样器，连续保存不会重复累积失去通道的条目。
+    // 只复用原摆放独占的槽。只读轨道的采样器索引、共享关系和附加字段必须保持原样。
     let samplers = fields
         .get_mut("samplers")
         .and_then(Value::as_array_mut)
         .ok_or("场景动画原采样器无效")?;
-    let previous = std::mem::take(samplers);
-    let mut remap = BTreeMap::new();
-    for channel in &mut channels {
+    let mut reusable = vec![false; samplers.len()];
+    let mut protected = HashSet::new();
+    let mut metadata = BTreeMap::new();
+    for channel in &channels {
         let index = channel["sampler"]
             .as_u64()
             .and_then(|value| usize::try_from(value).ok())
-            .filter(|&index| index < previous.len())
+            .filter(|&index| index < samplers.len())
             .ok_or("场景动画原采样器索引无效")?;
-        let mapped = remap.entry(index).or_insert_with(|| {
-            let next = samplers.len();
-            samplers.push(previous[index].clone());
-            next
-        });
-        channel["sampler"] = json!(*mapped);
-    }
-    if let Some(encoded) = encoded {
-        let offset = samplers.len();
-        samplers.extend(
-            encoded["samplers"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .cloned(),
-        );
-        for mut channel in encoded["channels"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .cloned()
-        {
-            let index = channel["sampler"].as_u64().ok_or("动画采样器索引无效")?;
-            channel["sampler"] = json!(index + offset as u64);
-            channels.push(channel);
+        if let Some(key) = placement_channel(channel, nodes) {
+            reusable[index] = true;
+            // 拆分共享采样器时，附加数据跟随原目标属性，不能跟随被复用的槽号。
+            for (name, value) in samplers[index].as_object().ok_or("场景动画采样器无效")? {
+                if !matches!(name.as_str(), "input" | "output" | "interpolation") {
+                    metadata.entry(key).or_insert_with(serde_json::Map::new).insert(name.clone(), value.clone());
+                }
+            }
+        } else {
+            protected.insert(index);
         }
     }
+    for index in protected { reusable[index] = false; }
+    let mut free = (0..samplers.len()).filter(|&index| reusable[index]);
+    let mut updates = BTreeMap::new();
+    if let Some(encoded) = encoded {
+        let mut slots = Vec::new();
+        for sampler in encoded["samplers"].as_array().ok_or("动画采样器无效")? {
+            let slot = free.next().unwrap_or(samplers.len());
+            if slot == samplers.len() { samplers.push(sampler.clone()); }
+            else { samplers[slot] = sampler.clone(); }
+            slots.push(slot);
+        }
+        for mut channel in encoded["channels"].as_array().ok_or("动画通道无效")?.iter().cloned() {
+            let index = channel["sampler"].as_u64().ok_or("动画采样器索引无效")?;
+            let slot = *slots.get(index as usize).ok_or("动画采样器索引越界")?;
+            channel["sampler"] = json!(slot);
+            let key = placement_channel(&channel, nodes).ok_or("新场景动画通道丢失目标")?;
+            if let Some(extra) = metadata.remove(&key) {
+                samplers[slot].as_object_mut().ok_or("新场景动画采样器无效")?.extend(extra);
+            }
+            if updates.insert(key, channel).is_some() { return Err("场景动画变换通道重复".into()); }
+        }
+    }
+    for index in free.rev() {
+        if index + 1 != samplers.len() { break; }
+        samplers.pop();
+    }
+    // 改已有键时只替换采样器引用。保留原通道的额外字段、顺序以及只读通道的原位置。
+    channels.retain_mut(|channel| {
+        let Some(key) = placement_channel(channel, nodes) else { return true; };
+        let Some(mut updated) = updates.remove(&key) else { return false; };
+        channel["sampler"] = updated["sampler"].take();
+        true
+    });
+    channels.extend(updates.into_values());
     if channels.is_empty() {
         return Ok(None);
     }

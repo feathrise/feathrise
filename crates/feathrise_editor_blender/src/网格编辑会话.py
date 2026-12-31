@@ -35,7 +35,7 @@ def load_exporter(path):
     if not callable(set_target) or not callable(clear_target):
         raise RuntimeError("项目 Blender 插件缺少受检导出入口。")
 
-    def export_candidate(candidate, args, polygons, save_as=False):
+    def build_candidate(candidate, args, polygons, save_as=False):
         # Ctrl+S 可在编辑模式中触发。先同步 BMesh，在插件切帧前判断真实变更。
         for obj in bpy.context.objects_in_mode_unique_data or ():
             if obj.type == "MESH" and obj.mode == "EDIT":
@@ -65,7 +65,8 @@ def load_exporter(path):
         changed = polygons.finish(candidate, document, offset, edits) or changed
         binary = None
         if edits:
-            polygons.metadata.verify(document, polygons.edited_materials if save_as else (), polygons.converted)
+            polygons.metadata.verify(document, polygons.edited_materials if save_as else (), polygons.converted,
+                                     intermediate=True)
             document, offset, binary = polygons.merge_edits(candidate, document, offset, edits)
         if edits or changed:
             write_glb_json(candidate, document, offset, binary)
@@ -82,6 +83,12 @@ def load_exporter(path):
             document = saved
         polygons.metadata.verify(document, polygons.edited_materials if save_as else (), polygons.converted)
         return False
+
+    def export_candidate(candidate, args, polygons, save_as=False):
+        native = build_candidate(candidate, args, polygons, save_as)
+        if not native:
+            polygons.check_references(candidate, initial_digest)
+        return native
     return export_candidate, saved_path
 
 

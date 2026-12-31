@@ -92,6 +92,112 @@ fn as_glb(value: Value) -> Vec<u8> {
     bytes
 }
 
+// 内嵌一个三角形与一帧平移，唯一坏引用是动画目标没有从任一场景出发的节点路径。
+fn detached_model() -> Vec<u8> {
+    as_glb(json!({
+        "asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
+        "nodes":[{"mesh":0},{"name":"断开的动画对象"}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0}}]}],
+        "buffers":[{"byteLength":52,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAAAAAAAAAA=="}],
+        "bufferViews":[{"buffer":0,"byteLength":36},{"buffer":0,"byteOffset":36,"byteLength":4},
+            {"buffer":0,"byteOffset":40,"byteLength":12}],
+        "accessors":[{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3","min":[0,0,0],"max":[1,1,0]},
+            {"bufferView":1,"componentType":5126,"count":1,"type":"SCALAR","min":[0],"max":[0]},
+            {"bufferView":2,"componentType":5126,"count":1,"type":"VEC3"}],
+        "animations":[{"name":"平移","samplers":[{"input":1,"output":2}],
+            "channels":[{"sampler":0,"target":{"node":1,"path":"translation"}}]}]
+    }))
+}
+
+#[test]
+fn detached_animation_blocks_all_deliveries_without_repairing_the_source_or_replacing_the_game() {
+    let f = Fixture::new();
+    f.export_mode(AssetMode::External).unwrap();
+    let marker = f.output().join(manifest::MARKER);
+    let original = fs::read(&marker).unwrap();
+    scene_files(&f, true);
+    let relative = PathBuf::from("assets/models/旧 模型.glb");
+    let path = f.project.root.join(&relative);
+    fs::create_dir(path.parent().unwrap()).unwrap();
+    let broken = detached_model();
+    fs::write(&path, &broken).unwrap();
+    let reason = scene::validate_glb_references(&broken).unwrap_err();
+    assert!(reason.contains("animations[0].channels[0]") && reason.contains("nodes[1]"), "{reason}");
+    for error in [
+        f.export_mode(AssetMode::External).unwrap_err(),
+        f.export_mode(AssetMode::Pak).unwrap_err(),
+        delivery::prepare_embedded(&f.project, &f.target, &BuildControl::default()).err().unwrap(),
+    ] {
+        assert!(error.contains("models/旧 模型.glb") && error.contains(&reason), "{error}");
+    }
+    assert_eq!(fs::read(&marker).unwrap(), original);
+    assert_eq!(fs::read(&path).unwrap(), broken);
+    // 只显式采用 SDK 修复候选，三种交付方式都要逐字节保留这份带非默认保留场景的模型。
+    fs::write(&path, scene::references::repair_glb_references(&broken).unwrap()).unwrap();
+    check_outputs(&f, &[relative, "assets/scenes/SELECTED/scene.glb".into()]);
+}
+
+#[test]
+fn unpublished_scene_glb_is_checked_when_instantiated_from_a_playable_scene() {
+    let f = Fixture::new();
+    scene_files(&f, true);
+    let assets = f.project.root.join("assets");
+    fs::create_dir(assets.join("models")).unwrap();
+    fs::write(assets.join("models/旧 模型.glb"), scene::references::repair_glb_references(&detached_model()).unwrap()).unwrap();
+    let parent = assets.join("scenes/SELECTED").join(scene::SCENE_MANIFEST_FILE_NAME);
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&parent).unwrap()).unwrap();
+    let sub = assets.join("scenes/DRAFT");
+    fs::create_dir(&sub).unwrap();
+    let mut child = manifest.clone();
+    child["id"] = json!("DRAFT");
+    fs::write(sub.join(scene::SCENE_MANIFEST_FILE_NAME), child.to_string()).unwrap();
+    let path = sub.join(scene::SCENE_PLACEMENTS_GLB_FILE_NAME);
+    let records = scene::ScenePlacementsAsset { scene_id: scene::SceneId("DRAFT".into()), ..Default::default() };
+    let valid = scene::write_scene_placements_glb(&records, "scenes/DRAFT/scene.glb", None).unwrap();
+    let (json, _) = feathrise_editor_assets::glb_metadata::split_json(&valid).unwrap();
+    let mut document: Value = serde_json::from_slice(json).unwrap();
+    document["scenes"][0]["nodes"] = json!([999]);
+    let broken = as_glb(document);
+    fs::write(&path, &broken).unwrap();
+    let control = BuildControl::default();
+    files::Plan::project_files(&f.project, &control).unwrap(); // 没有引用时仍是独立草稿。
+    manifest["subscenes"] = json!([{"id":"child","source_scene_id":"DRAFT","notes":{"source_scene_id":"未引用"}}]);
+    fs::write(parent, manifest.to_string()).unwrap();
+    let error = files::Plan::project_files(&f.project, &control).unwrap_err();
+    let reason = scene::validate_glb_references(&broken).unwrap_err();
+    assert!(error.contains("scenes/DRAFT/scene.glb") && error.contains(&reason), "{error}");
+    fs::write(path, valid).unwrap();
+    files::Plan::project_files(&f.project, &control).unwrap();
+}
+
+#[test]
+fn controller_clip_checks_the_runtime_glb_even_with_a_valid_base_model() {
+    let f = Fixture::new();
+    scene_files(&f, false);
+    let assets = f.project.root.join("assets");
+    let placement = assets.join("scenes/SELECTED").join(scene::SCENE_PLACEMENTS_FILE_NAME);
+    let mut records: scene::ScenePlacementsAsset = serde_json::from_slice(&fs::read(&placement).unwrap()).unwrap();
+    records.placements[0].asset_path = "base.glb".into();
+    assert!(records.placements[0].asset_target.set_animation_controller(Some("move.animation_controller.json".into())));
+    fs::write(placement, serde_json::to_vec(&records).unwrap()).unwrap();
+    fs::write(assets.join("move.animation_controller.json"), json!({
+        "schema_version":1,"preview_model":"未采用.glb","parameters":[],
+        "layers":[{"kind":"base","initial":"move","transitions":[],"states":[{
+            "id":"move","name":"平移","looping":true,"mask":"full_body","position":[0,0],
+            "clip":{"path":"motion.GLB","name":"平移"}
+        }]}]
+    }).to_string()).unwrap();
+    let broken = detached_model();
+    let repaired = scene::references::repair_glb_references(&broken).unwrap();
+    fs::write(assets.join("base.glb"), &repaired).unwrap();
+    fs::write(assets.join("motion.GLB"), broken).unwrap();
+    let control = BuildControl::default();
+    let error = files::Plan::project_files(&f.project, &control).unwrap_err();
+    assert!(error.contains("motion.GLB") && error.contains("nodes[1]"), "{error}");
+    fs::write(assets.join("motion.GLB"), repaired).unwrap();
+    files::Plan::project_files(&f.project, &control).unwrap();
+}
+
 #[test]
 fn copied_legacy_project_keeps_external_textures_recipe_and_unknown_chunks_across_delivery_modes() {
     let mut f = Fixture::new();

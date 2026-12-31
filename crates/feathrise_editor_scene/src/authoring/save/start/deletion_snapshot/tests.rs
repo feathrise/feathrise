@@ -89,7 +89,7 @@ fn empty_deletions_need_no_background_capture() {
     let session = app.world().resource::<EditorAuthoringSession>();
     let mut capture = DeletionSaveCapture::default();
     assert!(capture.step(session));
-    assert!(capture.take(session).unwrap().is_empty());
+    assert!(capture.take(session).unwrap().0.is_empty());
     assert!(capture.task.is_none());
 }
 
@@ -116,8 +116,9 @@ fn completed_snapshot_rejects_ack_revision_even_without_author_revision_change()
     assert!(matches!(capture.task, Some(CaptureTask::Retire(_))), "缺省共享回收资源时仍占唯一退役槽");
     assert!(capture.take(session).is_none());
     wait_for_snapshot(&mut capture, &app);
-    let saved = capture.take(app.world().resource::<EditorAuthoringSession>()).unwrap();
+    let (saved, ids) = capture.take(app.world().resource::<EditorAuthoringSession>()).unwrap();
     assert_eq!(saved.len(), 1);
+    assert_eq!(ids, [saved[0].id.clone()].into());
     assert_eq!(saved[0].id, "still-pending");
 }
 
@@ -142,7 +143,7 @@ fn cancelled_capture_keeps_its_slot_until_terminal_and_cannot_be_revived() {
     assert!(!app.world().resource::<EditorAuthoringSession>().placement_deletions.write_shared());
     assert!(!capture.step(app.world().resource::<EditorAuthoringSession>()));
     wait_for_snapshot(&mut capture, &app);
-    assert_eq!(capture.take(app.world().resource::<EditorAuthoringSession>()).unwrap().len(), 1);
+    assert_eq!(capture.take(app.world().resource::<EditorAuthoringSession>()).unwrap().0.len(), 1);
 }
 
 #[test]
@@ -178,8 +179,9 @@ fn same_scene_document_replacement_rejects_the_old_scope_before_new_capture() {
         capture.task.is_none()
     });
     wait_for_snapshot(&mut capture, &app);
-    let saved = capture.take(app.world().resource::<EditorAuthoringSession>()).unwrap();
+    let (saved, ids) = capture.take(app.world().resource::<EditorAuthoringSession>()).unwrap();
     assert_eq!(saved.len(), 1);
+    assert_eq!(ids, [saved[0].id.clone()].into());
     assert_eq!(saved[0].id, "new-document");
 }
 
@@ -195,7 +197,7 @@ fn cancelled_completed_snapshot_uses_shared_retirement_without_a_second_local_ta
     assert!(capture.task.is_none(), "共享退役资源存在时不再创建独立回收worker");
     assert!(!app.world().resource::<EditorAuthoringSession>().placement_deletions.write_shared());
     wait_for_snapshot(&mut capture, &app);
-    assert_eq!(capture.take(app.world().resource::<EditorAuthoringSession>()).unwrap().len(), 1);
+    assert_eq!(capture.take(app.world().resource::<EditorAuthoringSession>()).unwrap().0.len(), 1);
 }
 
 fn save_app() -> App {

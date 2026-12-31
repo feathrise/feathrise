@@ -43,13 +43,13 @@ pub(super) fn opaque_extras(json: &Value, retired: &BTreeSet<usize>, cancel: &At
             Value::Object(fields) => for (index, (key, child)) in fields.iter().enumerate() {
                 if index % 256 == 0 { active(cancel)?; }
                 if key == "extras" {
-                    if let Some(field) = opaque_extra_field(child, location, json, &tracks) {
+                    if let Some(field) = opaque_extra_field(child, location, json, retired, &tracks) {
                         return Ok(Some(field.to_owned()));
                     }
                 } else if matches!(location, Location::Root) && key == "asset" {
                     stack.push((child, Location::Asset));
                 } else if matches!(location, Location::Root)
-                    && let Some(kind) = ["nodes", "meshes", "animations", "materials"].into_iter().find(|&kind| kind == key) {
+                    && let Some(kind) = ["scenes", "nodes", "meshes", "animations", "materials"].into_iter().find(|&kind| kind == key) {
                     for (index, node) in child.as_array().ok_or("GLB 资源表无效")?.iter().enumerate() {
                         if index % 256 == 0 { active(cancel)?; }
                         stack.try_reserve(1).map_err(|_| "无法分配附加数据引用检查空间")?;
@@ -75,7 +75,7 @@ pub(super) fn opaque_extras(json: &Value, retired: &BTreeSet<usize>, cancel: &At
 }
 
 fn opaque_extra_field<'a>(extras: &'a Value, location: Location, json: &Value,
-    tracks: &impl Fn(&Value) -> bool) -> Option<&'a str> {
+    retired: &BTreeSet<usize>, tracks: &impl Fn(&Value) -> bool) -> Option<&'a str> {
     let draft = |value: &Value| value.is_object() && value.get(TRACKS).is_none_or(tracks);
     match extras {
         Value::Null => None,
@@ -93,6 +93,8 @@ fn opaque_extra_field<'a>(extras: &'a Value, location: Location, json: &Value,
                 (Location::Owner("nodes"), "feathrise_id" | "feathrise_scene_id" | "feathrise_geometry_hash") => value.is_string(),
                 (Location::Owner("nodes"), "feathrise_scene_version") => value.as_u64().is_some(),
                 (Location::Owner("nodes"), "feathrise_folder") => value.is_boolean(),
+                (Location::Owner("nodes"), "feathrise_detached_anchor") => index_value(value)
+                    .is_ok_and(|i| !retired.contains(&i) && json["nodes"].get(i).is_some()),
                 (Location::Owner("meshes"), "targetNames") => value.as_array()
                     .is_some_and(|names| names.iter().all(Value::is_string)),
                 (Location::Owner("nodes"), "feathrise_scene_animation_draft") => draft(value),

@@ -10,6 +10,10 @@
     "asset": {
       "feathriseHumanoidMappings": {"mode": "profiles"}
     },
+    "scenes": {
+      "feathrise_detached_nodes": {"mode": "identity", "transfer": "scene"},
+      "feathrise_detached_order": {"mode": "property", "transfer": "scene"}
+    },
     "nodes": {
       "feathrise_scene_id": {"mode": "identity", "transfer": "scene"},
       "feathrise_scene_version": {"mode": "identity", "versions": [2], "transfer": "scene"},
@@ -27,6 +31,7 @@
       "feathrise_scene_animation_draft": {"mode": "draft"},
       "feathrise_scene_animation_drafts": {"mode": "drafts"},
       "feathrise_empty_placement_slot": {"mode": "property", "transfer": "scene"},
+      "feathrise_detached_anchor": {"mode": "nodeRef", "transfer": "scene"},
       "feathrise_folder": {"mode": "property", "transfer": "bool"},
       "feathrise_joint": {"mode": "property", "transfer": "local"},
       "feathrise_joint_bridge": {"mode": "property", "transfer": "local"},

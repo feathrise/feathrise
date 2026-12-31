@@ -17,12 +17,16 @@ impl GlbStructure {
         let hierarchy = Hierarchy::read(&self.json)?;
         let previous = hierarchy.parent(index)?;
         let cancel = AtomicBool::new(false);
+        // 跨文件移动只改变源文件的显示归属，源动画仍须保有节点路径。先核对摘根后的
+        // 私有副本，目的文件的资源重映射也成功后再一起采用，两端都不留下半笔修改。
+        let mut source = self.json.clone();
+        detach(&mut source, previous, index);
+        feathrise_scene_glb::references::repair_document(&mut source)?;
         let (inserted, remaining) = destination.append_from(self, root, &cancel, |copier, target| {
             copier.subtrees(&[index], parent, target, &hierarchy, Some((previous, source_to_destination)))
         })?;
-        // 移动保留源编号和仍被使用的资源。上方所有可失败的操作均已在独立候选中完成。
-        detach(&mut self.json, previous, index);
-        if let Some(groups) = remaining { self.json["extras"][crate::data::bone_collections::KEY] = groups; }
+        if let Some(groups) = remaining { source["extras"][crate::data::bone_collections::KEY] = groups; }
+        self.json = source;
         Ok(inserted[0])
     }
 
@@ -231,11 +235,8 @@ impl Copier<'_> {
         if channels.is_empty() {
             return Err("只有材质轨道落在选区内，无法独立保留整个片段".into());
         }
-        if complete && animation["extras"][references::TRACKS].as_object().is_some_and(|tracks|
-            tracks.keys().any(|id| !id.starts_with("node:"))) {
-            return Err("材质轨道依赖来源场景摆放，无法重映射".into());
-        }
-        references::plain_kind("animations", animation)?;
+        // 移动允许只带入所选节点的通道，但场景摆放身份不能按普通节点号猜测或丢弃。
+        references::check_transfer_metadata("animations", animation)?;
         let mut value = animation.clone();
         if append { crate::data::clips::renew_scene_clip(&mut value); }
         crate::data::material_animation::remap_material_tracks(&mut value, nodes);

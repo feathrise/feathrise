@@ -25,9 +25,18 @@ def exchange(edits, candidate=None, digest=None):
     temp = directory / ".author.tmp"
     reply = directory / "author.reply"
     result = directory / ".author.payload"
+    checking = edits is None and candidate is not None
     try:
-        with temp.open("x", encoding="utf-8") as stream:
-            json.dump(edits, stream, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
+        if checking:
+            # 核对最终文件而非导出前的场景树。同卷尽量不复制 BIN，跨卷另存时复制至会话独占目录。
+            try:
+                os.link(candidate, temp)
+            except OSError:
+                with candidate.open("rb") as source, temp.open("xb") as target:
+                    shutil.copyfileobj(source, target)
+        else:
+            with temp.open("x", encoding="utf-8") as stream:
+                json.dump(edits, stream, allow_nan=False, ensure_ascii=False, separators=(",", ":"))
         temp.rename(request)
         signal = os.read(0, 1)
         if signal == b"D":
@@ -37,10 +46,11 @@ def exchange(edits, candidate=None, digest=None):
         detail = reply.read_text(encoding="utf-8")
         if signal != b"Y":
             raise ValueError(f"作者网格校验未通过：{detail}")
-        if edits is None:
+        if candidate is None:
             return detail
         # 另存目标与临时会话可能不同盘。替换之前核对实际待发布文件，包括 BIN。
-        shutil.copyfile(result, candidate)
+        if not checking or result.is_file():
+            shutil.copyfile(result, candidate)
         if digest(candidate) != detail:
             raise ValueError("作者网格候选与原生回执不一致")
     finally:

@@ -2,27 +2,8 @@
 
 use serde_json::Value;
 
-pub(super) fn known_extension(name: &str) -> bool {
-    // 具体操作再核对这些扩展中与其目标有关的资源引用。
-    matches!(name,
-        "FEATHRISE_skin_partitions" | "KHR_animation_pointer" | "KHR_interactivity" | "MSFT_lod"
-        | "KHR_lights_punctual" | "KHR_materials_variants" | "KHR_materials_unlit"
-        | "KHR_materials_ior" | "KHR_materials_pbrSpecularGlossiness" | "KHR_materials_specular"
-        | "KHR_materials_clearcoat" | "KHR_materials_transmission" | "KHR_materials_volume"
-        | "KHR_materials_emissive_strength" | "KHR_materials_anisotropy" | "KHR_materials_iridescence"
-        | "KHR_materials_sheen" | "KHR_materials_dispersion" | "KHR_materials_diffuse_transmission"
-        | "KHR_texture_transform" | "KHR_texture_basisu" | "EXT_texture_webp" | "EXT_texture_avif"
-        | "MSFT_texture_dds" | "KHR_mesh_quantization" | "KHR_draco_mesh_compression"
-        | "EXT_meshopt_compression" | "KHR_meshopt_compression" | "EXT_mesh_gpu_instancing")
-}
-
-/// 分片摘要、交互图和 LOD 可能另存资源序号。
-fn cleanup_extension(name: &str) -> Result<(), String> {
-    if !known_extension(name) || matches!(name, "FEATHRISE_skin_partitions" | "KHR_interactivity" | "MSFT_lod") {
-        return Err(format!("无法核对扩展 {name} 的资源引用，已取消清理"));
-    }
-    Ok(())
-}
+pub(super) use feathrise_scene_glb::known_glb_extension as known_extension;
+use feathrise_scene_glb::check_glb_cleanup_extension as cleanup_extension;
 
 /// 全文件依赖检查还会核对每条实际引用，避免重复扫描整个 JSON。
 pub(super) fn check_cleanup_declarations(json: &Value) -> Result<(), String> {

@@ -127,6 +127,8 @@ class Metadata:
         self.marker = "fr_origin_" + uuid.uuid4().hex
         self.scene_id = check_scene(original, scene_id)
         self.scene_name = (original["scenes"][original.get("scene", 0)].get("name") if self.scene_id else None)
+        self.scene_fields = {i: fields for i, scene in enumerate(original.get("scenes", ()))
+                             if (fields := private_fields("scenes", scene))}
         self.placement_names = {}
         self.import_names = {}
         self.root = private_fields("root", original)
@@ -179,6 +181,9 @@ class Metadata:
             self.origins.add(index)
             return index
         self.rebind(original, collect)
+        for fields in self.nodes.values():
+            if "feathrise_detached_anchor" in fields:
+                collect(fields["feathrise_detached_anchor"])
         # 带标记的关节降级为同名空物体、带服装标记的网格脱离蒙皮时，字段仍在也不能写回。
         self.skin_joints = {i for skin in original.get("skins", ()) for i in skin["joints"] if i in self.origins}
         self.bindings = {i for i in self.origins if "skin" in original["nodes"][i]}
@@ -314,6 +319,9 @@ class Metadata:
         missing = self.origins - mapping.keys()
         if missing:
             raise ValueError(f"无法确认原节点 {min(missing)} 的身份或引用")
+        for old, fields in self.nodes.items():
+            if "feathrise_detached_anchor" in fields:
+                document["nodes"][mapping[old]]["extras"]["feathrise_detached_anchor"] = mapping[fields["feathrise_detached_anchor"]]
         if self.scene_name is not None:
             # 场景显示名由 Feathrise 资料管理。不能用 Blender 的默认 Scene 覆盖。
             document["scenes"][document.get("scene", 0)]["name"] = self.scene_name
@@ -336,9 +344,15 @@ class Metadata:
             raise ValueError("导出缺少带附加字段的动画片段")
         return bool(self.origins or self.asset or self.root or clips)
 
-    def verify(self, document, edited_materials=(), converted=()):
+    def verify(self, document, edited_materials=(), converted=(), *, intermediate=False):
         # 只核对最终候选。几何摘要和内置网格绑定由多边面流程重算，不能拿旧编号作比较。
         check_scene(document, self.scene_id)
+        # Blender 的临时导出可能合并多个场景。场景归属和恢复顺序只能由原件合并保留。
+        if not intermediate:
+            for index, fields in self.scene_fields.items():
+                if (index >= len(document.get("scenes", ()))
+                        or private_fields("scenes", document["scenes"][index]) != fields):
+                    raise ValueError(f"场景 {index} 的保留标记或摆放恢复顺序已改变")
         if self.scene_name is not None and document["scenes"][document.get("scene", 0)].get("name") != self.scene_name:
             raise ValueError("主场景名称未保留")
         if self.skin_joints:
@@ -375,6 +389,8 @@ class Metadata:
                     raise ValueError(f"摆放 {old} 的标准节点名未保留")
             extras = obj.get("extras", {})
             for key, value in (fields | drafts.get(old, {})).items():
+                if key == "feathrise_detached_anchor":
+                    value = self.mapping[value]
                 if key in ("feathrise_builtin", "feathrise_builtin_mesh"):
                     if old in converted:
                         if ("feathrise_builtin" in extras or "feathrise_builtin_mesh" in extras

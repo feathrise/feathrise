@@ -476,6 +476,29 @@ fn scene_tree_glb_tree_and_file_manager_reconcile_a_previously_saved_model_tab()
 }
 
 #[test]
+fn standalone_handoff_reports_exact_repaired_bytes_and_keeps_the_original_on_conflict() {
+    use feathrise_editor_animation_model::data::{AnimationDocument, tests::copied_objects};
+    let fixture = Fixture::new();
+    let path = fixture.0.join("model.glb");
+    let document = AnimationDocument::from_glb_bytes(&path, copied_objects::weapons()).unwrap();
+    let original = document.encode_scene_clips([], |json, _, _| {
+        json["scenes"][0]["nodes"] = serde_json::json!([0]);
+        Ok(())
+    }).unwrap();
+    std::fs::write(&path, &original).unwrap();
+    let first = fixture.stage(&SourceGlbEdits::default(), "model.glb", "文件夹甲");
+    let other = fixture.stage(&SourceGlbEdits::default(), "model.glb", "文件夹乙");
+    assert!(save_sources(&fixture.0, vec![first.clone(), other]).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    let uncorrected = first.version("model.glb").unwrap().encoded_bytes().unwrap();
+    let hash = save_sources(&fixture.0, vec![first.clone(), first]).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    assert_ne!(hash, bytes_hash(&uncorrected));
+    assert_eq!(hash, bytes_hash(&saved));
+    feathrise_scene_glb::references::validate_glb_references(&saved).unwrap();
+}
+
+#[test]
 fn saves_only_the_target_source_from_a_parked_document() {
     let fixture = Fixture::new();
     let original_a = fixture.model("a.glb");

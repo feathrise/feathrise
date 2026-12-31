@@ -14,6 +14,15 @@ TRACKS = "feathrise_material_tracks"
 GRAPH = {"version": 1, "base": 0, "maps": [None, None, None], "nodes": [{"kind": "Color"}]}
 
 
+def retained():
+    return {"asset": {"version": "2.0"}, "scene": 0,
+            "scenes": [{"nodes": [0], "extras": {"feathrise_detached_order": {
+                "slots": {"removed": 0}, "created_extras": True}}},
+                       {"nodes": [2], "extras": {"feathrise_detached_nodes": True}}],
+            "nodes": [{}, {"extras": {"feathrise_id": "payload", "feathrise_detached_anchor": 0}},
+                      {}, {"extras": {"feathrise_id": "removed"}}]}
+
+
 def example():
     # 组合字段级夹具，特意保留空值、空列表、两个名称相同的片段、跨文件名称和两种轨道地址。
     return {
@@ -78,8 +87,29 @@ class Roundtrip(unittest.TestCase):
                    "extensions": {"FEATHRISE_skin_partitions"}, "nodeExtensions": {"FEATHRISE_rigging_stage"}}
         for kind in ("nodes", "animations", "meshes", "materials"):
             covered[kind] = {k for owner in data[kind] for k in owner["extras"]}
+        for kind in ("nodes", "scenes"):
+            covered.setdefault(kind, set()).update(k for owner in retained()[kind] for k in owner.get("extras", {}))
         covered["meshes"].add("feathriseModifiers")
         self.assertEqual(covered, {k: set(v) for k, v in bridge["FIELDS"].items()})
+
+    def test_retained_scene_metadata_and_anchors_require_exact_identities(self):
+        original = retained()
+        fields = Metadata(original)
+        out = deepcopy(original)
+        out["nodes"] = [{"extras": {fields.marker: str(i)}} if i in fields.origins else {} for i in (1, 0, 2, 3)]
+        out["scenes"][0]["nodes"] = [1]
+        fields.restore(out)
+        self.assertEqual(out["nodes"][0]["extras"]["feathrise_detached_anchor"], 1)
+        fields.verify(out)
+        broken = deepcopy(out)
+        broken["nodes"][0]["extras"]["feathrise_detached_anchor"] = 0
+        with self.assertRaisesRegex(ValueError, "feathrise_detached_anchor"):
+            fields.verify(broken)
+        for index in (0, 1):
+            broken = deepcopy(out)
+            broken["scenes"][index].pop("extras")
+            with self.assertRaisesRegex(ValueError, "保留标记"):
+                fields.verify(broken)
 
     def test_repeated_saves_rebind_references_without_drift(self):
         source = example()

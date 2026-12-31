@@ -155,6 +155,8 @@ impl AnimationDocument {
         if !binary.is_empty() { json["buffers"] = json!([{"byteLength": binary.len()}]); }
         let chunks = [Chunk { kind: JSON_CHUNK, bytes: Arc::default() }];
         active(cancel)?;
+        // 另存的根和全部引用已按所选依赖重排，遗漏的目标不能再以原编号补挂。
+        feathrise_scene_glb::references::validate_document(&json)?;
         crate::data::writer::encode_parts(&chunks, &json, std::iter::once(binary.as_slice()), Some(cancel))
     }
 

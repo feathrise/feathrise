@@ -462,12 +462,12 @@ class PolygonSession:
         # 内置种子只提取当前几何，不能把主场景身份带入新模型。
         self.metadata = Metadata({} if builtin_seed else original, scene_id)
         # 普通蒙皮也可能在本次画权重后首次用到第五项影响。预留来源，按本次实际数据决定是否需原生写入。
-        skin_session = (not builtin_seed and os.environ.get("FEATHRISE_BLENDER_AUTHOR_MESH") == "1"
-                        and any("skin" in n and "mesh" in n for n in original.get("nodes", ())))
+        skinned = not builtin_seed and any("skin" in n and "mesh" in n for n in original.get("nodes", ()))
+        skin_session = skinned and os.environ.get("FEATHRISE_BLENDER_AUTHOR_MESH") == "1"
         self.author = (author_mesh["AuthorMesh"](original, self.metadata, shader_state)
                        if self.metadata.binary or skin_session else None)
         self.original = None if builtin_seed or self.metadata.binary else Original(
-            path, offset, original, self.metadata, author_mesh, state, shader_state)
+            path, offset, original, self.metadata, author_mesh, state, shader_state, skinned)
         self.sources = {}
         self.mesh_sources = {}
         self.converted = set()
@@ -643,6 +643,12 @@ class PolygonSession:
             raise ValueError(self.import_issue)
         edits = self.author.changes(document)
         author_mesh["exchange"](edits, candidate, digest)
+
+    @staticmethod
+    def check_references(candidate, digest):
+        # 编辑器启动的三个入口均有原生交接管道。源码单跑的 Blender 钩子测试没有宿主。
+        if os.environ.get("FEATHRISE_BLENDER_AUTHOR_MESH") == "1":
+            author_mesh["exchange"](None, candidate, digest)
 
     def vtree_after_filter_hook(self, tree, settings):
         if self.author:

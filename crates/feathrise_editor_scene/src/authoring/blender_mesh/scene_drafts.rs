@@ -421,14 +421,18 @@ pub(super) fn resolve(world: &mut World, mut inspection: Inspection, save: bool)
             return Err("主场景及其他场景含有同一个 GLB 的不同草稿，无法合并保存".into());
         }
         if let Some(main) = inspection.main.take() {
-            let draft = main.owner.session(world).and_then(|session| session.draft.as_ref()).unwrap();
+            let session = main.owner.session(world).unwrap();
+            let draft = session.draft.as_ref().unwrap();
+            let deletions = session.placement_deletions.source();
             let read_main_scene_glb = world.resource::<SceneIo>().read_main_scene_glb;
             let job = main_file::SaveMain {
                 main, folders: draft.object_folders.clone(), edits: draft.source_glb_edits.clone(),
                 motion: draft.motion.clone(), manifest: draft.manifest.clone(),
             };
             Some(IoTaskPool::get().spawn(async move {
-                let result = job.save(root, read_main_scene_glb).await?;
+                let deleted = deletions.deleted_ids();
+                drop(deletions);
+                let result = job.save(root, read_main_scene_glb, &deleted).await?;
                 Ok((Some(result.digest.clone()), Some(result), None))
             }))
         } else {
@@ -604,18 +608,17 @@ fn save_sources(root: &Path, sources: Vec<SourceGlbEdits>) -> Result<String, Str
     let _lock = ContentAuthorLock::acquire(root)?;
     let mut batches = sources.iter().map(|source| SourceGlbSave::prepare(root, source))
         .collect::<Result<Vec<_>, _>>()?;
-    let relative = batches[0].paths[0].clone();
-    let chosen = sources[0].version(&relative).expect("已核对目标来源").encoded_bytes()?;
-    for (source, batch) in sources.iter().zip(&batches).skip(1) {
-        let candidate = source.version(&batch.paths[0]).expect("已核对同源草稿").encoded_bytes()?;
-        if candidate != chosen { return Err("多个场景对该 GLB 有不同草稿，无法保存到同一个文件".into()); }
+    let chosen = batches.first().ok_or("Blender 交接缺少来源草稿")?.single_candidate()?;
+    for batch in batches.iter().skip(1) {
+        if batch.single_candidate()? != chosen { return Err("多个场景对该 GLB 有不同草稿，无法保存到同一个文件".into()); }
     }
+    let digest = bytes_hash(chosen);
     let writes = std::mem::take(&mut batches[0].writes);
     commit_prepared_writes_checked(writes, |_, path| {
         for batch in &batches { batch.check_source(path)?; }
         Ok(())
     }).map_err(|error| error.message().to_owned())?;
-    Ok(bytes_hash(&chosen))
+    Ok(digest)
 }
 
 fn retire(world: &mut World, value: impl Send + Sync + 'static) {

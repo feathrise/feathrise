@@ -43,6 +43,7 @@ pub(crate) struct PreparedPlacementDeletions {
 pub(crate) struct PreparedDeletionSnapshot {
     pub(super) identity: FrozenDeletionIdentity,
     pub(super) snapshots: Vec<PlacementDeletionSnapshot>,
+    pub(crate) deleted_ids: std::collections::HashSet<String>,
 }
 
 /// 保存弱票据不延长已撤销删除或已丢弃文档的生命。

@@ -37,7 +37,7 @@ fn mixed_disk_retained_and_new_drafts_match_single_copies_after_save_and_reopen(
     assert_eq!(reopened.clips[5].channels, doc.clips[2].channels);
     assert_eq!(reopened.clip_duration(&reopened.clips[6]), 3.0);
 
-    // 改键只拆出对应的共享采样器。只读权重、原采样器和拆出采样器的附加字段都要保留。
+    // 改键只拆出对应的共享采样器。只读指针、原采样器和拆出采样器的附加字段都要保留。
     let original = &doc.source.json["animations"][0];
     let edited = &reopened.source.json["animations"][5];
     assert_eq!(edited["channels"][2], original["channels"][2]);

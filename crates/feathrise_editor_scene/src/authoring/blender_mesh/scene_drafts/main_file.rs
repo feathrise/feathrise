@@ -39,7 +39,7 @@ pub(super) struct SaveMain {
 
 impl SaveMain {
     pub(super) async fn save(
-        self, root: PathBuf, read_main_scene_glb: ReadMainSceneGlb,
+        self, root: PathBuf, read_main_scene_glb: ReadMainSceneGlb, deleted: &std::collections::HashSet<String>,
     ) -> Result<MainSceneGlb, String> {
         let CheckedMain { owner, relative, basis, desired, .. } = self.main;
         let path = root.join(&relative);
@@ -62,7 +62,7 @@ impl SaveMain {
             let frozen = staged.as_ref().map(|edits| SourceGlbSave::prepare(&root, edits)).transpose()?;
             let (_, digest, _, _, bytes) = prepare_main_glb_write(&path, &basis.bytes, MainGlbDraft {
                 display_name: &self.manifest.display_name, relative: &relative, expected, placements: &desired, folders: &self.folders,
-                motion: &self.motion, edits: &self.edits,
+                motion: &self.motion, edits: &self.edits, deleted,
             })?;
             if let Some(bytes) = bytes {
                 commit_prepared_writes_checked(vec![PreparedWrite::new(path.clone(), bytes)], |_, path| {

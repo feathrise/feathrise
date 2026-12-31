@@ -55,6 +55,21 @@ fn unskinned_preview_keeps_shared_mesh_and_morph_data() {
 }
 
 #[test]
+fn retained_payload_anchor_and_order_survive_cleanup_and_refuse_unsafe_removal() {
+    let mut doc = fixture(&json!({
+        "asset":{"version":"2.0"},
+        "scenes":[{"nodes":[0],"extras":{"feathrise_detached_order":{"slots":{"wait":0},"created_extras":true}}}],
+        "nodes":[{"extras":{"feathrise_folder":true}},
+            {"extras":{"feathrise_id":"payload","feathrise_detached_anchor":0}},
+            {"extras":{"feathrise_id":"wait","feathrise_placement":json!({"asset_path":"wait.glb"}).to_string()}}]
+    }), &[]);
+    let before = doc.json.clone();
+    assert_eq!(doc.clean_loose_placements().unwrap(), 0);
+    assert!(doc.remove_empty_folder(0).unwrap_err().contains("锚点"));
+    assert_eq!(before, doc.json);
+}
+
+#[test]
 fn loose_placements_preserve_scene_roots_hierarchy_skin_animation_and_unknown_content() {
     let stub = |id: usize| json!({"name":format!("old-{id}"),"extras":{
         "feathrise_id":format!("object-{id}"), "feathrise_placement":json!({"asset_path":"models/123.glb"}).to_string()
@@ -439,6 +454,10 @@ fn transfer_remaps_shared_mesh_material_and_animation_and_keeps_other_indices() 
     assert_eq!(source.children(root).unwrap()[0].index, 2);
     assert_eq!(source.node(2).unwrap().mesh, Some(0));
     assert_eq!(source.json["animations"], kept);
+    assert_eq!(source.json["scenes"][1]["nodes"], json!([0]));
+    assert!(feathrise_scene_glb::references::is_archive_scene(&source.json["scenes"][1]));
+    feathrise_scene_glb::references::validate_document(&source.json).unwrap();
+    feathrise_scene_glb::references::validate_document(&target.json).unwrap();
     assert_eq!(new_node.mesh, Some(1));
     assert_eq!(target.mesh_name(1).unwrap(), Some("三角网格"));
     assert_eq!(
@@ -463,6 +482,25 @@ fn transfer_remaps_shared_mesh_material_and_animation_and_keeps_other_indices() 
     assert_eq!(tracks.len(), 2, "未搬移的网格不能带入当前动作");
     assert_eq!((tracks[1].node, tracks[1].path.as_str()), (new_node.index, "roughnessFactor"));
     assert_eq!(tracks[1].sample(0.0), [0.3]);
+}
+
+#[test]
+fn moving_an_anchor_or_a_subtree_with_missing_dependencies_does_not_publish_either_side() {
+    for dependency in ["anchor", "placement_track", "material"] {
+        let mut source = animated_mesh();
+        let mut target = animated_mesh();
+        match dependency {
+            "anchor" => source.json["nodes"].as_array_mut().unwrap().push(json!({
+                "extras":{"feathrise_id":"payload","feathrise_detached_anchor":0}
+            })),
+            "placement_track" => source.json["animations"][0]["extras"]["feathrise_material_tracks"] =
+                json!({"prop-1":{"roughness":[{"time":0.0,"value":[0.3,0.0,0.0]}]}}),
+            _ => source.json["meshes"][0]["primitives"][0]["material"] = json!(98),
+        }
+        let originals = (source.json.clone(), target.json.clone());
+        assert!(source.transfer_node_to(0, &mut target, GlbParent::Scene(0)).is_err());
+        assert_eq!(originals, (source.json, target.json));
+    }
 }
 
 #[test]

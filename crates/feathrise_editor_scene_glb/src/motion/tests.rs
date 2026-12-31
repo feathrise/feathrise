@@ -7,6 +7,88 @@ use feathrise_scene_glb::read_scene_placements;
 
 const PATH: &str = "scenes/fixture/scene.glb";
 
+fn modify(bytes: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let (raw, tail) = split_json(bytes).unwrap();
+    let mut document: Value = serde_json::from_slice(raw).unwrap();
+    edit(&mut document);
+    let mut rewritten = Vec::new();
+    feathrise_editor_assets::glb_metadata::write_json_prefix(&mut rewritten, &document, tail.len() as u64).unwrap();
+    rewritten.extend_from_slice(tail);
+    rewritten
+}
+
+fn mixed() -> Vec<u8> {
+    modify(&fixture(1, false, "cube"), |doc| {
+        doc["scenes"].as_array_mut().unwrap().push(json!({"name":"作者场景","nodes":[2]}));
+        doc["nodes"].as_array_mut().unwrap().extend([
+            json!({"name":"其他场景的物体"}), json!({"name":"已脱离的父节点","children":[4]}),
+            json!({"name":"已脱离的子节点"}),
+        ]);
+        let clip = &mut doc["animations"][0];
+        clip["samplers"][0]["extras"] = json!({"vendor":"原平移通道"});
+        clip["channels"][0]["target"]["extras"] = json!({"precision":"fine"});
+        let sampler = json!({"input":1,"output":2,"extras":{"vendor":true}});
+        clip["samplers"].as_array_mut().unwrap().push(sampler.clone());
+        clip["channels"].as_array_mut().unwrap().extend([
+            json!({"sampler":1,"target":{"node":2,"path":"translation"},"extras":{"vendor":"留存"}}),
+            json!({"sampler":0,"target":{"node":4,"path":"translation"}}),
+        ]);
+        doc["animations"].as_array_mut().unwrap().push(json!({
+            "name":"只读动作","extras":{(OWNER):true,(CLIP_ID):"external"},
+            "channels":[{"sampler":0,"target":{"node":2,"path":"translation"}}],"samplers":[sampler]
+        }));
+    })
+}
+
+#[test]
+fn mixed_motion_preserves_inactive_and_archived_targets_across_saves() {
+    let path = Path::new(PATH);
+    let mut bytes = mixed();
+    let json = |bytes: &[u8]| serde_json::from_slice::<Value>(split_json(bytes).unwrap().0).unwrap();
+    let original = json(&bytes);
+    let placements = read_scene_placements(&bytes, PATH).unwrap();
+    for position in [4., 8.] {
+        let mut motion = SceneMotionDocument::from_glb(path, bytes.clone(), &placements).unwrap();
+        assert_eq!(motion.clip_count(), 1);
+        let (_, old) = motion.track_snapshot().unwrap();
+        let mut tracks = old.clone();
+        Arc::make_mut(&mut Arc::make_mut(&mut tracks)[0]).position[0].value[0] = position;
+        motion.replace_tracks("play", &old, &tracks, None).unwrap();
+        (bytes, _) = motion.encode_glb(path, bytes, &placements, false).unwrap();
+        let saved = json(&bytes);
+        assert_eq!(saved["scene"], original["scene"]);
+        assert_eq!(saved["nodes"], original["nodes"]);
+        assert_eq!(&saved["scenes"].as_array().unwrap()[..2], original["scenes"].as_array().unwrap());
+        assert_eq!(saved["scenes"].as_array().unwrap().len(), 3);
+        assert_eq!(saved["scenes"][2]["nodes"], json!([3]));
+        assert_eq!(saved["animations"][1], original["animations"][1]);
+        let clip = &saved["animations"][0];
+        assert_eq!(clip["samplers"].as_array().unwrap().len(), 3);
+        assert_eq!(&clip["samplers"].as_array().unwrap()[..2], original["animations"][0]["samplers"].as_array().unwrap());
+        assert_eq!(clip["channels"][0]["target"], original["animations"][0]["channels"][0]["target"]);
+        assert_eq!(clip["samplers"][2]["extras"], original["animations"][0]["samplers"][0]["extras"]);
+        assert_eq!(&clip["channels"].as_array().unwrap()[1..],
+            &original["animations"][0]["channels"].as_array().unwrap()[1..]);
+        feathrise_scene_glb::references::validate_glb_references(&bytes).unwrap();
+        let reopened = SceneMotionDocument::from_glb(path, bytes.clone(), &placements).unwrap();
+        assert_eq!(reopened.get("cube").unwrap().position[0].value[0], position);
+    }
+}
+
+#[test]
+fn missing_replaced_or_mixed_read_only_tracks_block_scene_motion_save() {
+    let path = Path::new(PATH);
+    let bytes = mixed();
+    let placements = read_scene_placements(&bytes, PATH).unwrap();
+    let mut motion = SceneMotionDocument::from_glb(path, bytes.clone(), &placements).unwrap();
+    let missing = modify(&bytes, |doc| { doc["animations"][0]["channels"].as_array_mut().unwrap().pop(); });
+    assert!(motion.encode_glb(path, missing, &placements, false).is_err_and(|e| e.contains("play")));
+    let missing = modify(&bytes, |doc| { doc["scenes"][0]["nodes"] = json!([0]); });
+    assert!(motion.encode_glb(path, missing, &placements, true).is_err_and(|e| e.contains("cube")));
+    motion.remove("play").unwrap();
+    assert!(motion.encode_glb(path, bytes, &placements, false).is_err_and(|e| e.contains("只读轨道")));
+}
+
 fn fixture(count: usize, draft: bool, target: &str) -> Vec<u8> {
     let binary: Vec<_> = [0.0, 0., 0., 1., 0., 0., 0., 1., 0., 1.0, 0., 0., 0.]
         .into_iter().flat_map(f32::to_le_bytes).collect();

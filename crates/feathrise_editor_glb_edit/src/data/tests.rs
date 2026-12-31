@@ -40,6 +40,7 @@ pub fn fixture_parts() -> (Value, Vec<u8>) {
     binary.extend_from_slice(&[0xde, 0xad, 0xbe, 0xef]); // 未被任何 accessor 引用的数据也必须保留。
     let json = json!({
         "asset": { "version": "2.0", "generator": "动画编辑回归" },
+        "scenes": [{"nodes": [0]}],
         "extras": { "untouched": [1, "作者数据", {"future": true}] },
         "buffers": [{"byteLength": binary.len()}],
         "bufferViews": [
@@ -49,13 +50,15 @@ pub fn fixture_parts() -> (Value, Vec<u8>) {
         ],
         "accessors": [
             {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [2]},
-            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"},
+            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3", "min":[0,0,0], "max":[2,4,6]},
             {"bufferView": 2, "componentType": 5126, "count": 2, "type": "SCALAR"}
         ],
         "nodes": [
-            {"name": "骨架", "children": [1], "translation": [0, 1, 0]},
+            {"name": "骨架", "children": [1], "translation": [0, 1, 0], "mesh": 0},
             {"name": "骨骼", "translation": [0, 0, 1]}
         ],
+        // 使用真实网格引用；保留无可编辑形态键的 weights 通道，专测只读通道原样往返。
+        "meshes": [{"primitives":[{"mode":0,"attributes":{"POSITION":1}}]}],
         "animations": [
             {"name": "挥剑", "extras": {"retain": "clip"},
              "channels": [
@@ -71,6 +74,19 @@ pub fn fixture_parts() -> (Value, Vec<u8>) {
              "samplers": [{"input": 0, "output": 1}]}
         ]
     });
+    (json, binary)
+}
+
+/// 纯骨架的创建、复制用例不能额外生成网格材质行。用原有数值字段上的指针保持第三条只读通道。
+fn skeleton_parts() -> (Value, Vec<u8>) {
+    let (mut json, binary) = fixture_parts();
+    json.as_object_mut().unwrap().remove("meshes");
+    json["nodes"][0].as_object_mut().unwrap().remove("mesh");
+    json["extensionsUsed"] = json!(["KHR_animation_pointer"]);
+    json["animations"][0]["channels"][2]["target"] = json!({
+        "path":"pointer","extensions":{"KHR_animation_pointer":{"pointer":"/nodes/1/translation"}}
+    });
+    json["animations"][0]["samplers"][1]["output"] = json!(1);
     (json, binary)
 }
 
@@ -261,7 +277,7 @@ fn new_clip_round_trips_with_original_clips_and_can_be_undone_after_save() {
 
     let directory = TemporaryDirectory::new();
     let path = directory.0.join("model.glb");
-    let (json, binary) = fixture_parts();
+    let (json, binary) = skeleton_parts();
     let original_bytes = glb(&json, &binary);
     std::fs::write(&path, &original_bytes).unwrap();
     let mut draft = AnimationDocument::load(&path).unwrap();
@@ -708,7 +724,7 @@ impl Drop for TemporaryDirectory {
 }
 
 pub fn write_directory_clip_fixture(path: &Path, second_name: &str) {
-    let (mut json, binary) = fixture_parts();
+    let (mut json, binary) = skeleton_parts();
     json["animations"][1]["name"] = json!(second_name);
     std::fs::write(path, glb(&json, &binary)).expect("写目录动作夹具");
 }

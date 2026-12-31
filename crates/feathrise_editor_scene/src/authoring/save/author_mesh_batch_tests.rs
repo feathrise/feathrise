@@ -141,7 +141,7 @@ fn scene_surface_converts_unsaved_box_and_saves_uv_material_animation_together()
     assert!(preview.primitive_uv(node, 1).unwrap().is_some());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     let mut writes = vec![];
-    let (_, digest, _, _) = prepare_placements_write(root, draft, &mut writes).unwrap();
+    let (_, digest, _, _) = prepare_placements_write(root, draft, &mut writes, &Default::default()).unwrap();
     assert_eq!(writes.len(), 1);
     commit_prepared_writes_checked(writes, |_, target| verify_placement_glb_hash(&hash, &file_hash(target)?))
         .unwrap_or_else(|e| panic!("{}", e.message()));
@@ -319,7 +319,7 @@ fn blender_locked_main_glb_allows_a_scene_transaction_to_save_an_independent_mod
     draft.source_glb_edits = edit(root, &draft.source_glb_edits, target, SourceGlbOperation::Folder("独立文件夹".into()))
         .unwrap().unwrap().0;
     let mut writes = Vec::new();
-    prepare_placements_write(root, &draft, &mut writes).unwrap();
+    prepare_placements_write(root, &draft, &mut writes, &Default::default()).unwrap();
     let mut sources = SourceGlbSave::prepare(root, &draft.source_glb_edits).unwrap();
     writes.append(&mut sources.writes);
     assert_eq!(writes.len(), 1);
@@ -333,7 +333,7 @@ fn blender_locked_main_glb_allows_a_scene_transaction_to_save_an_independent_mod
     drop(save);
     Arc::make_mut(&mut draft.object_folders).insert("主文件夹".into());
     let mut writes = Vec::new();
-    prepare_placements_write(root, &draft, &mut writes).unwrap();
+    prepare_placements_write(root, &draft, &mut writes, &Default::default()).unwrap();
     assert_eq!(files.begin_scene_save().reserve_outputs(writes.iter().map(|write| write.path.as_path())).unwrap_err(), BLENDER_FILE_BLOCKER);
     assert_eq!(std::fs::read(main).unwrap(), original);
 }
@@ -374,11 +374,11 @@ fn main_scene_external_resources_guard_ordinary_placement_and_animation_save() {
     draft.placements.placements[0].translation = [2.0, 0.0, 0.0];
 
     std::fs::write(&image, b"external modification").unwrap();
-    assert!(prepare_placements_write(root, &draft, &mut Vec::new()).is_err());
+    assert!(prepare_placements_write(root, &draft, &mut Vec::new(), &Default::default()).is_err());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     std::fs::write(&image, b"original image").unwrap();
     let mut writes = Vec::new();
-    prepare_placements_write(root, &draft, &mut writes).unwrap();
+    prepare_placements_write(root, &draft, &mut writes, &Default::default()).unwrap();
     std::fs::write(&image, b"changed after preparation").unwrap();
     assert!(commit_prepared_writes_checked(writes, |_, target| {
         check_scene_file(&draft.source_glb_edits, &relative, target, &hash)
@@ -387,7 +387,7 @@ fn main_scene_external_resources_guard_ordinary_placement_and_animation_save() {
 
     std::fs::write(&image, b"original image").unwrap();
     let mut writes = Vec::new();
-    let (_, saved_hash, _, _) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    let (_, saved_hash, _, _) = prepare_placements_write(root, &draft, &mut writes, &Default::default()).unwrap();
     commit_prepared_writes_checked(writes, |_, target| {
         check_scene_file(&draft.source_glb_edits, &relative, target, &hash)
     }).unwrap_or_else(|failure| panic!("主场景保存失败：{}", failure.message()));
@@ -448,7 +448,7 @@ fn author_mesh_motion_and_folders_share_checked_atomic_glb_save() {
     draft.motion.replace("a", Some(track.clone()));
 
     let mut writes = Vec::new();
-    let (_, _, _, _) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    let (_, _, _, _) = prepare_placements_write(root, &draft, &mut writes, &Default::default()).unwrap();
     assert_eq!(writes.len(), 1);
     assert_eq!(std::fs::read(&path).unwrap(), bytes); // 候选不会先修改正式文件。
     let expected = draft.placement_glb_hash.as_deref().unwrap();
@@ -459,7 +459,7 @@ fn author_mesh_motion_and_folders_share_checked_atomic_glb_save() {
 
     std::fs::write(&path, &bytes).unwrap();
     let mut writes = Vec::new();
-    let (changed, hash, motion, _) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    let (changed, hash, motion, _) = prepare_placements_write(root, &draft, &mut writes, &Default::default()).unwrap();
     assert!(changed && hash.is_some() && motion.is_some());
     commit_prepared_writes_checked(writes, |_, target|
         verify_placement_glb_hash(expected, &file_hash(target)?))
@@ -476,6 +476,54 @@ fn author_mesh_motion_and_folders_share_checked_atomic_glb_save() {
     assert_eq!(json["nodes"][1]["extras"]["vendor_node"], json!({"keep": true}));
     assert_eq!(json["extras"]["vendor_root"], json!({"keep": 42}));
     assert_eq!(json["nodes"][2]["mesh"], json!(0)); // 未编辑的共享网格继续使用原 mesh。
+}
+
+/// 通过真正的普通保存 / Blender 交接入口复现历史未挂载目标，所有候选只在内存中处理。
+#[test]
+#[ignore = "FEATHRISE_TEST_MODEL_ASSETS 指向本次隔离的场景 2 资产根"]
+fn real_scene_animation_reference_roundtrip() {
+    let root = std::path::PathBuf::from(std::env::var_os("FEATHRISE_TEST_MODEL_ASSETS").unwrap());
+    let relative = "scenes/2/scene.glb";
+    let path = root.join(relative);
+    let source = std::fs::read(&path).unwrap();
+    let mut file = Glb::from_slice(&source).unwrap();
+    let mut doc: Value = serde_json::from_slice(&file.json).unwrap();
+    // 既可使用旧原件，也可在已修复资产的临时副本上仅移除保留场景复现。
+    if doc["scenes"].as_array().unwrap().len() == 2 {
+        assert!(feathrise_scene_glb::references::is_archive_scene(&doc["scenes"][1]));
+        doc["scenes"].as_array_mut().unwrap().pop();
+    }
+    assert_eq!(doc["animations"][0]["channels"][3]["target"]["node"], 3);
+    file.json = Cow::Owned(serde_json::to_vec(&doc).unwrap());
+    let old = file.to_vec().unwrap();
+    let placements = read_scene_placements(&old, relative).unwrap();
+    assert_eq!(placements.placements.len(), 3);
+    let motion = SceneMotionDocument::from_glb(&path, old.clone(), &placements).unwrap();
+    let prepare = |bytes: &[u8], motion: &SceneMotionDocument, wanted: &ScenePlacementsAsset, deleted: &std::collections::HashSet<String>| {
+        prepare_main_glb_write(&path, bytes, MainGlbDraft {
+            display_name: "2", relative, expected: &bytes_hash(bytes), placements: wanted,
+            folders: &feathrise_editor_scene_glb::placement_folders::read_glb(bytes).unwrap(),
+            motion, edits: &Default::default(), deleted,
+        })
+    };
+    let (_, _, _, _, output) = prepare(&old, &motion, &placements, &Default::default()).unwrap();
+    let saved = output.unwrap();
+    feathrise_scene_glb::references::validate_glb_references(&saved).unwrap();
+    let fresh = Glb::from_slice(&saved).unwrap();
+    let mut repaired: Value = serde_json::from_slice(&fresh.json).unwrap();
+    assert_eq!(repaired["scenes"][1]["nodes"], json!([3]));
+    assert_eq!(file.bin, fresh.bin);
+    repaired["scenes"].as_array_mut().unwrap().pop();
+    assert_eq!(repaired, doc);
+    let reopened = read_scene_placements(&saved, relative).unwrap();
+    assert_eq!(reopened.placements, placements.placements);
+    let motion = SceneMotionDocument::from_glb(&path, saved.clone(), &reopened).unwrap();
+    assert!(prepare(&saved, &motion, &reopened, &Default::default()).unwrap().4.is_none());
+    let mut fewer = reopened.clone();
+    let id = fewer.placements.remove(0).id;
+    let error = prepare(&saved, &motion, &fewer, &[id].into()).err().expect("有动画的摆放不能被回收");
+    assert!(error.contains("动画"), "{error}");
+    assert_eq!(source, std::fs::read(&path).unwrap());
 }
 
 #[test]
@@ -508,6 +556,7 @@ fn deleting_a_placement_prunes_only_its_material_keys_without_an_animation_edit(
     let prepare = |motion| prepare_main_glb_write(&path, &bytes, MainGlbDraft {
         display_name: &draft.manifest.display_name, relative: &relative, expected: &bytes_hash(&bytes),
         placements: &draft.placements, folders: &draft.object_folders, motion, edits: &draft.source_glb_edits,
+        deleted: &["remove".to_owned()].into(),
     });
     let (_, _, receipt, _, output) = prepare(&saved).unwrap();
     let bytes_out = output.unwrap();
@@ -541,15 +590,17 @@ fn repeated_external_placement_removal_preserves_siblings_and_reclaims_nodes() {
     // 先移除中间节点，再反复增加、保存、移除同源实例。保留对象的位置及编号都不能变化。
     draft.placements.placements.remove(0);
     for step in 0..7 {
+        let mut deleted = std::collections::HashSet::new();
+        if step == 0 { deleted.insert("removed".to_owned()); }
         if step % 2 == 1 {
             draft.placements.placements.push(instance(&format!("new-{step}")));
         } else {
-            draft.placements.placements.truncate(1);
+            deleted.extend(draft.placements.placements.drain(1..).map(|p| p.id));
         }
         if step == 2 { motion.create("同批动画").unwrap(); }
         let (_, hash, saved, _, output) = prepare_main_glb_write(&path, &bytes, MainGlbDraft {
             display_name: &draft.manifest.display_name, relative: &relative, expected: &bytes_hash(&bytes), placements: &draft.placements,
-            folders: &draft.object_folders, motion: &motion, edits: &draft.source_glb_edits,
+            folders: &draft.object_folders, motion: &motion, edits: &draft.source_glb_edits, deleted: &deleted,
         }).unwrap();
         bytes = output.unwrap();
         assert_eq!(hash.unwrap(), bytes_hash(&bytes));
@@ -613,7 +664,7 @@ fn ordinary_placement_edits_keep_original_nodes_animation_and_extensions() {
     draft.placements.placements = vec![b, added, a];
     Arc::make_mut(&mut draft.object_folders).insert("场景对象".into());
     let mut writes = Vec::new();
-    let (changed, hash, motion, _) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    let (changed, hash, motion, _) = prepare_placements_write(root, &draft, &mut writes, &Default::default()).unwrap();
     assert!(changed && hash.is_some() && motion.is_some());
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
     let expected = draft.placement_glb_hash.as_deref().unwrap();
@@ -632,7 +683,7 @@ fn ordinary_placement_edits_keep_original_nodes_animation_and_extensions() {
     assert_eq!(json["nodes"][1]["extras"]["vendor_node"], json!({"keep": true}));
     assert_eq!(json["extras"]["vendor_root"], json!({"keep": 42}));
     assert_eq!(json["nodes"][2], original["nodes"][2]);
-    assert_eq!(json["nodes"][3], original["nodes"][3]); // 删除对象只断开，不改变既有节点索引。
+    assert_eq!(json["nodes"][3], original["nodes"][3]); // 无删除票据的临时脱离不能清空节点。
 }
 
 #[test]
@@ -683,7 +734,7 @@ fn material_cleanup_remaps_native_scene_slots_and_preserves_pending_placement_ed
     draft.source_glb_edits = after;
     draft.placements.placements[0].translation[0] = 5.;
     let mut writes = Vec::new();
-    let (_, _, _, adopted) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    let (_, _, _, adopted) = prepare_placements_write(root, &draft, &mut writes, &Default::default()).unwrap();
     let adopted = adopted.unwrap();
     assert_eq!(adopted.placements[0].translation[0], 5.);
     assert!(matches!(adopted.placements[0].asset_target, ScenePlacementAssetTarget::Primitive { material: Some(0), .. }));
@@ -787,7 +838,7 @@ fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity(
     assert_eq!(source_batch.paths, vec![relative.clone()]);
     assert!(draft.source_glb_edits.scene_version(&relative).unwrap().has_deferred_geometry());
     let mut writes = Vec::new();
-    let (changed, new_hash, motion, adopted) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    let (changed, new_hash, motion, adopted) = prepare_placements_write(root, &draft, &mut writes, &Default::default()).unwrap();
     assert!(!draft.source_glb_edits.scene_version(&relative).unwrap().has_deferred_geometry());
     assert!(changed && new_hash.is_some() && motion.is_some());
     assert_eq!(writes.len(), 1);
@@ -801,7 +852,7 @@ fn main_native_mesh_edits_join_scene_transaction_and_adopt_copied_mesh_identity(
 
     std::fs::write(&path, &bytes).unwrap();
     let mut writes = Vec::new();
-    let (_, new_hash, _, _) = prepare_placements_write(root, &draft, &mut writes).unwrap();
+    let (_, new_hash, _, _) = prepare_placements_write(root, &draft, &mut writes, &Default::default()).unwrap();
     commit_prepared_writes_checked(writes, |_, target| verify_placement_glb_hash(&hash, &file_hash(target)?))
         .unwrap_or_else(|error| panic!("主场景联合保存失败：{}", error.message()));
     let saved = std::fs::read(&path).unwrap();
@@ -900,7 +951,7 @@ fn folder_and_keyed_clip_retry_keeps_history_without_marking_placements_changed(
     let save = |session: &EditorAuthoringSession, conflict: bool| -> Result<String, DraftSaveError> {
         let draft = session.draft.as_ref().unwrap();
         let mut writes = Vec::new();
-        let (changed, hash, motion, adopted) = prepare_placements_write(root, draft, &mut writes)?;
+        let (changed, hash, motion, adopted) = prepare_placements_write(root, draft, &mut writes, &Default::default())?;
         assert!(!changed && adopted.is_none());
         assert_eq!(motion.unwrap().clip_name_for(&clip), Some("开门"));
         assert_eq!(writes.len(), 1);

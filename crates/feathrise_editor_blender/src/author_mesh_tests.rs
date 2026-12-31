@@ -9,6 +9,101 @@ use feathrise_scene_glb::{read_scene_placements, write_scene_placements_glb};
 use serde_json::json;
 use std::sync::atomic::AtomicBool;
 
+fn detached_source(main: bool) -> Vec<u8> {
+    use feathrise_editor_assets::glb_metadata::{split_json, write_json_prefix};
+    let source = feathrise_editor_animation_model::data::tests::copied_objects::weapons();
+    let (raw, tail) = split_json(&source).unwrap();
+    let mut doc: serde_json::Value = serde_json::from_slice(raw).unwrap();
+    doc["scene"] = json!(1);
+    doc["scenes"] = json!([{"name":"非活动场景","nodes":[2]},{"name":"主场景","nodes":[0]}]);
+    doc["nodes"].as_array_mut().unwrap().extend([
+        json!({"name":"未挂载父级","children":[4]}), json!({"name":"未挂载动作目标"}),
+    ]);
+    doc["animations"][0]["channels"].as_array_mut().unwrap().push(
+        json!({"sampler":0,"target":{"node":4,"path":"translation"}}));
+    if main {
+        doc["scenes"][1]["nodes"] = json!([0,5,6]);
+        doc["scenes"][1]["extras"] = json!({"feathrise_detached_order":{"slots":{"waiting":0},"created_extras":true}});
+        doc["nodes"].as_array_mut().unwrap().extend([
+            json!({"extras":{"feathrise_scene_id":"level","feathrise_scene_version":SCENE_SCHEMA_VERSION}}),
+            json!({"name":"保留锚点"}),
+            json!({"extras":{"feathrise_id":"payload","feathrise_detached_anchor":6}}),
+            json!({"extras":{"feathrise_id":"waiting"}}),
+        ]);
+    }
+    let mut bytes = Vec::new();
+    write_json_prefix(&mut bytes, &doc, tail.len() as u64).unwrap();
+    bytes.extend_from_slice(tail);
+    bytes
+}
+
+fn verify_detached(before: &[u8], after: &[u8]) {
+    let original = GlbStructure::from_bytes(before).unwrap();
+    let saved = GlbStructure::from_bytes(after).unwrap();
+    let doc = saved.json();
+    feathrise_scene_glb::references::validate_glb_references(after).unwrap();
+    assert_eq!(doc["scene"], original.json()["scene"]);
+    assert_eq!(&doc["scenes"].as_array().unwrap()[..2], original.json()["scenes"].as_array().unwrap());
+    assert_eq!(doc["scenes"].as_array().unwrap().len(), 3);
+    assert_eq!(doc["scenes"][2]["nodes"], json!([3]));
+    assert_eq!(&doc["nodes"].as_array().unwrap()[2..], &original.json()["nodes"].as_array().unwrap()[2..]);
+    assert_eq!(doc["animations"], original.json()["animations"]);
+    assert_eq!(doc["accessors"], original.json()["accessors"]);
+    assert_eq!(saved.read_buffers().unwrap(), original.read_buffers().unwrap());
+}
+
+#[test]
+fn exported_candidates_use_the_existing_reference_guard_before_acknowledgement() {
+    let dir = create_session_directory().unwrap();
+    let source = dir.join("source.glb");
+    let request = dir.join(author_mesh::REQUEST);
+    let bytes = detached_source(false);
+    fs::write(&source, &bytes).unwrap();
+    let mut exchange = author_mesh::Exchange::new(&source, &bytes_hash(&bytes));
+    let changed = |from: &[u8], to: &[u8]| {
+        let mut changed = bytes.clone();
+        let offset = changed.windows(from.len()).position(|window| window == from).unwrap();
+        changed[offset..offset + from.len()].copy_from_slice(to);
+        fs::write(&request, changed).unwrap();
+    };
+    for (from, to) in [(br#""node":4"#.as_slice(), br#""node":9"#.as_slice()),
+        (br#""nodes":[2]"#,br#""nodes":[0]"#)] {
+        changed(from, to);
+        assert!(exchange.prepare(&dir, &request).is_err());
+        assert!(!dir.join(author_mesh::RESULT).exists());
+        assert_eq!(fs::read(&source).unwrap(), bytes);
+    }
+    fs::write(&request, &bytes).unwrap();
+    let digest = exchange.prepare(&dir, &request).unwrap();
+    let result = fs::read(dir.join(author_mesh::RESULT)).unwrap();
+    assert_eq!(bytes_hash(&result), digest);
+    verify_detached(&bytes, &result);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "需要 FEATHRISE_VALIDATION_REAL_BLENDER 指向本机 Blender"]
+fn blender_preserves_inactive_nodes_and_archives_only_original_missing_targets() {
+    for mode in [&["asset_file"][..], &["main_scene","level"][..], &[][..]] {
+        let bytes = detached_source(mode.first() == Some(&"main_scene"));
+        let output = probe(&bytes, mode, r#"
+save(1,'ready')
+obj = bpy.data.objects['长剑']
+previous = source.read_bytes()
+key = next(k for k in obj.keys() if k.startswith('fr_origin_'))
+token = obj[key]
+obj[key] = '99'
+save(2,'error')
+assert source.read_bytes() == previous
+obj[key] = token
+obj.name = '改名后的长剑'
+save(3,'ready')
+"#, 3);
+        verify_detached(&bytes, &output);
+        assert_eq!(GlbStructure::from_bytes(&output).unwrap().json()["nodes"][1]["name"], "改名后的长剑");
+    }
+}
+
 fn point_request(before: [f32; 3]) -> serde_json::Value {
     json!({"nodes":[{"node":0, "points":[[0, [[0, before, [-0.25,0,0]]]]], "weights":[]}], "skeleton":[]})
 }

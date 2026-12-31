@@ -71,14 +71,20 @@ impl PlacementDeletionSource {
         PreparedPlacementDeletions { identity, ids: Arc::new(candidate) }
     }
 
+    /// 保存只消费 ID，运行时回收仍逐个核对弱票据。两份结果均来自同一后台快照。
+    pub(crate) fn deleted_ids(&self) -> std::collections::HashSet<String> {
+        self.ids.keys().cloned().collect()
+    }
+
     /// 仅在worker遍历；返回数组仅保留弱票据，保存不会让撤销票据续命。
     pub(crate) fn snapshot(self) -> PreparedDeletionSnapshot {
+        let deleted_ids = self.deleted_ids();
         let Self { identity, ids } = self;
         let snapshots = ids.iter().map(|(id, ticket)| PlacementDeletionSnapshot {
             id: id.clone(), ticket: Arc::downgrade(ticket), scope: identity.scope.clone(),
         }).collect();
         drop(ids);
-        PreparedDeletionSnapshot { identity, snapshots }
+        PreparedDeletionSnapshot { identity, snapshots, deleted_ids }
     }
 }
 

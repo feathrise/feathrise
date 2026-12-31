@@ -1,6 +1,6 @@
 //! 场景来源文件的快照、外链和保存前复核。只生成 PreparedWrite，不另行提交磁盘。
 use bevy::tasks::{AsyncComputeTaskPool, IoTaskPool, TaskPool};
-use feathrise_editor_glb_edit::data::{GlbExternalSnapshot, file_matches_bytes};
+use feathrise_editor_glb_edit::data::{GlbExternalSnapshot, GlbStructure, file_matches_bytes};
 use feathrise_editor_scene_model::source_glbs::{
     FrozenSource, OriginalGlb, SourceGlbEdits, SourceGlbVersion, source_content_hash,
 };
@@ -48,7 +48,7 @@ fn source_result(external: Result<(), String>, body: Result<(), String>) -> Resu
 pub struct SourceGlbSave<'a> {
     pub paths: Vec<String>,
     pub writes: Vec<PreparedWrite<'a>>,
-    originals: BTreeMap<PathBuf, (&'a SourceGlbVersion, bool)>,
+    originals: BTreeMap<PathBuf, (&'a SourceGlbVersion, Option<Arc<Vec<u8>>>)>,
 }
 
 impl<'a> SourceGlbSave<'a> {
@@ -62,23 +62,34 @@ impl<'a> SourceGlbSave<'a> {
             let path = source_path_for_edits(root, relative, edits)?;
             let (original, external) = version.originals();
             check_frozen_source(&path, original, external)?;
-            let standalone = edits.scene_version(relative).is_none();
-            batch.originals.insert(path.clone(), (version, standalone));
             batch.paths.push(relative.clone());
             // 主场景候选由摆放、动画和文件夹共同合并后只写入一次。
-            if standalone {
-                batch.writes.push(PreparedWrite::shared(path, version.encoded_bytes()?));
-            }
+            let standalone = if edits.scene_version(relative).is_none() {
+                let bytes = version.encoded_bytes()?;
+                let repaired = GlbStructure::publication_repair(&original.bytes, &bytes)
+                    .map_err(|error| format!("源 GLB {relative} 引用检查失败：{error}"))?;
+                let candidate = repaired.map(Arc::new).unwrap_or(bytes);
+                batch.writes.push(PreparedWrite::shared(path.clone(), candidate.clone()));
+                Some(candidate)
+            } else { None };
+            batch.originals.insert(path, (version, standalone));
         }
         Ok(batch)
     }
 
+    /// Blender 单件交接需比较实际待发布字节，不能以修复前的草稿摘要作为落盘回执。
+    pub fn single_candidate(&self) -> Result<&[u8], String> {
+        let [write] = self.writes.as_slice() else { return Err("Blender 交接缺少唯一的外链 GLB 候选".into()); };
+        self.originals.get(&write.path).and_then(|(_, bytes)| bytes.as_ref())
+            .map(|bytes| bytes.as_slice()).ok_or_else(|| "外链 GLB 待写版本已失效".into())
+    }
+
     pub fn check_source(&self, path: &Path) -> Result<(), String> {
-        if let Some(&(version, standalone)) = self.originals.get(path) {
+        if let Some((version, standalone)) = self.originals.get(path) {
             let (original, external) = version.originals();
             check_frozen_source(path, original, external)?;
             // 即使 GLB 原字节未变，同目录新建的清单也会把写入权转交主场景。
-            if standalone {
+            if standalone.is_some() {
                 feathrise_editor_assets::files::check_standalone_glb(path)?;
             }
         }

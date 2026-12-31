@@ -426,7 +426,7 @@ pub(crate) fn start_draft_save(
     } else {
         None
     }; // 没有文档时不采用上一请求残留值。
-    let deleted = readiness.deletion_capture.take(&session)
+    let (deleted, deleted_ids) = readiness.deletion_capture.take(&session)
         .expect("保存请求消费前已确认完整删除快照，当前系统内作者删除表不会被其他系统修改");
     let (placements, editor_previews) = readiness.placement_capture.take(&source.placements);
     let draft = boundary_snapshot::snapshot(source, boundaries, placements);
@@ -490,7 +490,7 @@ pub(crate) fn start_draft_save(
         (
             ticket,
             revision,
-            super::batch::save_draft_with_volumes(io, terrain, draft, global_environment_snapshot.as_ref(), volumes, file_access, glb_backend).await, // 自动GLB与placements同批发布，失败共同回滚。
+            super::batch::save_draft_with_volumes(io, terrain, draft, global_environment_snapshot.as_ref(), volumes, file_access, glb_backend, deleted_ids).await, // 自动GLB与placements同批发布，失败共同回滚。
         )
     }));
     // 高度作者源由分页事务保存；场景模型继续使用既有scene.glb保存，不派生旧地形GLB/Blend。

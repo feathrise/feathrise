@@ -920,10 +920,12 @@ fn property_auto_key_edits_one_curve_and_retains_pending_manual_pose() {
     rotation.keys[0].value = vec![0.0, 0.0, 0.0, 1.0];
     rotation.keys[1].value = vec![0.0, 0.0, 1.0, 0.0];
     rotation.set_interpolation("CUBICSPLINE").unwrap();
-    let original = document.clips[0].channels.clone();
+    // 合法的权重目标带有网格，进入会话时会追加材质轨。撤销应还原编辑前的全部轨道。
+    let session = Session::new(document);
+    let original = session.document.clips[0].channels.clone();
     {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
-        state.sessions.insert(alpha, Session::new(document));
+        state.sessions.insert(alpha, session);
         state.seek(0.5);
     }
     edit_selected_pose(&mut app, |pose| pose.translation.x = 9.0);

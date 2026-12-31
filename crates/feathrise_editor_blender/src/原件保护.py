@@ -53,7 +53,7 @@ def pbr_fields(material, shader_state):
 class Original:
     skeleton = weights = None  # 与原生作者网格共用对象、曲线、材质和权重检查。
 
-    def __init__(self, path, offset, document, metadata, author, state, shader_state):
+    def __init__(self, path, offset, document, metadata, author, state, shader_state, skinned):
         self.path, self.offset, self.document = path, offset, document
         self.guard, self.animation = author["guard"], author["animation_guard"]
         self.driven = author["AuthorSkeleton"].driven
@@ -67,9 +67,17 @@ class Original:
                    or document.get("asset", {}).get("generator") == "Feathrise")
         self.static_model = bool(managed and not (metadata.scene_id or document.get("animations") or document.get("skins"))
                                  and any("mesh" in n for n in document.get("nodes", ())))
-        self.protected = self.static_model or not document.get("skins") and bool(metadata.scene_id or document.get("animations"))
+        # 官方导入会把不同场景和脱离层级的对象放入一个 Blender 场景。即使另存，也只能在
+        # 原图上重放明确的修改。这里仅选择保护路径，完整的图与动画引用由 SDK 核对。
+        scenes, nodes = document.get("scenes", ()), document.get("nodes", ())
+        # 有 skins 表却没有蒙皮网格时，原生蒙皮事务不会接管，仍须由普通回写保留骨架。
+        self.keep_graph = bool(metadata.scene_fields or (document.get("skins") and not skinned)) or (
+            bool(nodes) and (len(scenes) != 1 or len(scenes[0].get("nodes", ()))
+                             + sum(len(n.get("children", ())) for n in nodes) != len(nodes)))
+        self.protected = self.static_model or not skinned and bool(
+            self.keep_graph or metadata.scene_id or document.get("animations"))
         self.direct_export = False
-        self.managed_skin = bool(document.get("skins") and managed)
+        self.managed_skin = bool(skinned and (managed or self.keep_graph))
         self.origins = author["MeshOrigins"](self.marker) if self.protected else None
         if self.protected:
             metadata.origins.update(range(len(document.get("nodes", ()))))
@@ -123,7 +131,7 @@ class Original:
 
     def changes(self, save_as=False):
         # 比较保存前的 Blender 数据。导出器会切帧、烘焙曲线及重剖面，出件差异本身不能证明作者动过它。
-        self.direct_export = save_as and (self.static_model or self.managed_skin)
+        self.direct_export = save_as and not self.keep_graph and (self.static_model or self.managed_skin)
         objects, actions = self.snapshot()
         if objects == self.objects and actions == self.actions:
             return {}

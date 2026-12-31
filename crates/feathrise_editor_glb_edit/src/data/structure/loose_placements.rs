@@ -42,6 +42,20 @@ impl GlbStructure {
             used.extend(indices(skin, "joints")?);
             used.extend(skin.get("skeleton").map(index_value).transpose()?);
         }
+        // 恢复顺序按摆放 ID 引用尚未挂回层级的空节点；恢复锚点则是原节点索引。
+        // 即使当前没有任何可见网格，仍须保留这两类引用。
+        let mut ordered = HashSet::new();
+        for scene in list(&self.json, "scenes")? {
+            if let Some(order) = scene["extras"].get("feathrise_detached_order") {
+                ordered.extend(order["slots"].as_object().ok_or("摆放恢复顺序无效，无法安全清理")?.keys().map(String::as_str));
+            }
+        }
+        for (index, node) in list(&self.json, "nodes")?.iter().enumerate() {
+            if node["extras"]["feathrise_id"].as_str().is_some_and(|id| ordered.contains(id)) { used.insert(index); }
+            if let Some(anchor) = node["extras"].get("feathrise_detached_anchor") {
+                used.insert(index_value(anchor)?);
+            }
+        }
         super::extensions::check_cleanup_extensions(&self.json)?;
         let Some(nodes) = self.json["nodes"].as_array_mut() else { return Ok(0); };
         let empty = json!({"extras":{(Self::EMPTY_PLACEMENT_SLOT):true}});

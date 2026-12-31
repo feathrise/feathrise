@@ -193,10 +193,21 @@ fn material_targets<'a>(json: &Value, nodes: &BTreeMap<usize, String>, placement
 fn check_targets(clips: &[SceneClip], json: &Value, nodes: &BTreeMap<usize, String>, placements: &ScenePlacementsAsset)
     -> Result<(), String>
 {
+    // 目标已移出活动场景或出现重复 ID 时，不能跳过关键帧，也不能任意选一个同名对象。
+    let mut unique = HashSet::new();
+    let mut duplicate = HashSet::new();
+    for id in nodes.values().map(String::as_str) {
+        if !unique.insert(id) { duplicate.insert(id); }
+    }
     let mut targets = None;
-    for track in clips.iter().flat_map(|item| item.tracks()).filter(|track| !track.material.is_empty()) {
+    for track in clips.iter().flat_map(|item| item.tracks()) {
+        let id = track.placement_id.as_str();
+        if track.has_transform_keys() && (!unique.contains(id) || duplicate.contains(id)) {
+            return Err(format!("场景动画的变换目标 {id} 不存在或重复，请恢复摆放或先处理引用它的关键帧"));
+        }
+        if track.material.is_empty() { continue; }
         let targets = targets.get_or_insert_with(|| material_targets(json, nodes, placements));
-        check_material(&track.placement_id, &track.material, targets)?;
+        check_material(id, &track.material, targets)?;
     }
     Ok(())
 }
@@ -208,16 +219,26 @@ fn check_material(id: &str, material: &SceneMotionMaterialTrack, targets: &HashS
     material.validate().map_err(|error| format!("摆放 {id}：{error}"))
 }
 
+fn placement_channel<'a>(channel: &Value, nodes: &'a BTreeMap<usize, String>) -> Option<(&'a String, &'static str)> {
+    let target = &channel["target"];
+    let id = nodes.get(&usize::try_from(target["node"].as_u64()?).ok()?)?;
+    let path = ["translation", "rotation", "scale"].into_iter().find(|&path| target["path"] == path)?;
+    Some((id, path))
+}
+
 fn read_binding(json: &Value, source_index: usize, nodes: &BTreeMap<usize, String>) -> EditableClip {
     let clip = &json["animations"][source_index];
-    let channels = clip["channels"].as_array().into_iter().flatten().filter_map(|channel| {
-        // 摆放写入只重绑节点索引并移除失效通道。用稳定 ID 和原采样器校验仍是同一片段。
-        let mut normalized = channel.clone();
-        let id = match normalized.get_mut("target")?.as_object_mut()?.remove("node") {
-            Some(node) => Some(nodes.get(&usize::try_from(node.as_u64()?).ok()?)?.clone()),
-            None => None,
+    let channels = clip["channels"].as_array().into_iter().flatten().map(|channel| {
+        // 只有活动摆放的 TRS 可按稳定 ID 重绑。其他场景、骨骼和扩展通道连同原节点号一起核对。
+        let id = placement_channel(channel, nodes).map(|(id, _)| id);
+        let fingerprint = if id.is_some() {
+            let mut normalized = channel.clone();
+            normalized["target"]["node"] = Value::Null;
+            normalized.to_string()
+        } else {
+            channel.to_string()
         };
-        Some((id, Sha256::digest(normalized.to_string()).into()))
+        (id.cloned(), Sha256::digest(fingerprint).into())
     }).collect();
     EditableClip {
         source_index,

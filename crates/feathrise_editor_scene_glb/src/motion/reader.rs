@@ -39,6 +39,13 @@ pub(super) fn read(file: Arc<MountedFile>, glb: &AnimationDocument, placements: 
         check_material_fields(glb.clip_extra(index, MATERIALS))?;
         let materials = glb.clip_extra(index, MATERIALS).map(SceneMotionMaterialTracks::deserialize)
             .transpose().map_err(|error| format!("场景动画材质无效：{error}"))?.unwrap_or_default();
+        let binding = read_binding(glb.source_structure().json(), index, &nodes);
+        // 旧文件可能给仅包含其他场景轨道的片段也打了作者标记。只在文件目录显示，整段原样保留。
+        if materials.is_empty() && !binding.channels.is_empty()
+            && binding.channels.iter().all(|(target, _)| target.is_none())
+        {
+            continue;
+        }
         let duration_seconds = glb
             .clip_extra(index, DURATION)
             .and_then(Value::as_f64)
@@ -74,7 +81,6 @@ pub(super) fn read(file: Arc<MountedFile>, glb: &AnimationDocument, placements: 
             Vec::new()
         };
         let tracks = read_tracks(glb, Some(clip), &nodes, timing, materials, &material_targets);
-        let binding = read_binding(glb.source_structure().json(), index, &nodes);
         if original.insert(id.clone(), binding).is_some() {
             return Err("主场景 GLB 的动画片段 ID 重复".into());
         }

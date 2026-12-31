@@ -78,8 +78,7 @@ fn copied_objects_append_after_empty_existing_and_sparse_clips() {
         let path = temp.0.join("侠客.glb");
         let bytes = weapons();
         fs::write(&source, &bytes).unwrap();
-        let (mut scene, bin) = fixture_parts();
-        scene["scenes"] = json!([{"nodes":[0]}]);
+        let (scene, bin) = skeleton_parts();
         let original = if deletions.is_none() {
             glb(&json!({"asset":{"version":"2.0"}}), &[])
         } else { glb(&scene, &bin) };

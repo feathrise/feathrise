@@ -24,18 +24,18 @@ fn standard_scene_name_stale_draft_is_rejected_before_a_noop_or_write() {
     fs::write(&path, &bytes).unwrap();
     draft.placement_glb_hash = Some(bytes_hash(&bytes));
     let mut writes = Vec::new();
-    assert!(prepare_placements_write(root, &draft, &mut writes).err().unwrap().contains("外部改名"));
+    assert!(prepare_placements_write(root, &draft, &mut writes, &Default::default()).err().unwrap().contains("外部改名"));
     assert!(writes.is_empty());
     drop(writes);
     draft.scene_index_name = Some(draft.manifest.display_name.clone());
     draft.adopt_scene_name(read_scene_glb_name(&bytes, draft.scene_id.as_str()).unwrap()).unwrap();
     let mut writes = Vec::new();
-    prepare_placements_write(root, &draft, &mut writes).unwrap();
+    prepare_placements_write(root, &draft, &mut writes, &Default::default()).unwrap();
     assert!(writes.is_empty());
     drop(writes);
     // 采用标准名后再次发生外部修改，不能用旧摘要确认本轮保存。
     fs::write(&path, &old).unwrap();
-    assert!(prepare_placements_write(root, &draft, &mut Vec::new()).is_err());
+    assert!(prepare_placements_write(root, &draft, &mut Vec::new(), &Default::default()).is_err());
     assert_eq!(fs::read(path).unwrap(), old);
 }
 

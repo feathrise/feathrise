@@ -6,7 +6,7 @@ use feathrise_editor_animation_model::data::{
     GlbStructure, MeshModifierEdit, MeshModifiers, PrimitivePositionEdit, PrimitivePositionTransform,
 };
 use serde::Deserialize;
-use std::{collections::{BTreeMap, BTreeSet}, io::Read, sync::atomic::AtomicBool};
+use std::{collections::{BTreeMap, BTreeSet}, io::{BufRead, Read}, sync::atomic::AtomicBool};
 
 #[path = "author_surface.rs"]
 mod author_surface;
@@ -59,15 +59,25 @@ impl Exchange {
             self.original = Some(bytes);
         }
         let original = self.original.as_deref().ok_or("缺少冻结的作者网格")?;
-        let reader = std::io::BufReader::new(fs::File::open(request).map_err(|e| e.to_string())?);
-        let edits: Option<Request> = serde_json::from_reader(reader)
-            .map_err(|e| format!("作者网格交接记录无效：{e}"))?;
-        // 普通蒙皮先按标准流程保存，后续调权才需要原生事务。null 仅冻结启动原件，
-        // 不生成候选，也不持有会阻止 Windows 原子替换的文件句柄。
-        let Some(edits) = edits else { return Ok(self.digest.clone()); };
-        let candidate = apply(original, edits)?;
+        let mut reader = std::io::BufReader::new(fs::File::open(request).map_err(|e| e.to_string())?);
+        // 普通网格用框架插件生成完整 GLB，原生网格传 JSON 差量。都在发布前校验真实候选，
+        // 不接受脚本指定的外部路径，普通候选无需修复时仅回传本次核过的字节摘要。
+        let checking = reader.fill_buf().map_err(|e| e.to_string())?.starts_with(b"glTF");
+        let candidate = if checking {
+            let mut bytes = Vec::new();
+            reader.take(GLB_FORMAT_MAX_BYTES + 1).read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+            Some(bytes)
+        } else {
+            let edits: Option<Request> = serde_json::from_reader(reader)
+                .map_err(|e| format!("作者网格交接记录无效：{e}"))?;
+            // null 仅冻结启动原件，不生成候选。
+            let Some(edits) = edits else { return Ok(self.digest.clone()); };
+            apply(original, edits)?
+        };
         let bytes = candidate.as_deref().unwrap_or(original);
-        write_new(&directory.join(RESULT), bytes)?;
+        let repaired = GlbStructure::publication_repair(original, bytes)?;
+        let bytes = repaired.as_deref().unwrap_or(bytes);
+        if !checking || repaired.is_some() { write_new(&directory.join(RESULT), bytes)?; }
         Ok(bytes_hash(bytes))
     }
 }

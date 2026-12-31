@@ -317,6 +317,9 @@ impl References {
             "scenes" => self.array(value, "nodes", "nodes"),
             "nodes" => {
                 self.array(value, "children", "nodes");
+                if let Some(anchor) = value["extras"].get("feathrise_detached_anchor") {
+                    self.slot("/extras/feathrise_detached_anchor".into(), "nodes", anchor);
+                }
                 self.optional(value, "skin", "skins");
                 self.optional(value, "mesh", "meshes");
                 if let Some(mesh) = value["extras"].get("feathrise_builtin_mesh") {
@@ -524,6 +527,13 @@ fn registry_keeps_scene_ids_local_and_refuses_unknown_reference_formats() {
     let scene = json!({"extras":{"feathrise_scene_version":2,"feathrise_id":"box"}});
     assert!(private_fields("nodes", &scene).is_ok());
     assert!(portable_node(&scene).is_err());
+    let anchored = json!({"extras":{"feathrise_detached_anchor":2}});
+    assert!(private_fields("nodes", &anchored).is_ok());
+    assert!(portable_node(&anchored).is_err());
+    let order = json!({"slots":{"old":1},"created_extras":true});
+    for scene in [json!({"extras":{"feathrise_detached_order":order}}), json!({"extras":{"feathrise_detached_nodes":true}})] {
+        assert!(private_fields("scenes", &scene).is_ok());
+    }
     assert!(portable_node(&json!({"extras":{"feathrise_joint":true,"feathrise_folder":true}})).is_ok());
     assert!(portable_node(&json!({"extras":{"feathrise_folder":1}})).is_err());
     assert!(private_fields("nodes", &json!({"extras":{"feathrise_scene_version":3}})).is_err());
