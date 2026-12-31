@@ -2,8 +2,7 @@
 
 use bevy::{input::{ButtonState, keyboard::Key}, prelude::*, tasks::futures::check_ready, ui::RelativeCursorPosition};
 use feathrise_atmosphere::{WeatherDebugOverride, WeatherOutput, WorldClock};
-use feathrise_editor_ui::{ActiveNumericInput, NumericInputConfig, NumericInputDisabled, NumericInputDisplayText,
-    NumericInputFieldButton, NumericInputValue, format_numeric_value};
+use feathrise_editor_ui::{ActiveNumericInput, NumericInputDisabled, NumericInputFieldButton};
 use feathrise_environment::vegetation::wind::LocalWindWeather;
 use feathrise_scene_content::{
     ActiveEnvironmentSimulation, DEFAULT_ENVIRONMENT_PROFILE_ID, EnvironmentSimulation, SceneEnvironmentSource, SceneId,
@@ -622,12 +621,7 @@ fn diffuse_root(world: &mut World, page: EnvironmentPage) -> Option<Entity> {
 /// 页签和方案可先于公共数字框回显更新，以可见字段文字核对截图时机。
 fn diffuse_displayed(world: &mut World, page: EnvironmentPage, expected: f32) -> bool {
     let Some(root) = diffuse_root(world, page) else { return false; };
-    let (Some(value), Some(config)) = (world.get::<NumericInputValue>(root), world.get::<NumericInputConfig>(root))
-        else { return false; };
-    if value.0.as_f32() != Some(expected) { return false; }
-    let display = format_numeric_value(value.0, config.0);
-    world.query::<(Entity, &NumericInputDisplayText, &Text)>().iter(world)
-        .any(|(entity, label, text)| label.root == root && text.as_str() == display && ui_visible(world, entity))
+    crate::standalone::validation_fixture::numeric_displayed(world, root, expected)
 }
 
 /// 在原数值框左拖途中按 Ctrl+S，再移动一段。单笔历史、保存回执与宿主回读必须对应松手值。

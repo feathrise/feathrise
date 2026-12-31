@@ -25,6 +25,12 @@ pub(crate) const SOURCES: ScenePreviewSources = ScenePreviewSources {
 
 pub struct ScenePreviewSourcesPlugin;
 
+/// 场景动画由运行端从已保存的主 GLB 加载。摆放快照获采用不能证明动画草稿也已生效。
+pub fn has_unsaved_scene_motion(world: &World, scene_id: &str) -> bool {
+    world.get_resource::<EditorAuthoringSession>().and_then(EditorAuthoringSession::draft)
+        .is_some_and(|draft| draft.scene_id.as_str() == scene_id && draft.motion.dirty)
+}
+
 impl Plugin for ScenePreviewSourcesPlugin {
     fn build(&self, app: &mut App) {
         overlays::install(app);

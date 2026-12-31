@@ -22,6 +22,10 @@ fn identity() -> SessionIdentity {
 }
 
 fn fixture(outcome: Result<(), String>) -> Fixture {
+    fixture_in(World::new(), outcome)
+}
+
+fn fixture_in(mut world: World, outcome: Result<(), String>) -> Fixture {
     let (sender, commands) = mpsc::sync_channel(4);
     let (events, receiver) = mpsc::sync_channel(16);
     let (finished, result) = mpsc::sync_channel(1);
@@ -44,7 +48,6 @@ fn fixture(outcome: Result<(), String>) -> Fixture {
         }),
     });
     queued.recv_timeout(Duration::from_secs(2)).unwrap();
-    let mut world = World::new();
     world.init_resource::<ViewportModeState>();
     world.resource_mut::<ViewportModeState>().selected = ViewportMode::EmbeddedWorld;
     world.init_resource::<ViewportGeometry>();
@@ -107,6 +110,98 @@ impl Drop for Fixture {
 fn request_preview(world: &mut World) {
     let profile = world.get_resource::<ProjectLaunchSettings>().map_or(default(), |launch| launch.profile);
     world.write_message(RunSavedProject { profile, scene_id: None, has_unsaved_changes: true, stop_only: false });
+}
+
+#[test]
+fn preview_version_follows_confirmed_entry_and_keeps_new_drafts_out_of_playing() {
+    use crate::embedded_viewport::{PreviewMatch, preview_version};
+    use feathrise_editor_embedded_preview::{
+        embedded_snapshot::{EmbeddedSnapshot, SnapshotCapturePlugin},
+        embedded_tools::EmbeddedAuthorTools,
+    };
+    use feathrise_editor_scene::standalone::embedded_sources::ScenePreviewSourcesPlugin;
+    use feathrise_editor_scene_model::{embedded::{ScenePreviewSources, SourceIdentity}, source_glbs::SourceGlbEdits};
+
+    // 仅替代场景编码输入和进程邮箱。实际捕获身份校验、快照发送、交接和反馈都走原宿主。
+    #[derive(Resource, Default)]
+    struct Draft(SourceGlbEdits);
+    let mut app = App::new();
+    app.add_plugins((ScenePreviewSourcesPlugin, SnapshotCapturePlugin))
+        .init_resource::<Draft>()
+        .init_resource::<EmbeddedAuthorTools>();
+    app.world_mut().resource_mut::<ScenePreviewSources>().identity = |world| Some(SourceIdentity {
+        scene_id: feathrise_scene_content::SceneId("author-map".into()),
+        active: None, revisions: [1; 15], glbs: world.resource::<Draft>().0.identity(),
+    });
+    let mut f = fixture_in(std::mem::take(app.world_mut()), Ok(()));
+    f.world.remove_resource::<SurfacePresetEditorState>();
+    f.world.non_send_mut::<Runtime>().restart_requested = false;
+    let encode = |world: &mut World, revision| {
+        world.resource_mut::<EmbeddedSnapshotState>().ready = Some(Arc::new(EmbeddedSnapshot {
+            scene_id: "author-map".into(), author_revision: revision,
+            bytes: default(), pose_targets: default(),
+        }));
+        world.run_schedule(Update);
+        assert!(embedded_snapshot::ready_is_current(world));
+    };
+    f.world.resource_mut::<EmbeddedSnapshotState>().enabled = true;
+    f.world.resource_mut::<EmbeddedSnapshotState>().revision = 41;
+    encode(&mut f.world, 42);
+    let event = |f: &Fixture, seq, msg| f.events.try_send(Event::Protocol(Envelope::new(identity(), seq, msg))).unwrap();
+    event(&f, 1, Message::Ready { pid: 0, hwnd: 0, world_id: 55, build_identity: "preview".into(), capabilities: vec![] });
+    f.frame();
+    assert!(matches!(f.commands.try_recv().unwrap().message, Message::Snapshot { revision: 42, .. }));
+    assert!(preview_version(&f.world).is_none());
+    event(&f, 2, Message::SnapshotApplied { transaction: 42, revision: 42 });
+    f.frame();
+    let Message::SetMode { request_id, mode: Mode::Playing, required_revision: 42 } =
+        f.commands.try_recv().unwrap().message else { panic!("采用快照后才可进入预览") };
+    event(&f, 3, Message::Status { world_id: 55, frame: 80, ticks: 8, revision: 42, mode: Mode::Playing });
+    let playing = |world_id| Message::ModeApplied { request_id, mode: Mode::Playing, revision: 42, world_id };
+    event(&f, 4, playing(56));
+    f.frame();
+    assert!(preview_version(&f.world).is_none(), "心跳和旧 World 的模式回执都不能确认版本");
+    // 同名场景在另一会话中也可能恰好使用相同的请求号、World 和修订。
+    let previous = SessionIdentity { session: 70, ..identity() };
+    f.events.try_send(Event::Protocol(Envelope::new(previous, 5, playing(55)))).unwrap();
+    f.frame();
+    assert!(preview_version(&f.world).is_none(), "迟到的旧会话回执不能确认新预览");
+    event(&f, 5, playing(55));
+    f.frame();
+    assert_eq!(preview_version(&f.world).unwrap().state, PreviewMatch::Current);
+
+    f.world.resource_mut::<Draft>().0 = default();
+    assert_eq!(preview_version(&f.world).unwrap().state, PreviewMatch::Unconfirmed);
+    encode(&mut f.world, 43);
+    f.frame();
+    let version = preview_version(&f.world).unwrap();
+    assert_eq!((version.revision, version.draft_revision, version.state), (42, 43, PreviewMatch::Changed));
+    assert_eq!((version.scene_id, version.draft_scene_id), (Some("author-map"), Some("author-map")));
+    assert!(f.commands.try_recv().is_err(), "预览期间不发送新草稿");
+    event(&f, 6, Message::RequestMode { mode: Mode::Editing });
+    f.frame();
+    assert!(preview_version(&f.world).is_none());
+    let Message::SetMode { request_id: back, mode: Mode::Editing, .. } =
+        f.commands.try_recv().unwrap().message else { panic!("预览窗口请求返回编辑") };
+    event(&f, 7, Message::ModeApplied { request_id: back, mode: Mode::Editing, revision: 42, world_id: 55 });
+    f.frame();
+    assert!(matches!(f.commands.try_recv().unwrap().message, Message::Snapshot { revision: 43, .. }));
+    event(&f, 8, Message::SnapshotApplied { transaction: 43, revision: 43 });
+    request_preview(&mut f.world);
+    f.frame();
+    let Message::SetMode { request_id: next, mode: Mode::Playing, required_revision: 43 } =
+        f.commands.try_recv().unwrap().message else { panic!("重新预览应采用新草稿") };
+    event(&f, 9, playing(55));
+    f.frame();
+    assert!(preview_version(&f.world).is_none(), "同一进程上次进入时的回执已经过期");
+    event(&f, 10, Message::ModeApplied { request_id: next, mode: Mode::Playing, revision: 43, world_id: 55 });
+    f.frame();
+    let version = preview_version(&f.world).unwrap();
+    assert_eq!((version.revision, version.state), (43, PreviewMatch::Current));
+    f.world.resource_mut::<EmbeddedSnapshotState>().scene_id = Some("another-scene".into());
+    assert_eq!(preview_version(&f.world).unwrap().state, PreviewMatch::Changed);
+    f.control.cancel();
+    assert!(preview_version(&f.world).is_none());
 }
 
 /// 输入来自原控件，排空来自真实测试线程；不把控制牌取消或预先收到结果当作已经结束。

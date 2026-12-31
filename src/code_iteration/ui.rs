@@ -100,6 +100,7 @@ pub(super) fn present(
 pub(super) fn status(
     state: Res<CodeIterationState>,
     auto_compile: Option<Res<crate::viewport_mode::AutoCompileOnSave>>,
+    preview: Option<Res<crate::embedded_viewport::EmbeddedStatus>>,
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     mut labels: Query<(&mut feathrise_editor_ui::feedback::PanelStatusState, &mut Text), With<CodeIterationStatus>>,
 ) {
@@ -112,6 +113,8 @@ pub(super) fn status(
     let paused = auto_compile.as_ref().is_none_or(|setting| !setting.0) && state.phase == Phase::Watching;
     let settings_changed = auto_compile.as_ref().is_some_and(|setting| setting.is_changed());
     let summary = match state.phase {
+        // 预览期间把静态开关留在详情，给窄窗的草稿版本提示让位。构建和失败仍按原优先级显示。
+        Phase::Watching if preview.as_ref().is_some_and(|status| status.playing) => "",
         Phase::Watching if paused => "保存后自动编译已关闭",
         Phase::Watching => "保存代码后自动编译", Phase::Waiting => "等待代码编译", Phase::Building => "代码编译中",
         Phase::Failed => "代码构建或应用失败", Phase::Ready => "新代码可应用", Phase::Applying => "正在应用新代码",

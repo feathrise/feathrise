@@ -2,6 +2,7 @@
 //! 协议、传输、构建和业务采用分层；帧系统只处理固定消息和共享快照句柄。
 
 mod preview_sources;
+mod version;
 mod cinematic;
 mod previews;
 mod resources;
@@ -19,6 +20,7 @@ mod worker;
 
 use bevy::prelude::*;
 pub(crate) use resources::{ConnectionState, EmbeddedStatus};
+pub(crate) use version::{PreviewMatch, preview_version};
 pub(crate) use code_apply::{cancel_pending_code_apply, code_apply_status, request_code_apply};
 pub(crate) use compilation::{can_stop_compilation, stop_compilation};
 pub(crate) use hotpatch::{patch_context, request_patch};

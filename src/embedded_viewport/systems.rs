@@ -590,6 +590,7 @@ fn start(
     runtime.compilation_stopped = false;
     runtime.compilation_stop_input = None;
     runtime.waiting_mode = None;
+    runtime.playing_snapshot = None;
     runtime.pending_play = false;
     runtime.play_wait = None;
     runtime.pending_edit = false;
@@ -711,6 +712,18 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
                             runtime.waiting_mode = None;
                             runtime.mode_started = None;
                             status.playing = mode == Mode::Playing;
+                            // 完整快照先获采用，模式回执再确认场景和窗口就绪。心跳、发送成功或
+                            // 尚在交接的快照都不能使“预览与场景草稿一致”生效。
+                            runtime.playing_snapshot = (status.playing
+                                && runtime.snapshot_in_flight.is_none()
+                                && revision == runtime.sent_revision
+                                && revision == status.applied_revision)
+                                .then(|| PlayingSnapshot {
+                                    identity: frame.identity,
+                                    world_id,
+                                    scene_id: runtime.scene_id.clone(),
+                                    revision,
+                                });
                             if mode == Mode::Editing {
                                 runtime.pending_edit = false;
                             }
@@ -724,7 +737,7 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
                             feedback(
                                 world,
                                 if status.playing {
-                                    "正在预览当前工程；点击顶部“返回”继续编辑"
+                                    "正在预览工程，在预览窗口点击“返回”即可结束预览"
                                 } else {
                                     "已返回编辑，工程实例与作者草稿继续保留"
                                 },
@@ -832,6 +845,7 @@ fn poll(world: &mut World, runtime: &mut Runtime, status: &mut EmbeddedStatus) {
     status.playing = false;
     status.completed = status.completed.saturating_add(1);
     runtime.waiting_mode = None;
+    runtime.playing_snapshot = None;
     runtime.pending_play = false;
     runtime.play_wait = None;
     runtime.pending_edit = false;

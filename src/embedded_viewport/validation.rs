@@ -17,6 +17,7 @@ mod wire_evidence;
 mod presentation_evidence;
 mod preview_toolbar;
 mod resources;
+pub(crate) mod roof;
 mod window_evidence;
 #[path = "../native_preview_validation.rs"]
 pub(crate) mod native_preview_validation;
@@ -157,6 +158,16 @@ pub(crate) fn install(app: &mut App, project_root: &Path) -> Result<(), String> 
     let empty_fixture = orchestration::is_empty_fixture(&project.root)?;
     let live_fixture = live_fixture::selected(&project.root)?;
     let wind_preview_only = wind_preview_selected();
+    let roof = roof::selected();
+    if roof && (empty_fixture || live_fixture || std::env::var_os("FEATHRISE_EXPORT_VALIDATION_REPORT").is_none()
+        || roof::saved_color(&project.root.join("assets"))? != roof::GRAY) {
+        return Err("预览版本验收只接受本轮已保存灰色屋顶的独立夹具".into());
+    }
+    if roof {
+        // 与原导出夹具的中文菜单按键一致。双语取证结束时恢复该工程本轮的隔离偏好。
+        app.world_mut().resource_mut::<feathrise_editor_core::EditorSettings>().ui_locale =
+            feathrise_editor_core::EditorLocalePreference::Chinese;
+    }
     if wind_preview_only && empty_fixture {
         return Err("工程风摆验收需要含地形的场景夹具".into());
     }
@@ -175,6 +186,7 @@ pub(crate) fn install(app: &mut App, project_root: &Path) -> Result<(), String> 
         empty_fixture,
         live_fixture,
         wind_preview_only,
+        roof,
         live_evidence: None,
         wind_preview_evidence: None,
         tool_evidence: None,
@@ -235,6 +247,20 @@ fn drive(world: &mut World) {
                             log_failure(&plan, &error);
                             plan.error = Some(error);
                         }
+                        if plan.roof && plan.error.is_none() {
+                            // 只有全部阶段、原独立启动与作者截图已收口，原导出驱动才接手此 World。
+                            match roof::handoff(world, &plan) {
+                                Ok(()) => {
+                                    plan.completion = None;
+                                    plan.phase = Phase::Finished;
+                                    return;
+                                }
+                                Err(error) => {
+                                    log_failure(&plan, &error);
+                                    plan.error = Some(error);
+                                }
+                            }
+                        }
                         world.write_message(if plan.error.is_none() {
                             AppExit::Success
                         } else {
@@ -253,7 +279,7 @@ fn drive(world: &mut World) {
             return;
         }
         // 首次连接和故障重建允许Cargo预算；已连接后的有限夹具业务不能再静默等待半小时。
-        let phase_budget = if matches!(plan.phase, Phase::Embedded | Phase::Recovered) {
+        let phase_budget = if matches!(plan.phase, Phase::Embedded | Phase::Recovered | Phase::Roof(roof::Step::Standalone)) {
             Duration::from_secs(1800)
         } else if plan.phase == Phase::LivePreview && !plan.wind_preview_only {
             Duration::from_secs(850) // 含独立600秒首次驱动准备；手势阶段仍逐项限时90秒。
@@ -327,7 +353,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
     }
     if matches!(
         plan.phase,
-        Phase::Embedded | Phase::Added | Phase::Undo | Phase::Redo
+        Phase::Embedded | Phase::Added | Phase::Undo | Phase::Redo | Phase::Roof(_)
     ) && let Some(error) = &world.resource::<EmbeddedSnapshotState>().error
     {
         return Err(format!(
@@ -337,6 +363,9 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
     }
     match plan.phase {
         Phase::Open if plan.frames >= 30 => {
+            if plan.roof {
+                crate::project_export::validation::record_preview_window(world)?;
+            }
             world.write_message(RequestViewportMode(ViewportMode::SavedWorld));
             standalone::request_open_scene(world, "M1-SAMPLE")?;
             plan.advance(Phase::Local);
@@ -356,9 +385,15 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
                 return Err("空场景专项在初始作者来源中发现已有实例".into());
             }
             record(world, plan, "original_editor_3d_ready")?;
+            if plan.roof {
+                author::live::select_numeric_placement_at(world, roof::ID, roof::POSITION)?;
+                plan.advance(Phase::Roof(roof::Step::Gray));
+                return Ok(());
+            }
             world.write_message(RequestViewportMode(ViewportMode::EmbeddedWorld));
             plan.advance(Phase::Embedded);
         }
+        Phase::Roof(step) => roof::advance(world, plan, step)?,
         Phase::Embedded if ready && current_snapshot_applied(world, revision) && frames > 12 => {
             if !guest_capture(world, plan, pid, revision, false, 0)? {
                 return Ok(());
@@ -366,7 +401,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             plan.pid = pid;
             plan.world_id = world_id;
             record(world, plan, "resident_game_3d_ready")?;
-            if plan.empty_fixture {
+            if plan.empty_fixture || plan.roof {
                 plan.advance(Phase::PreviewFocus);
             } else {
                 author::request_cuboid(world, POSITION)?;
@@ -522,6 +557,9 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
         // 原生交接只允许从前台作者窗发起。沿用宿主的真实前台回读，等待时不重复驱动工具或按钮。
         Phase::PreviewFocus if world.resource::<crate::viewport_mode::ViewportGeometry>().focused => {
             same_world(plan, pid, world_id)?;
+            if plan.roof && plan.added.is_none() && !roof::launch_hint(world, plan, true)? {
+                return Ok(());
+            }
             plan.ticks_before = ticks;
             press_preview(world, plan)?;
             plan.advance(if plan.empty_fixture { Phase::EmptyPlaying } else { Phase::Playing });
@@ -533,6 +571,9 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
                 return Ok(());
             }
             same_world(plan, pid, world_id)?;
+            if plan.roof {
+                return roof::playing(world, plan);
+            }
             record(world, plan, "f12_play_same_world")?;
             if !plan.wind_preview_only {
                 let Some(evidence) = preview_toolbar::exercise(world, plan)? else { return Ok(()); };
@@ -559,6 +600,10 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             // 暂停基线，避免把交接前最后一条 Playing 心跳里的 ticks 当成暂停事实。
             plan.ticks_before = ticks;
             plan.frame_before = frames;
+            if plan.roof && plan.added.is_none() {
+                plan.advance(Phase::Roof(roof::Step::EditingRed));
+                return Ok(());
+            }
             plan.advance(Phase::PauseStable);
         }
         Phase::PauseStable => {
@@ -583,7 +628,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             }
             preserve_author(world, plan)?;
             record(world, plan, "f12_edit_same_world_and_paused_ticks")?;
-            if plan.wind_preview_only {
+            if plan.wind_preview_only || plan.roof {
                 world.write_message(RequestViewportMode(ViewportMode::SavedWorld));
                 plan.advance(Phase::ReturnLocal);
             } else {
@@ -658,6 +703,12 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             preserve_author(world, plan)?;
             record(world, plan, "back_to_original_editor_3d_with_same_author")?;
             if crate::viewport_mode::ready_to_exit(world, false)? {
+                if plan.roof {
+                    if !roof::launch_hint(world, plan, false)? { return Ok(()); }
+                    press_preview(world, plan)?;
+                    plan.advance(Phase::Roof(roof::Step::Standalone));
+                    return Ok(());
+                }
                 capture_report(world, plan);
             }
         }
@@ -913,15 +964,28 @@ fn capture_report(world: &mut World, plan: &mut Plan) {
             json!("guest crash recovery and close while playing"),
         ]);
     }
+    if plan.roof {
+        report["scope"] = json!(roof::SCOPE);
+        report["original_creation_undo_redo_chain"] = json!(false);
+        report["host_screenshot_scope"] = json!("author checkpoints and editor-returned.png; guest frames verified separately");
+        report["author_input"] = json!("original RGB field NumericInputCommitted -> placement transaction -> draft and history");
+    }
+    plan.advance(Phase::Capture);
+    capture_author(world, plan, "editor-returned.png", Some(report));
+}
+
+/// 专项中间帧与最后一帧共用主窗口回读和单个后台槽。只在最终截图保存完后发布报告。
+fn capture_author(world: &mut World, plan: &mut Plan, file: &str, report: Option<serde_json::Value>) {
     let directory = plan.directory.clone();
+    let path = directory.join(file);
     let (sender, receiver) = async_channel::bounded(1);
     plan.completion = Some(receiver);
-    plan.advance(Phase::Capture);
     world
         .spawn(Screenshot::primary_window())
         .observe(move |captured: On<ScreenshotCaptured>| {
             let image = captured.image.clone();
             let directory = directory.clone();
+            let path = path.clone();
             let sender = sender.clone();
             let report = report.clone();
             IoTaskPool::get()
@@ -931,14 +995,16 @@ fn capture_report(world: &mut World, plan: &mut Plan) {
                             .try_into_dynamic()
                             .map_err(|error| error.to_string())?
                             .to_rgb8()
-                            .save(directory.join("editor-returned.png"))
+                            .save(path)
                             .map_err(|error| error.to_string())?;
-                        std::fs::write(
-                            directory.join("embedded-editor.json"),
-                            serde_json::to_vec_pretty(&report)
-                                .map_err(|error| error.to_string())?,
-                        )
-                        .map_err(|error| error.to_string())?;
+                        if let Some(report) = report {
+                            std::fs::write(
+                                directory.join("embedded-editor.json"),
+                                serde_json::to_vec_pretty(&report)
+                                    .map_err(|error| error.to_string())?,
+                            )
+                            .map_err(|error| error.to_string())?;
+                        }
                         Ok(())
                     })();
                     let _ = sender.try_send(result);

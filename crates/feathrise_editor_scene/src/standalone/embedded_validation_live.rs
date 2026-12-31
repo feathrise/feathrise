@@ -120,6 +120,11 @@ pub fn grass_probe(world:&World)->Result<Value,String> {
 }
 
 pub fn select_numeric_placement(world:&mut World,id:&str)->Result<(),String> {
+    // 连续拖动最终恢复到 X=9，避开 X=8 网格与左侧边共面。
+    select_numeric_placement_at(world, id, [9., 1., -2.])
+}
+
+pub fn select_numeric_placement_at(world:&mut World,id:&str,center:[f32;3])->Result<(),String> {
     let author=probe(world)?;
     if !author.placements.iter().any(|record|record.id==id) {return Err("连续数值验收对象不在当前自有草稿".into())}
     world.resource_mut::<Pointer>().enabled=false;
@@ -131,9 +136,61 @@ pub fn select_numeric_placement(world:&mut World,id:&str)->Result<(),String> {
     numeric::select_author(world,id);
     // 退出笔刷不会自动切换右侧工具页；必须像作者一样点击“属性”，不能操作隐藏的数值根。
     press_numeric_properties(world)?;
-    // 最终恢复到X=9的对象居中，避免相机与X=8网格/左侧边共面，原网格叠加遮住线框取证。
-    let mut view=world.resource_mut::<SceneEditorViewportState>(); view.center=Vec3::new(9.,1.,-2.); view.extent=8.;
+    let mut view=world.resource_mut::<SceneEditorViewportState>(); view.center=Vec3::from_array(center); view.extent=8.;
     Ok(())
+}
+
+/// 只读作者会话的加载迁移判定。保留原脏位，由版本验收另核对撤销和重做历史。
+pub fn unedited_load_migration(world: &World) -> bool {
+    world.get_resource::<EditorAuthoringSession>()
+        .is_some_and(EditorAuthoringSession::current_draft_is_unedited_load_migration)
+}
+
+/// 版本专项只读原草稿。不能用控件回显替代业务采用，也不能把同名外部模型当作内置屋顶。
+pub fn cuboid_color(world: &World, id: &str) -> Result<[u8; 3], String> {
+    probe(world)?;
+    let session = world.resource::<EditorAuthoringSession>();
+    let mut records = session.draft.as_ref().unwrap().placements.placements.iter()
+        .filter(|record| record.id == id);
+    match (records.next().map(|record| &record.asset_target), records.next()) {
+        (Some(feathrise_scene_content::ScenePlacementAssetTarget::Cuboid { color_srgb, .. }), None) => Ok(*color_srgb),
+        _ => Err(format!("当前作者场景缺少唯一的方体 {id}")),
+    }
+}
+
+/// 与场景灯光属性验收共用真实数值提交入口。仅向可见且已启用的 RGB 根发送输入，
+/// 返回本次提交的三个根，供驱动在正式系统写入草稿和历史后核对同一组控件。
+pub fn commit_cuboid_color(world: &mut World, id: &str, rgb: [u8; 3]) -> Result<Option<[Entity; 3]>, String> {
+    use crate::standalone::validation_fixture::{reveal_property_control, ui_visible};
+    use feathrise_editor_ui::{NumericInputCommitOutcome, NumericInputCommitSource, NumericInputCommitted, NumericValue};
+    use PlacementTransformField::{CuboidColorB, CuboidColorG, CuboidColorR};
+    let current = cuboid_color(world, id)?;
+    let browser = world.resource::<EditorGltfBrowserState>();
+    let revision = world.resource::<EditorAuthoringSession>().placement_structure_revision;
+    if browser.selected_placement_id.as_deref() != Some(id) || !browser.placement_index_ready(revision) {
+        return Ok(None);
+    }
+    let mut inputs = [Entity::PLACEHOLDER; 3];
+    let mut fields = world.query_filtered::<(Entity, &PlacementTransformField, &ComputedNode), Without<NumericInputDisabled>>();
+    for (index, field) in [CuboidColorR, CuboidColorG, CuboidColorB].into_iter().enumerate() {
+        let Some((entity, _, _)) = fields.iter(world).find(|(_, actual, node)| **actual == field && !node.is_empty()) else {
+            return Ok(None);
+        };
+        if !ui_visible(world, entity) {
+            reveal_property_control(world, entity)?;
+            return Ok(None);
+        }
+        inputs[index] = entity;
+    }
+    for ((entity, value), before) in inputs.into_iter().zip(rgb).zip(current) {
+        if value != before {
+            world.write_message(NumericInputCommitted {
+                entity, value: NumericValue::F32(value.into()), changed: true, edited: true,
+                outcome: NumericInputCommitOutcome::Accepted, source: NumericInputCommitSource::Text,
+            });
+        }
+    }
+    Ok(Some(inputs))
 }
 
 fn press_numeric_properties(world:&mut World)->Result<Entity,String> {

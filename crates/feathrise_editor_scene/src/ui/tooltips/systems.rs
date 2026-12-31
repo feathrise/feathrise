@@ -297,9 +297,9 @@ pub(super) fn sync_tooltip(
     {
         copy.title = launch.action_label();
         copy.description = if launch.preview {
-            "预览当前工程的内存草稿；点击预览悬浮工具条的“返回”恢复原作者现场，不会隐式保存。Debug/Release决定工程构建方式。"
+            "预览进入时的场景草稿，不会自动保存。之后的修改请点击“返回”，再重新预览。"
         } else {
-            "在独立窗口运行已保存的工程，编辑器保留未保存的草稿。"
+            "在独立窗口运行已保存的工程。未保存的草稿只留在编辑器中。"
         };
         if let Some(interruption) = context.interruption.as_ref()
             && let Some(label) = interruption.action_label()

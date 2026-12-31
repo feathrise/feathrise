@@ -113,6 +113,18 @@ pub(crate) fn canvas_sampled_cursor<C: Component>(world: &mut World, window: Ent
         })
 }
 
+/// 截图前同时核对原数值根和它已布局的可见文字，避免在属性回显消息尚未消费时取证。
+#[cfg(feature = "validation")]
+pub fn numeric_displayed(world: &mut World, root: Entity, expected: f32) -> bool {
+    use feathrise_editor_ui::{NumericInputConfig, NumericInputDisplayText, NumericInputValue, format_numeric_value};
+    let (Some(value), Some(config)) = (world.get::<NumericInputValue>(root), world.get::<NumericInputConfig>(root))
+        else { return false; };
+    if value.0.as_f32() != Some(expected) { return false; }
+    let display = format_numeric_value(value.0, config.0);
+    world.query::<(Entity, &NumericInputDisplayText, &Text)>().iter(world)
+        .any(|(entity, label, text)| label.root == root && text.as_str() == display && ui_visible(world, entity))
+}
+
 /// 等真实属性框获得焦点后，走窗口文本和回车提交，避免切帧时把数值投给旧姿势。
 #[cfg(feature = "validation")]
 pub(crate) fn type_numeric(world: &mut World, entity: Option<Entity>, text: &str) -> Result<bool, String> {

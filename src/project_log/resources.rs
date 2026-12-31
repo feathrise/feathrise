@@ -516,7 +516,9 @@ impl ProjectLogState {
 
     pub(super) fn text(&self) -> String {
         if self.row_count() == 0 {
-            return if self.generation == 0 {
+            return if self.task_filter == Some(LogTaskKind::Export) {
+                "等待导出日志…".into()
+            } else if self.generation == 0 {
                 "当前工程还没有构建或运行输出。\n启动或预览工程后，真实的编译日志和运行输出会显示在这里。".into()
             } else {
                 "等待本次构建或运行输出…".into()

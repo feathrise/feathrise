@@ -305,9 +305,9 @@ pub(crate) fn ready_to_exit(world: &mut World, retry: bool) -> Result<bool, Stri
 pub(crate) fn export_save_status(world: &World) -> String {
     let Some(runtime) = world.get_non_send::<Runtime>() else { return String::new(); };
     let state = runtime.0.borrow();
-    if let Some(error) = state.error() { format!("配置尚未保存：{error}") }
-    else if state.dirty() || state.job.is_some() { "正在保存到工程配置…".into() }
-    else { "已自动保存到当前工程".into() }
+    if let Some(error) = state.error() { format!("导出设置保存失败：{error}") }
+    else if state.dirty() || state.job.is_some() { "正在保存导出设置…".into() }
+    else { "导出设置已保存".into() }
 }
 
 impl Completion {

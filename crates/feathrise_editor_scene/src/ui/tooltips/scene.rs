@@ -29,7 +29,7 @@ fn tooltip_text(kind: TooltipText, color: Color, size: f32) -> impl Scene {
         ~{kind} Pickable::IGNORE ~{FocusPolicy::Pass}
         Text("") TextFont { font: FontSourceTemplate::Handle(feathrise_editor_core::editor_font_template(FONT_PATH)), font_size: px(size) }
         TextColor(color) TextShadow { offset: Vec2::splat(1.0) }
-        TextLayout::linebreak(LineBreak::AnyCharacter)
+        TextLayout::linebreak(LineBreak::WordOrCharacter)
         Node { width: percent(100), min_width: px(0), flex_shrink: 0.0 }
     }
 }

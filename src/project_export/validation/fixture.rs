@@ -43,17 +43,42 @@ fn scenario(target: &Path, work: &Path, selected: Scenario, evidence: &mut Value
     cargo.get_mut("features").and_then(toml::Value::as_table_mut).ok_or("验收模板缺少工程特性表")?
         .insert("export_validation_choice".into(), toml::Value::Array(Vec::new()));
     fs::write(&manifest, toml::to_string_pretty(&cargo).map_err(|error|error.to_string())?).map_err(|error|error.to_string())?;
-    owned_scenario(target, work, &root, selected, false, &BuildControl::default(), evidence)
+    owned_scenario(target, work, &root, selected, Source::Neutral, &BuildControl::default(), evidence)
 }
 
 /// 完整公开消费验收导出刚刚保存、关闭并重开的同一工程，不用新夹具替代连续流程。
 pub(crate) fn run_owned_project(target: &Path, work: &Path, root: &Path, control: &BuildControl) -> Result<Value, String> {
     let mut evidence = json!({"work":work,"project_root":root,"scenario":Scenario::Portable.label()});
-    owned_scenario(target, work, root, Scenario::Portable, true, control, &mut evidence)?;
+    owned_scenario(target, work, root, Scenario::Portable, Source::SavedTools, control, &mut evidence)?;
     Ok(evidence)
 }
 
-fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, saved_author_tools: bool, control: &BuildControl, evidence: &mut Value) -> Result<(), String> {
+/// 预览专项和导出共享同一作者、工程与串行构建。只有已保存专业工具的连续验收要求对应内容。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Source { Neutral, SavedTools, PreviewVersion }
+
+pub(super) const EXPORT_SECONDS: u64 = 2100;
+
+pub(crate) fn run_preview_version(
+    target: &Path, work: &Path, root: &Path, control: &BuildControl,
+) -> Result<Value, String> {
+    let mut evidence = json!({"work":work,"project_root":root,"scenario":Scenario::Portable.label()});
+    let result = owned_scenario(target, work, root, Scenario::Portable, Source::PreviewVersion, control, &mut evidence);
+    let mut report = evidence["preview"].take();
+    if report.is_null() {
+        report = json!({"root":root,"work":work});
+    }
+    report["export"] = evidence;
+    report["passed"] = json!(result.is_ok() && !control.cleanup_failed());
+    report["error"] = json!(result.as_ref().err());
+    write_new(&work.join("preview-delivery.json"), &serde_json::to_vec_pretty(&report).map_err(|error|error.to_string())?)?;
+    result?;
+    if control.cleanup_failed() { return Err("预览与交付进程未全部确认退出".into()); }
+    Ok(report)
+}
+
+fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, source: Source, control: &BuildControl, evidence: &mut Value) -> Result<(), String> {
+    let preview_version = source == Source::PreviewVersion;
     let assets = super::resources::asset_mode()?;
     evidence["asset_mode"] = json!(assets);
     // 不接受任意已有工程；父级独占归属、正式夹具来源和规范化父子路径必须全部匹配。
@@ -78,7 +103,7 @@ fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, s
     write_new(&root.join(OWNER_FILE), &serde_json::to_vec_pretty(&json!({
         "schema":1,"purpose":PURPOSE,"project_id":project.id,"project_root":root,"report":child_report,
         "fixture_source":"formal-empty-template+owned-neutral-author-fixture","scenario":selected.label(),"assets":assets,
-        "feature_choice":!saved_author_tools
+        "feature_choice":source == Source::Neutral,"preview_version":preview_version
     })).map_err(|error|error.to_string())?)?;
     let before = embedded::code_iteration_asset_hashes(&root)?;
     evidence["asset_files_before"] = json!(before.len());
@@ -89,9 +114,17 @@ fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, s
         .env("FEATHRISE_EXPORT_VALIDATION_SCENARIO", selected.label())
         .env("FEATHRISE_EXPORT_VALIDATION_ASSETS", serde_json::to_value(assets).unwrap().as_str().unwrap())
         .env("FEATHRISE_PREFERENCES_FILE", output.join("isolated-preferences.json"));
+    let preview = work.join("embedded-comparison");
+    if preview_version {
+        fs::create_dir(&preview).map_err(|error| error.to_string())?;
+        command.env("FEATHRISE_EMBEDDED_SCENARIO", "preview-version")
+            .env("FEATHRISE_EMBEDDED_SMOKE_DIR", &preview)
+            .env("NEW_EDITOR_EMBEDDED_GAME_SMOKE_DIR", preview.join("game"))
+            .env("NEW_EDITOR_GAME_SMOKE_DIR", preview.join("saved-game"));
+    }
     crate::native_validation::isolate_author_command(&mut command, &output)?;
     println!("FEATHRISE_EXPORT_VALIDATION_COORDINATOR editor {}", root.display());
-    let budget = if selected == Scenario::CustomCancelRetry { 5700 } else { 2100 };
+    let budget = if preview_version { 2400 + EXPORT_SECONDS } else if selected == Scenario::CustomCancelRetry { 5700 } else { EXPORT_SECONDS };
     // 连续验收共用外层控制牌，任一子进程未确认退出都会反映到最终 cleanup_confirmed。
     let process = build_process::run(&command, control, Some(Duration::from_secs(budget)), tail)?;
     write_new(&output.join("editor-process.log"), format!("{}\n{}", process.stdout, process.stderr).as_bytes())?;
@@ -100,12 +133,18 @@ fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, s
     evidence["all_author_asset_bytes_preserved"] = json!(before == after);
     evidence["startup_bytes_preserved"] = json!(fs::read(&startup).map_err(|error|error.to_string())? == startup_bytes);
     evidence["cargo_manifest_bytes_preserved"] = json!(fs::read(&project.manifest).map_err(|error|error.to_string())? == cargo_bytes);
+    if preview_version {
+        evidence["preview"] = embedded::roof::verify_run(&preview, root, before.len(), before == after, process.exit_code)?;
+    }
     // 提前退出或报告损坏也保留独立资产保护核对，不能让“缺报告”掩盖已经可确认的事实。
     let child = read_json(&child_report, 1024 * 1024)
         .map_err(|error|format!("作者验收进程退出{}，未取得有效完成报告：{error}；查看{}", process.exit_code, output.join("editor-process.log").display()))?;
     evidence["editor"] = child.clone();
-    if process.exit_code != 0 || before != after || evidence["startup_bytes_preserved"] != true || evidence["cargo_manifest_bytes_preserved"] != true {
-        return Err("原作者导出进程退出、资产字节或启动设置保护检查失败".into());
+    if before != after || evidence["startup_bytes_preserved"] != true || evidence["cargo_manifest_bytes_preserved"] != true {
+        return Err("导出前后作者资产、启动设置或工程清单发生变化".into());
+    }
+    if process.exit_code != 0 {
+        return Err(format!("作者导出进程退出 {}，{}", process.exit_code, child["error"].as_str().unwrap_or("请查看 editor-process.log")));
     }
     verify_editor(&child, &root, &project.id, &project.name, &output, selected)?;
     let launch = read_json(&project.context.checked_launch_settings_file()?, 64 * 1024)?;
@@ -141,13 +180,17 @@ fn owned_scenario(target: &Path, work: &Path, root: &Path, selected: Scenario, s
     evidence["delivered"] = json!(delivered);
     evidence["copied_outside_project_and_all_bytes_verified"] = json!(true);
     println!("FEATHRISE_EXPORT_VALIDATION_COORDINATOR standalone {}", delivered.display());
-    let independent = standalone::run(work, &delivered, &marker, &project, saved_author_tools, control)?;
+    let independent = standalone::run(work, &delivered, &marker, &project, source == Source::SavedTools, control)?;
     // GPU中出现的实例只允许来自已保存场景，不能把窗口中未保存立方体偷偷打进包。
     let unsaved = child["stages"].as_array().and_then(|stages|stages.iter().find(|step|step["stage"] == "unsaved_author_draft_prepared"))
         .ok_or("原窗口缺少未保存草稿证据")?;
-    let id = unsaved["author"]["last_added_id"].as_str().ok_or("未保存立方体缺少真实ID")?;
-    if independent["game"]["placement_instances"].as_array().is_none_or(|instances|instances.iter().any(|instance|instance["id"] == id)) {
-        return Err("独立场景缺少实例证据或包含作者未保存对象".into());
+    if preview_version {
+        evidence["roof_delivery"] = embedded::roof::verify_delivery(&output, &evidence["preview"], &child, &independent["game"])?;
+    } else {
+        let id = unsaved["author"]["last_added_id"].as_str().ok_or("未保存立方体缺少真实ID")?;
+        if independent["game"]["placement_instances"].as_array().is_none_or(|instances|instances.iter().any(|instance|instance["id"] == id)) {
+            return Err("独立场景缺少实例证据或包含作者未保存对象".into());
+        }
     }
     evidence["independent"] = independent;
     if embedded::code_iteration_owner(&root)? != project { return Err("独立运行后原工程身份未恢复".into()); }

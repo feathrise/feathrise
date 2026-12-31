@@ -102,6 +102,14 @@ pub(super) struct PlayWait {
     pub last_progress: Option<Instant>,
 }
 
+/// 进入预览时实际确认的版本。作者换图或重新编码不替换这份回执，也不保留快照正文。
+pub(super) struct PlayingSnapshot {
+    pub identity: SessionIdentity,
+    pub world_id: u64,
+    pub scene_id: Option<String>,
+    pub revision: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum CodeApplyStage {
     Returning,
@@ -157,6 +165,7 @@ pub(super) struct Runtime {
     pub next_request: u64,
     pub waiting_mode: Option<(u64, Mode)>,
     pub waiting_revision: u64,
+    pub playing_snapshot: Option<PlayingSnapshot>,
     pub pending_play: bool,
     pub mesh_failure_revision: u64,
     pub play_wait: Option<PlayWait>,

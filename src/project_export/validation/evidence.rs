@@ -55,6 +55,21 @@ pub(super) fn wheel_settings(world: &mut World, lines: f32) -> Result<(), String
     Ok(())
 }
 
+/// 首行须与输出位置同屏。仅排版出字形不足以证明说明完整落在设置区的裁切范围内。
+pub(super) fn source_visible(world: &mut World, expected: &str) -> bool {
+    use bevy::{text::TextLayoutInfo, ui::CalculatedClip};
+    let Ok((scroll, rows)) = world.query_filtered::<(&ScrollPosition, &Children), With<super::super::components::ExportBody>>()
+        .single(world) else { return false };
+    if scroll.y != 0. { return false; }
+    let Some(&source) = rows.first().and_then(|row| world.get::<Children>(*row)).and_then(|labels| labels.last())
+        else { return false };
+    let Ok((text, layout, node, transform, clip)) = world.query::<(&Text, &TextLayoutInfo, &ComputedNode, &UiGlobalTransform, &CalculatedClip)>()
+        .get(world, source) else { return false };
+    let bounds = Rect::from_center_size(transform.translation, node.size());
+    text.as_str() == expected && !layout.glyphs.is_empty() && !node.is_empty() && super::driver::visible_node(world, source)
+        && clip.contains_point(bounds.min) && clip.contains_point(bounds.max)
+}
+
 pub(super) fn settings_position(world: &mut World) -> Result<(f32, f32, Rect), String> {
     let (node, scroll, transform, children) = world.query_filtered::<(&ComputedNode, &ScrollPosition, &UiGlobalTransform, &Children), With<super::super::components::ExportBody>>()
         .single(world).map_err(|_| "滚动核对缺少唯一设置正文")?;

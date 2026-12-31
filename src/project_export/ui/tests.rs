@@ -120,6 +120,27 @@ fn directory_error_is_logged_once_without_replacing_build_diagnostics() {
 }
 
 #[test]
+fn export_form_localizes_asset_modes_and_preserves_diagnostics() {
+    use super::super::types::{AssetMode, ExportOptions};
+    use feathrise_editor_ui::localization::EditorLocale;
+    let mut app = input_app(false);
+    app.insert_resource(EditorLocale::English);
+    let help = app.world_mut().spawn((ExportAssetHelp, Text::default())).id();
+    for (mode, label) in [(AssetMode::External, "External Assets"), (AssetMode::Embedded, "Embedded Assets"), (AssetMode::Pak, "Incremental PAK")] {
+        let button = app.world_mut().spawn((ExportActionLabel(ExportAction::Assets(mode)), Text::default())).id();
+        app.world_mut().resource_mut::<ExportOptions>().assets = mode;
+        super::systems::present(app.world_mut());
+        assert_eq!(app.world().get::<Text>(button).unwrap().as_str(), label);
+        let hint = app.world().get::<Text>(help).unwrap().as_str();
+        assert_eq!(hint, EditorLocale::English.editor_label(mode.help()));
+        assert_ne!(hint, mode.help());
+    }
+    assert_eq!(EditorLocale::English.editor_notice("导出设置已保存"), "Export settings saved");
+    assert_eq!(EditorLocale::English.editor_notice("导出设置保存失败：中文工程/{path}"),
+        "Failed to save export settings: 中文工程/{path}");
+}
+
+#[test]
 fn completion_notice_requires_a_receipt_and_keeps_the_actual_build_directory() {
     use super::super::types::ExportReceipt;
     use feathrise_editor_ui::{colors as c, localization::EditorLocale};

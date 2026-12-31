@@ -247,8 +247,9 @@ pub(in crate::project_export) fn present(world: &mut World) {
     if world.resource::<ExportOverlayState>().last_destination != destination { sync_destination(world, &destination); }
     let options = world.resource::<super::super::types::ExportOptions>().clone();
     let save_status = crate::viewport_mode::export_save_status(world);
+    let save_status = locale.editor_notice(&save_status);
     for (mut text, asset_help, save, label) in world.query::<(&mut Text, Has<ExportAssetHelp>, Has<ExportSaveStatus>, Option<&ExportActionLabel>)>().iter_mut(world) {
-        let next = if asset_help { Some(options.assets.help()) } else if save { Some(save_status.as_str()) }
+        let next = if asset_help { Some(locale.editor_label(options.assets.help())) } else if save { Some(save_status.as_ref()) }
             else { label.map(|label| locale.editor_label(match label.0 {
                 ExportAction::Browse => "选择目录…",
                 ExportAction::OpenDirectory => "打开输出目录",

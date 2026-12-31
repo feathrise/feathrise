@@ -46,8 +46,15 @@ pub(in crate::project_export) fn mount(
                             Node { width: percent(100), row_gap: px(9), min_width: px(0), min_height: px(0), flex_shrink: 1.,
                                 overflow: Overflow::scroll_y(), flex_direction: FlexDirection::Column, ..default() },
                         )).with_children(|body| {
-                            body.spawn((label(&font, "输出位置", 12., c::TEXT_PRIMARY),
-                                Node { flex_shrink: 0., ..default() }));
+                            // 来源与输出位置同排，窄窗只让说明换行，保留目录输入框的完整宽度。
+                            body.spawn(Node { width: percent(100), column_gap: px(12), align_items: AlignItems::Center,
+                                flex_shrink: 0., ..default() }).with_children(|row| {
+                                row.spawn((label(&font, "输出位置", 12., c::TEXT_PRIMARY),
+                                    Node { flex_shrink: 0., ..default() }));
+                                row.spawn((wrapped_label(&font, "仅导出已保存的工程文件，不含未保存的草稿。", 12., c::TEXT_MUTED),
+                                    LocalizedText::new("project.export.source"),
+                                    Node { flex_grow: 1., flex_basis: px(0), min_width: px(0), ..default() }));
+                            });
                             body.spawn(Node { width: percent(100), column_gap: px(8), align_items: AlignItems::Center,
                                 flex_shrink: 0., ..default() }).with_children(|row| {
                             row.spawn((ExportDestination, feathrise_editor_core::EditorTextInput,
@@ -95,7 +102,7 @@ pub(in crate::project_export) fn mount(
                             body.spawn((ExportFeatureHost, Node { min_height: px(28), flex_shrink: 0., ..default() }));
                             body.spawn((ExportSaveStatus, wrapped_label(&font, "", 11., c::TEXT_MUTED), Node { flex_shrink: 0., ..default() }));
                             body.spawn((wrapped_label(&font,
-                                "每次在所选目录内新建“工程名称-版本-build-构建号”文件夹。导出使用已保存的内容，未保存草稿请先保存。",
+                                "每次在所选目录内新建“工程名称-版本-build-构建号”文件夹。",
                                 12., c::TEXT_MUTED), LocalizedText::new("project.export.path_help"),
                                 // 明确正文宽度，避免换行文本的最小宽度测量被计入滚动内容高度。
                                 Node { width: percent(100), flex_shrink: 0., min_width: px(0), ..default() }));

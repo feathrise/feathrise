@@ -405,6 +405,32 @@ fn saved_world_mode_does_no_snapshot_work() {
 }
 
 #[test]
+fn preview_detects_unsaved_scene_motion_despite_a_ready_placement_snapshot() {
+    use crate::standalone::embedded_sources::has_unsaved_scene_motion;
+    use feathrise_editor_scene_glb::motion::SceneMotionGlb;
+    let mut app = app();
+    app.world_mut().resource_mut::<EmbeddedSnapshotState>().enabled = true;
+    let scene = app.world().resource::<EditorAuthoringSession>().draft().unwrap().scene_id.clone();
+    assert!(!has_unsaved_scene_motion(app.world(), scene.as_str()));
+    {
+        let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();
+        let draft = session.draft.as_mut().unwrap();
+        draft.placement_glb_hash = Some("fixture".into());
+        let path = draft.placements_path();
+        let bytes = feathrise_scene_glb::write_scene_placements_glb(&draft.placements, &path, None).unwrap();
+        draft.motion = crate::authoring::scene_motion::SceneMotionDocument::from_glb(
+            std::path::Path::new(&path), bytes, &draft.placements).unwrap();
+        draft.motion.create("预览测试动作").unwrap();
+        session.revision += 1;
+    }
+    settle(&mut app);
+    assert!(ready_is_current(app.world()), "未保存的场景动画不阻止原有快照采用");
+    assert!(has_unsaved_scene_motion(app.world(), scene.as_str()));
+    assert!(!has_unsaved_scene_motion(app.world(), "another-scene"));
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().successful_save_sequence, 0);
+}
+
+#[test]
 fn closing_and_reopening_the_same_draft_requires_fresh_snapshot_credit() {
     let mut app = app();
     app.world_mut().resource_mut::<EmbeddedSnapshotState>().enabled = true;

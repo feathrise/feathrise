@@ -23,6 +23,7 @@ pub(super) struct PreviewToolbarDriver {
 pub(super) enum Phase {
     Open,
     Local,
+    Roof(super::roof::Step),
     Embedded,
     EmptyPlaying,
     EmptyPaused,
@@ -67,6 +68,7 @@ pub(super) struct Plan {
     pub empty_fixture: bool,
     pub live_fixture: bool,
     pub wind_preview_only: bool,
+    pub roof: bool,
     pub live_evidence: Option<Value>,
     pub wind_preview_evidence: Option<Value>,
     pub tool_evidence: Option<Value>,

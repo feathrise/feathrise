@@ -24,6 +24,40 @@ fn identity(generation: u64) -> BuildIdentity {
 fn default_profile() -> feathrise_editor_core::ProjectBuildProfile { Default::default() }
 
 #[test]
+fn preview_hides_only_the_idle_build_summary_and_keeps_the_detail() {
+    use crate::{embedded_viewport::EmbeddedStatus, viewport_mode::AutoCompileOnSave};
+    use bevy::prelude::*;
+    use feathrise_editor_ui::{feedback::PanelStatusState, localization::EditorLocale};
+
+    let mut app = App::new();
+    app.insert_resource(CodeIterationState::new(&project())).init_resource::<EmbeddedStatus>()
+        .insert_resource(AutoCompileOnSave(false)).insert_resource(EditorLocale::English)
+        .add_systems(Update, super::ui::status);
+    let label = app.world_mut().spawn((super::components::CodeIterationStatus, PanelStatusState::default(), Text::default())).id();
+    let summary = |app: &App| app.world().get::<PanelStatusState>(label).unwrap().summary;
+    app.update();
+    assert_eq!(summary(&app), "保存后自动编译已关闭");
+
+    app.world_mut().resource_mut::<EmbeddedStatus>().playing = true;
+    app.update();
+    assert_eq!(summary(&app), "");
+    assert_eq!(app.world().get::<Text>(label).unwrap().as_str(), "Auto-build on save is off.");
+    app.world_mut().resource_mut::<AutoCompileOnSave>().0 = true;
+    app.update();
+    assert_eq!(summary(&app), "");
+    assert_eq!(app.world().get::<Text>(label).unwrap().as_str(), "Code builds automatically when you save source files.");
+
+    for (phase, expected) in [(Phase::Building, "代码编译中"), (Phase::Failed, "代码构建或应用失败"), (Phase::Watching, "")] {
+        app.world_mut().resource_mut::<CodeIterationState>().phase = phase;
+        app.update();
+        assert_eq!(summary(&app), expected);
+    }
+    app.world_mut().resource_mut::<EmbeddedStatus>().playing = false;
+    app.update();
+    assert_eq!(summary(&app), "保存代码后自动编译");
+}
+
+#[test]
 fn plugin_modal_and_release_frame_discard_code_buttons_until_a_new_explicit_click() {
     use super::{components::{ApplyVersion, CodeIterationAction}, RequestApplyCode};
     use crate::native_plugins::management::PluginManagerState;

@@ -199,14 +199,24 @@ pub(super) fn present(
 
 /// 真实进程轮询后投影到固定UI源；不发送反馈消息，不覆盖其他工具的当前说明。
 pub(super) fn present_connection(world: &mut World) {
-    use crate::embedded_viewport::ConnectionState;
+    use crate::embedded_viewport::{ConnectionState, PreviewMatch, preview_version};
     use feathrise_editor_ui::feedback::{PanelStatusPhase, PanelStatusState};
     let selected = world.resource::<ViewportModeState>().selected == ViewportMode::EmbeddedWorld;
     let (summary, phase) = match crate::embedded_viewport::connection_state(world) {
         ConnectionState::Disconnected => ("工程3D：未连接", PanelStatusPhase::Info),
         ConnectionState::Starting => ("工程3D：启动中", PanelStatusPhase::Working),
         ConnectionState::Synchronizing => ("工程3D：同步中", PanelStatusPhase::Working),
-        ConnectionState::Connected => ("工程3D：已连接", PanelStatusPhase::Info),
+        ConnectionState::Connected => {
+            // 预览不随作者修改重连。只替换原底栏信息，避免刷反馈、覆盖保存结果或点亮忙碌边框。
+            let text = match preview_version(world).map(|version| version.state) {
+                Some(PreviewMatch::Current) => "预览与场景草稿一致",
+                Some(PreviewMatch::Changed) => "重新预览后生效",
+                Some(PreviewMatch::MotionUnsaved) => "请先保存场景动画，再重新预览",
+                Some(PreviewMatch::Unconfirmed) => "预览使用进入时的草稿",
+                None => "工程3D：已连接",
+            };
+            (text, PanelStatusPhase::Info)
+        }
         ConnectionState::Stopping => ("工程3D：断开中", PanelStatusPhase::Working),
         ConnectionState::Restarting => ("工程3D：重启中", PanelStatusPhase::Working),
         ConnectionState::Failed => ("工程3D：连接失败", PanelStatusPhase::Failed),

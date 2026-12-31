@@ -242,7 +242,12 @@ pub(super) fn present(
         // 宽度重排分帧期间，旧行边界不能切新UTF-8尾行。保持上一页实际字形，
         // 直到同一正文修订的完整索引发布后，再原子替换命中层与富色层。
         if !state.wrap || state.wrap_layout.revision == Some(state.content_revision) {
-        let (origin, body, styles) = state.visible_styled_text();
+        let (origin, mut body, styles) = state.visible_styled_text();
+        // 只翻译空白提示，真实日志即使恰好等于某条界面文案也保留原文和字节区间。
+        if state.row_count() == 0 {
+            let hint = locale.editor_label(&body);
+            if hint != body { body = hint.to_owned(); }
+        }
         let width = if state.wrap { state.wrap_layout.width.max(1.) } else { state.content_width };
         let row_count = if state.wrap && !state.wrap_layout.rows.is_empty() {
             state.visible_rows.min(VIEW_LINES).min(state.display_row_count().saturating_sub(state.first_row()))

@@ -11,6 +11,10 @@ use std::time::Duration;
 
 pub(super) fn drive(world: &mut World) {
     world.resource_scope(|world, mut plan: Mut<Plan>| {
+        // 预览专项等待同一个 World 完成启动并移交草稿，移交前不发输入或消费导出时限。
+        if plan.phase == Phase::OpenScene && crate::embedded_viewport::validation::roof::installed(world) {
+            return;
+        }
         if let Some(button) = plan.pulse.take() { author::release_pulse(world, button); }
         plan.frames = plan.frames.saturating_add(1);
         if plan.phase == Phase::Finished { return; }
@@ -44,8 +48,12 @@ pub(super) fn drive(world: &mut World) {
             }
             return;
         }
-        let budget = if plan.phase == Phase::Exporting
-            || matches!(plan.phase, Phase::Custom(super::custom::Phase::Exporting | super::custom::Phase::Retrying)) { 1500 } else { 180 };
+        let budget = match plan.phase {
+            // 连续验收先编译常驻来宾，再冷构建静态交付包。后者实测 1500 秒仍在编译 SDK。
+            Phase::Exporting if crate::embedded_viewport::validation::roof::installed(world) => super::fixture::EXPORT_SECONDS,
+            Phase::Exporting | Phase::Custom(super::custom::Phase::Exporting | super::custom::Phase::Retrying) => 1500,
+            _ => 180,
+        };
         let result = if plan.changed.elapsed() > Duration::from_secs(budget) {
             Err(format!("工程导出验收{:?}超过{budget}秒；{}", plan.phase, world.resource::<ExportState>().status))
         } else { advance(world, &mut plan) };
@@ -59,6 +67,16 @@ pub(super) fn drive(world: &mut World) {
             if capturing { report(&mut plan); } else { plan.advance(Phase::CaptureFailure); }
         }
     });
+}
+
+/// 在输入前记录真实窗口归属；内部驱动也保留工程、进程与标题证据，便于并行验收审计。
+pub(super) fn record_window(world: &mut World, plan: &mut Plan) -> Result<(), String> {
+    let title = world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>().single(world)
+        .map_err(|_| "导出验收未找到唯一作者主窗口")?.title.clone();
+    if !title.contains(&plan.project.name) { return Err("作者窗口标题尚未对应本轮夹具工程".into()); }
+    plan.proofs.push(json!({"stage":"owned_editor_window","process_id":std::process::id(),
+        "project_root":plan.project.root,"project_name":plan.project.name,"window_title":title}));
+    Ok(())
 }
 
 fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
@@ -77,12 +95,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             plan.advance(Phase::WaitScene);
         }
         Phase::WaitScene if standalone::preview_ready_for(world, "M1-SAMPLE") => {
-            // 在输入前记录真实窗口归属；内部驱动也保留工程、进程与标题证据，便于并行验收审计。
-            let title = world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>().single(world)
-                .map_err(|_| "导出验收未找到唯一作者主窗口")?.title.clone();
-            if !title.contains(&plan.project.name) { return Err("作者窗口标题尚未对应本轮夹具工程".into()); }
-            plan.proofs.push(json!({"stage":"owned_editor_window","process_id":std::process::id(),
-                "project_root":plan.project.root,"project_name":plan.project.name,"window_title":title}));
+            record_window(world, plan)?;
             plan.baseline = Some(serde_json::to_value(author::probe(world)?).map_err(|error| error.to_string())?);
             author::request_cuboid(world, [7.0, 1.0, -2.0])?;
             plan.advance(Phase::WaitDraft);
@@ -117,6 +130,18 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
         Phase::ChooseOptions if plan.frames > 4 && world.resource::<ExportState>().open => {
             use feathrise_editor_core::ProjectBuildProfile;
             use crate::native_play::ProjectBuildBackend;
+            // 首次打开即核对来源。此时尚未切换选项，也没有向设置区投递滚轮。
+            if crate::embedded_viewport::validation::roof::installed(world)
+                && !plan.proofs.last().is_some_and(|proof| proof["stage"] == "f3-export")
+            {
+                let output = plan.report.parent().ok_or("导出说明截图缺少证据目录")?;
+                if !crate::locale_validation::capture_matrix(world, output, "f3-export", |world, locale| {
+                    evidence::source_visible(world, locale.text("project.export.source"))
+                })? { return Ok(()); }
+                let (scroll_y, _, _) = evidence::settings_position(world)?;
+                plan.proofs.push(json!({"stage":"f3-export","scroll_y":scroll_y,
+                    "screenshots":crate::locale_validation::matrix_files("f3-export")}));
+            }
             let options = world.resource::<ExportOptions>().clone();
             let action = if options.profile != ProjectBuildProfile::Debug { Some(ExportAction::Profile(ProjectBuildProfile::Debug)) }
                 else if options.assets != plan.assets { Some(ExportAction::Assets(plan.assets)) }
@@ -149,7 +174,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             let hosts: Vec<_> = world.query_filtered::<(Entity, &ComputedNode), Or<(With<ExportFeatureHost>, With<ExportLogHost>)>>()
                 .iter(world).filter(|(entity,node)|node.size().min_element() > 2. && visible_node(world,*entity))
                 .map(|(entity,node)|json!({"entity":entity.to_bits(),"computed_size":node.size().to_array()})).collect();
-            if hosts.len() != 2 || crate::viewport_mode::export_save_status(world) != "已自动保存到当前工程" { return Ok(()); }
+            if hosts.len() != 2 || crate::viewport_mode::export_save_status(world) != "导出设置已保存" { return Ok(()); }
             if let Some(capture) = evidence::screenshot(world, plan, "export-dialog.png")? {
                 plan.proofs.push(json!({"stage":"default_output_and_actual_dialog_gpu","destination":expected,
                     "options":world.resource::<ExportOptions>().clone(),"shared_hosts":hosts,"capture":capture}));
@@ -182,6 +207,11 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             let current = serde_json::to_value(author::probe(world)?).map_err(|error| error.to_string())?;
             if Some(&current) != plan.baseline.as_ref() {
                 return Err("工程导出修改了作者草稿、撤销历史或保存修订".into());
+            }
+            if crate::embedded_viewport::validation::roof::installed(world) {
+                let color = crate::embedded_viewport::validation::roof::check_red(world)?;
+                plan.proofs.push(json!({"stage":"red_roof_preserved_after_export","roof_rgb":color,
+                    "process_id":std::process::id(),"author":current}));
             }
             plan.proofs.push(json!({"stage":"real_worker_completed_and_author_preserved","receipt":receipt,"author":current}));
             plan.receipt = Some(receipt);

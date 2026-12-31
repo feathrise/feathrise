@@ -296,7 +296,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
             .canonicalize()
             .map_err(|error| error.to_string())?;
         // 并行验收用工作树名称识别实际窗口，固定目录仍供原夹具归属检查。
-        let purpose = if wind_preview_only { "工程风摆预览验收" } else { "常驻工程对比" };
+        let purpose = if super::roof::selected() { "预览版本验收" }
+            else if wind_preview_only { "工程风摆预览验收" } else { "常驻工程对比" };
         let name = crate::native_validation::fixture_project_name(purpose);
         let root = crate::project_template::create_with_control(
             &work.join("常驻工程对比"),
@@ -342,7 +343,13 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                 .map_err(|error| error.to_string())?;
         }
         // 仅此显式validation入口、刚刚独占创建的夹具可切空图；普通产品不消费此开关。
-        if !wind_preview_only {
+        if super::roof::selected() {
+            super::roof::prepare(&root)?;
+            // 由导出原协调器持有同一个作者进程。预览和普通启动退出后，红草稿继续交给导出菜单。
+            return crate::project_export::validation::run_preview_version(
+                &target, &work, &root, &BuildControl::default(),
+            );
+        } else if !wind_preview_only {
             if std::env::var("FEATHRISE_EMBEDDED_EMPTY_FIXTURE").as_deref() == Ok("1") {
                 super::empty_fixture::prepare(&root)?;
             }
@@ -363,6 +370,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         Ok("preview-chrome") => "preview_chrome_owned_three_level_window_validation",
         Ok("scene-tree") => "resident_project_scene_tree_owned_window_validation",
         Ok("project-components") => "project_components_owned_window_validation",
+        Ok(super::roof::SCENARIO) => super::roof::SCOPE,
         Ok(super::WIND_PREVIEW_SCENARIO) => super::WIND_PREVIEW_SCOPE,
         _ => "resident_dual_mode_owned_window_validation",
     };
@@ -521,6 +529,32 @@ fn read_guest_capture_stem(
     Ok(Some(value))
 }
 
+/// 按宿主当时核验的帧和补丁代次回读不可变证据。多个专项都不能用后来覆盖的末帧冒充阶段图。
+pub(super) fn capture_for_step(output: &Path, step: &Value, host_pid: &Value) -> Result<Value, String> {
+    let stage = step["stage"].as_str().ok_or("宿主回执缺少阶段名称")?;
+    let pid = step["pid"].as_u64().and_then(|pid| u32::try_from(pid).ok()).ok_or("阶段缺少PID")?;
+    let revision = step["applied_revision"].as_u64().ok_or("阶段缺少实际修订")?;
+    let mode = if step["mode"] == "playing" { "playing" } else { "editing" };
+    let proof = &step["host_window_region"];
+    let frame = proof["capture_frame"].as_u64().filter(|frame| *frame != 0)
+        .ok_or("阶段缺少实测截图帧")?;
+    let epoch = proof["capture_patch_epoch"].as_u64().ok_or("阶段缺少实测截图补丁代次")?;
+    let stem = format!("{pid}-{revision}-{mode}-patch-{epoch}-frame-{frame}");
+    let capture = read_guest_capture_stem(&output.join("game"), pid, revision, mode, frame, &stem)?
+        .ok_or_else(|| format!("阶段{stage}缺少对应真实运行实例GPU截图"))?;
+    if capture["frame"] != frame || capture["patch_epoch"] != epoch
+        || capture["screenshot"] != format!("{stem}.png")
+    {
+        return Err(format!("{stage}截图与宿主核验的实际帧身份不符"));
+    }
+    if capture["world_id"] != step["world_id"] { return Err(format!("{stage}截图来自另一World")); }
+    super::placement_evidence::verify(&capture, &step["author"])
+        .map_err(|error| format!("{stage}实际实例未通过：{error}"))?;
+    super::window_evidence::verify_record(step, &capture, host_pid)
+        .map_err(|error| format!("{stage}原生窗口区域未通过：{error}"))?;
+    Ok(capture)
+}
+
 fn verify_guest_evidence(output: &Path, report: &Value, wind_preview_only: bool) -> Result<Vec<Value>, String> {
     if report["game_preview_return_input"]
         != "owned HWND mouse -> actual Bevy toolbar button -> RequestMode -> ModeApplied"
@@ -585,45 +619,22 @@ fn verify_guest_evidence(output: &Path, report: &Value, wind_preview_only: bool)
             .iter()
             .find(|step| step["stage"] == stage)
             .ok_or_else(|| format!("缺少常驻阶段：{stage}"))?;
-        let pid = step["pid"].as_u64().ok_or("阶段缺少PID")? as u32;
-        let revision = step["applied_revision"]
-            .as_u64()
-            .ok_or("阶段缺少实际修订")?;
-        let mode = if step["mode"] == "playing" { "playing" } else { "editing" };
-        let proof = &step["host_window_region"];
-        let frame = proof["capture_frame"].as_u64().filter(|frame| *frame != 0)
-            .ok_or("阶段缺少实测截图帧")?;
-        let epoch = proof["capture_patch_epoch"].as_u64().ok_or("阶段缺少实测截图补丁代次")?;
-        // 工具、失焦和返回编辑可在同修订生成新图。只读宿主当时实际核验的帧文件。
-        let stem = format!("{pid}-{revision}-{mode}-patch-{epoch}-frame-{frame}");
-        let capture = read_guest_capture_stem(&output.join("game"), pid, revision, mode, frame, &stem)?
-            .ok_or_else(|| format!("阶段{stage}缺少对应真实运行实例GPU截图"))?;
+        let capture = capture_for_step(output, step, &report["host_pid"])?;
         if wind_preview && matches!(stage, "f12_play_same_world" | "f12_edit_same_world_and_paused_ticks") {
+            let frame = capture["frame"].as_u64().ok_or("作者风摆截图缺少帧号")?;
             if capture["author_view"]["requested"]["wind_preview"] != true {
                 return Err(format!("{stage}未保留已开启的风摆作者选择"));
             }
             // 首次开启的GPU帧锁定运行身份。进入试玩与返回须来自同一World的更新帧。
             if let Some((wind_pid, wind_world, wind_frame)) = wind_identity.as_mut() {
-                if u64::from(pid) != *wind_pid || capture["world_id"] != *wind_world || frame <= *wind_frame
-                    || (mode == "playing") != (stage == "f12_play_same_world")
+                if capture["pid"] != *wind_pid || capture["world_id"] != *wind_world || frame <= *wind_frame
+                    || (capture["mode"] == "playing") != (stage == "f12_play_same_world")
                 {
                     return Err(format!("{stage}风摆截图与开启阶段的PID、World或帧序不符"));
                 }
                 *wind_frame = frame;
             }
         }
-        if capture["frame"] != frame || capture["patch_epoch"] != epoch
-            || capture["screenshot"] != format!("{stem}.png")
-        {
-            return Err(format!("{stage}截图与宿主核验的实际帧身份不符"));
-        }
-        if capture["world_id"] != step["world_id"] {
-            return Err(format!("{stage}截图来自另一World"));
-        }
-        super::placement_evidence::verify(&capture, &step["author"])
-            .map_err(|error| format!("{stage}实际实例未通过：{error}"))?;
-        super::window_evidence::verify_record(step, &capture, &report["host_pid"])
-            .map_err(|error| format!("{stage}原生窗口区域未通过：{error}"))?;
         let placements = capture["placements"]
             .as_array()
             .ok_or("运行截图未记录真实实例")?;
