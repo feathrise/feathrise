@@ -7,6 +7,9 @@ use feathrise_scene_content::{SceneManifestAsset, ScenePlacementsAsset};
 use feathrise_scene_save::authoring_transaction::commit_prepared_writes_checked;
 use std::path::Path;
 
+#[cfg(feature = "validation")]
+mod validation;
+
 pub(super) fn check_references(
     root: &Path,
     manifest: &SceneManifestAsset,
@@ -71,6 +74,20 @@ pub(super) fn commit(batch: SaveBatch<'_, '_>) -> Result<(), DraftSaveError> {
                 .chain(deletion_paths.iter().map(|path| path.as_path())),
         )?;
     }
-    commit_prepared_writes_checked(writes, |_, path| check_source(path))
-        .map_err(|failure| DraftSaveError::from_transaction(root, failure))
+    #[cfg(feature = "validation")]
+    let mut probe = validation::Probe::arm(root, &mut writes, deletions.is_empty())?;
+    let result = commit_prepared_writes_checked(writes, |_index, path| {
+        check_source(path)?;
+        #[cfg(feature = "validation")]
+        if let Some(probe) = &mut probe && probe.before_replace(_index, path)? {
+            // 仅本轮自有夹具，首件已发布且观测文件已刷盘。异常退出不再进入 SDK 回滚或析构。
+            std::process::exit(86);
+        }
+        Ok(())
+    }).map_err(|failure| DraftSaveError::from_transaction(root, failure));
+    #[cfg(feature = "validation")]
+    if let Some(probe) = probe {
+        probe.record(&result);
+    }
+    result
 }

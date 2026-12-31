@@ -14,6 +14,9 @@ mod plane;
 #[cfg(feature = "validation")]
 #[path = "scene_tree_validation.rs"]
 pub(super) mod scene_tree;
+#[cfg(feature = "validation")]
+#[path = "save_drafts.rs"]
+pub mod save_drafts;
 #[cfg(test)]
 #[path = "validation_fixture_tests.rs"]
 mod tests;

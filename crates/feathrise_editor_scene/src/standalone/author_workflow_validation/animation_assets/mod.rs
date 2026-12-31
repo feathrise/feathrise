@@ -5,6 +5,8 @@ mod resources;
 mod systems;
 mod types;
 
+#[cfg(feature = "validation")]
+pub(in crate::standalone) use systems::{expanded_model_ready, reveal_asset};
 use bevy::prelude::*;
 
 fn timeline_fixture_enabled() -> bool {

@@ -8,6 +8,8 @@ mod terrain;
 mod types;
 
 #[cfg(feature = "validation")]
+pub(super) use animation_assets::{expanded_model_ready, reveal_asset};
+#[cfg(feature = "validation")]
 pub use terrain::{advance_surface_comparison, begin_surface_comparison, install_surface_comparison};
 #[cfg(feature = "validation")]
 pub(crate) use terrain::blade_output_ready;

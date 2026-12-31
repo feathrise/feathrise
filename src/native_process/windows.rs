@@ -284,6 +284,26 @@ impl JobProcess {
         self.pid
     }
 
+    #[cfg(any(feature = "validation", test))]
+    fn contains_process(&self, handle: &OwnedHandle) -> Result<bool, String> {
+        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
+        let mut member = 0;
+        // SAFETY：两个句柄的所有者覆盖本次查询，member 为独占的输出位置。
+        if unsafe { IsProcessInJob(handle.as_raw_handle(), self.job.as_raw_handle(), &mut member) } == 0 {
+            return Err(win_error("IsProcessInJob"));
+        }
+        Ok(member != 0)
+    }
+
+    /// 验收只借出创建时持有且仍属本次专用 Job 的根句柄，不从可复用的 PID 重新打开。
+    #[cfg(feature = "validation")]
+    pub(crate) fn validation_root(&self) -> Result<std::os::windows::io::BorrowedHandle<'_>, String> {
+        if !self.contains_process(&self.process)? {
+            return Err("根进程不属于本轮专用 Job".into());
+        }
+        Ok(std::os::windows::io::AsHandle::as_handle(&self.process))
+    }
+
     /// 先检查进程句柄是否 signaled；退出码 259 本身也可能是合法的最终退出码。
     pub fn try_exit(&self) -> Result<Option<u32>, String> {
         match unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) } {
@@ -801,19 +821,7 @@ mod tests {
     }
 
     fn assert_member(process_handle: &OwnedHandle, job: &JobProcess, expected: bool) {
-        use windows_sys::Win32::System::JobObjects::IsProcessInJob;
-        let mut member = 0;
-        assert_ne!(
-            unsafe {
-                IsProcessInJob(
-                    process_handle.as_raw_handle(),
-                    job.job.as_raw_handle(),
-                    &mut member,
-                )
-            },
-            0
-        );
-        assert_eq!(member != 0, expected);
+        assert_eq!(job.contains_process(process_handle).unwrap(), expected);
     }
 
     #[test]
@@ -1000,6 +1008,8 @@ mod tests {
         let grandchild = unsafe { OwnedHandle::from_raw_handle(grandchild) };
         assert_member(&process.process, &process, true);
         assert_member(&grandchild, &process, true);
+        #[cfg(feature = "validation")]
+        assert_eq!(process.validation_root().unwrap().as_raw_handle(), process.process.as_raw_handle());
         assert_member(&sibling.process, &sibling, true);
         assert_member(&process.process, &sibling, false);
         assert_member(&grandchild, &sibling, false);

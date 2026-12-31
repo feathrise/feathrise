@@ -8,6 +8,9 @@ use crate::native_process::JobProcess;
 use std::sync::atomic::AtomicUsize;
 #[path = "build_process_input.rs"]
 mod input;
+#[cfg(all(windows, feature = "validation"))]
+#[path = "native_save_game.rs"]
+pub(crate) mod native_save_game;
 use std::{
     collections::VecDeque,
     fs::File,
@@ -290,6 +293,11 @@ fn run_owned<T: Send + 'static>(
             return Err(failure.message);
         }
     };
+    #[cfg(all(windows, feature = "validation"))]
+    let mut game = {
+        crate::native_validation::save_safety::record_child(command, process.pid());
+        native_save_game::observe(command, &process)
+    };
     #[cfg(windows)]
     let _activity = _build.then(BuildActivity::enter);
     if let Some(started) = started { let _ = started.try_send(()); }
@@ -345,6 +353,10 @@ fn run_owned<T: Send + 'static>(
                 u32::MAX // stdin变体仍持有精确Job与全部线程，继续尝试终止和实际回收。
             }
         };
+        #[cfg(all(windows, feature = "validation"))]
+        if failure.is_none() && exit_code.is_none() && let Some(game) = &mut game {
+            game.poll(&process, control);
+        }
         if failure.is_some() || exit_code.is_some() {
             let cleanup_start = *cleanup_started.get_or_insert_with(Instant::now);
             if let Some(writer) = &input_thread { writer.cancel(); }
@@ -365,6 +377,10 @@ fn run_owned<T: Send + 'static>(
                 if !output_joined || !errors_joined { failure.get_or_insert("构建日志读取线程异常".into()); }
                 if let Some(failure) = failure { return Err(failure); }
                 control.check()?;
+                #[cfg(all(windows, feature = "validation"))]
+                if let Some(game) = game.take() {
+                    game.finish(exit_code.expect("已确认游戏根进程退出"), active);
+                }
                 return Ok(ProcessOutput {
                     exit_code: exit_code.expect("完成前已确认根工具退出"),
                     stdout: stdout.ok_or("构建stdout结果缺失")??,

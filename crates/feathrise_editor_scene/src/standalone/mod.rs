@@ -22,6 +22,8 @@ mod resources;
 mod saved_play;
 #[cfg(feature = "validation")]
 pub mod scene_format_validation;
+#[cfg(feature = "validation")]
+pub mod save_batch_validation;
 mod systems;
 #[cfg(test)]
 pub(crate) use systems::publish_saved_play;

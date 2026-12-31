@@ -23,7 +23,7 @@ pub mod live;
 pub mod tool_previews;
 
 #[derive(Resource)]
-struct Installed;
+pub(super) struct Installed;
 
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub struct PlacementProbe {
