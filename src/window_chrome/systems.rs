@@ -116,6 +116,14 @@ pub(super) fn input(world: &mut World) {
         .query::<(&Popup, &RelativeCursorPosition, &InheritedVisibility)>()
         .iter(world)
         .any(|(popup, p, v)| Some(popup.0) == was && v.get() && p.cursor_over());
+    // 在“更多”关闭的释放帧保留原按钮身份。只有实际移入该菜单的控件可读取其内部命令资格。
+    let menu_history = if was == Some(Menu::More) && focused && !escape && !modal {
+        world.resource::<ChromeParts>().0.as_ref().map(|parts| std::array::from_fn(|i| {
+            let slot = *parts.history.get(i + 1)?;
+            (world.get::<ChildOf>(slot)?.parent() == parts.more).then_some(())?;
+            world.get::<Children>(slot)?.first().copied()
+        })).unwrap_or_default()
+    } else { [None; 2] };
     let original_action = world
         .resource::<ChromeParts>()
         .0
@@ -137,6 +145,7 @@ pub(super) fn input(world: &mut World) {
         });
     {
         let mut state = world.resource_mut::<ChromeState>();
+        state.menu_history = menu_history;
         state.captured = was.is_some() && (held || pressed || released);
         if escape || !focused || modal || (pressed && was.is_some() && !popup_over) {
             state.menu = None;
@@ -160,6 +169,10 @@ pub(super) fn input(world: &mut World) {
             // 只放行已经由原释放点击协议确认的原按钮；业务处理仍在后续原系统中执行。
             state.menu = None;
             state.captured = false;
+        }
+        #[cfg(feature = "validation")]
+        if state.menu != was && std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("history") {
+            eprintln!("历史顶栏 {was:?} → {:?}，前台 {focused}，模态 {modal}，按下 {pressed}，原按钮 {original_action}", state.menu);
         }
     }
     if was.is_some() && escape {

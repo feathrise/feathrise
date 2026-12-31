@@ -3,6 +3,7 @@
 //! 【功能设计】场景树根的变换、高度模式、复制和删除操作当前摆放；明确选中的源节点由 GLB 属性负责。
 
 mod actions; // 高度模式、复制、删除及运行时根定向同步。
+pub(crate) mod batch; // 同类摆放的共同字段投影、输入身份与单笔属性事务。
 pub(crate) mod animation_controller;
 pub(crate) mod custom_components;
 pub(crate) mod apply_transform; // 普通内置网格应用对象变换，完整候选就绪后发布。
@@ -12,6 +13,7 @@ pub(crate) use light::LightField;
 mod wind_zone;
 pub(crate) use wind_zone::WindZoneField;
 mod lod; // 普通摆放网格的显示/碰撞策略及自定义精度，写回同一作者记录。
+mod multi;
 mod lod_preview; // 选中模型的实际档位、三角线和原始对照，只影响作者观察。
 mod numeric_input; // 七个专业数字框的精确提交、单次拖动撤销和灵敏度持久化。
 mod relocation; // “吸附地面”的真实三角落点、撤销提交与纯语义回归。
@@ -566,6 +568,7 @@ pub(super) struct PlacementTransformScrub {
 /// 七字段字符焦点、唯一左拖事务和一次视口吸附模式共享一个轻量状态。
 #[derive(Resource, Default)]
 pub(crate) struct PlacementTransformInputState {
+    pub(in crate::ui) multi: multi::Panel,
     pub(super) focus: Option<PlacementTransformFocus>, // 当前左键单击精确输入身份。
     pub(super) scrub: Option<PlacementTransformScrub>, // 当前左拖事务。
     animation_scrub: Option<PlacementAnimationScrub>, // 动画数值拖动只预览帧姿势，取消恢复该帧。

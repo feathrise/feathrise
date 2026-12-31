@@ -315,6 +315,17 @@ fn placement_edit_freeze_only_tracks_the_matching_inflight_candidate() {
 
     handoff.mark_placement_unresolved(scene_id.clone(), "模拟候选失败".to_owned());
     assert!(!handoff.placement_handoff_in_flight_for(&scene_id)); // 失败后释放编辑门，保留可修复但不可关闭语义。
+    let mut status = ScenePlacementRuntimeStatus {
+        scene_id: Some(scene_id.clone()), phase: ScenePlacementRuntimePhase::Failed,
+        attempt_revision: 11, ..default()
+    };
+    assert!(handoff.building_adoption_pending_for(&scene_id, Some(&status)), "旧失败不能放行后续建筑");
+    assert!(!handoff.building_adoption_pending_for(&other, Some(&status)));
+    status.attempt_revision = 12;
+    status.scene_id = Some(other);
+    assert!(handoff.building_adoption_pending_for(&scene_id, Some(&status)), "别图失败不能冒领");
+    status.scene_id = Some(scene_id.clone());
+    assert!(!handoff.building_adoption_pending_for(&scene_id, Some(&status)), "本批明确失败后准许修复");
 }
 
 fn placement_evidence<'a>(

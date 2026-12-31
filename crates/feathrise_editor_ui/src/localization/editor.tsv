@@ -3018,3 +3018,48 @@ collision.layer.selected	碰撞层　{name}	Layer: {name}
 collision.layer.world	默认环境	World
 collision.layer.missing	层已缺失	Missing
 collision.layer.manage	管理工程碰撞层…	Manage Layers…
+history.open	撤销历史	Undo History
+history.undo_document	撤销当前文档的上一次确认修改。	Undo the last confirmed edit in this document.
+history.redo_document	恢复当前文档刚撤销的修改。	Redo the last edit undone in this document.
+history.no_undo	文档没有可撤销操作	No edits to undo in this document
+history.no_redo	文档没有可重做操作	No edits to redo in this document
+history.glb_changed	GLB 源文件已变化，请先处理磁盘更新	Resolve the changes to the GLB file on disk first
+history.weights_changed	模型或权重草稿已变化，请先处理当前草稿	Resolve the changes to the model or weight draft first
+history.pending_deletion	场景回收事务尚未完成	Wait for the scene removal to finish
+history.modal	请先结束当前弹窗或编辑操作	Close the dialog or finish editing first
+history.mesh_pending	正在确认网格修改	Applying mesh edits
+history.scene_tab	请先切换到场景页	Switch to the scene tab first
+history.scene_pending	尚未进入就绪场景	The scene is not ready yet
+history.saving	当前场景正在保存	Saving the current scene
+history.document_hidden	文档尚未显示	The document is not visible yet
+history.files_pending	文件整理或重新载入尚未完成	Wait for file operations or reloading to finish
+history.document_busy	当前文档操作尚未完成	Wait for the current document operation to finish
+history.glb_busy	GLB 文件操作尚未完成	Wait for the GLB file operation to finish
+history.animation_busy	请先结束当前动画操作	Finish the current animation operation first
+history.pose	请先插入或还原当前临时姿势	Key or revert the temporary pose first
+history.cinematic_pending	剧情演出尚未载入	The cinematic is not loaded yet
+history.input_pending	请先确认中文输入或等待粘贴完成	Confirm text input or wait for the paste to finish
+history.cinematic_form	演出表单有未应用的输入，请先新增、更新选中、应用设置或放弃输入	Add an entry, update the selection, apply settings or discard the pending cinematic edits first
+history.blender	Blender 正在编辑此 GLB，请先关闭对应 Blender 窗口	Close the Blender window editing this GLB first
+history.files_busy	文件正在整理，请在文件任务完成后重试	Retry when the file operation finishes
+history.scene_writing	场景正在写入此 GLB，请等待保存完成	Wait for the scene to finish saving this GLB
+history.empty	当前文档没有对应的历史操作	No matching edit in this document
+history.caption	撤销历史 · 只读	Undo History · Read-only
+history.initial	保留记录的起点	Start of retained history
+history.current	当前位置	Current
+history.saved	保存点	Saved
+history.untracked	未确认保存点	Save point unknown
+history.position	当前位置 {cursor}/{total}   ·   {saved}	Current {cursor}/{total}   ·   {saved}
+history.absent	当前页面没有可查看的历史。	No history is available for this page.
+batch.selection	已选择 {count} 个对象	{count} objects selected
+batch.access	可写 {editable}  ·  锁定 {locked}  ·  不可写 {read_only}	Editable {editable}  ·  Locked {locked}  ·  Read-only {read_only}
+batch.help	只改当前字段，跳过锁定和不可写对象。	Only this field on editable objects changes. Locked and read-only objects stay unchanged.
+batch.mixed	多个值	Mixed
+batch.busy	多选属性暂不可用	Multi-object properties are temporarily unavailable.
+batch.stale	多选对象或编辑权限已变化，请重新选择	Selection or permissions changed. Select the objects again.
+batch.kind	请只选择同类网格摆放	Select mesh placements of the same type.
+batch.no_writable	所选摆放没有可写的共同属性	The selected placements have no shared editable properties.
+batch.no_field	所选摆放没有这个共同字段	The selected placements do not share this field.
+batch.invalid	网格 LOD 数值无效	Invalid mesh LOD value.
+batch.unchanged	所选摆放的该项设置未变化	This setting is unchanged on the selected placements.
+batch.updated	已更新 {count} 个摆放的 LOD 设置	Updated LOD on {count} placements.

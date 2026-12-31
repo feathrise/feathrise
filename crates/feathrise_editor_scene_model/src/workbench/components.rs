@@ -90,6 +90,7 @@ pub enum WorkbenchHeaderItem {
     Save,
     Undo,
     Redo,
+    History,
     Selection,
     Navigation,
     Inspector,

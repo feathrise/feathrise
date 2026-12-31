@@ -135,13 +135,16 @@ fn failed_save_after_publication_keeps_draft_and_failure_receipt() {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         let session = state.sessions.get_mut(&path).unwrap();
         session.cursor = 1;
-        session.document.clone()
+        let document = session.document.clone();
+        let version = AnimationDocumentVersion::capture(session);
+        state.begin_document_save(version);
+        document
     };
     let origin = project.origin(&path).unwrap();
     app.world_mut().resource_mut::<AnimationEditorState>().work = Some(Work {
         path: path.clone(), generation: None,
         task: IoTaskPool::get().spawn(async move {
-            TaskResult::Save { result: Err("写后复验失败".into()), published: true, origin: Some(origin) }
+            TaskResult::Save { result: Err("写后复验失败".into()), entered_save: true, published: true, origin: Some(origin) }
         }),
     });
     settle(&mut app);
@@ -150,6 +153,48 @@ fn failed_save_after_publication_keeps_draft_and_failure_receipt() {
     assert!(state.sessions[&path].dirty());
     assert!(state.project_save_receipt.as_ref().unwrap().1.is_err());
     assert_eq!(state.glb_publication.as_ref().unwrap().sequence, 1);
+    assert_eq!(state.sessions[&path].saved_cursor, Some(0));
+    assert_eq!(state.sessions[&path].history_save_point(), None);
+}
+
+#[test]
+fn glb_history_conflict_keeps_the_cursor_and_retry_confirms_only_the_original_session() {
+    let (_folder, mut app, path, project) = real_save_fixture();
+    let original = std::fs::read(&path).unwrap();
+    write_directory_clip_fixture(&path, "外部修改");
+    let before = {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        let session = state.sessions.get_mut(&path).unwrap();
+        let clip = &session.document.clips[0];
+        let edit = Edit::RenameClip { clip: 0, id: clip.source_index, before: clip.name.clone(), after: "草稿".into() };
+        edit.apply(Arc::make_mut(&mut session.document), true).unwrap();
+        session.history.push(edit);
+        session.cursor = 1;
+        let before = AnimationDocumentVersion::capture(session);
+        drive::launch_save(&mut state, &path, Some(&project)).unwrap();
+        before
+    };
+    settle(&mut app);
+    {
+        let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        let session = &state.sessions[&path];
+        assert!(state.project_save_receipt.as_ref().unwrap().1.is_err());
+        assert!(before.matches(session) && session.dirty() && !session.source_changed);
+        assert_eq!(session.saved_cursor, Some(0));
+        assert_eq!(session.history_save_point(), None);
+        let mut reopened = Session::new(AnimationDocument::load(&path).unwrap());
+        assert_eq!(reopened.document.clips[1].name, "外部修改");
+        reopened.note_failed_save(&before);
+        assert_eq!(reopened.history_save_point(), Some(0));
+
+        std::fs::write(&path, original).unwrap();
+        drive::launch_save(&mut state, &path, Some(&project)).unwrap();
+    }
+    settle(&mut app);
+    let state = app.world().resource::<AnimationEditorState>();
+    assert!(state.project_save_receipt.as_ref().unwrap().1.is_ok());
+    assert_eq!(state.sessions[&path].history_save_point(), Some(1));
+    assert_eq!(AnimationDocument::load(&path).unwrap().clips[0].name, "草稿");
 }
 
 #[test]
@@ -166,7 +211,7 @@ fn stale_project_save_cannot_adopt_same_path_session() {
     app.world_mut().resource_mut::<AnimationEditorState>().work = Some(Work {
         path: path.clone(), generation: None,
         task: IoTaskPool::get().spawn(async move {
-            TaskResult::Save { result: Ok(saved), published: true, origin: Some(origin) }
+            TaskResult::Save { result: Ok(saved), entered_save: true, published: true, origin: Some(origin) }
         }),
     });
     settle(&mut app);

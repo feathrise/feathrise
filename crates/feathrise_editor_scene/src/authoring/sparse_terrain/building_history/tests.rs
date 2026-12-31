@@ -174,6 +174,8 @@ fn sparse_added_building_and_four_pages_undo_redo_together_and_keep_placement_sa
 
 #[test]
 fn sparse_move_history_restores_complete_record_and_rejects_stale_world_without_partial_height() {
+    use crate::{types::EditorAction::{Redo, Undo}, ui::action_availability::scene_history_tip};
+    use feathrise_scene::{ScenePlacementInstance, runtime_test_support::pending_placement_instance};
     let (mut app, root, mut before, changes) = fixture();
     before.translation = [4., 0., 4.];
     before.yaw_degrees = 90.;
@@ -185,6 +187,32 @@ fn sparse_move_history_restores_complete_record_and_rejects_stale_world_without_
         .placements
         .placements
         .push(before.clone());
+    app.world_mut().run_system_once(|mut session: ResMut<EditorAuthoringSession>, editor: Res<SceneEditorState>| {
+        session.confirm_history_start(&editor);
+    }).unwrap();
+    // 建筑沿用已采用批次的碰撞根。同 ID 的待采用候选必须保留独立快照。
+    let draft = app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap();
+    let scene = draft.scene_id.clone();
+    let bounds = draft.manifest.world_bounds().unwrap();
+    let pose = before.validated_transform(&scene, bounds).unwrap();
+    app.add_observer(crate::ui::placement_instances::register_placement_instance_root);
+    let (instance, gate) = pending_placement_instance(&scene, &before);
+    let active = app.world_mut().spawn((instance, pose, Visibility::Inherited)).id();
+    gate.activate();
+    let (candidate, _next_gate) = pending_placement_instance(&scene, &before);
+    let pending = app.world_mut().spawn((candidate, pose, Visibility::Hidden)).id();
+    let check_root = |world: &World, expected: &ScenePlacementRecord| {
+        let instance = world.get::<ScenePlacementInstance>(active).unwrap();
+        assert!(instance.is_active() && instance.matches_record(&scene, expected));
+        assert_eq!(*world.get::<Transform>(active).unwrap(), expected.validated_transform(&scene, bounds).unwrap());
+        assert_eq!(world.get::<Visibility>(active), Some(&Visibility::Inherited));
+        assert!(world.resource::<EditorAuthoringSession>().placement_previews.is_empty());
+        let candidate = world.get::<ScenePlacementInstance>(pending).unwrap();
+        assert!(candidate.is_pending() && candidate.matches_record(&scene, &before));
+        assert_eq!(world.get::<Transform>(pending), Some(&pose));
+        assert_eq!(world.get::<Visibility>(pending), Some(&Visibility::Hidden));
+    };
+    check_root(app.world(), &before);
     let mut after = before.clone();
     after.translation = [0., 5., 0.];
     after.yaw_degrees = 0.;
@@ -195,6 +223,7 @@ fn sparse_move_history_restores_complete_record_and_rejects_stale_world_without_
     };
     let edit = prepare(&mut app, changes.clone(), true);
     let applied = apply(&mut app, placement.clone(), edit).unwrap();
+    check_root(app.world(), &after);
     app.world_mut()
         .resource_mut::<EditorAuthoringSession>()
         .undo
@@ -204,7 +233,31 @@ fn sparse_move_history_restores_complete_record_and_rejects_stale_world_without_
                 heights: applied,
             },
         )));
+    let expected = (Some(0), Some("移动 · platform-house + 整平地基".to_owned()));
+    assert_eq!(scene_history_tip(app.world(), Undo), expected);
+    // 保存或换源接管后，同 ID 不等于同一建筑。失配时保留四页、画面与原栈顶，原根恢复后仍可撤销。
+    let current = app.world().get::<ScenePlacementInstance>(active).unwrap().clone();
+    let mut other = after.clone();
+    other.asset_path = "gltf/other.glb".into();
+    app.world_mut().entity_mut(active).insert(ScenePlacementInstance::new(&scene, &other));
     replay_in_background(&mut app, true);
+    let session = app.world().resource::<EditorAuthoringSession>();
+    assert_eq!(session.revision, 1);
+    assert_eq!(session.draft.as_ref().unwrap().placements.placements[0], after);
+    assert!(session.placement_previews.is_empty() && session.redo.is_empty());
+    assert_eq!(scene_history_tip(app.world(), Undo), expected);
+    assert!(app.world().get::<ScenePlacementInstance>(active).unwrap().matches_record(&scene, &other));
+    assert_eq!(app.world().get::<Transform>(active).unwrap().translation.to_array(), after.translation);
+    let sparse = app.world().resource::<SparseTerrainAuthoringState>();
+    for change in changes.iter() {
+        assert_eq!(sparse.author.as_ref().unwrap().sample_grid_encoded(change.x, change.z).unwrap(), Some(change.after));
+    }
+    app.world_mut().entity_mut(active).insert(current);
+    replay_in_background(&mut app, true);
+    check_root(app.world(), &before);
+    assert!(app.world().resource::<SceneEditorState>().dirty);
+    assert!(app.world().resource::<EditorAuthoringSession>().sparse_terrain_dirty);
+    assert_eq!(scene_history_tip(app.world(), Redo), expected);
     assert_eq!(
         app.world()
             .resource::<EditorAuthoringSession>()
@@ -212,8 +265,8 @@ fn sparse_move_history_restores_complete_record_and_rejects_stale_world_without_
             .as_ref()
             .unwrap()
             .placements
-            .placements,
-        [before]
+            .placements.as_slice(),
+        std::slice::from_ref(&before)
     );
     assert_eq!(
         app.world()
@@ -222,6 +275,8 @@ fn sparse_move_history_restores_complete_record_and_rejects_stale_world_without_
         0
     );
     replay_in_background(&mut app, false);
+    check_root(app.world(), &after);
+    assert_eq!(scene_history_tip(app.world(), Undo), expected);
     assert_eq!(
         app.world()
             .resource::<EditorAuthoringSession>()
@@ -229,8 +284,8 @@ fn sparse_move_history_restores_complete_record_and_rejects_stale_world_without_
             .as_ref()
             .unwrap()
             .placements
-            .placements,
-        [after]
+            .placements.as_slice(),
+        std::slice::from_ref(&after)
     );
     // 完成值就绪后记录被外部修改但修订未推进，也必须按完整起点拒绝整笔恢复。
     let request = request(&mut app, true);
@@ -253,6 +308,10 @@ fn sparse_move_history_restores_complete_record_and_rejects_stale_world_without_
     assert_eq!(session.undo.len(), 1);
     assert!(session.redo.is_empty());
     assert_eq!(session.revision, 3);
+    check_root(app.world(), &after); // 过期拒绝后，既有画面也不能部分回退。
+    gate.retire();
+    assert!(!app.world().get::<ScenePlacementInstance>(active).unwrap().is_active());
+    assert_eq!(scene_history_tip(app.world(), Undo), expected);
     assert!(
         app.world()
             .resource::<SceneEditorState>()

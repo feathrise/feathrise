@@ -25,6 +25,7 @@ pub(super) fn adopt(
         let (outcome, detail) = match receipt.result {
             Ok(disk) => {
                 let detail = if let Some(doc) = doc {
+                    doc.history.note_save_result(true);
                     doc.disk = disk;
                     doc.saved_revision = receipt.revision;
                     doc.external = default();
@@ -42,9 +43,10 @@ pub(super) fn adopt(
             }
             Err(error) => {
                 if let Some(doc) = doc {
-                    doc.status = error.clone();
+                    if error.reached_disk_check { doc.history.note_save_result(false); }
+                    doc.status = error.message.clone();
                 }
-                (FileOutcome::Failed, error)
+                (FileOutcome::Failed, error.message)
             }
         };
         if let Some(state) = state.as_deref_mut()

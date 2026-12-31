@@ -51,7 +51,8 @@ pub(crate) fn install_existing_edit_validator(app: &mut App, preset: BuildingPre
                 validation::request_existing_edit,
             )
                 .chain()
-                .after(handle_placement_move),
+                .after(handle_placement_move)
+                .before(crate::ui::placement_transform::apply_selected_placement_relocation), // 重定位意图与正式入口一样留到下一帧受理。
         ); // 请求在手柄松手后受理，采用仍走完整原子校验门。
 }
 

@@ -1,6 +1,7 @@
 //! 完整实例属性面板的显隐、摘要、数值模型和动作按钮视觉同步。
 
 use feathrise_editor_ui::UiInteraction;
+use super::batch::{MixedNumber, Value};
 use bevy::prelude::*; // Commands、Node、文本、颜色、查询和资源。
 use feathrise_editor_ui::{
     NumericFieldSync, NumericInputConfig, NumericInputDisabled, NumericInputScrubConfig,
@@ -36,8 +37,9 @@ pub(crate) fn sync_placement_transform_panel(
         Option<Res<feathrise_editor_ui::localization::EditorLocale>>), // 网格、动画和灯光手势共享所选对象的属性。
     mut state: ResMut<PlacementTransformInputState>, // 吸附目标失效时收口模式，活动期间禁用数字框。
     mut fields: NumericFieldSync,
+    (sources, courtyard): (super::multi::Sources, Option<Res<crate::authoring::courtyards::CourtyardAuthoringState>>),
     mut panels: Query<
-        (&mut Node, Option<&PlacementPropertiesSection>, Has<SceneEditorCuboidGeometryRow>, Has<SceneEditorAnimationRotationRow>),
+        (&mut Node, Option<&PlacementPropertiesSection>, Has<SceneEditorCuboidGeometryRow>, Has<SceneEditorAnimationRotationRow>, Has<super::scene::MixedMode>),
         (
             Or<(With<SceneEditorPlacementTransformPanel>, With<PlacementPropertiesSection>, With<SceneEditorCuboidGeometryRow>, With<SceneEditorAnimationRotationRow>)>,
             Without<super::PlacementTransformInputSlot>,
@@ -53,6 +55,7 @@ pub(crate) fn sync_placement_transform_panel(
         Entity,                       // 公共NumericInput业务根。
         &PlacementTransformField,
         Has<super::SourceTransformField>,
+        Has<MixedNumber>,
         &NumericInputValue,           // 当前规范化显示值。
         Has<NumericInputDisabled>,    // 当前禁用标记。
         &mut NumericInputConfig,      // X/Z随场景清单动态更新范围。
@@ -62,6 +65,7 @@ pub(crate) fn sync_placement_transform_panel(
         (
             &UiInteraction,
             &SceneEditorPlacementTransformActionButton,
+            Option<&mut feathrise_editor_ui::EditorButtonClick>,
             &mut Node,
             &mut BackgroundColor,
             &mut BorderColor,
@@ -95,7 +99,15 @@ pub(crate) fn sync_placement_transform_panel(
     if !relocation_valid {
         state.relocation_target = None; // Presentation边沿及时归还新资产放置和数值输入的鼠标资格。
     }
-    let target = if source.is_some() { None } else { selected_target(&browser, &session) };
+    let input_allowed = !modals.blocks_scene_edit(&editor);
+    let available = source.is_none() && input_allowed && !mesh_editing && !state.relocation_armed() && !state.transaction_active();
+    let batch_changed = state.bypass_change_detection().multi.refresh(
+        &sources, &editor, &browser, &session, courtyard.as_deref(), available);
+    if batch_changed {
+        state.focus = None;
+    }
+    let batch = state.multi.binding().filter(|b| b.writable > 0);
+    let target = if source.is_some() || state.multi.bound() { None } else { selected_target(&browser, &session) };
     let record = target.as_ref().and_then(|target| {
         session
             .draft
@@ -112,9 +124,10 @@ pub(crate) fn sync_placement_transform_panel(
     // 普通网格的数值只供当前帧插键，切回静态属性后不开放配方写入。首图元未就绪时不显示假值。
     let material_pose = record.is_some_and(|record| record.supports_scene_motion_material())
         && animation_pose.is_some_and(|pose| pose.color().is_some() && pose.roughness().is_some());
-    let supported = |field: PlacementTransformField| record.is_some_and(|record| field.supported_by(record))
+    let supported = |field: PlacementTransformField| batch.is_some_and(|b| b.field(field) != Value::Unavailable)
+        || record.is_some_and(|record| field.supported_by(record))
         || material_pose && (field.material_color_axis().is_some() || field == PlacementTransformField::CuboidRoughness);
-    let visible = editor.open && record.is_some(); // 重复ID、在途签名和无选择都完整收起。
+    let visible = editor.open && (record.is_some() || batch.is_some());
     // 先选中对应对象才安装专用槽，后续属性切换复用同一数值输入树。
     if editor.open && let Some(record) = record && let Ok((panel, lights_installed, wind_installed)) = special_controls.single() {
         if !lights_installed && crate::authoring::local_lights::parameters(&record.asset_target).is_some() {
@@ -149,9 +162,18 @@ pub(crate) fn sync_placement_transform_panel(
     }
     let rotation_xyz = editing_animation || record.is_some_and(|record|
         PlacementTransformField::RotationX.supported_by(record) && PlacementTransformField::RotationX.available_in_mode(false));
-    for (mut panel, section, cuboid_geometry, animation_rotation) in &mut panels {
+    for (mut panel, section, cuboid_geometry, animation_rotation, mixed) in &mut panels {
         // 分组只取决于选中的对象。时间轴仅接管有动画通道的值与提交目标。
-        let show = if source.is_some() {
+        let show = if let Some(batch) = batch {
+            match section {
+                None => !cuboid_geometry && !animation_rotation,
+                Some(PlacementPropertiesSection::DisplayLod) => !mixed || batch.display == Value::Mixed,
+                Some(PlacementPropertiesSection::CollisionLod) => !mixed || batch.collision == Value::Mixed,
+                _ => false,
+            }
+        } else if mixed {
+            false
+        } else if source.is_some() {
             !cuboid_geometry && match section {
                 None => !animation_rotation || axes.is_some(),
                 Some(PlacementPropertiesSection::Transform) => axes.is_some(),
@@ -202,10 +224,9 @@ pub(crate) fn sync_placement_transform_panel(
     // 旧清单的占位矩形不限制普通摆放。只有地形块的局部 X/Z 使用所属地形范围。
     let bounds = record.filter(|record| record.terrain_patch.is_some())
         .and_then(|record| crate::authoring::placement_record_bounds(session.draft.as_ref()?, record).ok());
-    let input_allowed = !modals.blocks_scene_edit(&editor);
     let context_editable = visible && input_allowed && !mesh_editing && !session.saving && !state.relocation_armed(); // 建筑只能走五点地基受检动作，禁用七个普通任意数值入口。
     let displayed_record = record.map(|record| target.as_ref().and_then(|target| moving?.light_preview(&target.scene_id, &record.id)).unwrap_or(record));
-    for (entity, field, was_source, current, disabled, mut config, mut scrub) in &mut inputs {
+    for (entity, field, was_source, was_mixed, current, disabled, mut config, mut scrub) in &mut inputs {
         let node = axes.filter(|_| field.is_axis());
         // 同一输入根只交给一个写入方。切换归属时取消旧缓冲，等待上一轮鼠标捕获释放。
         let switched = node.is_some() != was_source;
@@ -216,9 +237,16 @@ pub(crate) fn sync_placement_transform_panel(
                 commands.entity(entity).remove::<super::SourceTransformField>();
             }
         }
-        let rebound = switched || node.is_some_and(|node| node.changed);
+        let mixed = batch.is_some_and(|b| b.field(*field) == Value::Mixed);
+        if mixed != was_mixed {
+            if mixed { commands.entity(entity).insert(MixedNumber); }
+            else { commands.entity(entity).remove::<MixedNumber>(); }
+        }
+        let rebound = switched || node.is_some_and(|node| node.changed) || (batch_changed && field.is_lod());
         let value = if let Some(node) = node {
             node.value(*field)
+        } else if let Some(batch) = batch {
+            batch.seed(*field)
         } else {
             displayed_record.map(|record| {
                 let value = animation_pose.and_then(|pose| field.animation_value(pose))
@@ -242,16 +270,24 @@ pub(crate) fn sync_placement_transform_panel(
         if !fields.sync(entity, current, disabled, enabled, next, policy) { continue; }
         if config.0 != property.input { config.0 = property.input; }
         let mut drag = property.scrub;
+        if batch.is_some() && field.is_lod() {
+            // 共同值和混合值都按输入精度吸附。拖回原点保留 1.234，不改变每像素距离或单选步长。
+            drag.drag_step = 10_f32.powi(-i32::from(field.decimals()));
+        }
         if node.is_some() && field.scale_axis().is_some() && let Some(shown) = next.and_then(|n| n.as_f32()) {
             drag = crate::ui::scene_source_glb::node_scale_scrub(drag, shown);
         }
         scrub.set_if_neq(drag);
     }
 
-    for (interaction, button, mut node, mut background, mut border) in &mut buttons {
+    for (interaction, button, click, mut node, mut background, mut border) in &mut buttons {
+        if batch_changed && super::lod::is_action(button.0) && let Some(mut click) = click {
+            // 原按钮从单选转多选、等量换选时不能把前一次按下投递给新目标。
+            click.invalidate();
+        }
         let preview = state.lod_preview.as_ref()
             .filter(|preview| target.as_ref().is_some_and(|target| preview.matches(target)));
-        let display = if source.is_some()
+        let display = if batch.is_some() && !super::lod::is_action(button.0) || source.is_some()
             || (button.0 == PlacementTransformAction::RotateQuarterTurn && !is_building)
             || (button.0 == PlacementTransformAction::Relocate && !(is_building || is_terrain_patch))
             || (button.0 == PlacementTransformAction::ToggleCuboidCollision && collision_state.is_none())
@@ -289,7 +325,8 @@ pub(crate) fn sync_placement_transform_panel(
             PlacementTransformAction::ToggleCuboidCollision => collision_state == Some(true),
             _ => false,
         });
-        let lod_selected = record.is_some_and(|record| super::lod::selected(button.0, record));
+        let lod_selected = record.is_some_and(|record| super::lod::selected(button.0, record))
+            || batch.is_some_and(|b| b.display == Value::Common(button.0) || b.collision == Value::Common(button.0));
         let preview_selected = preview.is_some_and(|preview| preview.selected(button.0));
         let selected = armed || mode_selected || terrain_selected || lod_selected || preview_selected;
         let (next_background, next_border) = super::property_button_visual(*interaction, selected);

@@ -92,6 +92,13 @@ pub struct LoadRequest {
     pub expected_document: Option<(SourceKey, u64)>, // 丢弃确认只授权替换这一代、这一修订；首次加载要求仍无会话。
 }
 
+/// 纯输入预检不接触原文件。只有进入磁盘核验后失败，历史才需撤下原保存点。
+#[derive(Debug)]
+pub struct SaveFailure {
+    pub reached_disk_check: bool,
+    pub message: String,
+}
+
 pub enum IoResult {
     Checked(super::external::CheckReply),
     Loaded(LoadRequest, Result<(DiskIdentity, SourceContents), String>),
@@ -100,7 +107,7 @@ pub enum IoResult {
         path: String,
         generation: u64,
         revision: u64,
-        result: Result<DiskIdentity, String>,
+        result: Result<DiskIdentity, SaveFailure>,
     },
 }
 

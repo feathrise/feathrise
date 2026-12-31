@@ -55,6 +55,8 @@ pub(super) use source_mesh_entry::advance_saved_source_glb;
 mod environment;
 #[path = "scene_tree_validation/follow.rs"]
 mod follow;
+#[path = "scene_tree_validation/history.rs"]
+pub(super) mod history;
 #[path = "scene_tree_validation/loose.rs"]
 mod loose;
 #[path = "scene_tree_validation/materials.rs"]
@@ -109,6 +111,7 @@ pub(super) enum Step {
     MainMeshFocused([u32; 4]),
     Environment(environment::Step),
     Follow(follow::Step),
+    History,
     CreateWindZone(creation::Stage),
     StartupTreeReady,
     StartupScreenshot,
@@ -217,6 +220,10 @@ fn follow_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("follow")
 }
 
+pub(super) fn history_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("history")
+}
+
 pub(super) fn native_mesh_only() -> bool {
     matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh" | "mesh-single" | "mesh-recipe" | "main-mesh" | "mesh-dense"))
 }
@@ -296,6 +303,7 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
         return Some(proof);
     }
     preflight(paths.project_root(), &scene).ok()?;
+    if history_only() { return history::reopened(world); }
     if blender_handoff_only() { return blender_handoff::reopened(world); }
     if native_mesh_only() { return mesh_instances::reopened(world); }
     if mesh_drag_only() {
@@ -371,10 +379,10 @@ pub(super) fn advance(
     pulse: &mut Option<Entity>,
 ) -> Result<Option<Value>, String> {
     let session = world.resource::<EditorAuthoringSession>();
-    if session.revision != *revision && !(follow_only() && matches!(step, Step::Open))
+    if session.revision != *revision && !((follow_only() || history_only()) && matches!(step, Step::Open))
         && !matches!(step, Step::SourceSpaceEdited | Step::MeshScaleApplied | Step::MeshRenamed
         | Step::FolderRenamed | Step::ChildFolderCreated | Step::CreateObjects(_) | Step::CreateLights(_) | Step::FolderDropped(_) | Step::StillWater(_) | Step::Loose(_) | Step::Materials(_)
-        | Step::AirWall(_) | Step::NativeMesh(_) | Step::BlenderHandoff(_) | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
+        | Step::AirWall(_) | Step::NativeMesh(_) | Step::BlenderHandoff(_) | Step::Environment(_) | Step::Follow(_) | Step::History | Step::CreateWindZone(_))
     {
         return Err(format!("切换视口工具和树行选择不应修改场景修订：{step:?}，{} → {}", *revision, session.revision));
     }
@@ -405,6 +413,9 @@ pub(super) fn advance(
                     Step::BlenderHandoff(blender_handoff::begin(world)?)
                 } else if materials_only() {
                     Step::Materials(materials::Stage::Show(0))
+                } else if history_only() {
+                    history::begin(world)?;
+                    Step::History
                 } else if follow_only() {
                     Step::Follow(follow::begin(world, revision))
                 } else if main_mesh_only() {
@@ -422,6 +433,11 @@ pub(super) fn advance(
             *revision = world.resource::<EditorAuthoringSession>().revision;
             *step = Step::Environment(current);
             return Ok(proof);
+        }
+        Step::History => {
+            let proof = history::advance(world)?;
+            *revision = world.resource::<EditorAuthoringSession>().revision;
+            return Ok(proof.map(|proof| json!({"startup":{"history":proof}})));
         }
         Step::Follow(mut current) => {
             let proof = follow::advance(world, &mut current, revision)?;

@@ -73,6 +73,9 @@ pub(super) fn prepare(root: &Path, label: &str) -> Result<(), String> {
         let model = scene.placements.iter_mut().find(|row| row.id == "sample-model").ok_or("组件夹具缺少模型摆放")?;
         std::sync::Arc::make_mut(&mut model.editor).components.insert("validation.chest".into(), serde_json::json!({"coins": 37}));
         write_sample_scene_glb(&staging, &scene, None)?;
+    } else if scene_tree_startup && super::scene_tree_validation_mode().as_deref() == Some("history") {
+        // 保留示例建筑身份，普通树夹具会将它改为无地基校验的外链摆放。
+        super::history::prepare(&staging)?;
     } else if scene_tree_startup {
         // 完整场景工具链会从空目录新增预设。仅首次打开专项预置作者层。
         write_scene_tree_group(&staging, true)?;
@@ -538,15 +541,6 @@ fn copy_wind_zone_vegetation(assets: &Path, root: &Path) -> Result<(feathrise_sc
 
 /// 两个不相交的根静水使用真实 R8 和 KTX2，各自能在场景树中领取独立按钮。
 fn write_scene_tree_water(assets: &Path) -> Result<(), String> {
-    use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SCENE_WATER_FILE_NAME,
-        SceneCatalogAsset, SceneWaterAsset};
-
-    let catalog_path = assets.join(SCENE_CATALOG_ASSET_PATH);
-    let mut catalog: SceneCatalogAsset = serde_json::from_slice(&read_small(&catalog_path)?)
-        .map_err(|error| error.to_string())?;
-    let sample = catalog.scenes.iter_mut().find(|entry| entry.id.as_str() == "M1-SAMPLE")
-        .ok_or("场景树夹具缺少示例场景")?;
-    let relative = format!("{SAMPLE_FOLDER}/{SCENE_WATER_FILE_NAME}");
     let mut layers = Vec::new();
     let resolution = [2, 2];
     let pixels = [255; 4];
@@ -565,6 +559,20 @@ fn write_scene_tree_water(assets: &Path) -> Result<(), String> {
             "mask_source_path":source_path,"mask_texture_path":texture_path,
         }));
     }
+    write_root_water(assets, layers)
+}
+
+/// 独立夹具即使没有水层也登记根水文档，避免将首次打开的补登记误认为作者操作。
+pub(super) fn write_root_water(assets: &Path, layers: Vec<Value>) -> Result<(), String> {
+    use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SCENE_WATER_FILE_NAME,
+        SceneCatalogAsset, SceneWaterAsset};
+
+    let catalog_path = assets.join(SCENE_CATALOG_ASSET_PATH);
+    let mut catalog: SceneCatalogAsset = serde_json::from_slice(&read_small(&catalog_path)?)
+        .map_err(|error| error.to_string())?;
+    let sample = catalog.scenes.iter_mut().find(|entry| entry.id.as_str() == "M1-SAMPLE")
+        .ok_or("场景树夹具缺少示例场景")?;
+    let relative = format!("{SAMPLE_FOLDER}/{SCENE_WATER_FILE_NAME}");
     let water: SceneWaterAsset = serde_json::from_value(json!({
         "schema_version":SCENE_SCHEMA_VERSION,"scene_id":sample.id,"layers":layers,
     })).map_err(|error| error.to_string())?;
@@ -880,6 +888,29 @@ mod tests {
             assert!(self.0.file_name().unwrap().to_string_lossy().starts_with("feathrise-native-fixture-"));
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn history_fixture_preserves_the_house_shared_source_and_distinct_chest_data() {
+        let directory = OwnedDirectory::new();
+        let assets = &directory.0;
+        seed_sample_assets(assets, "历史多选夹具", true).unwrap();
+        let source = assets.join("scene/probe.glb");
+        let original = read_small(&source).unwrap();
+        super::super::history::prepare(assets).unwrap();
+        let scene = read_small(&assets.join(SAMPLE_SCENE_GLB)).unwrap();
+        let records = feathrise_scene_content::read_scene_placements(&scene, SAMPLE_SCENE_GLB).unwrap().placements;
+        let [house, first, second, locked] = records.as_slice() else { panic!("历史夹具摆放数异常"); };
+        assert_eq!(house.building_preset_id.as_deref(), Some("sample-building"));
+        assert_eq!(read_small(&source).unwrap(), original);
+        assert!(records.iter().all(|r| r.asset_path == "scene/probe.glb"));
+        for (chest, coins) in [(first, 10), (second, 50), (locked, 90)] {
+            assert_eq!(chest.editor.locked, coins == 90);
+            assert_eq!(chest.editor.components["validation.chest"]["coins"], coins);
+        }
+        let [a, b] = [first, second].map(|r| r.mesh_lod.unwrap_or_default());
+        assert_ne!(a.display, b.display);
+        assert_ne!(a.collision, b.collision);
     }
 
     #[test]

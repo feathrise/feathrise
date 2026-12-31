@@ -699,7 +699,7 @@ fn building_drag_previews_real_root_and_rejected_request_restores_unchanged_draf
         .collect::<Vec<_>>();
     assert_eq!(requests.len(), 1);
     assert!(
-        matches!(requests[0], BuildingEditRequest::Relocate { target, world_xz, terrain_hit: None } if target.author_revision == 7 && world_xz.distance(Vec2::new(7.0, 5.0)) < 0.002)
+        matches!(requests[0], BuildingEditRequest::Relocate { target, world_xz, terrain_hit: None, object_click: None } if target.author_revision == 7 && world_xz.distance(Vec2::new(7.0, 5.0)) < 0.002)
     );
     let cursor = point_on_axis(&app, MoveAxis::X, 1.6);
     step(&mut app, node, cursor); // 夹具未安装建筑校验槽，相当于请求未受理，必须恢复。

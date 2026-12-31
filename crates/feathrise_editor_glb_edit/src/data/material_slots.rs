@@ -43,6 +43,11 @@ pub struct MaterialChange {
     after: usize,
 }
 
+impl MaterialChange {
+    /// 只读历史要指向操作当时的节点和图元，不能借用当前选择。
+    pub fn slot(&self) -> MaterialSlot { self.slot }
+}
+
 type Overrides = BTreeMap<MaterialSlot, Option<usize>>;
 
 /// 仅第一次编辑时在后台冻结网格 JSON 和实例引用。跨保存撤销仍能还原原先的共享关系。

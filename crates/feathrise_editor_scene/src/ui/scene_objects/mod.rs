@@ -58,6 +58,12 @@ pub(crate) fn install_visibility_observers_for_tests(app: &mut bevy::prelude::Ap
     install_visibility_observers(app); // 夹具复用实际生产观察器，不伪造外部显隐票据。
 }
 
+#[cfg(test)]
+pub(crate) fn sync_visibility_for_test(world: &mut bevy::prelude::World) {
+    use bevy::ecs::system::RunSystemOnce;
+    world.run_system_once(visibility::sync_visibility).unwrap();
+}
+
 pub(crate) fn visibility_restored(state: Option<&visibility::ObjectVisibilityState>) -> bool {
     state.is_none_or(|state| state.restored())
 }

@@ -108,6 +108,27 @@ fn mesh_lod_building_properties_update_the_existing_root_without_creating_a_seco
     assert!(app.world().resource::<EditorAuthoringSession>().placement_previews.is_empty());
     assert_eq!(record(&app).translation, before.translation);
     assert_eq!(record(&app).asset_target, before.asset_target);
+
+    // 记录未变而正式根已被同 ID 的另一来源接管时，撤销不得只回退草稿、越过旧栈顶。
+    crate::viewport::placement_move::interaction_tests::batch_undo_resources(&mut app);
+    let edited = record(&app).clone();
+    let original = app.world().get::<ScenePlacementInstance>(root).unwrap().clone();
+    let mut other = before.clone();
+    other.asset_path = "gltf/other.glb".into();
+    app.world_mut().entity_mut(root).insert(ScenePlacementInstance::new(&map, &other));
+    let history = app.world().resource::<EditorAuthoringSession>().undo.len();
+    app.world_mut().resource_mut::<SceneEditorState>().undo_requested = true;
+    app.world_mut().run_system_once(crate::authoring::apply_undo_redo).unwrap();
+    let session = app.world().resource::<EditorAuthoringSession>();
+    assert_eq!(record(&app), &edited);
+    assert_eq!(session.undo.len(), history);
+    assert!(session.redo.is_empty() && session.placement_previews.is_empty());
+    assert!(app.world().get::<ScenePlacementInstance>(root).unwrap().matches_record(&map, &other));
+    app.world_mut().entity_mut(root).insert(original);
+    app.world_mut().resource_mut::<SceneEditorState>().undo_requested = true;
+    app.world_mut().run_system_once(crate::authoring::apply_undo_redo).unwrap();
+    assert_eq!(app.world().resource::<EditorAuthoringSession>().undo.len(), history - 1);
+    assert!(app.world().get::<ScenePlacementInstance>(root).unwrap().matches_record(&map, record(&app)));
 }
 
 #[test]

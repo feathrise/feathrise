@@ -102,6 +102,9 @@ pub(crate) fn poll_global_environment_save(
     };
     task.task = None; // 完成值只消费一次。
     session.saving = false; // 成功、失败或过期都归还作者输入。
+    if !matches!(&result, Err(error) if error.rollback_complete()) {
+        session.undo.set_saved_start(false); // 即使回执过期，先前的全局文件也可能已被替换。
+    }
     if ticket != task.ticket
         || session_revision != session.revision
         || global_revision != global.revision
@@ -125,7 +128,7 @@ pub(crate) fn poll_global_environment_save(
                 .redo
                 .retain(|command| !command.is_global_environment()); // 重做分支同样不能越过新基线。
             editor.dirty = session.has_scene_changes(); // 仅全局路径通常归零，但仍防御并发场景责任。
-            session.successful_save_sequence = session.successful_save_sequence.wrapping_add(1); // 仅全局保存也向冻结切换场景请求提供成功回执。
+            session.record_successful_save(&editor); // 仅全局保存也向冻结切换场景请求提供成功回执。
             if let Some(registry) = registry.as_deref_mut() {
                 registry.celestial_lighting = snapshot.celestial_lighting.clone().normalized(); // 同帧运行时使用成功落盘值。
                 registry.library = snapshot.library.clone();

@@ -405,7 +405,7 @@ fn verify_wall_drag(world: &World, point_only: bool, revision: u64) -> Result<()
     Ok(())
 }
 
-fn captured(world: &mut World) -> Result<bool, String> {
+pub(super) fn captured(world: &mut World) -> Result<bool, String> {
     let Some(result) = world
         .get_resource_mut::<StartupScreenshot>()
         .and_then(|mut c| check_ready(&mut c.0))

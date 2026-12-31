@@ -93,6 +93,7 @@ fn loaded_migration_keeps_save_responsibility_and_allows_the_next_scene_entry() 
     let session = app.world().resource::<EditorAuthoringSession>();
     let global = app.world().resource::<GlobalEnvironmentAuthoringState>();
     assert!(editor.dirty && session.has_scene_changes()); // 保留显式保存及目录补登记责任，不直接清脏丢数据。
+    assert!(!session.undo.saved_start());
     assert!(!session.needs_save_before_scene_switch(&editor, global));
     let current = editor.selected_scene_id.clone();
     let target = SceneId::parse("MAP-next").unwrap();
@@ -247,6 +248,7 @@ fn global_edits_saving_and_stale_scene_identity_cannot_use_load_migration_exempt
 fn ordinary_loaded_scene_starts_clean_without_a_migration_exemption() {
     let app = load_completed_draft(false);
     assert!(!app.world().resource::<SceneEditorState>().dirty);
+    assert!(app.world().resource::<EditorAuthoringSession>().undo.saved_start());
     assert!(
         app.world()
             .resource::<EditorAuthoringSession>()

@@ -26,6 +26,7 @@ pub(super) enum SceneInspectorField {
 pub(crate) struct SceneInspectorObservation {
     pub(super) target: Option<crate::viewport::LayerTarget>,
     pub(super) multi_count: usize,
+    pub(super) batch_revision: u64,
     pub(super) group: Option<String>,
     pub(super) main_glb: bool,
     pub(super) file_item: bool,

@@ -4,6 +4,7 @@ use bevy::prelude::*;
 
 #[derive(Resource, Default)]
 pub(crate) struct ChromeState {
+    pub(crate) menu_history: [Option<Entity>; 2],
     pub(super) menu: Option<Menu>,
     pub(super) captured: bool,
     pub(super) compact: bool,

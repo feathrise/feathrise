@@ -91,6 +91,7 @@ pub(super) fn header() -> impl Scene {
             @header_slot(Item::Save, editor_button("保存", EditorAction::Save, 46.0))--
             @header_slot(Item::Undo, editor_button("撤销", EditorAction::Undo, 46.0))--
             @header_slot(Item::Redo, editor_button("重做", EditorAction::Redo, 46.0))--
+            @header_slot(Item::History, super::history_view::toggle())--
             @header_slot(Item::Selection, crate::viewport::modes::global_mode_toolbar())--
             ~{Item::Spacer} Node { flex_grow: 1.0, min_width: px(0) }-- // 窄窗优先收缩空隙，保留右端设置和启动。
             @header_slot(Item::Navigation, layout_button("导航", EditorLayoutAction::Content, 42.0))--

@@ -228,6 +228,58 @@ fn empty_building_index_resumes_after_new_clipmap_ground_gap_without_poisoning_s
 }
 
 #[test]
+fn cold_object_foundation_waits_for_the_same_content_and_reuses_the_index() {
+    use feathrise_scene::{ClipmapGroundHit, TerrainQueryGeometry, runtime_test_support};
+    use feathrise_scene_core::residency::SceneSourceFrame;
+
+    for offset in [0., 1.] {
+        let mut app = app();
+        add_clipmap(&mut app, true);
+        let session = app.world().resource::<EditorAuthoringSession>();
+        let draft = session.draft.as_ref().unwrap();
+        let map = draft.scene_id.clone();
+        let revision = session.terrain_revision;
+        let object = &draft.manifest.terrains.as_ref().unwrap()[0];
+        let (id, pose) = (object.id.clone(), object.transform);
+        let install = |app: &mut App, page| {
+            let query = TerrainQueryGeometry::Clipmap(page, SceneSourceFrame::from_transform(pose.as_transform()));
+            let mut ground = TerrainGroundSnapshot::test_queries(map.clone(), 7, [(id.clone(), pose, query, [1; 32])]);
+            Arc::get_mut(&mut ground).unwrap().revision = revision;
+            app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().terrain_ground = Some(ground);
+        };
+        // 用另一张同源热页独立求五点最高值，不替冷页预先请求内容。
+        let hot = runtime_test_support::clipmap_height_query_fixture(map.clone(), revision);
+        let preset = app.world().resource::<BuildingPresetRegistry>().resolve("house").unwrap();
+        let footprint = preset.world_footprint([32., 4., 38.], 0., [1.; 3]);
+        let y = footprint.foundation_samples().into_iter().map(|xz| {
+            let ClipmapGroundHit::Hit(p) = hot.sample_authoritative_surface(xz - Vec2::splat(20.)) else {
+                panic!("热页必须命中真实五点");
+            };
+            p.y + 4.
+        }).fold(f32::NEG_INFINITY, f32::max) - preset.foundation.model_base_y;
+        app.world_mut().resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap()
+            .placements.placements[0].translation = [32., y + offset, 38.];
+
+        let (cold, adopt) = runtime_test_support::cold_clipmap_height_query_fixture(map.clone(), revision);
+        install(&mut app, cold);
+        finish_index(&mut app, 1);
+        let index = app.world().resource::<BuildingAuthoringState>().active_index.clone().unwrap();
+        assert!(matches!(readiness(&app), BuildingSaveReadiness::Waiting(_)));
+        app.update();
+        assert!(app.world().resource::<BuildingAuthoringState>().index_task.is_none());
+        install(&mut app, adopt()); // 必须由首次正式审计请求冷页，补页不提升作者或地形修订。
+        finish_index(&mut app, 1);
+        let state = app.world().resource::<BuildingAuthoringState>();
+        assert!(Arc::ptr_eq(state.active_index.as_ref().unwrap(), &index));
+        if offset == 0. {
+            assert_eq!(readiness(&app), BuildingSaveReadiness::Ready);
+        } else {
+            assert!(matches!(readiness(&app), BuildingSaveReadiness::Failed(detail) if detail.contains("根高度")));
+        }
+    }
+}
+
+#[test]
 fn real_buildings_wait_through_ground_gap_and_reaudit_changed_content_for_the_same_author() {
     let mut app = app();
     finish_index(&mut app, 0);

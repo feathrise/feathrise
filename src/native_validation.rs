@@ -11,6 +11,8 @@ pub(crate) mod animation_workspaces;
 mod boundary;
 #[path = "native_validation_fixture.rs"]
 mod fixture;
+#[path = "native_validation_history.rs"]
+mod history;
 #[cfg(windows)]
 #[path = "native_material_import.rs"]
 mod material_import;
@@ -58,7 +60,7 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save")
+        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | "history" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save")
             || is_scene_tree_mesh_mode(mode) || is_scene_tree_glb_mode(mode))
 }
 
@@ -84,7 +86,7 @@ pub(crate) fn expects_saved_scene_reopened() -> bool {
         return std::env::var("NEW_EDITOR_NATIVE_SMOKE_SAVE").as_deref() != Ok("1");
     }
     scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || is_scene_tree_mesh_mode(&mode)
-        || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save"))
+        || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | "history" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -835,6 +837,9 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     }
     if mode == "follow" {
         return run_scene_tree_follow(&root, work, target, control, steps);
+    }
+    if mode == "history" {
+        return history::run(&root, work, target, control, steps);
     }
     let loose_source = (mode == "loose").then(|| fs::read(root.join("assets/scene/probe.glb")))
         .transpose().map_err(|error| error.to_string())?;

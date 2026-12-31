@@ -201,7 +201,7 @@ pub(in crate::authoring) fn apply_transaction(
             (
                 *record_index,
                 Some(if undoing { before } else { after }.clone()),
-                Some(expected.clone()),
+                None,
                 false,
             )
         }
@@ -217,6 +217,16 @@ pub(in crate::authoring) fn apply_transaction(
     }
     let adopted = sparse.install_building_edit(edit)?;
     let terrain_changed = !adopted.changes.is_empty();
+    // 新增建筑在保存后撤销再重做时，原正式碰撞根可能仍在场。复用同一入口，
+    // 先确认可同步的根，再发布记录和实时高度；换源拒绝时只需归还刚采用的页。
+    if let Some(desired) = &desired
+        && let Err(error) = sync_placement_record_world(
+            commands, assets, session, root_index, roots, desired, bounds, true, true,
+        )
+    {
+        sparse.rollback_building_edit(adopted.rollback)?;
+        return Err(error);
+    }
     {
         let draft = session.draft.as_mut().unwrap();
         if structure_changed {
@@ -229,18 +239,6 @@ pub(in crate::authoring) fn apply_transaction(
             draft.placements.placements[index] = desired.as_ref().unwrap().clone();
         }
     }
-    if !structure_changed
-        && let Some(desired) = &desired
-        && let Err(error) = sync_placement_record_world(
-            commands, assets, session, root_index, roots, desired, bounds, true, true,
-        )
-    {
-        let draft = session.draft.as_mut().unwrap();
-        let restored = previous.as_ref().unwrap().clone();
-        draft.placements.placements[index] = restored;
-        sparse.rollback_building_edit(adopted.rollback)?;
-        return Err(error);
-    }
     session.mark_building_sparse_terrain_changed(editor, structure_changed, terrain_changed); // 全局、地形与结构修订只共同推进一次。
     if terrain_changed {
         live.publish_tiles(&scene_id, session.terrain_revision, adopted.live_tiles)
@@ -249,10 +247,6 @@ pub(in crate::authoring) fn apply_transaction(
     if structure_changed {
         if let Some(desired) = &desired {
             crate::authoring::placement_deletion::restore_deleted(commands, session, &scene_id, &desired.id);
-            let entity = spawn_placement_preview(commands, assets, &scene_id, desired);
-            session
-                .placement_previews
-                .insert(desired.id.clone(), entity);
         } else if let Some(previous) = &previous {
             // 稀疏联合历史从后台返回，必须在全部采用成功后发布删除，不能绕过普通历史的保护。
             crate::authoring::placement_deletion::mark_deleted(commands, session, &scene_id, &previous.id);

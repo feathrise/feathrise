@@ -2,7 +2,7 @@
 //! 完成原有 UV、绘制操作后追加修改器，保存前切回基础以同时检查材质和配方。
 use super::*;
 use crate::authoring::source_glbs::surface::SurfaceSession;
-use crate::standalone::validation_fixture::ui_visible;
+use crate::standalone::validation_fixture::{native_window, ui_visible};
 use feathrise_editor_core::{EditorLocalePreference as Preference, EditorSettings};
 use feathrise_editor_ui::localization::EditorLocale;
 use crate::authoring::mesh_edit::ModifierAction;
@@ -156,13 +156,6 @@ struct MarkLayouts {
     marked: bool,
     step: Step,
     proofs: Vec<serde_json::Value>,
-}
-
-fn native_window(window: Entity) -> Result<(UVec2, bool), String> {
-    bevy::winit::WINIT_WINDOWS.with_borrow(|windows| windows.get_window(window).map(|window| {
-        let size = window.inner_size();
-        (UVec2::new(size.width, size.height), window.is_maximized())
-    })).ok_or_else(|| "标记 B 缺少原生主窗口".into())
 }
 
 impl MarkLayouts {

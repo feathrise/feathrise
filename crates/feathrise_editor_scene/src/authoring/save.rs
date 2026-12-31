@@ -138,6 +138,10 @@ pub(crate) fn poll_draft_save(
     let global_environment_snapshot = save.global_environment_snapshot.take(); // 联合成功、失败或过期结果都只消费一次冻结快照。
     save.task = None;
     // 磁盘变化即使属于旧场景修订也已生效。先通知实际来源，再归还编辑权。
+    // 旧修订可能已落盘，回滚完整也不能排除外部改写。只有下方完整成功回执能确认新起点。
+    if let Some(snapshot) = &placement_handoff_snapshot {
+        session.forget_history_start_for(&snapshot.scene_id);
+    }
     if let Ok(success) = &result
         && !success.glb_deletions.removed.is_empty()
         && let Some(animation) = glb.animation.as_deref_mut()
@@ -629,7 +633,7 @@ pub(crate) fn poll_draft_save(
                 error!("{}", editor.status);
                 return;
             }
-            session.successful_save_sequence = session.successful_save_sequence.wrapping_add(1); // 文件事务及交接建门成功，切换场景续接才有正式回执。
+            session.record_successful_save(&editor); // 文件事务及交接建门成功，切换场景续接才有正式回执。
             let save_prefix = format!("场景{scene_id}已保存");
             editor.status = match (water_handoff_started, placement_handoff_started) {
                 (true, false) => {

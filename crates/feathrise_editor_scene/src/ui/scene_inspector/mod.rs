@@ -6,6 +6,9 @@ mod selected_tool_properties;
 mod systems;
 mod types;
 
+#[derive(bevy::prelude::Component, Default, Clone)]
+pub(crate) struct BatchSummary;
+
 pub use components::InspectorSection;
 pub(crate) use components::{InspectorTree, InspectorBody, SceneInspectorMetadata};
 

@@ -126,6 +126,8 @@ pub struct PlacementFolderMove {
 }
 
 impl PlacementFolderMove {
+    pub fn name(&self) -> &str { &self.name }
+
     pub fn apply(&self, folders: &mut Arc<PlacementFolders>, undoing: bool) -> Result<(), String> {
         let (before, after) = if undoing { (&self.after, &self.before) } else { (&self.before, &self.after) };
         if folders.contains(&self.name) != (!self.added_source || undoing)

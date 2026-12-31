@@ -134,6 +134,7 @@ pub fn drive_tasks(
                 {
                     match result {
                         Ok(disk) => {
+                            doc.history.note_save_result(true);
                             doc.disk = disk;
                             doc.saved_revision = revision;
                             doc.external = default();
@@ -144,7 +145,10 @@ pub fn drive_tasks(
                             }
                             .into();
                         }
-                        Err(error) => doc.status = error,
+                        Err(error) => {
+                            if error.reached_disk_check { doc.history.note_save_result(false); }
+                            doc.status = error.message;
+                        }
                     }
                 }
             }

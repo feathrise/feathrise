@@ -18,6 +18,27 @@ impl DocumentHistory {
         !self.redo.is_empty()
     }
 
+    /// 单文件和批量保存都先确认回执归属。失败后仅在重新载入或成功保存时恢复标记。
+    pub fn note_save_result(&mut self, success: bool) {
+        self.save_unverified = !success;
+    }
+
+    /// 按作者看到的时间顺序读取位置。正文和原始分页仍只归输入历史持有。
+    pub fn position(&self) -> (usize, usize) {
+        (self.undo.len(), self.undo.len() + self.redo.len())
+    }
+
+    /// 对外仅给出这一笔前后正文的字节数，避免查阅历史时复制或比较全文。
+    pub fn edit_sizes(&self, index: usize) -> Option<(usize, usize)> {
+        let (cursor, len) = self.position();
+        let entry = if index < cursor {
+            self.undo.get(index)?
+        } else {
+            self.redo.get(len.checked_sub(index)?.checked_sub(1)?)?
+        };
+        Some((entry.before.source.len(), entry.after.source.len()))
+    }
+
     pub(super) fn record(
         &mut self,
         before: Snapshot,
@@ -66,6 +87,24 @@ impl DocumentHistory {
 }
 
 impl Document {
+    /// 历史面板用同一凭据检测外改和保存失败，无需逐帧搜索快照。
+    pub fn history_saved_revision(&self) -> Option<u64> {
+        (!self.history.save_unverified && self.external.observed.is_none()).then_some(self.saved_revision)
+    }
+
+    /// 保存可能在撤销后才收到回执。按实际内容定位，分支改写或预算裁剪后不猜测旧位置。
+    pub fn history_save_point(&self) -> Option<usize> {
+        let saved = self.history_saved_revision()?;
+        let (cursor, _) = self.history.position();
+        if !self.dirty() {
+            return Some(cursor);
+        }
+        self.history.undo.iter().position(|entry| entry.before.content_revision == saved)
+            .or_else(|| self.history.redo.iter().rev()
+                .position(|entry| entry.after.content_revision == saved)
+                .map(|offset| cursor + offset + 1))
+    }
+
     pub fn content_revision(&self) -> u64 {
         self.history.content_revision.unwrap_or(self.revision)
     }

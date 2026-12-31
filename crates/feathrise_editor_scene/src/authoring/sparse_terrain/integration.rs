@@ -335,6 +335,10 @@ pub(crate) fn poll_sparse_terrain_task(
     if matches!(&output.context, SparseTerrainTaskContext::RetireReplay) {
         return; // 此完成值只有小型身份，已在后台释放的旧页不再受当前场景身份影响。
     }
+    if matches!(&output.context, SparseTerrainTaskContext::Save) {
+        // 迟到的保存可能已写盘，失败也可能源于清单外改。只撤下同图旧起点，完整成功后再确认。
+        session.forget_history_start_for(&output.scene_id);
+    }
     let current_scene = session.draft.as_ref().map(|draft| &draft.scene_id);
     if output.ticket != state.ticket
         || state.desired_scene_id.as_ref() != Some(&output.scene_id)
@@ -499,7 +503,7 @@ pub(crate) fn poll_sparse_terrain_task(
             } else {
                 session.clear_history(None); // 稀疏源独立保存同样建立新历史基线，下一笔须重新绑定对象。
                 editor.dirty = false;
-                session.successful_save_sequence = session.successful_save_sequence.wrapping_add(1); // 只有无需后续联合保存时，稀疏块事务才独立提供完整成功回执。
+                session.record_successful_save(&editor); // 只有无需后续联合保存时，稀疏块事务才独立提供完整成功回执。
                 editor.status = format!("场景{}已保存（{dirty_tiles}个稀疏高度块）", output.scene_id);
             }
         }
@@ -1047,31 +1051,55 @@ mod tests {
         (world, root)
     }
 
+    fn first_brush_world(delta_seconds: f32) -> (World, std::path::PathBuf, SceneId) {
+        use bevy::tasks::TaskPool;
+        IoTaskPool::get_or_init(TaskPool::new);
+        AsyncComputeTaskPool::get_or_init(TaskPool::new);
+        let (mut world, root) = waiting_sculpt_world(EditorTool::Raise);
+        let map = world.resource_scope(|world, mut session: Mut<EditorAuthoringSession>| {
+            session.confirm_history_start(world.resource::<SceneEditorState>());
+            assert!(session.undo.saved_start());
+            session.draft.as_ref().unwrap().scene_id.clone()
+        });
+        let mut live = SparseHeightLiveOverride::default();
+        live.retarget(Some(map.clone()), 0);
+        world.insert_resource(live);
+        world.run_system_once(apply_sparse_terrain_brush).unwrap();
+        let mut state = world.resource_mut::<SparseTerrainAuthoringState>();
+        assert!(state.stroke.active && state.task.is_none());
+        // 用生产刷印后台任务固定首枚结果的采用时机，模拟按住左键时请求保存。
+        start_brush_task(feathrise_editor_terrain::TERRAIN_TOOLS.height, &mut state, SparseTerrainBrushInput {
+            kind: SparseTerrainBrushKind::Raise,
+            center_xz: [0.0; 2],
+            radius_meters: 0.5,
+            strength: 1.0,
+            speed_meters_per_second: 20.0,
+            delta_seconds,
+            flatten_target_meters: None,
+        }, [1.0; 2]);
+        assert!(!world.resource::<EditorAuthoringSession>().sparse_terrain_dirty);
+        (world, root, map)
+    }
+
+    fn finish_task(world: &mut World) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while world.resource::<SparseTerrainAuthoringState>().task.is_some() {
+            assert!(std::time::Instant::now() < deadline);
+            world.run_system_once(poll_sparse_terrain_task).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
     #[test]
     fn saving_during_the_first_legacy_brush_drains_it_before_publishing() {
         use crate::{
             authoring::{DraftSaveTask, GlobalEnvironmentSaveTask, start_global_environment_save},
             resources::SceneDeletionTask,
         };
-        use bevy::tasks::TaskPool;
-        IoTaskPool::get_or_init(TaskPool::new);
-        AsyncComputeTaskPool::get_or_init(TaskPool::new);
-        let finish_task = |world: &mut World| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-            while world.resource::<SparseTerrainAuthoringState>().task.is_some() {
-                assert!(std::time::Instant::now() < deadline);
-                world.run_system_once(poll_sparse_terrain_task).unwrap();
-                std::thread::sleep(std::time::Duration::from_millis(1));
-            }
-        };
         for (delta_seconds, expected_height) in [(0.05, 1.0), (0.0, 0.0)] {
-            let (mut world, root) = waiting_sculpt_world(EditorTool::Raise);
-            let map = world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
+            let (mut world, root, map) = first_brush_world(delta_seconds);
             let height_path = root.join(feathrise_scene_content::sparse_height_manifest_asset_path(&map));
             let baseline = std::fs::read(&height_path).unwrap();
-            let mut live = SparseHeightLiveOverride::default();
-            live.retarget(Some(map.clone()), 0);
-            world.insert_resource(live);
             let mut global = GlobalEnvironmentAuthoringState::default();
             global.dirty = true;
             global.draft.schema_version = 0; // 若旧入口抢走保存请求，也不会写入真实工程的全局环境。
@@ -1082,20 +1110,6 @@ mod tests {
             world.init_resource::<GlobalEnvironmentSaveTask>();
             world.init_resource::<SceneDeletionTask>();
 
-            world.run_system_once(apply_sparse_terrain_brush).unwrap();
-            let mut state = world.resource_mut::<SparseTerrainAuthoringState>();
-            assert!(state.stroke.active && state.task.is_none());
-            // 用生产刷印后台任务固定首枚结果的采用时机，模拟按住左键时请求保存。
-            start_brush_task(feathrise_editor_terrain::TERRAIN_TOOLS.height, &mut state, SparseTerrainBrushInput {
-                kind: SparseTerrainBrushKind::Raise,
-                center_xz: [0.0; 2],
-                radius_meters: 0.5,
-                strength: 1.0,
-                speed_meters_per_second: 20.0,
-                delta_seconds,
-                flatten_target_meters: None,
-            }, [1.0; 2]);
-            assert!(!world.resource::<EditorAuthoringSession>().sparse_terrain_dirty);
             world.resource_mut::<SceneEditorState>().save_requested = true;
             world.run_system_once(start_sparse_terrain_save).unwrap();
             world.run_system_once(start_global_environment_save).unwrap();
@@ -1113,6 +1127,7 @@ mod tests {
                 assert!(session.saving);
                 finish_task(&mut world);
                 assert_eq!(world.resource::<EditorAuthoringSession>().successful_save_sequence, 1);
+                assert!(world.resource::<EditorAuthoringSession>().undo.saved_start());
             } else {
                 assert!(!session.saving && session.undo.is_empty());
                 assert!(world.resource::<SceneEditorState>().save_requested);
@@ -1124,6 +1139,63 @@ mod tests {
             assert!((persisted - expected_height).abs() < 0.002);
             drop(world);
             std::fs::remove_dir_all(root).unwrap(); // 只删除本测试独占创建的临时根。
+        }
+    }
+
+    #[test]
+    fn sparse_manifest_conflict_and_late_save_only_revoke_same_scene_history_start() {
+        enum Case { Conflict, LateSame, LateOther }
+        for case in [Case::Conflict, Case::LateSame, Case::LateOther] {
+            let (mut world, root, map) = first_brush_world(0.05);
+            world.init_resource::<GlobalEnvironmentAuthoringState>();
+            finish_task(&mut world);
+            let path = root.join(feathrise_scene_content::sparse_height_manifest_asset_path(&map));
+            let mut baseline = std::fs::read(&path).unwrap();
+            if matches!(case, Case::Conflict) {
+                baseline.push(b'\n'); // 仍是有效清单，实际保存必须识别加载后的外改并保护原件。
+                std::fs::write(&path, &baseline).unwrap();
+            }
+            world.resource_mut::<SceneEditorState>().save_requested = true;
+            world.run_system_once(start_sparse_terrain_save).unwrap();
+            let session = world.resource::<EditorAuthoringSession>();
+            assert!(session.saving && session.undo.saved_start());
+            assert_eq!(session.undo.len(), 1);
+            if !matches!(case, Case::Conflict) {
+                // 保留真实后台写盘，只让主线程在采用前换代。
+                let mut state = world.resource_mut::<SparseTerrainAuthoringState>();
+                state.ticket = state.ticket.wrapping_add(1);
+                if matches!(case, Case::LateOther) {
+                    let draft = test_heightfield_draft(Arc::new(vec![0; 121]));
+                    assert_ne!(draft.scene_id, map);
+                    state.desired_scene_id = Some(draft.scene_id.clone());
+                    let mut other = EditorAuthoringSession { draft: Some(draft), ..default() };
+                    let editor = SceneEditorState::default();
+                    other.confirm_history_start(&editor);
+                    assert!(other.undo.saved_start());
+                    world.insert_resource(other);
+                    world.insert_resource(editor);
+                }
+            }
+            finish_task(&mut world);
+            let session = world.resource::<EditorAuthoringSession>();
+            let editor = world.resource::<SceneEditorState>();
+            let other = matches!(case, Case::LateOther);
+            assert_eq!(session.successful_save_sequence, 0);
+            assert!(!session.saving);
+            assert_eq!(session.undo.saved_start(), other);
+            assert_eq!(session.undo.len(), if other { 0 } else { 1 });
+            assert_eq!(session.sparse_terrain_dirty, !other);
+            assert_eq!(editor.dirty, !other);
+            let persisted = std::fs::read(&path).unwrap();
+            if matches!(case, Case::Conflict) {
+                assert!(editor.status.contains("版本冲突"), "{}", editor.status);
+                assert_eq!(persisted, baseline);
+                assert!(world.resource::<SparseTerrainAuthoringState>().author.is_some());
+            } else {
+                assert_ne!(persisted, baseline); // 迟到的成功结果已改旧图磁盘，但不能冒充当前保存回执。
+            }
+            drop(world);
+            std::fs::remove_dir_all(root).unwrap();
         }
     }
 

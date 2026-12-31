@@ -28,8 +28,9 @@ pub(in super::super) async fn save_sources(
         } else {
             Ok(())
         };
-        let result =
-            checked.and_then(|_| io::save_source(&roots, &input.key.path, &input.disk, &input.pages));
+        let result = checked
+            .map_err(|message| super::super::types::SaveFailure { reached_disk_check: false, message })
+            .and_then(|_| io::save_source(&roots, &input.key.path, &input.disk, &input.pages));
         files.push(FileReceipt {
             index: input.index,
             key: input.key,

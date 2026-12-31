@@ -50,6 +50,7 @@ impl Plugin for NativeProjectMenuPlugin {
         })
         .init_resource::<NativeProjectMenuState>()
         .init_resource::<feathrise_editor_core::EditorHostOverlay>()
+        .init_resource::<feathrise_editor_scene::workbench::MenuHistoryButtons>()
         .add_message::<crate::project_settings::OpenProjectSettings>()
         .add_message::<crate::project_settings::ProjectSettingsSaved>()
         .add_systems(Update, ui::mount.before(systems::present))

@@ -67,6 +67,36 @@ fn more_than_sixty_four_pages_complete_without_requiring_simultaneous_residency(
 }
 
 #[test]
+fn cold_exterior_corner_keeps_the_completed_foundation_when_reaudited() {
+    use feathrise_scene::{DynamicClipmapGroundSurface, runtime_test_support};
+    use std::sync::Arc;
+
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.manifest.terrains = None;
+    draft.manifest.terrain.kind = feathrise_scene_content::SceneTerrainKind::SparseClipmap;
+    let center = Vec3::new(47., 24., 31.);
+    let source = |page| {
+        let mut surface = DynamicClipmapGroundSurface::default();
+        surface.snapshot = Some(runtime_test_support::clipmap_with_surface_sheet(page, center));
+        PlacementTerrainSampler::from_sources(&draft, Some(&surface), 1).unwrap()
+    };
+    let (cold, adopt) = runtime_test_support::cold_clipmap_height_query_fixture(draft.scene_id.clone(), 1);
+    let cold = source(cold);
+    let points = [Vec2::splat(10.), Vec2::splat(12.), Vec2::splat(8.), Vec2::new(8.,12.), Vec2::new(12.,8.)];
+    let mut query = BuildingGroundQuery::new(&cold, points);
+    // 先前完成的普通地基不能依赖冷页重新加载。薄壳外的角点仍须由真实缺页请求唤醒。
+    query.advance(cold.clipmap_content_revision(), page(1), |_| Ok(PlacementTerrainSample::Height(3.))).unwrap();
+    let frozen = query.prepare(&cold).unwrap().unwrap();
+    let layer = frozen.for_selected_surface(center);
+    assert!(layer.is_volume_layer());
+    assert!(matches!(layer.sample_status(50., 31.), Ok(PlacementTerrainSample::WaitingForHeight)));
+    let hot = source(adopt());
+    let resumed = query.prepare(&hot).unwrap().unwrap();
+    for point in points { assert_eq!(resumed.sample(point.x, point.y).unwrap(), 3.); }
+    assert!(resumed.for_selected_surface(center).sample(50., 31.).is_ok());
+}
+
+#[test]
 fn source_change_rejects_the_whole_prefix_before_reading_new_samples() {
     let mut query = batch(vec![Vec2::ZERO, Vec2::ONE]);
     query

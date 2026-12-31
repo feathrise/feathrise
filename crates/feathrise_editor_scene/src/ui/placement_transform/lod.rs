@@ -12,15 +12,24 @@ pub(super) fn is_action(action: Action) -> bool {
 }
 
 pub(super) fn selected(action: Action, record: &ScenePlacementRecord) -> bool {
+    let (display, collision) = modes(record);
+    action == display || action == collision
+}
+
+/// 单选按钮和多选「多个值」共用模式判定；自定义参数的差异单独显示在对应字段。
+pub(super) fn modes(record: &ScenePlacementRecord) -> (Action, Action) {
     let policy = record.mesh_lod.unwrap_or_default();
-    matches!((action, policy.display),
-        (Action::DisplayLodInherit, MeshLodMode::Inherit)
-        | (Action::DisplayLodOriginal, MeshLodMode::Disabled)
-        | (Action::DisplayLodCustom, MeshLodMode::Override(_)))
-        || matches!((action, policy.collision),
-        (Action::CollisionLodInherit, MeshLodMode::Inherit)
-        | (Action::CollisionLodOriginal, MeshLodMode::Disabled)
-        | (Action::CollisionLodCustom, MeshLodMode::Override(_)))
+    let display = match policy.display {
+        MeshLodMode::Inherit => Action::DisplayLodInherit,
+        MeshLodMode::Disabled => Action::DisplayLodOriginal,
+        MeshLodMode::Override(_) => Action::DisplayLodCustom,
+    };
+    let collision = match policy.collision {
+        MeshLodMode::Inherit => Action::CollisionLodInherit,
+        MeshLodMode::Disabled => Action::CollisionLodOriginal,
+        MeshLodMode::Override(_) => Action::CollisionLodCustom,
+    };
+    (display, collision)
 }
 
 pub(super) fn field_supported(field: Field, record: &ScenePlacementRecord) -> bool {
@@ -61,17 +70,11 @@ pub(super) fn set_field_value(field: Field, record: &mut ScenePlacementRecord, v
     true
 }
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn apply(
-    action: Action, target: &PlacementTransformTarget, before: ScenePlacementRecord,
-    commands: &mut Commands, server: &AssetServer, session: &mut EditorAuthoringSession,
-    index: &PlacementInstanceIndex, roots: &PlacementRoots,
-    editor: &mut SceneEditorState, terrain: &feathrise_scene::TerrainQuerySources,
-) -> Result<(), String> {
-    if before.terrain_patch.is_some() { return Err("三维地形请使用地形属性中的LOD设置".into()); }
-    if selected(action, &before) { return Ok(()); } // 重复选择不重置自定义参数，也不制造历史。
-    let mut after = before.clone();
-    let mut policy = before.mesh_lod.unwrap_or_default();
+/// 只写所选通道。混合选区中已经使用该模式的成员保留自己的精度和缺省表示。
+pub(super) fn set_mode(action: Action, record: &mut ScenePlacementRecord) -> Result<bool, String> {
+    if record.terrain_patch.is_some() { return Err("三维地形请使用地形属性中的LOD设置".into()); }
+    if selected(action, record) { return Ok(false); }
+    let mut policy = record.mesh_lod.unwrap_or_default();
     match action {
         Action::DisplayLodInherit => policy.display = MeshLodMode::Inherit,
         Action::DisplayLodOriginal => policy.display = MeshLodMode::Disabled,
@@ -82,7 +85,19 @@ pub(super) fn apply(
         _ => return Err("无效网格LOD操作".into()),
     }
     // 两通道均继承时恢复缺省表示；只改当前通道，不将全局偏好复制进地图。
-    after.mesh_lod = (policy != MeshLodPolicy::default()).then_some(policy);
+    record.mesh_lod = (policy != MeshLodPolicy::default()).then_some(policy);
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn apply(
+    action: Action, target: &PlacementTransformTarget, before: ScenePlacementRecord,
+    commands: &mut Commands, server: &AssetServer, session: &mut EditorAuthoringSession,
+    index: &PlacementInstanceIndex, roots: &PlacementRoots,
+    editor: &mut SceneEditorState, terrain: &feathrise_scene::TerrainQuerySources,
+) -> Result<(), String> {
+    let mut after = before.clone();
+    if !set_mode(action, &mut after)? { return Ok(()); }
     let draft = session.draft.as_ref().filter(|draft| draft.scene_id == target.scene_id)
         .ok_or("网格LOD所属场景已经变化")?;
     let bounds = crate::authoring::placement_record_bounds(draft, &after)?;

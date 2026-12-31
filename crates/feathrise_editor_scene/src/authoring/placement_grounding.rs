@@ -98,11 +98,16 @@ impl PlacementTerrainSampler {
         matches!(self.source, PlacementTerrainSource::VolumeLayer { .. })
     }
     pub(crate) fn is_object_surface(&self) -> bool {
-        matches!(self.source, PlacementTerrainSource::Objects { .. })
+        self.object_snapshot().is_some()
+    }
+    pub(crate) fn object_snapshot(&self) -> Option<&Arc<super::terrain_ground::TerrainGroundSnapshot>> {
+        match &self.source {
+            PlacementTerrainSource::Objects { ground, .. } => Some(ground),
+            _ => None,
+        }
     }
     pub(crate) fn object_pose(&self, id: &feathrise_scene_content::TerrainId) -> Option<feathrise_scene_content::TerrainObjectTransform> {
-        let PlacementTerrainSource::Objects { ground, .. } = &self.source else { return None; };
-        ground.bindings.pose(id)
+        self.object_snapshot()?.bindings.pose(id)
     }
     /// 两个占地之间存在实体洞顶时净空按楼层区分，不能靠单纯Y偏移绕过校验。
     pub(crate) fn separated_by_terrain(&self, other_floor: f32, xz: Vec2) -> bool {
@@ -206,12 +211,12 @@ impl PlacementTerrainSampler {
     /// 将完整有限点集换成只读采样器；调用方必须在采用前复核同一内容身份。
     pub(crate) fn from_clipmap_samples(
         content: [u64; 7],
-        heights: BTreeMap<(u32, u32), f32>,
+        heights: impl Into<Arc<BTreeMap<(u32, u32), f32>>>,
     ) -> Self {
         Self {
             source: PlacementTerrainSource::SampledClipmap {
                 content,
-                heights: Arc::new(heights),
+                heights: heights.into(),
                 volume_ground: None,
             },
         }
@@ -537,6 +542,15 @@ pub(crate) fn reconcile_following_placements(
     let end = start
         .saturating_add(PLACEMENT_GROUNDING_RECORD_BUDGET_PER_FRAME)
         .min(total); // 最坏每帧只访问公开预算数量的记录。
+    // 地形绑定会驱动固定高度的建筑。交接未完成时保留本段游标与原姿态，
+    // 不能先改草稿再把临时的碰撞根等待固化成贴地失败。
+    if draft.placements.placements[start..end].iter().any(|record|
+        (record.height_mode.follows_terrain() || draft.manifest.terrains.is_some() && record.terrain_binding.is_some())
+            && roots.building_handoff_pending(&scene_id, record)
+            && super::placement_participation::participates(&record.editor))
+    {
+        return;
+    }
     let mut changed_records = Vec::new(); // 容量严格受单帧预算限制，不随全图记录数增长。
     let mut failure = None; // 首个确定错误停止本轮，避免发布后续半合法记录。
     let mut next_cursor = start; // Clipmap缺页时只提交已完成前缀，当前项留待后续帧重试。

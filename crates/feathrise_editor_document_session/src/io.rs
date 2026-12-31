@@ -1,21 +1,32 @@
 //! 唯一受检写入路径；单文件、批量和演出的原子替换共用相同校验。
-use super::{constants::MAX_FILE_BYTES, types::DiskIdentity};
+use super::{constants::MAX_FILE_BYTES, types::{DiskIdentity, SaveFailure}};
 use feathrise_editor_documents_model::session::io::{checked_path, read_bytes};
 use feathrise_scene_content::authoring_io::ContentAuthorLock;
 use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc};
 
-pub fn save_source(roots: &super::source::SourceRoots, key: &str, disk: &DiskIdentity, pages: &[Arc<str>]) -> Result<DiskIdentity, String> {
-    let (root, relative) = roots.resolve(key)?;
-    save(root, relative, disk, pages)
+pub fn save_source(roots: &super::source::SourceRoots, key: &str, disk: &DiskIdentity, pages: &[Arc<str>])
+    -> Result<DiskIdentity, SaveFailure> {
+    // 已绑定的工程或资产根失效时，即使尚未读取文件也不能继续确认旧位置。
+    let (root, relative) = roots.resolve(key).map_err(|message| SaveFailure { reached_disk_check: true, message })?;
+    let mut reached_disk_check = false;
+    save_checked(root, relative, disk, pages, &mut reached_disk_check)
+        .map_err(|message| SaveFailure { reached_disk_check, message })
 }
 
+#[cfg(feature = "test-support")]
 pub fn save(
     root: &Path,
     relative: &str,
     disk: &DiskIdentity,
     pages: &[Arc<str>],
+) -> Result<DiskIdentity, String> {
+    save_checked(root, relative, disk, pages, &mut false)
+}
+
+fn save_checked(
+    root: &Path, relative: &str, disk: &DiskIdentity, pages: &[Arc<str>], reached_disk_check: &mut bool,
 ) -> Result<DiskIdentity, String> {
     // 两个作者进程可能同时读到同一旧摘要。在界面、规则与演出校验和替换期间持有工程作者锁。
     let cinematic=feathrise_cinematic::is_cinematic_path(&disk.path);
@@ -62,6 +73,7 @@ pub fn save(
         }
         Ok(())
     };
+    *reached_disk_check = true;
     verify()?;
     let next = DiskIdentity {
         digest: Sha256::digest(&bytes).into(),

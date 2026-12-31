@@ -341,7 +341,7 @@ impl CourtyardBatchChange {
     }
 
     /// 普通场景摆放的复合历史。院落模板自身的目录成员约束只由上方入口执行。
-    fn for_placements(added: Vec<ScenePlacementRecord>, changed: Vec<(usize, ScenePlacementRecord, ScenePlacementRecord)>) -> Result<Self, String> {
+    pub(crate) fn for_placements(added: Vec<ScenePlacementRecord>, changed: Vec<(usize, ScenePlacementRecord, ScenePlacementRecord)>) -> Result<Self, String> {
         if added.is_empty() && changed.is_empty() { return Err("没有可记录的摆放".into()); }
         if changed.iter().any(|(_, before, after)| {
             before.id != after.id

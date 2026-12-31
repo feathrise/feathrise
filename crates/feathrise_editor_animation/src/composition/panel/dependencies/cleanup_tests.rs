@@ -300,10 +300,12 @@ fn cleanup_save_and_redo_recheck_a_new_scene_referencing_the_old_primitive() {
     let state = app.world().resource::<AnimationEditorState>();
     assert!(matches!(&state.project_save_receipt, Some((p, Err(e))) if p == &path && e.contains(conflict)));
     assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(state.current().unwrap().history_save_point(), Some(0), "引用预检未进入磁盘保存");
     // 撤销恢复磁盘上的原编号，可以解开冲突。重做会再次改变该编号，必须重新核对。
     queue(&mut app, PendingAction::Undo);
     let session = app.world().resource::<AnimationEditorState>().current().unwrap();
     assert_eq!((session.cursor, session.dirty()), (0, false));
+    assert_eq!(session.history_save_point(), Some(0));
     assert_eq!(session.document.source_structure().json()["nodes"][0]["mesh"], 1);
     deny_scene_change(&mut app, PendingAction::Redo, conflict);
     assert_eq!(std::fs::read(path).unwrap(), original);
@@ -393,6 +395,7 @@ fn transfer_save_across_cleanup_wait_keeps_one_permit_and_never_downgrades_to_an
         assert_eq!(state.glb_publication.is_some(), saved);
         assert_eq!(session.dirty(), !saved, "{cause} {}", state.status);
         assert_eq!(session.transfer_dirty(), !saved);
+        assert_eq!(session.history_save_point(), Some(if saved { 2 } else { 0 }), "{cause}");
         assert_eq!(session.cleanup_gate(&path, None, None).is_some(), !saved);
         if cause == "工程切换" {
             assert!(state.project_save_receipt.is_none());

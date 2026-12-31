@@ -22,7 +22,7 @@ pub(crate) struct TerrainGroundCapture {
 #[derive(Clone, Copy, PartialEq)]
 pub(crate) struct CursorRay { pub origin: Vec3, pub direction: Vec3, pub epoch: u64 }
 /// 排队点击只持有轻量内容票据，翻页可换快照，释放旧碰撞体和高度页后仍能核验身份。
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct CursorGroundSnapshot { ticket: Arc<()>, generation: u64 }
 impl CursorGroundSnapshot {
     pub(crate) fn capture(snapshot: &Arc<TerrainGroundSnapshot>) -> Self {
@@ -52,7 +52,8 @@ pub(crate) struct CursorIdentity {
     pub camera_entity: Entity, pub projection: Mat4, pub view: crate::types::EditorView,
     pub orthographic: bool, pub extent: u32, // 冷启动没有吸附pending替镜头把关，也须冻结实际投影与缩放。
     pub visibility: usize,
-    pub relocation: Option<(usize, String, u64, u64)>, // 下标、稳定ID、结构和作者修订；同位置换所选实例也必须取消旧点击。
+    // 两类地面共用目标。换同位置实例、建筑选项或预设版本都要撤销原点击。
+    pub relocation: Option<(usize, crate::viewport::vegetation_ground::GroundCursorTarget, u64, u64)>,
     pub translation_snap: Option<feathrise_editor_core::EditorTranslationSnap>, // 身份只核对偏好；按下时实际Ctrl语义由capture_click单独冻结。
 }
 impl CursorIdentity {

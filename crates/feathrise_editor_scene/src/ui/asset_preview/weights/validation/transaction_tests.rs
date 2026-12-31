@@ -508,6 +508,8 @@ fn external_reordered_motion_bookmark_requires_both_source_files_and_node_mappin
 
 #[test]
 fn actual_weight_history_survives_delayed_display_undo_redo_and_external_change() {
+    use crate::ui::action_availability::history::History;
+    use feathrise_editor_ui::localization::EditorLocale;
     let folder = std::env::temp_dir().join(format!("feathrise-weight-history-{}-{}", std::process::id(),
         std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
     std::fs::create_dir(&folder).unwrap();
@@ -584,6 +586,14 @@ fn actual_weight_history_survives_delayed_display_undo_redo_and_external_change(
     // 正常权重页不会在同版画布重载前提供撤销；下方主动交错测试共同文档系统。
     let mut commands = SystemState::<WeightCommands>::new(app.world_mut());
     assert!(commands.get(app.world()).unwrap().request(EditorAction::Undo).is_none());
+    let read_history = |commands: &WeightCommands, action| {
+        let (path, session) = commands.model_history().unwrap();
+        let history = History::model(path, session);
+        assert_eq!(history.title(), "fixture.glb");
+        assert_eq!(history.next(action, EditorLocale::Chinese).as_deref(), Some("修改蒙皮权重"));
+        history.saved()
+    };
+    assert_eq!(read_history(&commands.get(app.world()).unwrap(), EditorAction::Undo), Some(0));
 
     action(&mut app, &path, owner, ModelDocumentAction::Undo);
     until(&mut app, "重读前撤销", |world| {
@@ -623,6 +633,7 @@ fn actual_weight_history_survives_delayed_display_undo_redo_and_external_change(
         animation.sessions[&path].cursor == 0 && !animation.busy()
     });
     let undo_saved = show_and_reload(&mut app, &path);
+    assert_eq!(read_history(&commands.get(app.world()).unwrap(), EditorAction::Redo), Some(1));
     assert_eq!(decode(&undo_saved, operations).surface(0).original[1].weight(64), 0.0);
     assert_eq!(std::fs::read(&path).unwrap(), saved_bytes);
     assert!(app.world().resource::<AnimationEditorState>().sessions[&path].dirty());
@@ -654,6 +665,7 @@ fn actual_weight_history_survives_delayed_display_undo_redo_and_external_change(
     });
     let animation = app.world().resource::<AnimationEditorState>();
     assert!(Arc::ptr_eq(&animation.sessions[&path].document, &undo_saved));
+    assert_eq!(read_history(&commands.get(app.world()).unwrap(), EditorAction::Redo), None);
     assert_eq!(animation.sessions[&path].cursor, 0);
     let editor = app.world().resource::<WeightEditor>();
     let session = editor.session.as_ref().unwrap();

@@ -21,7 +21,7 @@ pub struct FileReceipt {
     pub index: usize,
     pub key: SourceKey,
     pub revision: u64,
-    pub result: Result<DiskIdentity, String>,
+    pub result: Result<DiskIdentity, super::super::types::SaveFailure>,
 }
 
 pub struct SaveReply {

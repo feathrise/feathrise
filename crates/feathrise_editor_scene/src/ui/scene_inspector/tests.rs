@@ -320,6 +320,12 @@ fn multiple_selection_shows_management_and_hides_single_object_transform() {
     assert_eq!(properties_display(&mut app), Display::None);
     assert!(text(&mut app, SceneInspectorField::Name).contains("2 个对象"));
     assert_scene_properties(&mut app, Some(InspectorSection::ObjectManagement));
+    let footer = |world: &mut World| world.query_filtered::<&Node, With<SceneInspectorMetadata>>()
+        .single(world).unwrap().display;
+    assert_eq!(footer(app.world_mut()), Display::None);
+    app.world_mut().resource_mut::<crate::viewport::multi_select::PlacementSelectionSet>().clear();
+    app.update();
+    assert_eq!(footer(app.world_mut()), Display::Flex);
 }
 
 fn author(app: &App) -> (String, u64, usize, usize, bool) {

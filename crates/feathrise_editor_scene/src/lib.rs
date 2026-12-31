@@ -788,6 +788,8 @@ impl Plugin for SceneEditorPlugin {
                 ),
             );
         ui::window_camera::install(app); // 外壳的窗口尺寸及DPI不随驻留场景默认相机切换。
+        ui::history_view::install(app);
+        ui::placement_transform::batch::install(app);
         ui::tooltips::install(app); // 单一提示浮层只读当前按钮状态，不改变布局、鼠标所有权或作者事务。
         ui::status_bar::install(app); // 底栏分区与完整诊断只消费真实回执，展开不改变中央视口尺寸。
         ui::context_help::install(app); // 操作说明只在唯一帮助浮层展开，不挤占作者面板或点透场景。

@@ -8,7 +8,7 @@ pub(super) use feathrise_editor_scene_model::workbench::{TooltipElement, Tooltip
 
 #[derive(Component, Clone, Copy, Default)]
 #[require(TooltipElement)]
-pub(super) enum TooltipText {
+pub(crate) enum TooltipText {
     #[default]
     Title,
     Description,

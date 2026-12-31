@@ -8,6 +8,8 @@ mod systems;
 mod types;
 
 pub(crate) use components::{EditorTooltipTarget, SceneTreeName};
+#[cfg(feature = "validation")]
+pub(crate) use components::TooltipText;
 pub(super) use components::TooltipHeader;
 pub(super) use scene::tooltip_popup;
 pub(crate) use types::{TooltipAction, TooltipPositioned};

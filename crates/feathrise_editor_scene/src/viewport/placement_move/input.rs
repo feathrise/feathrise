@@ -788,6 +788,7 @@ pub(crate) fn handle_placement_move(
                             target: target.clone(),
                             world_xz: Vec3::from_array(drag.preview.translation).xz(),
                             terrain_hit: None,
+                            object_click: None,
                         }
                     };
                     buildings.write(request);

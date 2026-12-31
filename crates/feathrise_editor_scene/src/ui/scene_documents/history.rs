@@ -25,6 +25,7 @@ impl SceneHistoryOrder {
 pub(super) fn split_history(
     history: HistoryStack,
 ) -> (HistoryStack, HistoryStack, Vec<(u64, usize)>) {
+    let saved_start = history.saved_start();
     let (mut local, mut global, mut order) = (Vec::new(), Vec::new(), Vec::new());
     for command in history {
         if let Some(sequence) = command.global_history_id() {
@@ -34,7 +35,10 @@ pub(super) fn split_history(
             local.push(command);
         }
     }
-    (local.into(), global.into(), order)
+    let mut local = HistoryStack::from(local);
+    // 仅纯本图历史保有可证明的起点。共享全局操作被拆走或重排后不猜测保存位置。
+    local.set_saved_start(saved_start && order.is_empty());
+    (local, global.into(), order)
 }
 
 /// 【功能设计】返回旧图时，仍存在的共享命令回到原局部位置；别图新增的命令排在末尾。
@@ -45,6 +49,9 @@ pub(super) fn merge_history(
     global: HistoryStack,
     order: &[(u64, usize)],
 ) -> HistoryStack {
+    if global.is_empty() {
+        return local;
+    }
     let mut slots = (history.merge)(local.len(), &mut global.iter().map(|entry| entry.global_history_id()), order).into_iter().peekable();
     let mut merged = Vec::with_capacity(local.len() + global.len());
     for (index, command) in local.into_iter().enumerate() {

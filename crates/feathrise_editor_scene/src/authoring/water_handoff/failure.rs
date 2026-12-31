@@ -52,6 +52,7 @@ pub(super) fn fail_scene_file_handoff(
         .as_ref()
         .is_some_and(|pending| pending.gate.purpose == WaterFileHandoffPurpose::RollbackRestore);
     let placement_retry_required = placement.is_some(); // 已发布但未Ready的摆放下一次只发显式重建请求。
+    session.forget_history_start_for(&scene_id);
     editor.dirty = true; // 已落盘但未能证明正式运行时采用，必须允许作者重新保存重试。
     editor.cancel_close_request(format!(
         "场景{scene_id}{}失败：{reason}；已进入不可关闭、可重试保存的安全状态",
