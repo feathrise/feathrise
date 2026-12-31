@@ -23,6 +23,7 @@ sha2 = { workspace = true }
 
 [features]
 test-support = []
+validation = ["feathrise_scene_content/project_descriptor"]
 
 [dev-dependencies]
 feathrise_editor_glb_edit = { workspace = true, features = ["runtime_test_support"] }

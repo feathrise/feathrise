@@ -55,6 +55,11 @@ pub(super) fn install(
     if !directory.is_absolute() {
         return Err("原生编辑器验收输出目录必须是绝对路径".into());
     }
+    // 中断核验有独立的退出条件，不能同时安装会保存、按 F12 或正常退出的通用驱动。
+    #[cfg(windows)]
+    if crate::native_validation::save_safety::install(app, project, &directory)? {
+        return Ok(());
+    }
     let author_tools = feathrise_editor_scene::standalone::validation_fixture::author_tools_enabled();
     let animation_only = author_tools
         && std::env::var(crate::native_validation::ANIMATION_EDIT_VALIDATION).as_deref() == Ok("1");

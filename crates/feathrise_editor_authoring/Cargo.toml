@@ -59,6 +59,7 @@ validation = ["feathrise_editor_viewport/validation", "feathrise_editor_thumbnai
     "feathrise_editor_scene_tree/validation",
     "feathrise_editor_asset_preview/validation",
     "feathrise_editor_source_glb/validation",
+    "feathrise_editor_scene_io/validation",
     "feathrise_editor_mesh_session/validation",
     "feathrise_editor_rigging/validation",
     "feathrise_editor_blender/validation",

@@ -7,6 +7,9 @@ use feathrise_scene_content::{SceneManifestAsset, ScenePlacementsAsset};
 use feathrise_scene_save::authoring_transaction::commit_prepared_writes_checked;
 use std::path::Path;
 
+#[cfg(feature = "validation")]
+mod validation;
+
 pub(super) fn check_references(
     root: &Path,
     manifest: &SceneManifestAsset,
@@ -73,13 +76,26 @@ pub(super) fn commit(batch: SaveBatch<'_, '_>) -> Result<(), DraftSaveError> {
     }
     // SDK 回滚清单只包含已经替换的文件。保留拒绝当前替换的独立来源，不能把整批标成已回滚。
     let mut conflict = None;
-    commit_prepared_writes_checked(writes, |_, path| {
-        check_source(path).inspect_err(|_| conflict = Some(path.to_owned()))
+    #[cfg(feature = "validation")]
+    let mut probe = validation::Probe::arm(root, &mut writes, deletions.is_empty())?;
+    let result = commit_prepared_writes_checked(writes, |_index, path| {
+        check_source(path).inspect_err(|_| conflict = Some(path.to_owned()))?;
+        #[cfg(feature = "validation")]
+        if let Some(probe) = &mut probe && probe.before_replace(_index, path)? {
+            // 仅本轮自有夹具，首件已发布且观测文件已刷盘。异常退出不再进入 SDK 回滚或析构。
+            std::process::exit(86);
+        }
+        Ok(())
     }).map_err(|failure| {
         let error = DraftSaveError::from_transaction(root, failure);
         match conflict {
             Some(path) => error.with_conflict(&path),
             None => error,
         }
-    })
+    });
+    #[cfg(feature = "validation")]
+    if let Some(probe) = probe {
+        probe.record(&result);
+    }
+    result
 }

@@ -77,6 +77,8 @@ pub(super) fn run_prepared(
     ));
     let mut game = prepared.embedded_command(&project, control)?;
     game.env("EDITOR_SAVED_PLAY", "1");
+    #[cfg(all(windows, feature = "validation"))]
+    build_process::native_save_game::configure(&mut game, &project, request.scene_id.as_deref())?;
     if let Some(scene_id) = request.scene_id {
         game.env("EDITOR_SAVED_PLAY_SCENE", scene_id);
     } else {

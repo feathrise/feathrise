@@ -16,6 +16,8 @@ mod placement_copy;
 #[path = "native_save_list.rs"]
 pub(crate) mod save_list;
 #[cfg(windows)]
+pub(crate) mod save_safety;
+#[cfg(windows)]
 #[path = "native_material_import.rs"]
 mod material_import;
 #[path = "native_validation_geometry.rs"]
@@ -181,11 +183,15 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let batch_preset = layer_mode.as_deref() == Ok("batch");
     let layer_preset = matches!(layer_mode.as_deref(), Ok("1" | "batch"));
     let material_fill = std::env::var(grass_preset::FILL_SCENARIO).as_deref() == Ok("1");
+    let safety = std::env::var(save_safety::MODE).ok();
     let mut steps = Vec::new();
     let save_list = std::env::var(save_list::ENABLE).as_deref() == Ok("1");
     let result = (|| -> Result<(), String> {
         if save_list {
             return save_list::run(&work, &repository, &target, &control, &mut steps);
+        }
+        if let Some(mode) = safety.as_deref() {
+            return save_safety::run(&work, &repository, &target, &control, &mut steps, mode);
         }
         if water_preset || material_fill || layer_preset || grass_preset || model_preset {
             let scenario = if water_preset { grass_preset::Scenario::Water }
@@ -441,6 +447,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     // 材质专项移出来源后另起进程重开同一工程，只有收到重开回执才计入实测范围。
     let material_reopened = steps.iter().any(|step| step["stage"] == "glb_material_import" && step["passed"] == true);
     let scope = if save_list { "current_and_project_save_files_conflict_and_reopen" }
+        else if safety.is_some() { "save_interruption_and_independent_reopen" }
         else if water_preset { "water_preset_live_preview_save_reopen" }
         else if batch_preset { "vegetation_batch_preset_change_undo_save_reopen" }
         else if layer_preset { "vegetation_layer_preset_change_undo_save_reopen" }
@@ -473,8 +480,9 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     }
     fs::write(&report, serde_json::to_vec_pretty(&json!({
         "schema":4,"scope":scope,"passed":passed,
-        "resident_mode_comparison_included":!save_list && !water_preset && !layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !mesh_roundtrip && !export_lifecycle,
+        "resident_mode_comparison_included":!save_list && safety.is_none() && !water_preset && !layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !mesh_roundtrip && !export_lifecycle,
         "excluded_scope":if save_list { "resident viewport comparison, saved play, independent game, packaged export, save-and-quit completion, physical input" }
+            else if safety.is_some() { "power loss, backup restoration, resident preview, physical input" }
             else if water_preset || layer_preset || model_preset || grass_preset || glb_tree_pose || scene_clip || wall_line || motion_triggers { "independent game, packaged export, physical input" }
             else if shared_timeline { "role animation authoring, independent game, packaged export, physical keyboard and mouse, private RPG project" }
             else if animation_workspaces { "packaged export, physical keyboard and mouse, private RPG project" }
@@ -499,6 +507,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         return Err("验收进程收口未确认".into());
     }
     let label = if save_list { "保存清单、外改冲突和重开验收完成" }
+        else if safety.is_some() { "退出与保存中断核验完成" }
         else if water_preset { "静水预设实时预览与保存重开验收完成" }
         else if batch_preset { "批量更换植被预设、撤销、保存重开验收完成" }
         else if layer_preset { "植被图层更换预设、撤销、保存重开验收完成" }
