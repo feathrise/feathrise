@@ -5,9 +5,9 @@ use super::{components::*, constants::*, resources::AssetShortcuts, types::Secti
 use crate::{
     components::SceneEditorAssetRow,
     resources::{EditorAssetCatalog, SceneEditorState},
-    ui::asset_context_menu,
+    ui::{asset_context_menu, test_support::gpu_pointer_frame},
 };
-use bevy::{ecs::system::RunSystemOnce, prelude::*, ui::RelativeCursorPosition};
+use bevy::{ecs::system::RunSystemOnce, input::ButtonState, prelude::*, ui::RelativeCursorPosition};
 
 fn frames(app: &mut App, count: usize) {
     for _ in 0..count {
@@ -46,64 +46,26 @@ fn click(
         .unwrap()
         .affine()
         .translation;
-    let target = app
-        .world()
-        .get::<bevy::camera::RenderTarget>(camera)
-        .unwrap()
-        .clone();
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(position.as_dvec2()));
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .press(button);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    assert_eq!(
-        *app.world().get::<UiInteraction>(entity).unwrap(),
-        if button == MouseButton::Right {
-            UiInteraction::Hovered
-        } else {
-            UiInteraction::Pressed
-        },
-        "真实鼠标未命中导航控件"
-    );
-    if menu {
-        asset_context_menu::control_menu_for_tests(app.world_mut());
+    // 离屏窗口也要经过正式拾取和 UiInteraction 同步，单跑 ui_focus_system 只会更新旧状态。
+    for state in [ButtonState::Pressed, ButtonState::Released] {
+        gpu_pointer_frame(app, window, camera, position, Some((button, state)));
+        if state == ButtonState::Pressed {
+            assert_eq!(
+                *app.world().get::<UiInteraction>(entity).unwrap(),
+                if button == MouseButton::Right { UiInteraction::Hovered } else { UiInteraction::Pressed },
+                "真实鼠标未命中导航控件 {entity:?}，位置 {position:?}，按键 {button:?}"
+            );
+        }
+        if menu {
+            asset_context_menu::control_menu_for_tests(app.world_mut());
+        }
+        if button == MouseButton::Left {
+            app.world_mut().run_system_once(super::systems::control).unwrap();
+            // 本夹具已运行正式采用点，不能再让另一个 MessageReader 重放同一点击。
+            app.world_mut().resource_mut::<Messages<super::SetAssetFavorite>>().clear();
+        }
+        app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
     }
-    if button == MouseButton::Left {
-        app.world_mut()
-            .run_system_once(super::systems::control)
-            .unwrap();
-        app.world_mut()
-            .resource_mut::<Messages<super::SetAssetFavorite>>()
-            .clear(); // 本夹具已运行正式采用点，不能再让另一个MessageReader重放同一点击。
-    }
-    app.world_mut().resource_mut::<ButtonInput<MouseButton>>().clear();
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .release(button);
-    app.world_mut()
-        .run_system_cached(bevy::ui::ui_focus_system)
-        .unwrap();
-    app.world_mut().run_system_once(feathrise_editor_ui::update_editor_button_clicks).unwrap();
-    if menu { asset_context_menu::control_menu_for_tests(app.world_mut()); }
-    if button == MouseButton::Left {
-        app.world_mut().run_system_once(super::systems::control).unwrap();
-        app.world_mut().resource_mut::<Messages<super::SetAssetFavorite>>().clear();
-    }
-    *app.world_mut()
-        .get_mut::<bevy::camera::RenderTarget>(camera)
-        .unwrap() = target;
-    app.world_mut()
-        .resource_mut::<ButtonInput<MouseButton>>()
-        .clear();
     frames(app, 4);
 }
 fn row(app: &mut App, index: usize) -> Entity {
@@ -320,27 +282,20 @@ pub(crate) fn assert_gpu(
         app.world().get::<ComputedNode>(recent).unwrap().size().y,
         LIST_HEIGHT
     );
-    {
-        let world = app.world_mut();
-        for mut cursor in world
-            .query_filtered::<&mut RelativeCursorPosition, With<ShortcutList>>()
-            .iter_mut(world)
-        {
-            cursor.cursor_over = false; // 模拟唯一真正悬停视区，不能同时伪造两个局部列表命中。
-        }
-        world
-            .get_mut::<RelativeCursorPosition>(recent)
-            .unwrap()
-            .cursor_over = true;
-    }
-    app.world_mut()
-        .write_message(bevy::input::mouse::MouseWheel {
-            unit: bevy::input::mouse::MouseScrollUnit::Pixel,
-            x: 0.0,
-            y: -50.0,
-            window,
-            phase: bevy::input::touch::TouchPhase::Moved,
-        });
+    // 移到近期记录视区后再滚轮，验证真实裁剪和命中，不手工改写各列表的悬停状态。
+    let position = app.world().get::<UiGlobalTransform>(recent).unwrap().affine().translation;
+    gpu_pointer_frame(app, window, camera, position, None);
+    assert!(app.world().get::<RelativeCursorPosition>(recent).unwrap().cursor_over());
+    assert!(!app.world().get::<RelativeCursorPosition>(list).unwrap().cursor_over());
+    let wheel = bevy::input::mouse::MouseWheel {
+        unit: bevy::input::mouse::MouseScrollUnit::Pixel,
+        x: 0.0,
+        y: -50.0,
+        window,
+        phase: bevy::input::touch::TouchPhase::Moved,
+    };
+    app.world_mut().write_message(wheel);
+    app.world_mut().write_message(bevy::window::WindowEvent::MouseWheel(wheel));
     app.world_mut()
         .run_system_once(crate::ui::systems::scroll_editor_side_panels)
         .unwrap();

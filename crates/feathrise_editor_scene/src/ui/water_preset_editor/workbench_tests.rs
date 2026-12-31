@@ -24,8 +24,7 @@ const SECTIONS: [WaterSection; 4] = [
     WaterSection::Material,
 ];
 
-#[path = "../../../../feathrise_editor_ui/tests/support/render.rs"]
-mod gpu;
+use crate::gpu;
 
 #[test]
 #[ignore = "显式渲染四个真实水体预设分区，不加载三维预览或写作者文件"]

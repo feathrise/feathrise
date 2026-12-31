@@ -1860,6 +1860,7 @@ fn mesh_sidebar_gpu_snapshot() {
         }
     }
     app.world_mut().resource_mut::<UiScale>().0 = 1.5;
+    let output = crate::gpu::gpu_snapshot_dir("target/mesh-sidebar-validation");
     for width in [260.0, 420.0] {
         {
             let world = app.world_mut();
@@ -1892,8 +1893,6 @@ fn mesh_sidebar_gpu_snapshot() {
             assert!(started.elapsed().as_secs() < 10);
             std::thread::sleep(Duration::from_millis(16));
         };
-        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/mesh-sidebar-validation");
-        std::fs::create_dir_all(&output).unwrap();
         image::RgbaImage::from_raw(768, 900, bytes).unwrap().save(output.join(format!("mesh-sidebar-{width}.png"))).unwrap();
         assert!(icon_sizes.iter().all(|(_, size)| size.min_element() >= 14.0), "行尾图标被挤压：{icon_sizes:?}");
     }
@@ -1913,7 +1912,7 @@ fn mesh_sidebar_gpu_snapshot() {
         std::thread::sleep(Duration::from_millis(16));
     };
     image::RgbaImage::from_raw(768, 900, bytes).unwrap()
-        .save(std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/mesh-sidebar-validation/mesh-lods-compact.png")).unwrap();
+        .save(output.join("mesh-lods-compact.png")).unwrap();
 
     // 文档工作区打开网格页即可看到创建来源，记录实际布局而不改变中央标签。
     use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
@@ -1942,7 +1941,6 @@ fn mesh_sidebar_gpu_snapshot() {
         assert!(started.elapsed().as_secs() < 10);
         std::thread::sleep(Duration::from_millis(16));
     };
-    let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/mesh-sidebar-validation");
     image::RgbaImage::from_raw(768, 900, bytes).unwrap()
         .save(output.join("mesh-create.png")).unwrap();
 }
@@ -2065,8 +2063,7 @@ fn editor_workbench_gpu_snapshot() {
     let font = app.world_mut().resource_mut::<Assets<Font>>().add(Font::from_bytes(
         feathrise_runtime::app::default_font::DEFAULT_FONT_BYTES.to_vec(),
     ));
-    let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation");
-    std::fs::create_dir_all(&output).unwrap();
+    let output = crate::gpu::gpu_snapshot_dir(".local/validation");
     let tab_entity = |app: &mut App, target| {
         let world = app.world_mut();
         world.query::<(Entity, &crate::ui::sidebars::SceneEditorSidebarTabButton)>().iter(world)

@@ -637,12 +637,7 @@ pub(super) fn save_snapshot(mut bytes: Vec<u8>, filename: &str) {
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    // 每次验收单独留存，避免并行工作树或上次验收的快照被覆盖。
-    let output = std::env::var_os("RPG_EDITOR_VALIDATION_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../target/validation").join(format!("central-media-{}", std::process::id())));
-    std::fs::create_dir_all(&output).unwrap();
+    let output = crate::gpu::gpu_snapshot_dir(format!("target/validation/central-media-{}", std::process::id()));
     image::RgbaImage::from_raw(1280, 768, bytes)
         .unwrap()
         .save(output.join(filename))

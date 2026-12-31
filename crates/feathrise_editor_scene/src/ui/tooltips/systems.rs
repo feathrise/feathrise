@@ -28,7 +28,8 @@ const HOVER_DELAY_SECONDS: f64 = 0.35;
 
 pub(super) fn setup_control_targets(
     mut commands: Commands,
-    headers: Query<&Children, Added<TooltipHeader>>,
+    headers: Query<Entity, Added<TooltipHeader>>,
+    children: Query<&Children>,
     timeline: Query<(Entity, &IconHint), Added<IconHint>>,
     buttons: Query<(
         Option<&SceneEditorActionButton>,
@@ -39,9 +40,11 @@ pub(super) fn setup_control_targets(
     for (entity, hint) in &timeline {
         commands.entity(entity).insert(EditorTooltipTarget(TooltipAction::TimelineControl(hint.0)));
     }
-    for children in &headers {
-        for child in children {
-            let Ok((editor, layout, settings)) = buttons.get(*child) else {
+    // 顶栏有直接挂载的启动按钮，也有放在工作台布局槽里的保存、历史、设置等按钮。
+    // 只在新建顶栏时沿真实层级绑定，避免布局加一层就丢掉快捷键和禁用原因。
+    for header in &headers {
+        for child in children.iter_descendants(header) {
+            let Ok((editor, layout, settings)) = buttons.get(child) else {
                 continue;
             };
             let action = editor
@@ -53,7 +56,7 @@ pub(super) fn setup_control_targets(
                         .map(|_| TooltipAction::Settings)
                 });
             if let Some(action) = action {
-                commands.entity(*child).insert(EditorTooltipTarget(action));
+                commands.entity(child).insert(EditorTooltipTarget(action));
             }
         }
     }
@@ -157,6 +160,8 @@ pub(super) fn sync_tooltip(
         Entity,
         &EditorTooltipTarget,
         &UiInteraction,
+        &bevy::picking::hover::Hovered,
+        Has<bevy::ui::InteractionDisabled>,
         &ComputedNode,
         &InheritedVisibility,
     )>,
@@ -187,8 +192,10 @@ pub(super) fn sync_tooltip(
     // Interaction来自正式命中系统，尊重前方遮罩与工具条裁切；禁用按钮也可提供只读悬停说明。
     let mut row = None;
     let control = (!suppressed).then(|| targets.iter().find(|target| {
-        let (_, action, interaction, node, visible) = *target;
-        if *interaction != UiInteraction::Hovered || !visible.get() || node.size().min_element() <= 0. { return false; }
+        let (_, action, interaction, picked, disabled, node, visible) = *target;
+        // 禁用态清空按钮交互，但 Bevy 仍能拾取其可见区域，只向提示层提供悬停事实。
+        let hit = *interaction == UiInteraction::Hovered || (disabled && picked.get());
+        if !hit || !visible.get() || node.size().min_element() <= 0. { return false; }
         // 箭头和行尾按钮有自己的说明；仅在正文命中时回退到行名提示。
         if action.0 == TooltipAction::SceneTreeName { row = Some(*target); false } else { true }
     })).flatten();

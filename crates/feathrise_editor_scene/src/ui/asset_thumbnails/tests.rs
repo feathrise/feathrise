@@ -527,6 +527,15 @@ fn gpu_thumbnail_snapshots_render_texture_and_deferred_model_and_freeze_previous
     let target_font = fixture.root.join(crate::ui::scene::FONT_PATH);
     std::fs::create_dir_all(target_font.parent().unwrap()).unwrap();
     std::fs::write(target_font, feathrise_runtime::app::default_font::DEFAULT_FONT_BYTES).unwrap(); // 真正渲染正式编辑器中文字体，避免截图缺字仍通过。
+    // 本测试把整个资产根换成了临时工程。正式列表和工具栏仍要从同一根加载真实图标。
+    let icons = fixture.root.join("icons/editor");
+    std::fs::create_dir_all(&icons).unwrap();
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/icons/editor")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            std::fs::copy(entry.path(), icons.join(entry.file_name())).unwrap();
+        }
+    }
     image::RgbaImage::from_pixel(64, 32, image::Rgba([220, 70, 20, 255]))
         .save(fixture.root.join("texture.png"))
         .unwrap();
@@ -690,9 +699,7 @@ fn gpu_thumbnail_snapshots_render_texture_and_deferred_model_and_freeze_previous
             first = Some(target.clone());
             first_bytes = bytes.clone();
         }
-        let output =
-            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation");
-        std::fs::create_dir_all(&output).unwrap();
+        let output = crate::gpu::gpu_snapshot_dir(".local/validation");
         let mut rgba = bytes;
         for pixel in rgba.chunks_exact_mut(4) {
             pixel.swap(0, 2);
@@ -723,7 +730,8 @@ fn gpu_thumbnail_snapshots_render_texture_and_deferred_model_and_freeze_previous
         "第二张截图覆盖了缓存中的第一张图片"
     );
 
-    // 渲染正式侧栏Scene及正式十二行池，导出两种模式画面供人工核对。
+    // 左栏默认显示工程文件。复用正式来源切换，否则两张截图都只有“尚未打开工程”。
+    crate::ui::project_browser::install_asset_view_for_tests(&mut app);
     app.init_resource::<EditorSettings>()
         .init_resource::<crate::resources::SceneBrowserIndexState>()
         .insert_resource(SceneEditorState {
@@ -811,6 +819,7 @@ fn gpu_thumbnail_snapshots_render_texture_and_deferred_model_and_freeze_previous
             };
         }
     }
+    let mut frames = Vec::new();
     for (mode, filename) in [
         (
             AssetBrowserViewMode::Thumbnails,
@@ -825,19 +834,30 @@ fn gpu_thumbnail_snapshots_render_texture_and_deferred_model_and_freeze_previous
             app.update();
             std::thread::sleep(std::time::Duration::from_millis(16));
         }
-        let bytes = read_texture(&mut app, target.clone());
-        let mut rgba = bytes;
+        let mut rgba = read_texture(&mut app, target.clone());
         for pixel in rgba.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
-        let output = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/validation")
-            .join(filename);
-        image::RgbaImage::from_raw(320, 768, rgba)
-            .unwrap()
-            .save(output)
-            .unwrap();
+        let output = crate::gpu::gpu_snapshot_dir(".local/validation").join(filename);
+        image::save_buffer(output, &rgba, 320, 768, image::ColorType::Rgba8).unwrap();
+        // 同名资产在两种模式都要有可见文字。卡片必须展示刚才实际烘焙的两张图，列表须收起它们。
+        let world = app.world_mut();
+        let mut labels = world.query_filtered::<(&Text, &ComputedNode), With<SceneEditorAssetRowText>>();
+        for entry in &world.resource::<EditorAssetCatalog>().entries {
+            assert!(labels.iter(world).any(|(text, node)| !node.is_empty() && text.as_str() == entry.display_name),
+                "{mode:?} 未显示 {}", entry.display_name);
+        }
+        let mut cards = world.query_filtered::<(&ImageNode, &ComputedNode), With<ThumbnailImage>>();
+        for path in ["texture.png", "scene.gltf"] {
+            let ThumbnailResult::Ready(handle) = &world.resource::<ThumbnailCache>()[path].result else {
+                panic!("{path} 缩略图缓存丢失");
+            };
+            let shown = cards.iter(world).any(|(image, node)| !node.is_empty() && image.image == *handle);
+            assert_eq!(shown, mode == AssetBrowserViewMode::Thumbnails, "{mode:?} {path}");
+        }
+        frames.push(rgba);
     }
+    assert!(frames[0] != frames[1], "切换缩略图后屏幕内容没有变化");
 
     fn read_texture(app: &mut App, target: Handle<Image>) -> Vec<u8> {
         let image = app

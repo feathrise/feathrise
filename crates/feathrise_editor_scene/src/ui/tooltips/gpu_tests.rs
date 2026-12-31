@@ -8,11 +8,12 @@ use super::*;
 use crate::authoring::EditorAuthoringSession;
 use crate::components::SceneEditorRoot;
 use crate::resources::{SceneEditorNumericScrubMouseGuard, SceneEditorSettingsState, SceneEditorState};
-use crate::types::EditorAction;
+use crate::types::{EditorAction, EditorLayoutAction};
+use crate::ui::test_support::provide_gpu_pointer;
 use crate::ui::theme as colors;
 use bevy::ecs::system::RunSystemOnce;
 use bevy::input::ButtonState;
-use bevy::input::mouse::MouseButtonInput;
+use bevy::picking::hover::Hovered;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::text::TextLayoutInfo;
@@ -31,6 +32,8 @@ struct TestSurface {
     camera: Entity,
     target: Handle<Image>,
     dpi: f32,
+    pointer: Option<Vec2>,
+    button: Option<ButtonState>,
 }
 
 #[derive(Component, Clone, Default)]
@@ -52,18 +55,19 @@ fn test_scene() -> impl Scene {
     }
 }
 
-/// 离屏图不创建系统窗口；仅在官方命中调用期间临时把同一UI相机指向测试窗口。
-fn official_hover(world: &mut World) {
-    let camera = world.resource::<TestSurface>().camera;
-    let window = world.resource::<TestSurface>().window;
-    let target = world
-        .get::<bevy::camera::RenderTarget>(camera)
-        .unwrap()
-        .clone();
-    *world.get_mut::<bevy::camera::RenderTarget>(camera).unwrap() =
-        bevy::camera::RenderTarget::Window(bevy::window::WindowRef::Entity(window));
-    world.run_system_once(bevy::ui::ui_focus_system).unwrap();
-    *world.get_mut::<bevy::camera::RenderTarget>(camera).unwrap() = target;
+/// 只有拾取阶段使用测试窗口。连续帧内维持同一鼠标位置，使悬停延迟和裁剪走生产系统。
+fn provide_pointer(world: &mut World) {
+    let mut surface = world.resource_mut::<TestSurface>();
+    let Some(point) = surface.pointer else { return; };
+    let (window, camera) = (surface.window, surface.camera);
+    let button = surface.button.take().map(|state| (MouseButton::Left, state));
+    provide_gpu_pointer(world, window, camera, point, button);
+}
+
+fn restore_target(surface: Res<TestSurface>, mut targets: Query<&mut bevy::camera::RenderTarget>) {
+    if surface.pointer.is_some() {
+        *targets.get_mut(surface.camera).unwrap() = surface.target.clone().into();
+    }
 }
 
 fn set_test_dpi(surface: Res<TestSurface>, mut cameras: Query<&mut Camera>) {
@@ -115,16 +119,16 @@ fn target(app: &mut App, action: TooltipAction) -> Entity {
 
 fn hover(app: &mut App, target: Entity) {
     let point = bounds(app, target).center();
-    let window = app.world().resource::<TestSurface>().window;
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(point.as_dvec2()));
+    app.world_mut().resource_mut::<TestSurface>().pointer = Some(point);
     frames(app, 6);
+    let disabled = app.world().get::<bevy::ui::InteractionDisabled>(target).is_some();
+    assert!(app.world().get::<Hovered>(target).unwrap().get(), "实际拾取未命中 {target:?}，位置 {point:?}");
     assert_eq!(
-        app.world().get::<UiInteraction>(target),
-        Some(&UiInteraction::Hovered)
+        *app.world().get::<UiInteraction>(target).unwrap(),
+        if disabled { UiInteraction::None } else { UiInteraction::Hovered },
+        "禁用按钮仍应提供说明，但不能恢复可点击的交互态"
     );
+    assert_eq!(app.world().resource::<resources::EditorTooltipState>().target, Some(target));
     let popup = entity::<TooltipPopup>(app);
     assert_eq!(
         app.world().get::<Node>(popup).unwrap().display,
@@ -243,9 +247,7 @@ fn snapshot(app: &mut App, name: &str) {
         }
         assert!(matching >= 2, "禁用文字必须由渲染提取采用当前主题：{name}");
     }
-    let output =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation");
-    std::fs::create_dir_all(&output).unwrap();
+    let output = crate::gpu::gpu_snapshot_dir(".local/validation");
     image::RgbaImage::from_raw(width, height, bytes)
         .unwrap()
         .save(output.join(name))
@@ -326,7 +328,8 @@ fn tooltip_gpu_actual_hover_clipping_three_themes_and_scaled_roots() {
             .after(feathrise_editor_ui::EditorUiSystemSet::NumericInput),
     ); // 与正式F12一致：通用按钮三态先更新，作者禁用与选中态最后回显。
     crate::ui::theme::install(&mut app);
-    app.add_systems(PreUpdate, official_hover.after(bevy::ui::UiSystems::Focus));
+    app.add_systems(First, provide_pointer.before(bevy::picking::PickingSystems::Input))
+        .add_systems(PreUpdate, restore_target.after(feathrise_editor_ui::UiInteractionSystems::Sync));
     app.add_systems(
         PostUpdate,
         set_test_dpi.before(bevy::ui::UiSystems::Prepare),
@@ -358,10 +361,20 @@ fn tooltip_gpu_actual_hover_clipping_three_themes_and_scaled_roots() {
         camera,
         target: target_image,
         dpi: 1.0,
+        pointer: None,
+        button: None,
     });
     app.world_mut()
         .run_system_once::<_, (), _>(test_scene.spawn())
         .unwrap();
+    // 离屏夹具没有宿主字体绑定。顶栏和提示池同用 SDK 内嵌中文字体，仍走正式排版和提取。
+    let world = app.world_mut();
+    let font = world.resource_mut::<Assets<Font>>().add(Font::from_bytes(
+        feathrise_runtime::app::default_font::DEFAULT_FONT_BYTES.to_vec(),
+    ));
+    for mut text in world.query::<&mut TextFont>().iter_mut(world) {
+        text.font = font.clone().into();
+    }
     let root = entity::<SceneEditorRoot>(&mut app);
     app.world_mut()
         .entity_mut(root)
@@ -382,10 +395,23 @@ fn tooltip_gpu_actual_hover_clipping_three_themes_and_scaled_roots() {
     frames(&mut app, 12);
     app.world_mut().resource_mut::<Time<Virtual>>().pause();
     let world = app.world_mut();
-    assert_eq!(
-        world.query::<&EditorTooltipTarget>().iter(world).count(),
-        15 // 新建场景及其提示已迁入场景浏览器；本夹具只构造顶栏与视口工具条。
-    );
+    // 逐个核对顶栏布局槽、独立启动按钮与视图工具，不允许缺失项被多出的其他控件抵消。
+    let expected = [
+        TooltipAction::Editor(EditorAction::Save), TooltipAction::Editor(EditorAction::Undo),
+        TooltipAction::Editor(EditorAction::Redo), TooltipAction::Editor(EditorAction::Close),
+        TooltipAction::ViewportOptions, TooltipAction::Settings,
+        TooltipAction::Layout(EditorLayoutAction::Content), TooltipAction::Layout(EditorLayoutAction::Inspector),
+        TooltipAction::Layout(EditorLayoutAction::Focus),
+        TooltipAction::Editor(EditorAction::ViewPerspective), TooltipAction::Editor(EditorAction::ViewTop),
+        TooltipAction::Editor(EditorAction::ViewFront), TooltipAction::Editor(EditorAction::ViewSide),
+        TooltipAction::Editor(EditorAction::ToggleOrthographic), TooltipAction::Editor(EditorAction::FocusSelected),
+        TooltipAction::Editor(EditorAction::FrameScene), TooltipAction::Editor(EditorAction::ToggleWindPreview),
+    ];
+    let actual: Vec<_> = world.query::<&EditorTooltipTarget>().iter(world).map(|t| t.0).collect();
+    assert_eq!(actual.len(), expected.len(), "{actual:?}");
+    for action in expected {
+        assert!(actual.contains(&action), "缺少正式提示 {action:?}");
+    }
     assert_eq!(world.query::<&TooltipElement>().iter(world).count(), 4);
     let undo = target(&mut app, TooltipAction::Editor(EditorAction::Undo));
     // 真实空历史由生产样式系统禁用；禁用不妨碍官方悬停和穿透说明。
@@ -497,27 +523,19 @@ fn tooltip_gpu_actual_hover_clipping_three_themes_and_scaled_roots() {
         bounds(&app, popup).contains(bounds(&app, focus).center()),
         "先确认浮层确实覆盖了另一个按钮"
     );
-    let focus_center = bounds(&app, focus).center().as_dvec2();
-    app.world_mut()
-        .get_mut::<Window>(window)
-        .unwrap()
-        .set_physical_cursor_position(Some(focus_center));
-    app.world_mut().write_message(MouseButtonInput {
-        button: MouseButton::Left,
-        state: ButtonState::Pressed,
-        window,
-    });
+    let focus_center = bounds(&app, focus).center();
+    {
+        let mut surface = app.world_mut().resource_mut::<TestSurface>();
+        surface.pointer = Some(focus_center);
+        surface.button = Some(ButtonState::Pressed);
+    }
     frames(&mut app, 1);
     assert_eq!(
         app.world().get::<UiInteraction>(focus),
         Some(&UiInteraction::Pressed),
         "提示不能拦截后方按钮点击"
     );
-    app.world_mut().write_message(MouseButtonInput {
-        button: MouseButton::Left,
-        state: ButtonState::Released,
-        window,
-    });
+    app.world_mut().resource_mut::<TestSurface>().button = Some(ButtonState::Released);
     frames(&mut app, 2);
     let mut input = ButtonInput::default();
     for key in [KeyCode::ControlLeft, KeyCode::ShiftLeft, KeyCode::AltLeft] {
@@ -597,8 +615,9 @@ fn tooltip_gpu_actual_hover_clipping_three_themes_and_scaled_roots() {
                     .query_filtered::<(&TextLayoutInfo, &ComputedNode, &Text, &Node), With<TooltipText>>()
                     .iter(world)
                 {
-                    // Bevy把TextLayoutInfo.size回写为逻辑单位；与物理节点比较时只乘一次实际倍率。
-                    let physical_size = text.size * text.scale_factor;
+                    // Bevy 0.20 的 TextLayoutInfo 和 ComputedNode 都给出物理像素。
+                    // 重复乘 UI 与 DPI 的组合倍率会在放大时误报，在缩小时漏掉真实越界。
+                    let physical_size = text.size;
                     assert!(
                         physical_size.x <= node.size().x + 1.1 && physical_size.y <= node.size().y + 1.1,
                         "宽度={width} 缩放={scale} DPI={dpi} 字形={:?} 节点={:?} 字形倍率={} 显示={:?} 内容={}",

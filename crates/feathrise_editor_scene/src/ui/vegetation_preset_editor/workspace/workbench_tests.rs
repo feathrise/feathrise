@@ -33,8 +33,7 @@ const MESH_SECTIONS: [PresetEditorSection; 4] = [
     PresetEditorSection::MeshCollision,
 ];
 
-#[path = "../../../../../feathrise_editor_ui/tests/support/render.rs"]
-mod gpu;
+use crate::gpu;
 
 #[test]
 #[ignore = "显式渲染草叶与Mesh植被的真实预设分区，不加载模型或写作者文件"]

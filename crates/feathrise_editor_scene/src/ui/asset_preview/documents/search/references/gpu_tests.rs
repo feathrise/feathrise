@@ -63,7 +63,7 @@ fn menu_click(app: &mut App, window: Entity, camera: Entity, entity: Entity, but
 
 fn assert_reference_pixels(app: &mut App, filename: &str) {
     // CPU文字/裁剪正常仍可能漏绘；读取实际GPU快照，检查顶部、中间和底部引用行。
-    let path = super::super::super::tests::gpu_snapshot_dir().join(filename);
+    let path = crate::gpu::gpu_snapshot_dir(".local/validation").join(filename);
     let image = image::open(path).unwrap().to_rgba8();
     let world = app.world_mut();
     let labels = gpu::panel_entities::<SearchLabel>(world);

@@ -118,6 +118,19 @@ fn drive_window_test(world: &mut World) {
         if proof.frame <= proof.since + 12 {
             return;
         }
+        // 与正式窗口交接一致，先提取一帧非活动状态，再使用 Disabled 撤下旧相机。
+        // 直接禁用会让提取查询漏掉旧视图，两个场景相机继续向同一窗口按相同顺序绘制。
+        let outgoing = match proof.phase {
+            1 if proof.output.first_scene_ready.load(Ordering::Acquire) => Some(proof.source),
+            3 => Some(proof.target),
+            4 => Some(proof.source),
+            5 => Some(proof.menu_camera),
+            _ => None,
+        };
+        if let Some(entity) = outgoing && world.get::<Camera>(entity).unwrap().is_active {
+            world.get_mut::<Camera>(entity).unwrap().is_active = false;
+            return;
+        }
         match proof.phase {
             0 => {
                 let camera = world
@@ -160,6 +173,7 @@ fn drive_window_test(world: &mut World) {
                 assert_geometry(world, &proof);
                 world.entity_mut(proof.target).insert(Disabled);
                 world.entity_mut(proof.source).remove::<Disabled>();
+                world.get_mut::<Camera>(proof.source).unwrap().is_active = true;
             }
             4 => {
                 assert_geometry(world, &proof);
@@ -182,6 +196,7 @@ fn drive_window_test(world: &mut World) {
                 world.get_mut::<Node>(proof.root).unwrap().display = Display::Flex;
                 world.get_mut::<Node>(proof.menu_root).unwrap().display = Display::None;
                 world.entity_mut(proof.source).remove::<Disabled>();
+                world.get_mut::<Camera>(proof.source).unwrap().is_active = true;
                 world.entity_mut(proof.menu_camera).insert(Disabled);
             }
             6 => {
@@ -228,6 +243,10 @@ fn gpu_editor_ui_keeps_chinese_button_geometry_through_scene_camera_handoff_and_
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
+            .set(bevy::asset::AssetPlugin {
+                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into(),
+                ..default()
+            })
             .set(WinitPlugin {
                 run_on_any_thread: true,
                 ..default()

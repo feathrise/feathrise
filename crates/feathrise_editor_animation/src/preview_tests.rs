@@ -1,5 +1,8 @@
 //! 骨架层级和旋转边界回归；曲线插值由作者数据模块的共享测试覆盖。
 
+#[path = "../../feathrise_editor_ui/tests/support/snapshot.rs"]
+mod snapshot;
+
 use bevy::camera::visibility::RenderLayers;
 use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_ASSET_PREVIEW_LAYER;
 use feathrise_editor_ui::UiInteraction;
@@ -593,7 +596,7 @@ fn gpu_preview(mode: GpuPreview) {
     let bound = mode == GpuPreview::Bound;
     let embedded = mode == GpuPreview::Embedded;
     let asset = if embedded { "skinned_animated_rig.glb" } else { "animated_rig.glb" };
-    let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let output_dir = snapshot::gpu_snapshot_dir("target");
     let asset_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/animation_preview")
         .canonicalize()
@@ -785,7 +788,7 @@ fn gpu_preview(mode: GpuPreview) {
     }
     wait_gpu_pose(&mut app, 0.0, &gltf);
     if mode == GpuPreview::SelectedJoint {
-        verify_selected_joint(&mut app, camera, target, &gltf, &document, &workspace);
+        verify_selected_joint(&mut app, camera, target, &gltf, &document, &output_dir);
         return;
     }
     assert_eq!(
@@ -860,12 +863,11 @@ fn gpu_preview(mode: GpuPreview) {
     );
     let middle = read_gpu_preview(&mut app, target, Some(&first), mode);
     assert_eq!(super::super::pose::animation_overlay_submitted(app.world()), !bound);
-    let output = workspace.join(match mode {
-        GpuPreview::Bound => "target/animation-character-preview.png",
-        GpuPreview::Embedded => "target/animation-embedded-preview.png",
-        _ => "target/animation-skeleton-preview.png",
+    let output = output_dir.join(match mode {
+        GpuPreview::Bound => "animation-character-preview.png",
+        GpuPreview::Embedded => "animation-embedded-preview.png",
+        _ => "animation-skeleton-preview.png",
     });
-    std::fs::create_dir_all(output.parent().unwrap()).unwrap();
     let mut rgba = middle;
     for pixel in rgba.chunks_exact_mut(4) {
         pixel.swap(0, 2);
@@ -884,7 +886,7 @@ fn verify_selected_joint(
     target: Handle<Image>,
     gltf: &Handle<Gltf>,
     document: &AnimationDocument,
-    workspace: &Path,
+    output_dir: &Path,
 ) {
     use feathrise_editor_animation_model::{gizmo::GizmoCamera, skeleton::JointGlyph, types::{PoseGizmo, PoseTool}};
     let node = document
@@ -970,7 +972,7 @@ fn verify_selected_joint(
             for p in rgba.chunks_exact_mut(4) {
                 p.swap(0, 2);
             }
-            let path = workspace.join("target/animation-selection-edge-on.png");
+            let path = output_dir.join("animation-selection-edge-on.png");
             image::RgbaImage::from_raw(512, 512, rgba)
                 .unwrap()
                 .save(&path)

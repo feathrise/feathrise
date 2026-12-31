@@ -360,6 +360,8 @@ fn production_project_browser_gpu_navigates_project_assets_and_opens_source() {
         .insert_resource(bevy::time::TimeUpdateStrategy::ManualDuration(Duration::from_millis(16)))
         .insert_resource(feathrise_editor_animation::scenes())
         .insert_resource(feathrise_editor_audio::scenes())
+        // 文档系统在有 RenderApp 时装配分镜缩略图。轻量工作台沿用正式视口的相机工厂，不启动场景视口。
+        .insert_resource(feathrise_editor_viewport_session::OFFSCREEN_CAMERA)
         .add_plugins((feathrise_editor_ui::EditorUiPlugin,
             feathrise_editor_documents::DocumentsEditorPlugin,
             feathrise_editor_weights::WeightPanelPlugin, feathrise_editor_rigging::RigPanelPlugin, EmptyWorkbenchPlugin))

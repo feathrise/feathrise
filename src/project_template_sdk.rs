@@ -1,4 +1,4 @@
-//! 新建工程的 SDK 来源；引擎版本和八项补丁一同绑定到所选 SDK。
+//! 新建工程的 SDK 来源；源码开发还继承当前编辑器启用的本机渲染补丁。
 
 use super::manifest::{self, GitPin, PATCHES, scene_registry_sdk_version};
 use serde::Deserialize;
@@ -47,7 +47,7 @@ enum SourceConfiguration {
 
 #[derive(PartialEq, Eq)]
 pub(super) enum SdkSource {
-    Path { root: PathBuf, patches: PathBuf },
+    Path { root: PathBuf, patches: PathBuf, packages: Vec<(&'static str, &'static str)> },
     Git { sdk: GitPin, patches: GitPin },
     Registry { version: String, patches: GitPin },
 }
@@ -77,7 +77,7 @@ impl SdkSource {
         if configuration.format != 1 {
             return Err(format!("SDK 来源配置版本不支持：{}", configuration.format));
         }
-        Self::from_source(configuration.source, file)
+        Self::from_source(configuration.source, file, None)
     }
 
     fn from_editor(editor: &Path) -> Result<Option<Self>, String> {
@@ -98,9 +98,9 @@ impl SdkSource {
         let patch_root = first_patch.parent().ok_or("本地补丁缺少所在目录")?;
         let source = Self::from_source(SourceConfiguration::Path {
             path: super::toml_path(&root)?, patch_path: Some(super::toml_path(patch_root)?),
-        }, &file)?;
+        }, &file, Some(patches))?;
         // 不允许工程只覆盖部分补丁，或新建时悄悄换成编辑器未采用的同名仓库。
-        for (package, directory) in PATCHES {
+        for &(package, directory) in source.patch_entries() {
             if local_path(package)? != patch_root.join(directory).canonicalize().map_err(|error| error.to_string())? {
                 return Err(format!("本地联调的 {package} 不属于同一补丁仓：{}", file.display()));
             }
@@ -108,7 +108,7 @@ impl SdkSource {
         Ok(Some(source))
     }
 
-    fn from_source(source: SourceConfiguration, file: &Path) -> Result<Self, String> {
+    fn from_source(source: SourceConfiguration, file: &Path, editor_patches: Option<&Value>) -> Result<Self, String> {
         match source {
             SourceConfiguration::Path { path, patch_path } => {
                 let configuration_root = file.parent().ok_or("SDK 配置缺少所在目录")?;
@@ -150,7 +150,14 @@ impl SdkSource {
                     }
                     None => root.with_file_name("feathrise_patches"),
                 }.canonicalize().map_err(|error| format!("补丁仓本地目录不可读：{error}"))?;
-                for (package, directory) in PATCHES {
+                // 仅跟随编辑器实际启用的补丁。目录存在不代表启用，显式配方与发行模板沿用原八项。
+                let mut packages = PATCHES.to_vec();
+                for name in ["bevy_mesh", "bevy_pbr"] {
+                    if editor_patches.is_some_and(|table| table.get(name).is_some()) {
+                        packages.push((name, name));
+                    }
+                }
+                for &(package, directory) in &packages {
                     let patch = patches.join(directory);
                     let actual = patch.canonicalize().map_err(|error| {
                         format!("SDK 补丁 {package} 目录不可读：{error}")
@@ -160,7 +167,7 @@ impl SdkSource {
                     }
                     validate_package(&actual, package)?;
                 }
-                Ok(Self::Path { root, patches })
+                Ok(Self::Path { root, patches, packages })
             }
             SourceConfiguration::Git { git, rev, tag, patch_git, patch_rev, patch_tag, bevy_version } => {
                 validate_bevy(bevy_version.as_deref())?;
@@ -184,9 +191,16 @@ impl SdkSource {
         }
     }
 
+    fn patch_entries(&self) -> &[(&'static str, &'static str)] {
+        match self {
+            Self::Path { packages, .. } => packages,
+            _ => &PATCHES,
+        }
+    }
+
     pub(super) fn apply_template(&self, source: &str) -> Result<String, String> {
         let mut patches = Map::new();
-        for (package, directory) in PATCHES {
+        for &(package, directory) in self.patch_entries() {
             patches.insert(package.into(), Value::Table(self.dependency(Some(directory))?));
         }
         manifest::apply_template(source, self.dependency(None)?, patches)

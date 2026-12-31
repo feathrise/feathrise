@@ -55,9 +55,7 @@ fn snapshot(app: &mut App, target: Handle<Image>, name: &str) -> Vec<u8> {
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/mesh-edit-validation");
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = crate::gpu::gpu_snapshot_dir("target/mesh-edit-validation");
     image::RgbaImage::from_raw(WIDTH, HEIGHT, bytes.clone())
         .unwrap()
         .save(directory.join(name))

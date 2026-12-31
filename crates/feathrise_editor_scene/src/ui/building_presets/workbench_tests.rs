@@ -36,8 +36,7 @@ const SECTIONS: [BuildingPresetSection; 4] = [
     BuildingPresetSection::Connections,
 ];
 
-#[path = "../../../../feathrise_editor_ui/tests/support/render.rs"]
-mod gpu;
+use crate::gpu;
 
 #[test]
 #[ignore = "显式渲染四个真实建筑预设分区，不加载三维场景或写作者文件"]

@@ -185,7 +185,10 @@ struct PublicSkinProbePose<'a> {
 
 #[allow(dead_code)]
 trait PublicSkinProbeCompatibility {
-    fn skin_texture_pose(&self, _: MainEntity) -> Option<PublicSkinProbePose<'_>> { None }
+    fn skin_texture_pose(&self, _: MainEntity) -> Option<PublicSkinProbePose<'_>> {
+        // 返回 None 会把缺少补丁误报成 GPU 迟迟未交帧。真实补丁的固有方法仍可正常等待。
+        panic!("本次构建未接入本机 bevy_pbr 蒙皮纹理补丁，请通过专项验收入口使用对应依赖")
+    }
 }
 
 impl PublicSkinProbeCompatibility for SkinUniforms {}

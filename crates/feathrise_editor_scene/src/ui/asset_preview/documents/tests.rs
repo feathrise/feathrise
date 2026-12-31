@@ -1041,10 +1041,6 @@ pub(super) fn gpu_click_action<A: Component + PartialEq>(
     });
 }
 
-#[path = "../../../../../feathrise_editor_ui/tests/support/snapshot.rs"]
-mod snapshot;
-pub(super) use snapshot::gpu_snapshot_dir;
-
 fn gpu_document_sidebar(
     path: &str,
     original: &str,
@@ -2078,9 +2074,7 @@ fn gpu_document_sidebar(
         for pixel in bytes.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
-        // 分库验收可指定独立输出目录，避免覆盖其他会话持有的旧截图；默认路径保持兼容。
-        let output = gpu_snapshot_dir();
-        std::fs::create_dir_all(&output).unwrap();
+        let output = crate::gpu::gpu_snapshot_dir(".local/validation");
         image::RgbaImage::from_raw(width, height, bytes)
             .unwrap()
             .save(output.join(filename))

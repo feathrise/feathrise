@@ -15,6 +15,10 @@ fn render_scene_document_tabs_with_chinese_font() {
     let mut app = App::new();
     app.add_plugins(
         DefaultPlugins
+            .set(bevy::asset::AssetPlugin {
+                file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets").into(),
+                ..default()
+            })
             .set(WinitPlugin {
                 run_on_any_thread: true,
                 ..default()

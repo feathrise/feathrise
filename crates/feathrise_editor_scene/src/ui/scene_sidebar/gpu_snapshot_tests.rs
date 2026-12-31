@@ -158,9 +158,7 @@ fn scene_directory_gpu_snapshot() {
     let font = app.world_mut().resource_mut::<Assets<Font>>().add(Font::from_bytes(
         feathrise_runtime::app::default_font::DEFAULT_FONT_BYTES.to_vec(),
     ));
-    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
-    let output = workspace.join("target/scene-directory-large-arrow-validation");
-    std::fs::create_dir_all(&output).unwrap();
+    let output = crate::gpu::gpu_snapshot_dir("target/scene-directory-large-arrow-validation");
     let (menu_scene, menu_folder) = {
         let index = app.world().resource::<SceneBrowserIndexState>();
         (

@@ -61,7 +61,7 @@ fn button_group(host: Host, actions: &[Action], show_time: bool) -> impl Scene {
     let mut children: Vec<Box<dyn Scene>> = actions.iter()
         .map(|&action| Box::new(button(host, action)) as Box<dyn Scene>).collect();
     if show_time {
-        let min_width = if host == Host::Animation { px(87) } else { Val::Auto };
+        let min_width = if host == Host::Animation { px(80) } else { Val::Auto };
         children.push(Box::new(bsn! { @label(host, Caption::Time) Node { min_width, padding: UiRect::horizontal(px(4)) } }));
     }
     bsn! {
@@ -102,7 +102,8 @@ pub fn playbar(host: Host) -> impl Scene {
 pub fn operations(key_fields: impl Scene) -> impl Scene {
     use Action::*;
     let host = Host::Animation;
-    bsn! { ~{host} ClipSection ~{tool_row()} Node { row_gap: px(3) }
+    // 保留完整按钮和帧号输入宽度，组间距沿用播放栏，避免英文缩放组被单独挤到下一行。
+    bsn! { ~{host} ClipSection ~{tool_row()} Node { column_gap: px(4), row_gap: px(3) }
         Children [
             @button_group(host, &[PreviousPage, NextPage], false)--
             @button_group(host, &[PreviousKey, NextKey, InsertKey, DeleteKeys, Copy, Paste], false)--
@@ -111,10 +112,13 @@ pub fn operations(key_fields: impl Scene) -> impl Scene {
         ] }
 }
 
+// 动画帧尺多两个开合按钮，属性轨还要显示当前标记。窄栏给二者预留一致的标题列。
+const ANIMATION_CAPTION_WIDTH: f32 = 144.0;
+
 fn ruler(host: Host, height: f32) -> impl Scene {
     // 在固定帧尺内给通道名留出弹性宽度。两个开合按钮不随行滚动，也不增加帧尺高度。
     let heading: Box<dyn Scene> = match host {
-        Host::Animation => Box::new(bsn! { @timeline::caption_cell() Node { column_gap: px(2) }
+        Host::Animation => Box::new(bsn! { @timeline::caption_cell() Node { min_width: px(ANIMATION_CAPTION_WIDTH), column_gap: px(2) }
             Children [
                 Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), overflow: Overflow::clip_x() }
                 Children [@label(host, Caption::ActiveChannel)]--
@@ -143,6 +147,7 @@ fn row_button(host: Host, slot: usize, disclosure: bool) -> impl Scene {
 }
 
 pub(super) fn row(host: Host, slot: usize) -> impl Scene {
+    let caption_width = if host == Host::Animation { ANIMATION_CAPTION_WIDTH } else { 111.0 };
     let selection = bsn! { ~{host} ~{SelectionBox(slot)} Pickable::IGNORE ~{FocusPolicy::Pass}
         Node { display: Display::None, position_type: PositionType::Absolute, top: px(0), height: percent(100), border: px(1) }
         BackgroundColor(Color::srgba(0.3, 0.65, 0.95, 0.2)) BorderColor::all(Color::srgb(0.3, 0.65, 0.95)) };
@@ -153,7 +158,8 @@ pub(super) fn row(host: Host, slot: usize) -> impl Scene {
             @timeline::key_marker_scene(host == Host::Cinematic || slot == 0 || key == 0) }) as Box<dyn Scene>
     }));
     bsn! { ~{host} ~{Row(slot)} @timeline::channel_row_shell()
-        Children [@timeline::channel_caption_controls(row_button(host, slot, true), row_button(host, slot, false))--
+        Children [@timeline::channel_caption_controls(row_button(host, slot, true), row_button(host, slot, false))
+            Node { min_width: px(caption_width) }--
             ~{host} ~{Lane(Some(slot))} @timeline::panel_lane(host, contents)] }
 }
 

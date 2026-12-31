@@ -30,8 +30,7 @@ const SECTIONS: [SurfaceSection; 3] = [
     SurfaceSection::Mapping,
 ];
 
-#[path = "../../../../feathrise_editor_ui/tests/support/render.rs"]
-mod gpu;
+use crate::gpu;
 
 #[test]
 #[ignore = "显式渲染三个真实地表预设分区，不加载派生贴图或写作者文件"]

@@ -1053,6 +1053,8 @@ label.insert-pose	插入姿势	Insert Pose
 label.restore-pose	还原姿势	Restore Pose
 label.bind-selected-model	绑定所选模型	Bind Selected Model
 label.skeleton-only	仅骨架	Skeleton Only
+animation.binding.end	结束动作预览	End Clip Preview
+animation.binding.hint	在资产列表选角色，再绑定预览	Select a character in Assets, then bind it for preview.
 label.channels-keyframes	通道 / 关键帧	Channels / Keyframes
 label.previous-channel	前通道	Previous Channel
 label.next-channel	后通道	Next Channel

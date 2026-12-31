@@ -180,6 +180,48 @@ fn development_inherits_cargo_override_and_packaged_template_keeps_its_selected_
 }
 
 #[test]
+fn development_inherits_only_enabled_render_patches_from_the_same_checkout() {
+    let fixture = Fixture::new();
+    let local = fixture.local_cargo();
+    let base = fs::read_to_string(&local).unwrap();
+    let write_patch = |repo: &str, name: &str| {
+        let directory = fixture.root.join(repo).join(name);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(directory.join("Cargo.toml"), format!("[package]\nname='{name}'\nversion='0.20.1'\n")).unwrap();
+    };
+    write_patch("feathrise_patches", "bevy_mesh");
+    write_patch("feathrise_patches", "bevy_pbr");
+    let load = || SdkSource::load(&fixture.editor, Some(&fixture.editor));
+    for enabled in [&[][..], &["bevy_pbr"], &["bevy_mesh"], &["bevy_mesh", "bevy_pbr"]] {
+        let mut config = base.clone();
+        for name in enabled {
+            config.push_str(&format!("{name}={{path='../feathrise_patches/{name}'}}\n"));
+        }
+        fs::write(&local, &config).unwrap();
+        let value = generated(&load().unwrap().unwrap());
+        let patches = value["patch"]["crates-io"].as_table().unwrap();
+        assert_eq!(patches.len(), PATCHES.len() + enabled.len());
+        for &name in enabled {
+            let expected = super::super::toml_path(&fixture.root.join("feathrise_patches").join(name)).unwrap();
+            assert_eq!(patches[name]["path"].as_str(), Some(expected.as_str()));
+        }
+        assert_eq!(fs::read_to_string(&local).unwrap(), config);
+    }
+
+    // 显式包含旧配置文件时同样继承两项；显式 sdk-source.toml 则独立选择来源。
+    let legacy = fixture.editor.join(".cargo/local-sdk.toml");
+    fs::rename(local, &legacy).unwrap();
+    fs::write(fixture.editor.join(".cargo/config.toml"), "include=['local-sdk.toml']\n").unwrap();
+    assert_eq!(generated(&load().unwrap().unwrap())["patch"]["crates-io"].as_table().unwrap().len(), 10);
+    write_patch("other", "bevy_pbr");
+    fs::write(&legacy, format!("{base}bevy_pbr={{path='../other/bevy_pbr'}}\n")).unwrap();
+    let error = load().err().unwrap();
+    assert!(error.contains("bevy_pbr 不属于同一补丁仓"), "{error}");
+    fixture.config("kind='path'\npath='../feathrise_runtime'");
+    assert_eq!(generated(&load().unwrap().unwrap())["patch"]["crates-io"].as_table().unwrap().len(), PATCHES.len());
+}
+
+#[test]
 fn incomplete_or_missing_development_source_never_falls_back_to_the_public_sdk() {
     let fixture = Fixture::new();
     let local = fixture.local_cargo();

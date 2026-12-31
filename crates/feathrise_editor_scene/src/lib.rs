@@ -3,6 +3,11 @@
 //! 场景作者文件写入`assets/scenes`；资产文本编辑仅在显式保存时写回当前assets内源文件。
 //! 正式运行时继续通过原AssetServer热加载路径读取同一份数据。
 
+// 工作台、动画与文档专项共用离屏测试宿主和截图路径，普通构建不装配。
+#[cfg(test)]
+#[path = "../../feathrise_editor_ui/tests/support/render.rs"]
+mod gpu;
+
 mod asset_catalog; // 有界后台扫描assets目录，不在帧关键路径同步遍历磁盘。
 mod authoring; // 新建场景、原子文件写入与Rust白模GLB构建。
 mod components; // UI、离屏视口和作者预览实体marker。

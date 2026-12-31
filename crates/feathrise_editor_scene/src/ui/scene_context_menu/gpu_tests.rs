@@ -49,9 +49,7 @@ fn snapshot(app: &mut App, target: Handle<Image>, name: &str) {
     for pixel in bytes.chunks_exact_mut(4) {
         pixel.swap(0, 2);
     }
-    let directory =
-        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.local/validation");
-    std::fs::create_dir_all(&directory).unwrap();
+    let directory = crate::gpu::gpu_snapshot_dir(".local/validation");
     image::RgbaImage::from_raw(1280, 720, bytes)
         .unwrap()
         .save(directory.join(name))

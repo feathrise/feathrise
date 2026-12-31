@@ -36,8 +36,14 @@ fn label(text: &str, kind: AnimationLabel) -> impl Scene {
 }
 
 pub(super) fn button(text: &str, action: AnimationAction) -> impl Scene {
+    // 姿势行和插值组与帧框共享宽度。保留按钮行高和完整文字，避免还原按钮单独换行挤掉一条轨道。
+    let padding = match action {
+        AnimationAction::InsertPose | AnimationAction::ToggleSkeletonTools | AnimationAction::ResetPose
+            | AnimationAction::CycleInterpolation => 2,
+        _ => 6,
+    };
     bsn! { InteractionButton ~{AnimationButton { action, binding: 0 }}
-        Node { height: px(timeline::CONTROL_HEIGHT), padding: UiRect::horizontal(px(6)), flex_shrink: 0.0,
+        Node { height: px(timeline::CONTROL_HEIGHT), padding: UiRect::horizontal(px(padding)), flex_shrink: 0.0,
             align_items: AlignItems::Center, justify_content: JustifyContent::Center,
             border: px(1), border_radius: BorderRadius::all(px(2)) }
         BackgroundColor(colors::SLOT_BG) BorderColor::all(colors::COPPER_BORDER_WEAK)
@@ -61,8 +67,9 @@ fn bind_status() -> impl Scene {
 }
 
 fn numeric_slot(field: AnimationNumericField) -> impl Scene {
+    let width = if matches!(field, AnimationNumericField::Range(_)) { 88 } else { 90 };
     bsn! { ~{AnimationNumericSlot(field)}
-        Node { min_width: px(90), height: px(timeline::CONTROL_HEIGHT), flex_grow: 1.0, flex_basis: px(90) }
+        Node { min_width: px(width), height: px(timeline::CONTROL_HEIGHT), flex_grow: 1.0, flex_basis: px(width) }
     }
 }
 
@@ -95,9 +102,10 @@ fn clip_header() -> impl Scene {
     let help = feathrise_editor_ui::localization::EditorLocale::Chinese.text("help.animation-timeline");
     bsn! {
         Node { width: percent(100), min_width: px(0), flex_shrink: 0.0,
-            align_items: AlignItems::Center, column_gap: px(5), row_gap: px(3), flex_wrap: FlexWrap::Wrap }
+            align_items: AlignItems::Center, column_gap: px(3), row_gap: px(3), flex_wrap: FlexWrap::Wrap }
         Children [
-            Node { min_width: px(143), flex_basis: px(0), flex_grow: 1.0, column_gap: px(3), align_items: AlignItems::Center }
+            // 保留一行片段名以及中英文的动作管理按钮；右侧编辑、帮助和关闭仍按原尺寸显示。
+            Node { min_width: px(198), flex_basis: px(0), flex_grow: 1.0, column_gap: px(3), align_items: AlignItems::Center }
             Children [
             ~{InlinePropertyHost(PropertySection::Clips)}
             Node { min_width: px(0), max_width: px(160), height: px(timeline::CONTROL_HEIGHT), flex_grow: 1.0, flex_basis: px(0), overflow: Overflow::clip() }
@@ -113,8 +121,8 @@ fn clip_header() -> impl Scene {
         --
             @timeline::panel::playbar(Host::Animation)
         --
-            Node { min_width: px(143), flex_basis: px(0), flex_grow: 1.0, justify_content: JustifyContent::FlexEnd,
-                align_items: AlignItems::Center, column_gap: px(5) }
+            Node { min_width: px(134), flex_basis: px(0), flex_grow: 1.0, justify_content: JustifyContent::FlexEnd,
+                align_items: AlignItems::Center, column_gap: px(2) }
             Children [
             super::docking::ClipEditHost Node { width: px(88), height: px(timeline::CONTROL_HEIGHT) }--
             Node { width: px(18), height: px(18) }
@@ -145,11 +153,11 @@ fn clip_tools() -> impl Scene {
         Children [
             @wrap_row() Node { width: percent(100), column_gap: px(2), flex_shrink: 0.0 }
             Children [
-                // 名称只用这一行的剩余宽度，切换到长骨骼名不能挤走右侧的还原按钮。
-                @property_home(PropertySection::Pose) Node { flex_basis: px(150), flex_grow: 1.0, max_width: px(230) }
+                // 名称自带节点或骨骼类型，不再统一画骨骼图标。两枚导航键固定，长名称只取行内余量。
+                @property_home(PropertySection::Pose) Node { flex_basis: px(116), flex_grow: 1.0, max_width: px(230) }
                 Children [
-                    ~{PropertySection::Pose} @wrap_row() Node { width: percent(100), flex_wrap: FlexWrap::NoWrap }
-                    Children [@icon(Icon::Bone, timeline::MUTED)--
+                    ~{PropertySection::Pose} @wrap_row() Node { width: percent(100), column_gap: px(2), flex_wrap: FlexWrap::NoWrap }
+                    Children [
                         Node { flex_grow: 1.0, flex_basis: px(0), min_width: px(0), overflow: Overflow::clip_x() }
                         Children [@label("", AnimationLabel::Bone)]--
                         @step_button(AnimationAction::PreviousBone, Icon::Up, "上一节点")--
@@ -157,14 +165,14 @@ fn clip_tools() -> impl Scene {
                 ]--
                 AnimationWriteControls ~{feathrise_editor_ui::EditorChecked(false)} InteractionButton
                 ~{AnimationButton { action: AnimationAction::ToggleAutoKey, binding: 0 }}
-                ~{timeline::control_node(Host::Animation, false)} Node { column_gap: px(4) }
+                ~{timeline::control_node(Host::Animation, false)} Node { column_gap: px(3), padding: UiRect::horizontal(px(2)) }
                 BackgroundColor(timeline::CONTROL_BG) BorderColor::all(timeline::GRID)
                 Children [@feathrise_editor_ui::check_indicator()-- @label("", AnimationLabel::Button(AnimationAction::ToggleAutoKey))]--
                 AnimationWriteControls @button("插入姿势", AnimationAction::InsertPose)--
                 ~{AnimationWriteControls::Skeleton} @button("骨架工具", AnimationAction::ToggleSkeletonTools)--
                 @numeric_slot(AnimationNumericField::Range(ClipFrameField::Frame))--
                 @numeric_slot(AnimationNumericField::Range(ClipFrameField::EndFrame))--
-                ClipNavigation @wrap_row() Node { flex_shrink: 0.0 }
+                ClipNavigation @wrap_row() Node { flex_shrink: 0.0, column_gap: px(2) }
                 Children [@label("", AnimationLabel::ClipSummary) Node { min_width: px(72) }--
                     @step_button(AnimationAction::PreviousClip, Icon::PreviousFrame, "前动作")--
                     @step_button(AnimationAction::NextClip, Icon::NextFrame, "后动作")]--
@@ -269,13 +277,13 @@ fn rig_tools() -> impl Scene {
 
 fn key_fields() -> impl Scene {
     // 中间组接收翻页、剪贴板与缩放按钮之间的余量，帧号参与首轮测宽，避免单独掉到下一行。
-    bsn! { AnimationWriteControls @wrap_row() Node { flex_grow: 1.0, flex_shrink: 0.0 }
+    bsn! { AnimationWriteControls @wrap_row() Node { flex_grow: 1.0, flex_shrink: 0.0, column_gap: px(2) }
         Children [
             @label("", AnimationLabel::Interpolation)--
             @button("LINEAR", AnimationAction::CycleInterpolation)--
             @super::curve_editor::tools()--
             // 变换在属性栏输入，这里只移动所选关键帧。
-            @numeric_slot(AnimationNumericField::Frame) Node { width: px(102), flex_basis: Val::Auto, flex_grow: 0.0 }
+            @numeric_slot(AnimationNumericField::Frame) Node { width: px(100), flex_basis: Val::Auto, flex_grow: 0.0 }
         ]
     }
 }

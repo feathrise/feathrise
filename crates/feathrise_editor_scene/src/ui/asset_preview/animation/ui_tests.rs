@@ -406,12 +406,13 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
         winit::WinitPlugin,
     };
     let source = Source::new();
-    for (width, height, name, formal_parent) in [
+    use feathrise_editor_ui::localization::EditorLocale::{Chinese, English};
+    for ((width, height, name, formal_parent), locale) in [
         (960_u32, 640_u32, "wide", false),
         (336, 900, "narrow", false),
         (960, 640, "combined", true),
         (760, 640, "docked", false),
-    ] {
+    ].into_iter().flat_map(|layout| [Chinese, English].map(|locale| (layout, locale))) {
         let mut app = App::new();
         app.add_plugins(
             DefaultPlugins
@@ -433,6 +434,7 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
         )
         .add_plugins(feathrise_editor_ui::EditorUiPlugin)
         .insert_resource(feathrise_editor_ui::EditorPalette::neutral_gray())
+        .insert_resource(locale)
         .insert_resource(source.state());
         select_source(&mut app, &source);
         if name == "docked" {
@@ -548,20 +550,17 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
         let rows = world.query_filtered::<&ComputedNode, With<Channels>>().single(world).unwrap().size().y;
         assert!(rows >= feathrise_editor_core::animation_timeline::ROW_HEIGHT * 2.,
             "{name}动画面板需要保留骨骼及其轨道两行，当前 {rows} 像素");
+        let summary = if locale == English { "1/1 · 1.13s" } else { "1/1 · 1.13秒" };
         let mut summaries = 0;
         for (text, node, layout) in world.query::<(&Text, &ComputedNode, &bevy::text::TextLayoutInfo)>().iter(world) {
-            if text.as_str() == "双手剑 测试动作" || text.as_str() == "1/1 · 1.13秒" {
+            if text.as_str() == "双手剑 测试动作" || text.as_str() == summary {
                 let lines = layout.glyphs.iter().map(|glyph| glyph.line_index + 1).max().unwrap_or_default();
                 assert!(node.size().x >= 72. && lines == 1,
                     "{name}片段名称和时长应各占一行：{text:?}，宽 {}，共 {lines} 行", node.size().x);
                 summaries += 1;
             }
         }
-        assert_eq!(summaries, 2);
-        if name == "docked" {
-            // 默认停靠区应能同时放下一个组、三条变换轨和下一行，不能靠挤压行高或裁掉操作栏达成。
-            assert!(rows >= ROW_HEIGHT * 5., "停靠区通道高度仅 {rows}，需要完整显示五行");
-        }
+        assert_eq!(summaries, 2, "{locale:?} {name} 片段名或时长缺失");
         assert!(size.y < height as f32 - 24.0, "{name}正式动画表高度溢出：{size:?}");
         // 内容定高的面板收紧后会低于原来的 250 像素。逐个检查控件范围和裁剪区，确保宽窄布局都可操作。
         let bounds = Rect::from_center_size(world.get::<UiGlobalTransform>(panel).unwrap().translation, size);
@@ -570,8 +569,22 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
             !node.is_empty() && bounds.intersect(rect).size().distance(rect.size()) < 1.0
                 && clip.is_none_or(|clip| clip.contains_point(rect.center()))
         };
+        if name == "narrow" {
+            // 轨道名和当前标记同处窄标题列。即使两个 Text 都还可见，也不能贴成一个词。
+            let mut labels = world.query::<(&Text, &ComputedNode, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>();
+            let mut rect = |key| {
+                let (_, node, transform, _) = labels.iter(world).find(|(text, node, transform, clip)| {
+                    text.as_str() == locale.text(key) && visible(node, transform, *clip)
+                }).unwrap_or_else(|| panic!("{locale:?} 缺少可见的 {key}"));
+                Rect::from_center_size(transform.translation, node.size())
+            };
+            let track = rect("animation.channel.rotation");
+            let active = rect("animation.channel.current");
+            assert!(active.min.x - track.max.x >= 4., "{locale:?} 轨道名与当前标记挤在一起");
+        }
         let mut controls = world.query::<(&AnimationButton, &ComputedNode, &UiGlobalTransform, Option<&bevy::ui::CalculatedClip>)>();
-        for action in [AnimationAction::ToggleAutoKey, AnimationAction::InsertPose, AnimationAction::CycleInterpolation] {
+        for action in [AnimationAction::ToggleAutoKey, AnimationAction::InsertPose, AnimationAction::ToggleSkeletonTools,
+            AnimationAction::ResetPose, AnimationAction::CycleInterpolation] {
             let (_, node, transform, clip) = controls.iter(world).find(|(button, ..)| button.action == action).unwrap();
             assert!(visible(node, transform, clip), "{name}未完整显示 {action:?}");
         }
@@ -656,16 +669,17 @@ fn gpu_animation_editor_wide_and_narrow_formal_bsn_layout() {
             .count();
         assert!(
             light_pixels > 800,
-            "{name}正式BSN没有渲染出足够的中文文字/关键帧：{light_pixels}"
+            "{locale:?} {name}正式BSN没有渲染出足够的文字/关键帧：{light_pixels}"
         );
-        let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("../../target/animation-editor-{name}.png"));
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let suffix = if locale == English { "-en" } else { "" };
+        let path = crate::gpu::gpu_snapshot_dir("target").join(format!("animation-editor-{name}{suffix}.png"));
         image::RgbaImage::from_raw(width, height, pixels)
             .unwrap()
             .save(path)
             .unwrap();
         if name == "docked" {
+            // 保留失败画面，五行完整可见的要求不变，不能靠挤压行高或裁掉操作栏达成。
+            assert!(rows >= ROW_HEIGHT * 5., "{locale:?} 停靠区通道高度仅 {rows}，需要完整显示五行");
             // 压到只剩两条通道和一行按钮时，状态栏确实需要滚动。恢复高度后必须还回滚动槽。
             let compact = size.y - rows + ROW_HEIGHT * 2. - footer_height
                 + feathrise_editor_ui::animation_timeline::CONTROL_HEIGHT;

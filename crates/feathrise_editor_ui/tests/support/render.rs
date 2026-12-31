@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 
 #[path = "snapshot.rs"]
 mod snapshot;
+pub use snapshot::gpu_snapshot_dir;
 
 pub fn app(width: u32, height: u32) -> (App, Entity, Handle<Font>) {
     let mut app = App::new();
@@ -153,8 +154,7 @@ pub fn snapshot(app: &mut App, name: &str) {
         TextureFormat::Rgba8UnormSrgb,
         default(),
     );
-    let output = snapshot::gpu_snapshot_dir();
-    std::fs::create_dir_all(&output).unwrap();
+    let output = gpu_snapshot_dir(".local/validation");
     image
         .try_into_dynamic()
         .unwrap()

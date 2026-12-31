@@ -70,11 +70,11 @@ fn button_label(
         AnimationAction::InsertPose => locale.editor_label("插入姿势").into(),
         AnimationAction::ToggleAutoKey => locale.text("label.auto-key").into(),
         AnimationAction::ResetPose => locale.editor_label("还原姿势").into(),
-        AnimationAction::BindSelectedModel => "绑定所选模型".into(),
-        AnimationAction::UnbindModel if in_place => "结束动作预览".into(),
-        AnimationAction::UnbindModel => "仅骨架".into(),
-        AnimationAction::PreviousClip => "前动作".into(),
-        AnimationAction::NextClip => "后动作".into(),
+        AnimationAction::BindSelectedModel => locale.text("label.bind-selected-model").into(),
+        AnimationAction::UnbindModel if in_place => locale.text("animation.binding.end").into(),
+        AnimationAction::UnbindModel => locale.text("label.skeleton-only").into(),
+        AnimationAction::PreviousClip => locale.text("label.previous-action").into(),
+        AnimationAction::NextClip => locale.text("label.next-action").into(),
         AnimationAction::Reload => locale.editor_label("重载动作").into(),
         AnimationAction::Undo => "撤销".into(),
         AnimationAction::Redo => "重做".into(),
@@ -458,7 +458,7 @@ pub(super) fn sync(
                 if !view.model_status.is_empty() {
                     view.model_status.clone()
                 } else {
-                    "在资产列表选角色，再绑定预览".into()
+                    locale.text("animation.binding.hint").into()
                 }
             }
             AnimationLabel::MorphTarget => morph.map_or_else(String::new, |morph| {

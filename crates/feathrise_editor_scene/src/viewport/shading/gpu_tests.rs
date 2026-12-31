@@ -133,9 +133,7 @@ pub(in crate::viewport) fn read(app: &mut App, target: Handle<Image>) -> Vec<u8>
 }
 pub(in crate::viewport) fn save(bytes: Vec<u8>, size: (u32, u32), name: &str) {
     // 按本次测试进程隔离视口快照，保留先前运行的截图供对照。
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../target/validation").join(format!("viewport-{}", std::process::id()));
-    std::fs::create_dir_all(&path).unwrap();
+    let path = crate::gpu::gpu_snapshot_dir(format!("target/validation/viewport-{}", std::process::id()));
     image::RgbaImage::from_raw(size.0, size.1, bytes)
         .unwrap()
         .save(path.join(name))
