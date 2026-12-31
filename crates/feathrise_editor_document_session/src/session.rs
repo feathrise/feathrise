@@ -1,6 +1,7 @@
 //! 后台读写、按身份采用回执及确认原生输入。
 use super::{components::DocumentSource, io, resources::DocumentState, types::*};
 use feathrise_editor_documents_model::types::DocumentFormat;
+use feathrise_editor_documents_model::session::batch_save::types::{FileReceipt, SaveReply};
 use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool, futures::check_ready},
@@ -46,12 +47,14 @@ fn poll_io(state: &mut DocumentState) -> Option<IoResult> {
     let Some(IoSlot::Save { roots, request }) = state.io.take() else { return None; };
     state.io = Some(IoSlot::Running(IoTaskPool::get().spawn(async move {
         match request {
-            SaveRequest::One { path, generation, revision, disk, pages } => IoResult::Saved {
-                result: io::save_source(&roots, &path, &disk, &pages),
-                path, generation, revision,
-            },
+            SaveRequest::One { ticket, path, generation, revision, disk, pages } => {
+                let result = io::save_source(&roots, &path, &disk, &pages);
+                IoResult::Saved(SaveReply { ticket, roots, files: vec![FileReceipt {
+                    index: 0, key: SourceKey { path, generation }, revision, result,
+                }] })
+            }
             SaveRequest::Batch { ticket, inputs, content } => {
-                IoResult::SavedBatch(super::batch_save::save_sources(ticket, roots, inputs, content).await)
+                IoResult::Saved(super::batch_save::save_sources(ticket, roots, inputs, content).await)
             }
         }
     })));
@@ -76,7 +79,7 @@ pub fn drive_tasks(
         state.saving_batch.clear();
         match result {
             IoResult::Checked(reply) => state.external.ready = Some(reply),
-            IoResult::SavedBatch(reply) => super::batch_save::adopt(&mut state, batch.as_deref_mut(), reply),
+            IoResult::Saved(reply) => super::batch_save::adopt(&mut state, batch.as_deref_mut(), reply),
             IoResult::Loaded(request, result) => {
                 let central = state.active.as_deref() == Some(&request.path);
                 if (sidebar_load && state.sidebar_rules.path.as_deref() == Some(&request.path))
@@ -117,34 +120,6 @@ pub fn drive_tasks(
                         Err(error) => {
                             state.load_error(&request.path, error, central, sidebar_load);
                         }
-                    }
-                }
-            }
-            IoResult::Saved {
-                path,
-                generation,
-                revision,
-                result,
-            } => {
-                // 保存是用户显式发出的文件动作，即使已切资产也要结清原文档，不污染新文档。
-                if let Some(doc) = state
-                    .documents
-                    .iter_mut()
-                    .find(|doc| doc.path == path && doc.generation == generation)
-                {
-                    match result {
-                        Ok(disk) => {
-                            doc.disk = disk;
-                            doc.saved_revision = revision;
-                            doc.external = default();
-                            doc.status = if doc.dirty() {
-                                "已保存提交时的完整文档；之后的新增改动仍为草稿"
-                            } else {
-                                "已保存完整文档"
-                            }
-                            .into();
-                        }
-                        Err(error) => doc.status = error,
                     }
                 }
             }

@@ -1,6 +1,8 @@
 //! 临时文件验证撤销保存点、迟到回执、重载换代与关闭未修改的草稿保护。
 
 use super::super::history::{EditContext, Selection};
+use super::super::project_close::{latest_files, latest_is_batch};
+use feathrise_editor_core::save_report::SaveState;
 use super::*;
 
 #[test]
@@ -133,6 +135,11 @@ fn history_late_save_receipt_does_not_mark_new_branch_clean() {
     let doc = app.world().resource::<DocumentState>().current().unwrap();
     assert_eq!(doc.source_text(), "另一个分支");
     assert!(doc.dirty());
+    assert!(!latest_is_batch(app.world()));
+    let file = &latest_files(app.world()).unwrap()[0];
+    assert_eq!(file.state, SaveState::Written);
+    assert_eq!(file.document.revision, doc.saved_revision);
+    assert_ne!(file.document.revision, doc.content_revision());
     assert_eq!(
         std::fs::read_to_string(fixture.root.join("说明.md")).unwrap(),
         "提交内容"

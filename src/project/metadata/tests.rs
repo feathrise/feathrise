@@ -9,10 +9,10 @@ const PNG: &[u8] = &[
     0, 37, 144, 75, 255, 3, 222, 2, 0, 67, 133, 149, 62, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
 
-struct Fixture(PathBuf);
+pub(crate) struct Fixture(pub(crate) PathBuf);
 
 impl Fixture {
-    fn new(descriptor: &str, bytes: &[u8]) -> Self {
+    pub(crate) fn new(descriptor: &str, bytes: &[u8]) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = std::env::temp_dir().join(format!("feathrise-project-metadata-{}-{}-{}", std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed),
@@ -40,7 +40,10 @@ fn project_metadata_toml_preserves_comments_and_imports_original_icon_bytes() {
     fs::write(&source_image, PNG).unwrap();
     assert_eq!(preview_icon(&source_image).unwrap().size(), bevy::math::UVec2::ONE);
     let edit = || Edit { name: "新\"工程".into(), description: "第一行\n第二行".into(), icon: IconEdit::Import(source_image.clone()) };
-    let (changed, after) = save(&old, &before, edit()).unwrap();
+    let (_, planned) = preview_import(&old, &source_image).unwrap();
+    let (result, publication) = save_report(&old, &before, edit());
+    let (changed, after) = result.unwrap();
+    assert_eq!(publication.descriptor, SaveState::Written);
     assert_eq!(changed.name, "新\"工程");
     assert_eq!(changed.context.name, changed.name);
     assert!(old.same_session(&changed));
@@ -49,17 +52,48 @@ fn project_metadata_toml_preserves_comments_and_imports_original_icon_bytes() {
     let icon = after.metadata.icon.as_ref().unwrap();
     assert!(icon.starts_with("assets/project-branding"));
     let saved_icon = saved_icon_path(&old, icon).unwrap();
+    assert_eq!(planned.as_ref(), Some(&saved_icon));
+    assert_eq!(publication.icon, Some((saved_icon.clone(), SaveState::Written)));
     assert_eq!(fs::read(&saved_icon).unwrap(), PNG);
     let saved = fs::read(fixture.0.join(feathrise_project::DESCRIPTOR_FILE_NAME)).unwrap();
     assert!(saved.starts_with(b"\xef\xbb\xbf"));
     let text = std::str::from_utf8(&saved).unwrap();
     assert!(text.contains(" # 保留标题注释\r\n"));
     assert!(text.contains("[unknown]\r\nkeep = '原格式' # 保留未知内容\r\n"));
-    let (_, repeated) = save(&old, &after, edit()).unwrap();
+    let (result, publication) = save_report(&old, &after, edit());
+    let (_, repeated) = result.unwrap();
+    assert_eq!(publication.descriptor, SaveState::Unchanged);
+    assert_eq!(publication.icon, Some((saved_icon.clone(), SaveState::Unchanged)));
     assert_eq!(repeated.raw.as_ref(), saved);
-    let (_, removed) = save(&old, &after, Edit { name: changed.name, description: String::new(), icon: IconEdit::Remove }).unwrap();
+    let (result, publication) = save_report(&old, &after, Edit {
+        name: changed.name, description: String::new(), icon: IconEdit::Remove,
+    });
+    let (_, removed) = result.unwrap();
+    assert_eq!(publication.descriptor, SaveState::Written);
+    assert!(publication.icon.is_none());
     assert!(removed.metadata.icon.is_none() && removed.metadata.description.is_empty());
     assert_eq!(fs::read(saved_icon).unwrap(), PNG);
+}
+
+#[test]
+fn occupied_icon_target_blocks_descriptor_without_overwriting_either_file() {
+    let source = b"format=1\nid='icon-fixture'\nname='old'\ncargo_manifest='Cargo.toml'\npackage='fixture'\nasset_roots=['assets']\n";
+    let fixture = Fixture::new(feathrise_project::DESCRIPTOR_FILE_NAME, source);
+    let project = crate::project::open(&fixture.0).unwrap();
+    let before = read(&project).unwrap();
+    let selected = project.root.join("selected.png");
+    fs::write(&selected, PNG).unwrap();
+    let target = preview_import(&project, &selected).unwrap().1.unwrap();
+    fs::create_dir(target.parent().unwrap()).unwrap();
+    fs::write(&target, b"occupied").unwrap();
+    let (result, publication) = save_report(&project, &before, Edit {
+        name: "new".into(), description: String::new(), icon: IconEdit::Import(selected),
+    });
+    assert!(result.is_err());
+    assert_eq!(publication.descriptor, SaveState::Skipped);
+    assert_eq!(publication.icon, Some((target.clone(), SaveState::Conflict)));
+    assert_eq!(fs::read(target).unwrap(), b"occupied".as_slice());
+    assert_eq!(fs::read(before.target(&project)).unwrap(), source.as_slice());
 }
 
 #[test]
@@ -74,11 +108,16 @@ fn migrated_project_metadata_preserves_unknown_fields_and_rejects_stale_or_bad_i
     let migrated = fs::read_to_string(&path).unwrap();
     let bad = fixture.0.join("坏图标.png");
     fs::write(&bad, b"not a PNG").unwrap();
-    assert!(save(&project, &before, edit(IconEdit::Import(bad))).is_err());
+    let (failure, publication) = save_report(&project, &before, edit(IconEdit::Import(bad)));
+    assert!(failure.is_err());
+    assert_eq!(publication.descriptor, SaveState::Failed);
+    assert!(publication.icon.is_none());
     assert_eq!(fs::read_to_string(&path).unwrap(), migrated);
     let external = migrated.replace("preserve = true", "preserve = false");
     fs::write(&path, &external).unwrap();
-    assert!(save(&project, &before, edit(IconEdit::Keep)).is_err());
+    let (failure, publication) = save_report(&project, &before, edit(IconEdit::Keep));
+    assert!(failure.is_err());
+    assert_eq!(publication.descriptor, SaveState::Conflict);
     assert_eq!(fs::read_to_string(&path).unwrap(), external);
     let (_, after) = save(&project, &read(&project).unwrap(), edit(IconEdit::Keep)).unwrap();
     let saved: toml::Value = toml::from_str(std::str::from_utf8(&after.raw).unwrap()).unwrap();

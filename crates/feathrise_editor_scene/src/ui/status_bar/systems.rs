@@ -234,6 +234,10 @@ pub(super) fn observe_status(
         state.observed_dirty = editor.dirty;
         state.detail_dirty = true;
     }
+    if state.popup_open && state.save_list {
+        super::save_files::show(&inputs, &mut state, locale, locale_changed);
+        return;
+    }
     if state.popup_open && state.file_receipt.observe(inputs.files.as_deref(), locale, locale_changed) {
         state.detail_dirty = true;
     }

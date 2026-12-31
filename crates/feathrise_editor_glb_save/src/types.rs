@@ -5,6 +5,25 @@ use std::{
     sync::Arc,
 };
 
+/// 仅记录磁盘事务的事实。能否采用回读文档由原会话核对，不能靠错误文案推断。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GlbWrite {
+    Failed,
+    Conflict,
+    Skipped,
+    Unchanged,
+    Published,
+    RolledBack,
+    Uncertain,
+}
+
+impl GlbWrite {
+    /// 即使回滚成功，文件观察器也可能已看到中间版本。
+    pub fn published(self) -> bool {
+        matches!(self, Self::Published | Self::RolledBack | Self::Uncertain)
+    }
+}
+
 pub struct DiskVersion<'a> {
     pub path: &'a Path,
     pub bytes: &'a [u8],

@@ -14,6 +14,9 @@ pub struct ProjectCloseSaveAdapters {
 #[derive(Resource, Clone, Copy)]
 pub struct ProjectSaveSources {
     pub collect: fn(&World) -> (ProjectCloseSnapshot, Vec<SaveItem>),
+    pub planned: fn(&World, &SaveTarget) -> std::sync::Arc<[super::SaveFile]>,
+    pub request_plans: fn(&mut World, &[SceneId]),
+    pub poll_plans: fn(&mut World) -> bool,
     pub start: fn(&mut World, &SaveItem) -> Result<SaveStage, String>,
     pub poll: fn(&World, &SaveTarget, Option<&SceneSaveWait>) -> Result<bool, String>,
     pub selected: fn(&World, &SceneId) -> Result<bool, String>,

@@ -1,6 +1,6 @@
 //! 原文件保存与回读核验。只有 SDK 事务能替换正式目标，取消许可在每次替换尝试前生效。
 
-use crate::{DiskVersion, check_external, external::unchanged, file_matches_bytes, same_external};
+use crate::{DiskVersion, GlbWrite, external::{check_external_version, unchanged}, file_matches_bytes, same_external};
 use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 use std::path::{Path, PathBuf};
 
@@ -24,20 +24,22 @@ impl DiskVersion<'_> {
     }
 
     /// 路径和版本均可能在暂存或共享冲突重试期间变化，每轮都以打开时的版本为准。
-    fn verify(&self, path: &Path, permit: &dyn Fn() -> Result<(), String>) -> Result<(), String> {
+    fn verify(&self, path: &Path, permit: &dyn Fn() -> Result<(), String>, outcome: &mut GlbWrite) -> Result<(), String> {
         // 外链可能很大。每次替换尝试都在扫描后复查主件，避免覆盖扫描期间的外部导出。
-        check_external(self.path, self.external)?;
+        check_external_version(self.path, self.external, outcome)?;
         let canonical = path.canonicalize().map_err(|error| error.to_string())?;
         if canonical != self.path {
+            *outcome = GlbWrite::Conflict;
             return Err("动画文件路径已变化，草稿已保留".into());
         }
         if !self.main_file_matches()? {
+            *outcome = GlbWrite::Conflict;
             return Err("动画文件已被外部修改，保存已停止；请先保留草稿再重新载入".into());
         }
         if canonical.metadata().map_err(|error| error.to_string())?.permissions().readonly() {
             return Err("动画文件为只读，草稿已保留".into());
         }
-        permit()
+        permit().inspect_err(|_| *outcome = GlbWrite::Skipped)
     }
 
     /// 先检查权限和目标，再调用编辑层编码。返回实际编码字节供回读核验，另行保留发布事实。
@@ -47,34 +49,48 @@ impl DiskVersion<'_> {
         encode: &dyn Fn() -> Result<Vec<u8>, String>,
         permit: &dyn Fn() -> Result<(), String>,
     ) -> (Result<Vec<u8>, String>, bool) {
-        let prepare = || -> Result<(PathBuf, Vec<u8>), String> {
-            permit()?;
+        let (result, outcome) = self.write_report(path, encode, permit);
+        (result, outcome.published())
+    }
+
+    /// 回执与旧接口共用全部预检和替换路径，尤其保留 SDK 包装错误前的外改判定。
+    pub fn write_report(
+        &self,
+        path: &Path,
+        encode: &dyn Fn() -> Result<Vec<u8>, String>,
+        permit: &dyn Fn() -> Result<(), String>,
+    ) -> (Result<Vec<u8>, String>, GlbWrite) {
+        let mut outcome = GlbWrite::Failed;
+        let mut prepare = || -> Result<(PathBuf, Vec<u8>), String> {
+            permit().inspect_err(|_| outcome = GlbWrite::Skipped)?;
             if self.read_only || !self.external_complete {
                 return Err("文件不是可写 GLB 或外部资源未完整冻结，仅可查看".into());
             }
             let canonical = path.canonicalize().map_err(|error| format!("动画文件已不存在：{error}"))?;
             if canonical != self.path {
+                outcome = GlbWrite::Conflict;
                 return Err("保存目标必须与当前加载的动画文件相同".into());
             }
             let bytes = encode()?;
-            self.verify(path, permit)?;
+            self.verify(path, permit, &mut outcome)?;
             Ok((canonical, bytes))
         };
         let (canonical, bytes) = match prepare() {
             Ok(prepared) => prepared,
-            Err(error) => return (Err(error), false),
+            Err(error) => return (Err(error), outcome),
         };
         if bytes.as_slice() == self.bytes {
-            return (Ok(bytes), false);
+            return (Ok(bytes), GlbWrite::Unchanged);
         }
         match commit_prepared_writes_checked(vec![PreparedWrite::borrowed(canonical, &bytes)], |_, _| {
-            self.verify(path, permit)
+            self.verify(path, permit, &mut outcome)
         }) {
-            Ok(()) => (Ok(bytes), true),
+            Ok(()) => (Ok(bytes), GlbWrite::Published),
             Err(error) => {
-                // 曾发布后即使已回滚，文件监听器仍可能观察到中间版本。
-                let published = !error.rollback_targets().is_empty();
-                (Err(format!("动画保存失败：{}", error.message())), published)
+                if !error.rollback_targets().is_empty() {
+                    outcome = if error.rollback_complete() { GlbWrite::RolledBack } else { GlbWrite::Uncertain };
+                }
+                (Err(format!("动画保存失败：{}", error.message())), outcome)
             }
         }
     }

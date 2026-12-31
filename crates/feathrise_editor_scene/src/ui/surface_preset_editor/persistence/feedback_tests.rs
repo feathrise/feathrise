@@ -29,6 +29,7 @@ fn feedback_keeps_disk_publication_pending_and_observes_adoption_failure_without
     app.insert_resource(SurfacePresetEditorState {
         save_feedback_target: Some(target.clone()),
         write_task: Some(ready_result(Ok(SurfaceCatalogWriteResult {
+            derived: Vec::new(),
             baseline_revision: 1,
             preset_id: id.clone(),
             deleted: false,

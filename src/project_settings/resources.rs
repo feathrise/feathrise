@@ -4,12 +4,12 @@ use crate::{
     folder_picker::FolderPicker,
     project::{
         Project,
-        metadata::{IconEdit, MetadataSnapshot},
+        metadata::{IconEdit, MetadataSnapshot, Publication},
     },
 };
 use bevy::{prelude::*, tasks::Task};
-use feathrise_editor_core::PresetWorkspaceTab;
-use std::path::PathBuf;
+use feathrise_editor_core::{PresetWorkspaceTab, save_report::SaveFile};
+use std::{path::PathBuf, sync::Arc};
 
 #[derive(Resource, Default)]
 pub(crate) struct ProjectSettingsPresentation {
@@ -24,10 +24,13 @@ pub(super) struct Loaded {
     pub icon: Result<Option<Image>, String>,
 }
 
+pub(super) type PreviewResult = Result<(Image, Option<PathBuf>), String>;
+pub(super) type SaveResult = (Result<(Project, Loaded), String>, Publication);
+
 pub(super) enum Work {
     Read(Task<Result<Loaded, String>>),
-    Preview(Task<Result<Image, String>>, PathBuf),
-    Save(Task<Result<(Project, Loaded), String>>),
+    Preview(Task<PreviewResult>, PathBuf),
+    Save(Task<SaveResult>),
 }
 
 #[derive(Resource)]
@@ -45,6 +48,10 @@ pub(super) struct ProjectSettingsState {
     pub allow_reload: bool,
     pub status: String,
     pub fields_revision: u64,
+    // fields_revision 专用于输入框重新绑定，编辑修订不能触发重绑或重置光标。
+    pub draft_revision: u64,
+    pub import_target: Option<PathBuf>,
+    pub save_files: Option<Arc<[SaveFile]>>,
 }
 
 impl ProjectSettingsState {
@@ -63,6 +70,9 @@ impl ProjectSettingsState {
             allow_reload: false,
             status: String::new(),
             fields_revision: 0,
+            draft_revision: 0,
+            import_target: None,
+            save_files: None,
         }
     }
 
@@ -72,6 +82,10 @@ impl ProjectSettingsState {
                 || self.description != snapshot.metadata.description
                 || !matches!(self.icon, IconEdit::Keep)
         })
+    }
+
+    pub fn changed(&mut self) {
+        self.draft_revision = self.draft_revision.wrapping_add(1);
     }
 
     pub fn busy(&self, picker: &IconPicker) -> bool {

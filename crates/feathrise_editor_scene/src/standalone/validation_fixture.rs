@@ -29,6 +29,26 @@ pub use geometry_unification::GeometryUnificationProof;
 pub use scene_tree::{SurfaceTreeStartup, install_surface_layer_fill_validation};
 
 #[cfg(feature = "validation")]
+pub use feathrise_editor_workbench::status_bar::types::{StatusAction, StatusTextRole};
+
+/// 读已布局且可见的原状态栏，不以后台资源代替用户实际看到的文字。
+#[cfg(feature = "validation")]
+pub fn status_text(world: &mut World, role: StatusTextRole) -> Option<String> {
+    use feathrise_editor_workbench::status_bar::components::StatusText;
+    world.query::<(Entity, &StatusText, &Text)>().iter(world)
+        .find(|(entity, text, _)| text.0 == role && ui_visible(world, *entity))
+        .map(|(_, _, text)| text.0.clone())
+}
+
+#[cfg(feature = "validation")]
+pub fn status_button(world: &mut World, action: StatusAction) -> Option<Entity> {
+    use feathrise_editor_workbench::status_bar::components::StatusButton;
+    world.query::<(Entity, &StatusButton)>().iter(world)
+        .find(|(entity, button)| button.0 == action && ui_visible(world, *entity))
+        .map(|(entity, _)| entity)
+}
+
+#[cfg(feature = "validation")]
 /// 两份验收文件都在使用中的材质之前插入同名闲置项，显式检验文件范围和引用重排。
 pub fn add_unused_material(doc: &mut serde_json::Value, scene_bin: Option<&[u8]>) -> Result<(), String> {
     use serde_json::json;

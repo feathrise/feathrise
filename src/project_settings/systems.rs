@@ -3,7 +3,7 @@
 use super::{
     OpenProjectSettings, ProjectSettingsSaved, TAB,
     components::{Action, Field},
-    resources::{IconPicker, Loaded, ProjectSettingsPresentation, ProjectSettingsState, Work},
+    resources::{IconPicker, Loaded, PreviewResult, ProjectSettingsPresentation, ProjectSettingsState, Work},
 };
 use crate::{
     folder_picker::FolderPicker,
@@ -29,11 +29,16 @@ use feathrise_editor_ui::EditorButtonClick;
 use std::path::PathBuf;
 
 pub(super) fn install_save_adapter(app: &mut App) {
-    app.init_resource::<ProjectAuthorAdapters>();
+    app.init_resource::<ProjectAuthorAdapters>()
+        .add_systems(PostUpdate, super::report::notify_plan);
     app.world_mut()
         .resource_mut::<ProjectAuthorAdapters>()
         .register(ProjectAuthorAdapter {
             domain: "feathrise.project-settings",
+            files: Some(feathrise_editor_domain_api::project_save::ProjectAuthorFiles {
+                planned: super::planned_files,
+                latest: super::latest_files,
+            }),
             order: 10,
             collect: |world| {
                 let state = world.resource::<ProjectSettingsState>();
@@ -112,10 +117,13 @@ fn begin_save(state: &mut ProjectSettingsState) -> Result<(), String> {
     let project = state.project.clone();
     state.confirm_close = false;
     state.status = "正在保存工程设置…".into();
+    state.begin_files(&snapshot);
     state.work = Some(Work::Save(IoTaskPool::get().spawn(async move {
-        let (project, snapshot) = metadata::save(&project, &snapshot, edit)?;
-        let loaded = read_icon(&project, snapshot);
-        Ok((project, loaded))
+        let (result, publication) = metadata::save_report(&project, &snapshot, edit);
+        (result.map(|(project, snapshot)| {
+            let loaded = read_icon(&project, snapshot);
+            (project, loaded)
+        }), publication)
     })));
     Ok(())
 }
@@ -126,6 +134,7 @@ fn restore_fields(state: &mut ProjectSettingsState, icon: Option<Handle<Image>>)
         state.description.clone_from(&saved.metadata.description);
     }
     state.icon = IconEdit::Keep;
+    state.import_target = None;
     state.preview = icon;
     state.confirm_close = false;
     state.fields_revision = state.fields_revision.wrapping_add(1);
@@ -153,7 +162,7 @@ fn adopt(
 
 enum Ready {
     Read(Result<Loaded, String>),
-    Preview(Result<Image, String>, PathBuf),
+    Preview(PreviewResult, PathBuf),
     Save(Result<(Project, Loaded), String>),
 }
 
@@ -172,9 +181,10 @@ pub(super) fn poll(
             Ok(Some(path)) => {
                 let path = PathBuf::from(path);
                 let input = path.clone();
+                let project = state.project.clone();
                 state.status = "正在读取图标…".into();
                 state.work = Some(Work::Preview(
-                    IoTaskPool::get().spawn(async move { metadata::preview_icon(&input) }),
+                    IoTaskPool::get().spawn(async move { metadata::preview_import(&project, &input) }),
                     path,
                 ));
             }
@@ -187,7 +197,16 @@ pub(super) fn poll(
         Some(Work::Preview(task, path)) => {
             check_ready(task).map(|result| Ready::Preview(result, path.clone()))
         }
-        Some(Work::Save(task)) => check_ready(task).map(Ready::Save),
+        Some(Work::Save(task)) => {
+            let Some((result, publication)) = check_ready(task) else { return; };
+            let preview_error = result.as_ref().ok().and_then(|(_, loaded)| loaded.icon.as_ref().err());
+            state.finish_files(
+                publication,
+                result.as_ref().err().map(String::as_str),
+                preview_error.map(String::as_str),
+            );
+            Some(Ready::Save(result))
+        }
         None => return,
     };
     let Some(reply) = reply else {
@@ -195,7 +214,11 @@ pub(super) fn poll(
     };
     state.work = None;
     match reply {
-        Ready::Read(Ok(loaded)) => adopt(&mut state, &mut presentation, &mut images, loaded, ""),
+        Ready::Read(Ok(loaded)) => {
+            // 重新读取会换掉草稿；保存回读只是采用刚才冻结的修订。
+            state.changed();
+            adopt(&mut state, &mut presentation, &mut images, loaded, "");
+        }
         Ready::Save(Ok((project, loaded))) => {
             state.project = project.clone();
             adopt(
@@ -212,9 +235,11 @@ pub(super) fn poll(
             state.allow_reload = true;
             state.status = error;
         }
-        Ready::Preview(Ok(image), path) => {
+        Ready::Preview(Ok((image, target)), path) => {
             state.preview = Some(images.add(image));
             state.icon = IconEdit::Import(path);
+            state.import_target = target;
+            state.changed();
             state.confirm_close = false;
             state.status.clear();
         }
@@ -255,6 +280,7 @@ pub(super) fn capture_fields(
         };
         if text.value() != target.as_str() {
             *target = text.value().to_string();
+            state.changed();
             state.confirm_close = false;
         }
     }
@@ -329,6 +355,7 @@ pub(super) fn input(
             state.confirm_close = true;
             return;
         }
+        if state.dirty() { state.changed(); }
         restore_fields(&mut state, presentation.icon.clone());
         state.open = false;
         domains.open_tabs.retain(|tab| *tab != TAB);
@@ -366,6 +393,8 @@ pub(super) fn input(
             }
         }
         Action::ResetIcon => {
+            state.import_target = None;
+            state.changed();
             state.icon = if state
                 .snapshot
                 .as_ref()

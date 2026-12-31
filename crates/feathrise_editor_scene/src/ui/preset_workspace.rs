@@ -14,6 +14,19 @@ use super::{
 use bevy::prelude::*;
 use feathrise_editor_core::PresetWorkspaceTab;
 use feathrise_editor_preset_workspace::PresetWorkspace;
+use feathrise_editor_core::save_report::SaveFile;
+use std::sync::Arc;
+
+/// 四个单槽可以并行。按本次请求的领域读取原槽，不用当前活动标签替代冻结的请求身份。
+pub(crate) fn files_for<'a>(world: &'a World, kind: &str) -> Option<&'a Arc<[SaveFile]>> {
+    match kind {
+        "surface" => world.get_resource::<SurfacePresetEditorState>()?.catalog_save.files(),
+        "water" => world.get_resource::<WaterPresetEditorState>()?.catalog_save.files(),
+        "vegetation" => world.get_resource::<VegetationPresetEditorState>()?.catalog_save.files(),
+        "building" => world.get_resource::<BuildingPresetEditorState>()?.catalog_save.files(),
+        _ => None,
+    }
+}
 
 pub(super) fn sync_workspace(
     mut commands: Commands,

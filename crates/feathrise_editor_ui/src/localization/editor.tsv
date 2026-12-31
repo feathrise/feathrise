@@ -1327,7 +1327,7 @@ tooltip.unavailable	当前不可用：{reason}	Unavailable: {reason}
 tooltip.undo	撤销当前场景的上一次作者修改，不影响其他文档。	Undo the latest edit to the current scene.
 tooltip.redo	恢复当前场景刚撤销的作者修改。	Redo the latest undone edit to the current scene.
 tooltip.save_scene	保存场景	Save Scene
-tooltip.save_scene_help	保存当前场景草稿；预设与资产文档使用各自的保存入口。	Save the current scene draft. Presets and asset documents have their own Save actions.
+tooltip.save_scene_help	保存当前场景及联动文件。在底栏“详情”中查看保存清单。	Save the current scene and linked changes. Open Details in the status bar to see the file list.
 tooltip.save_weights	保存权重	Save Weights
 tooltip.weight_select	选骨骼	Select Bone
 tooltip.weight_select_help	点击骨段或菱形起点，选中要调权的骨骼。	Click a bone segment or its diamond to select it for weight editing.
@@ -1849,6 +1849,100 @@ status.source.water_presets	静水预设	Still Water Presets
 status.source.scene_loading	场景加载	Scene Loading
 status.source.water_preview	水体实时预览	Live Water Preview
 status.task.saving	保存中	Saving
+save.list.title	保存清单	Save files
+save.list.compact	清单	Files
+save.list.status_short	状态	Info
+save.list.page	第 {page} 页，共 {pages} 页	Page {page} of {pages}
+save.list.preparing	正在核对保存目标…	Checking save targets…
+save.list.not_started	上次保存已在核对目标时停止，未派发写入。	The previous save stopped while checking targets. No writes were started.
+save.list.empty	没有待保存的文件。	No files to save.
+save.list.project_result	上次工程保存	Project save results
+save.list.current_result	上次保存	Last save
+save.list.documents_result	上次保存文件草稿	File draft save results
+save.list.all	本次保存全部	Save all
+save.list.plan	待保存 · 保存全部包括其他标签的草稿	Pending changes · Save all includes drafts in other tabs
+save.list.includes	将保存	To save
+save.list.current	保存当前	Save current
+save.list.others	其他草稿	Other draft
+save.list.written	已写入	Written
+save.list.pending	已写入，待采用	Written, pending adoption
+save.list.not_adopted	已写入，未采用	Written, not applied
+save.list.pose_source	动画{path}仍有未插键姿态，请先插入姿态或重置姿态	The pose in {path} has no keyframe. Insert one or reset the pose.
+save.list.animation_busy	动画读取、编辑或GLB保存尚未完成	An animation is loading or being edited, or a GLB is being saved.
+save.list.animation_drag	请先结束动画时间轴或骨骼拖动	Finish dragging the timeline or bone first.
+save.list.animation_missing	动画保存请求或会话已变化，请核对后重新保存	The animation save request or session changed. Check your changes and save again.
+save.list.animation_identity	动画保存请求与当前会话不符	The save request belongs to a different animation session.
+save.list.animation_ticket	动画保存缺少请求票据	The animation save request ID is missing.
+save.list.documents_busy	文件载入、保存或JSON格式化尚未完成	A file is loading or saving, or JSON formatting is still in progress.
+save.list.rules_busy	工程规则正在处理已提交的修改	Project rules are applying your changes.
+save.list.layout_busy	界面布局正在处理已提交的修改	The UI layout is applying your changes.
+save.list.controller_busy	动画控制器正在处理已提交的修改	The animation controller is applying your changes.
+save.list.settings_busy	正在处理工程设置	Processing project settings.
+save.list.collision_busy	正在保存工程碰撞配置	Saving project collision settings.
+save.list.blender_wait	正在等待 Blender 导出与模型回填	Waiting for Blender to export and apply the updated model.
+save.list.parked_wait	正在等待后台场景保存完成	Waiting for a background scene save to finish.
+save.list.missing_scene	当前作者脏状态没有完整场景来源，请返回原编辑器确认加载诊断后重试	The edited scene is missing source data. Check the load diagnostics in the editor and try again.
+save.list.file_wait	文件整理任务仍在处理中，正在保留工程并等待文件回执	The project will stay open until the file operation finishes.
+save.list.scene_wait	原场景、图层、对象或文件事务尚未完成，正在保留作者现场等待	Waiting for scene, layer, object or file operations to finish. Your edits are kept.
+save.list.water_wait	正在等待原水域/摆放正式保存交接	Waiting for saved water or placements to take effect.
+save.list.dialog	请先完成或取消原场景/目录/名称对话框，再关闭工程	Finish or cancel the scene, folder or naming dialog before closing the project.
+save.list.drag	请先松开当前拖动、用Enter提交或Esc取消数值/笔划，再关闭工程	Finish dragging. Press Enter to apply the value or stroke, or Esc to cancel before closing.
+save.list.text_input	文字或输入法候选尚未收口，请先完成或取消输入再关闭工程	Finish or cancel text input before closing the project.
+save.list.preflight	预检失败：{error}	Preflight failed. {error}
+save.list.staging	暂存失败：{error}	Could not stage the file. {error}
+save.list.replace	替换失败：{error}	Could not replace the file. {error}
+save.list.document_pending	部分文档未完成保存或采用：{error}	Some documents could not be saved or applied. {error}
+save.list.complete	已保存完整文档	Document saved.
+save.list.newer_batch	已保存点击时的草稿；之后的修改仍未保存	The draft was saved. Later edits are still unsaved.
+save.list.newer_single	已保存提交时的完整文档；之后的新增改动仍为草稿	The submitted document was saved. Later edits are still unsaved.
+save.list.session_changed	原文件已写入，当前会话已变化，未采用本次结果	The file was written. The session changed, so the editor did not apply the result.
+save.list.session_review	部分文件已写入但未采用，请核对文件和当前会话	Some files were written but not applied. Check the files and the current session.
+save.list.wrong_batch	文件保存批次已变化，请核对后重新保存	The save batch changed. Check your files and save again.
+save.list.external_document	磁盘文档已被外部修改，保存已停止。草稿已保留，重新载入前请从编辑区复制需要的内容。	The file changed on disk. Saving stopped and your draft was kept. Copy your edits from the document before reloading.
+save.list.copy_page	复制本页	Copy page
+save.list.page_copied	本页已复制	Page copied
+save.list.placements_applied	场景 {scene} 已保存，摆放已生效	Saved {scene}. Placements applied.
+save.list.read_only	文档为只读，无法保存；草稿已保留	This document is read-only. Your draft was kept.
+save.list.oversized	保存内容超过256 KiB；草稿已保留，请减少内容后再保存	This document exceeds 256 KiB. Your draft was kept. Reduce its size and save again.
+save.list.lock	无法取得工程保存锁，当前草稿保留：{error}	Could not acquire the project save lock. Your draft was kept. {error}
+save.list.pose	请先插入或重置未提交姿态，再保存动画	Insert a keyframe or reset the pose before saving the animation.
+save.list.animation_read_only	该动画源为只读，草稿已保留	The animation source is read-only. Your draft was kept.
+save.list.glb_readback	已写入，重开验证失败，草稿保留：{error}	File written, but verification on reopen failed. Your draft was kept. {error}
+save.list.glb_changed	GLB 已写入，当前动画会话或草稿已变化	GLB written. The animation session or draft has changed.
+save.list.glb_old	GLB 旧版本已完成校验，当前动画会话或草稿已变化	The previous GLB version was verified. The animation session or draft has changed.
+save.list.stale_global	全局世界环境保存结果已经过期；草稿和撤销记录均已保留，请重新保存	The saved environment is out of date. Your draft and undo history are intact. Save again.
+save.list.stale_scene	场景保存结果已过期，文件已写入但当前草稿未采用，请确认后重新保存	The scene was written, but the current draft could not apply the older revision. Check your changes and save again.
+save.list.scene_changed	场景已变化，请重新核对保存清单	The scene changed. Check the file list again.
+save.list.scene_handoff	保存完成但无法建立正式场景交接：{error}	The scene was saved but could not be applied. {error}
+save.list.water_handoff	保存完成但无法建立正式水域交接：{error}	The water was saved but could not be applied. {error}
+save.list.unchanged	内容相同	Unchanged
+save.list.conflict	外部冲突	External conflict
+save.list.skipped	未执行	Skipped
+save.list.failed	写入失败	Write failed
+save.list.rollback	已回滚	Rolled back
+save.list.uncertain	请核对磁盘文件	Check the file on disk
+save.list.delete	删除文件	Delete file
+save.list.glb	独立 GLB	Standalone GLB
+save.list.project_manifest	工程清单	Project manifest
+save.list.no_path	其他未保存内容	Other unsaved changes
+save.list.rules_form	工程规则表单（在交互工具中保存）	Project rules form (save it in the interaction tool)
+save.list.text	文件文档	Document
+save.list.manifest	场景清单	Scene manifest
+save.list.placement	场景摆放与动画	Scene placements and animations
+save.list.portals	场景传送点	Scene portals
+save.list.source	场景修改的源模型	Source model edited in the scene
+save.list.scene_doc	场景关联文档	Linked scene document
+save.list.catalog	场景目录登记	Scene catalog
+save.list.scene_asset	场景关联资源	Linked scene asset
+save.list.source_removal	删除已确认的源模型	Confirmed source model deletion
+save.list.height	稀疏地形高度	Sparse terrain heights
+save.list.surface	地表预设目录	Surface preset catalog
+save.list.water	水体预设目录	Water preset catalog
+save.list.vegetation	植被预设目录	Vegetation preset catalog
+save.list.building	建筑预设目录	Building preset catalog
+save.list.preset	预设目录	Preset catalog
+save.list.array	地表纹理数组	Surface texture array
+save.list.bake	地表烘焙回执	Surface bake receipt
 status.task.waiting_to_save	等待保存	Waiting to Save
 status.task.preparing_scene	准备场景	Preparing Scene
 status.task.confirm_close	确认关闭	Confirm Close

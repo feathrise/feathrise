@@ -7,4 +7,5 @@ pub mod glb_metadata;
 pub mod json_fields;
 pub mod ktx2;
 pub mod preset_catalog;
+pub mod save_report;
 pub use feathrise_scene_save::authoring_transaction::commit_owned_files;

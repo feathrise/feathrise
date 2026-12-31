@@ -27,10 +27,23 @@ impl SceneSaveWait {
 
 #[derive(Debug)]
 pub struct DraftSaveError {
-    message: String,                           // 面向作者的完整失败与回滚诊断。
+    failure: SaveFailure,
+    source: Option<SourceFailure>, // 拒绝替换的来源与已经尝试回滚的目标是两种独立事实。
     reload_asset_paths: Vec<String>, // 主线程必须显式重载，纠正文件监听可能缓存的中间新版本。
-    rollback_complete: bool, // false表示磁盘仍可能混合新旧目标，只能进入不可关闭的待重试状态。
     terrain_conflict_sha256: Option<[u8; 32]>, // Blender并发版本供“采用/覆盖”弹框绑定一次性授权。
+}
+
+#[derive(Debug)]
+enum SaveFailure {
+    Preflight(String),
+    // 直接保留 SDK 的失败阶段、原生路径和回滚证据，避免丢弃信息后再分析本地化文本。
+    Transaction(Box<TransactionFailure>),
+}
+
+#[derive(Debug)]
+enum SourceFailure {
+    Conflict(PathBuf),
+    Unreadable(PathBuf),
 }
 
 impl DraftSaveError {
@@ -47,10 +60,40 @@ impl DraftSaveError {
             .map(|path| path.to_string_lossy().replace('\\', "/"))
             .collect(); // 所有保存目标已受assets根约束，转换后可直接交给AssetServer。
         Self {
-            message: failure.message().to_owned(), // 保留事务原始失败和回滚完整性。
+            failure: SaveFailure::Transaction(Box::new(failure)),
+            source: None,
             reload_asset_paths,                    // 空集合表示正式目标从未开始发布。
-            rollback_complete: failure.rollback_complete(),
             terrain_conflict_sha256: None,
+        }
+    }
+
+    pub fn with_conflict(mut self, path: &Path) -> Self {
+        self.source = Some(SourceFailure::Conflict(path.to_owned()));
+        self
+    }
+
+    pub fn with_read_failure(mut self, path: &Path) -> Self {
+        self.source = Some(SourceFailure::Unreadable(path.to_owned()));
+        self
+    }
+
+    /// SDK 返回当前替换项和回滚证据。源守卫更清楚实际未通过复核的依赖。
+    pub fn with_source_failure(mut self, guard: Self) -> Self {
+        self.source = guard.source;
+        self
+    }
+
+    pub fn conflict_path(&self) -> Option<&Path> {
+        match &self.source {
+            Some(SourceFailure::Conflict(path)) => Some(path),
+            _ => None,
+        }
+    }
+
+    pub fn read_failure_path(&self) -> Option<&Path> {
+        match &self.source {
+            Some(SourceFailure::Unreadable(path)) => Some(path),
+            _ => None,
         }
     }
 
@@ -58,8 +101,15 @@ impl DraftSaveError {
         &self.reload_asset_paths
     }
 
+    pub fn transaction(&self) -> Option<&TransactionFailure> {
+        match &self.failure {
+            SaveFailure::Preflight(_) => None,
+            SaveFailure::Transaction(failure) => Some(failure),
+        }
+    }
+
     pub fn rollback_complete(&self) -> bool {
-        self.rollback_complete
+        self.transaction().is_none_or(TransactionFailure::rollback_complete)
     }
 
     pub fn terrain_conflict_sha256(&self) -> Option<[u8; 32]> {
@@ -70,17 +120,26 @@ impl DraftSaveError {
 impl From<String> for DraftSaveError {
     fn from(message: String) -> Self {
         Self {
-            message,                        // 纯预检或批次构建失败的原始诊断。
+            failure: SaveFailure::Preflight(message),
+            source: None,
             reload_asset_paths: Vec::new(), // 正式目标尚未提交，无需纠正AssetServer缓存。
-            rollback_complete: true,
             terrain_conflict_sha256: None,
         }
     }
 }
 
+impl From<&str> for DraftSaveError {
+    fn from(message: &str) -> Self {
+        Self::from(message.to_owned())
+    }
+}
+
 impl std::fmt::Display for DraftSaveError {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(&self.message)
+        formatter.write_str(match &self.failure {
+            SaveFailure::Preflight(message) => message,
+            SaveFailure::Transaction(failure) => failure.message(),
+        })
     }
 }
 

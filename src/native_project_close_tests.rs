@@ -266,6 +266,26 @@ fn changing_to_editor_during_real_save_keeps_the_writer_but_requires_a_new_confi
 }
 
 #[test]
+fn cancelling_retry_before_poll_keeps_the_written_but_unadopted_close_decision() {
+    use feathrise_editor_project_save::{
+        ProjectSaveProgress, cancel_project_save, project_save_progress, request_save_all,
+    };
+    let mut app = adoption_app(false);
+    request_save_all(app.world_mut()).unwrap();
+    for _ in 0..4 { app.update(); }
+    let failure = project_save_progress(app.world());
+    assert!(matches!(failure, ProjectSaveProgress::Failed { .. }));
+    request_save_all(app.world_mut()).unwrap();
+    cancel_project_save(app.world_mut());
+    assert_eq!(project_save_progress(app.world()), failure);
+    assert!(!authorize_exit(app.world_mut(), true));
+    let state = app.world().resource::<NativeProjectCloseState>();
+    assert!(state.needs_save_decision());
+    assert!(!state.action_visible(CloseAction::Close));
+    assert_eq!(app.world().resource::<AdoptionOwner>().writes, 1);
+}
+
+#[test]
 fn changing_target_keeps_real_save_failure_and_host_blocker_until_explicit_cancel() {
     use feathrise_editor_project_save::{ProjectSaveProgress, project_save_progress, request_save_all};
     let mut app = adoption_app(false);
@@ -617,6 +637,7 @@ fn adoption_app(delay_adoption: bool) -> App {
         .resource_mut::<ProjectAuthorAdapters>()
         .register(ProjectAuthorAdapter {
             domain: "test.adoption",
+            files: None,
             order: 0,
             collect: |world| {
                 let owner = world.resource::<AdoptionOwner>();

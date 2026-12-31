@@ -1,6 +1,7 @@
 //! 保存请求的派生完成门、作者预览门与单一IO任务启动。
 
 mod boundary_snapshot;
+pub(in crate::authoring::save) use boundary_snapshot::snapshot;
 mod deletion_snapshot; // 删除ID与弱票数组由单飞CPU任务完整捕获，启动帧只共享O(1)源。
 mod placement_snapshot; // 正式摆放与预览交接身份共用分帧预算。
 mod water_snapshot; // 多个水画布的路径身份按8画布/64层预算冻结，不把整图元数据遍历放进启动帧。
@@ -24,7 +25,7 @@ use super::super::resources::{
 #[cfg(test)]
 use super::super::resources::{TerrainLiveApplyState, TerrainPreviewState}; // 退休GLB候选只供旧算法回归夹具构造。
 use super::super::vegetation_compile::VegetationCompileState; // 保存只能克隆与作者修订一致的完整正式输出。
-use super::super::water_handoff::WaterFileHandoff; // 旧水文件交接完成前不能被第二次保存覆盖。
+use super::super::water_handoff::{WaterFileHandoff, needs_scene_retry}; // 旧水文件交接完成前不能被第二次保存覆盖。
 use super::super::{PlacementGroundingReadiness, PlacementTerrainFollowState}; // 摆放快照必须等待当前地形修订的分帧重贴地完成。
 use super::super::{SurfaceBrushStroke, SurfaceLayerEditTask}; // 地表删除和共享写侧待补段必须先形成完整作者版本。
 use crate::resources::{SceneDeletionTask, SceneEditorState};
@@ -55,6 +56,7 @@ pub(crate) struct SaveRuntimeReadiness<'w, 's> {
     glb_backend: Option<Res<'w, crate::authoring::source_glbs::deletion::GlbDeletionBackend>>,
     glb_author_preflight: Local<'s, crate::authoring::source_glbs::deletion::GlbAuthorPreflight>,
     parked_documents: Option<Res<'w, crate::ui::scene_documents::SceneDocuments>>,
+    report: Option<ResMut<'w, super::SceneSaveReport>>,
     boundary_numeric: Option<Res<'w, crate::authoring::boundary::BoundaryThicknessInputState>>, // 两个墙面高度字段共享收口门。
     environment: super::EnvironmentSaveInputs<'w>,
     surface_task: Option<Res<'w, SurfaceLayerEditTask>>, // 可选资源保持不含地表UI的既有保存测试和独立工具兼容。
@@ -88,7 +90,27 @@ pub(crate) fn start_draft_save(
     water_stroke: Res<WaterBrushStroke>,  // pending快速单击必须先补画收口，保存请求保持到下一帧。
 ) {
     readiness.deletion_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
-    readiness.placement_capture.poll(&session, editor.save_requested, readiness.authoring_retirement.as_deref_mut());
+    let completing = !editor.save_requested && readiness.report.as_deref().is_some_and(super::SceneSaveReport::rejection_pending);
+    readiness.placement_capture.poll(&session, editor.save_requested || completing, readiness.authoring_retirement.as_deref_mut());
+    let retry = needs_scene_retry(&session, Some(&water_handoff));
+    if completing && let Some(report) = readiness.report.as_deref_mut() {
+        report.complete_rejection(&session, readiness.parked_documents.as_deref(), &global_environment, retry,
+            &mut readiness.placement_capture, super::report::PlanInputs {
+                io: Some(*readiness.io), tools: Some(readiness.terrain.tools()), volume: readiness.volume.as_deref(),
+            });
+    }
+    let mut reject_at = |editor: &mut SceneEditorState, message: String, blocked| {
+        // 清单可能还要分帧补齐，但确定拒绝的请求当帧即停止。解除占用后须由作者重新保存。
+        editor.save_requested = false;
+        if let Some(report) = readiness.report.as_deref_mut() {
+            report.reject(&session, readiness.parked_documents.as_deref(), &global_environment, retry, &message, blocked);
+        }
+        editor.cancel_close_with_error(message);
+    };
+    if editor.save_requested && deletion.busy() {
+        reject_at(&mut editor, "场景回收事务完成前不能保存".into(), None);
+        return;
+    }
     if readiness.mesh.as_ref().is_some_and(|state| state.committing_scene())
         || readiness.scene_motion.as_ref().is_some_and(|state| state.editing_keys()) { return; }
     if session.preset_delete_pending() || session.source_glb_busy { return; } // 后台整笔采用前不冻结半份内容。
@@ -112,6 +134,10 @@ pub(crate) fn start_draft_save(
         *readiness.water_capture = default();
         return;
     }
+    if water_handoff.blocks_new_save_for(session.draft.as_ref().map(|draft| &draft.scene_id)) {
+        editor.status = super::super::water_handoff::WAIT_FOR_HANDOFF.into();
+        return; // 前笔交接尚未收口，不得让新预检覆盖待采用回执。
+    }
     if readiness.sparse_terrain.as_ref().is_some_and(|state| state.stroke_in_progress()) {
         return; // 首枚刷印完成前，旧根 Clipmap 尚未标脏，也没有独立对象编辑状态。
     }
@@ -133,8 +159,7 @@ pub(crate) fn start_draft_save(
     if let Some(draft) = session.draft.as_ref().filter(|draft| !draft.glb_deletions.is_empty()) {
         let root = crate::authoring::workspace_asset_root();
         let Some(backend) = readiness.glb_backend.as_deref().copied() else {
-            editor.save_requested = false;
-            editor.cancel_close_with_error("源 GLB 删除事务尚未安装");
+            reject_at(&mut editor, "源 GLB 删除事务尚未安装".into(), None);
             return;
         };
         match readiness.glb_author_preflight.advance(&root, &draft.glb_deletions, backend,
@@ -144,9 +169,8 @@ pub(crate) fn start_draft_save(
                 editor.status = "正在核对待删除源 GLB 的动画草稿…".into();
                 return;
             }
-            Err(reason) => {
-                editor.save_requested = false;
-                editor.cancel_close_with_error(reason);
+            Err((path, reason)) => {
+                reject_at(&mut editor, reason, Some(path));
                 return;
             }
         }
@@ -157,18 +181,17 @@ pub(crate) fn start_draft_save(
                     editor.status = "正在核对其他打开场景中的 GLB 引用…".into();
                     return;
                 }
-                Err(reason) => {
-                    editor.save_requested = false;
-                    editor.cancel_close_with_error(reason);
+                Err((path, reason)) => {
+                    reject_at(&mut editor, reason, Some(path));
                     return;
                 }
             }
         }
     }
+    let mut reject = |editor: &mut SceneEditorState, message| reject_at(editor, message, None);
     if let Some(content) = readiness.terrain_content.as_ref() {
         if let Some(error) = &content.failure {
-            editor.save_requested = false; // 确定失败停止自动重试，保存与关闭不能继续越过关联完整性门。
-            editor.cancel_close_with_error(format!(
+            reject(&mut editor, format!(
                 "地形关联内容尚未形成完整版本，保存未开始：{error}；本次关闭已取消"
             )); // 复用明确错误回执，让统一底栏保留故障，同时保留当前多地形草稿。
             return;
@@ -206,11 +229,6 @@ pub(crate) fn start_draft_save(
         editor.status = "当前地表作者操作正在后台完成；收口后会自动继续保存".to_owned(); // 当前完整地表继续可见，保存请求稍后自动继续。
         return; // 不消费save_requested，也不冻结旧草稿或启动IO。
     } // 地表后台作者事务保存门结束。
-    if deletion.busy() {
-        editor.save_requested = false; // 已确认删除期间不保留可迟到的写盘意图。
-        editor.status = "场景回收事务完成前不能保存".to_owned();
-        return;
-    }
     if readiness.puddles.as_ref().is_some_and(|state| state.busy()) {
         // 等待整笔后台块与历史共同完成。
         editor.status = "等待积水笔划完成后保存…".into(); // 不消费保存请求。
@@ -219,11 +237,6 @@ pub(crate) fn start_draft_save(
     if water_stroke.active {
         editor.status = "当前水笔刷段正在等待作者源并收口；完成后会自动继续保存".to_owned();
         return; // 不消费save_requested，防止未dirty的pending点击被保存门越过。
-    }
-    if water_handoff.blocks_new_save_for(session.draft.as_ref().map(|draft| &draft.scene_id)) {
-        editor.status =
-            "上一笔保存或回滚仍在等待正式水域/摆放完整交接；完成后会自动继续本次保存".to_owned();
-        return; // 保留save_requested；未解决态只允许同图完整保存接管，其他门必须先收敛。
     }
     if readiness
         .courtyard_state
@@ -246,8 +259,7 @@ pub(crate) fn start_draft_save(
             return; // 保留save_requested，索引和审计系统下一帧继续推进。
         }
         crate::authoring::buildings::BuildingSaveReadiness::Failed(detail) => {
-            editor.save_requested = false; // 确定非法身份不在稳定帧重复尝试。
-            editor.cancel_close_with_error(format!(
+            reject(&mut editor, format!(
                 "场景保存已停止：建筑预检失败：{detail}；请移动、旋转或删除对应建筑后重试"
             ));
             return; // 尚未克隆草稿或启动任何IO。
@@ -268,8 +280,7 @@ pub(crate) fn start_draft_save(
                 return; // 保留save_requested，下一帧从既有游标继续。
             }
             PlacementGroundingReadiness::Failed(detail) => {
-                editor.save_requested = false; // 确定坏高度场或记录不在稳定帧重复保存。
-                editor.cancel_close_with_error(format!(
+                reject(&mut editor, format!(
                     "场景保存已停止：跟随型资产重贴地失败：{detail}；请修正高度模式或地形后重试"
                 ));
                 return; // 首个文件stage前失败，磁盘与上一正式摆放保持不变。
@@ -294,9 +305,8 @@ pub(crate) fn start_draft_save(
                 && compile.failed_revision == Some(session.vegetation_revision)
         }); // 同修订确定失败时停止自动等待，保留草稿供作者修复。
         if failed {
-            editor.save_requested = false; // 不在稳定帧重复覆盖编译失败诊断。
-            editor.cancel_close_with_error(
-                "场景保存已停止：当前植被作者图层编译失败，本次关闭已取消；请修正图层或组参数后重试",
+            reject(&mut editor,
+                "场景保存已停止：当前植被作者图层编译失败，本次关闭已取消；请修正图层或组参数后重试".into(),
             ); // 正式输出仍保持上一完整版本；确定失败必须归还F12笔刷输入。
         } else {
             editor.status = "正在等待植被作者图层后台编译完成，随后自动继续原子保存".to_owned(); // 请求保持为true。
@@ -323,9 +333,8 @@ pub(crate) fn start_draft_save(
             .water_preview
             .failed_for(scene_id, water_revision, terrain_revision)
         {
-            editor.save_requested = false; // 同修订已经确定失败，停止稳定帧重复重试并归还作者输入。
-            editor.cancel_close_with_error(
-                "场景保存已停止：当前静水、河流或瀑布正式预览构建失败，本次关闭已取消；请修正水域后重试",
+            reject(&mut editor,
+                "场景保存已停止：当前静水、河流或瀑布正式预览构建失败，本次关闭已取消；请修正水域后重试".into(),
             );
             return;
         }
@@ -349,8 +358,7 @@ pub(crate) fn start_draft_save(
             let expected = super::super::terrain_documents::root_water::revision(draft, session.water_revision);
             let status = &readiness.dynamic_water;
             if let Some(error) = readiness.water_live.as_deref().and_then(|live| live.root_failure_for(&draft.scene_id, expected)) {
-                editor.save_requested = false;
-                editor.cancel_close_with_error(format!("场景保存已停止：根静水后台准备失败：{error}"));
+                reject(&mut editor, format!("场景保存已停止：根静水后台准备失败：{error}"));
                 return;
             }
             let published = readiness.root_water_draft.as_deref();
@@ -362,8 +370,7 @@ pub(crate) fn start_draft_save(
                 || status.applied_generation != status.desired_generation {
                 if source_matches && status.scene_id.as_ref() == Some(&draft.scene_id) && status.input_draft_revision == published_revision
                     && status.phase == feathrise_scene::DynamicWaterPhase::Failed {
-                    editor.save_requested = false;
-                    editor.cancel_close_with_error(format!("场景保存已停止：根静水正式预览失败：{}", status.detail));
+                    reject(&mut editor, format!("场景保存已停止：根静水正式预览失败：{}", status.detail));
                 } else { editor.status = "正在等待场景根静水的同修订正式水面与GPU遮罩完整采用，随后自动继续保存".into(); }
                 return; // 当前private预览Ready不能替代停放根水自己的正式CPU/GPU证据。
             }
@@ -390,7 +397,7 @@ pub(crate) fn start_draft_save(
         }
     }
     // 关闭队列按真实草稿责任排队。界面脏标记清除后，场景或全局待写数据仍须取得原保存回执。
-    if !editor.dirty && !session.has_scene_data_changes() && !global_environment.dirty {
+    if !retry && !editor.dirty && !session.has_scene_data_changes() && !global_environment.dirty {
         editor.save_requested = false;
         editor.status = "当前场景没有未保存变更".to_owned();
         return; // 已通过实时采用预检的干净文档没有IO批次，不再捕获水文件交接表。
@@ -429,7 +436,7 @@ pub(crate) fn start_draft_save(
     let (deleted, deleted_ids) = readiness.deletion_capture.take(&session)
         .expect("保存请求消费前已确认完整删除快照，当前系统内作者删除表不会被其他系统修改");
     let (placements, editor_previews) = readiness.placement_capture.take(&source.placements);
-    let draft = boundary_snapshot::snapshot(source, boundaries, placements);
+    let mut draft = boundary_snapshot::snapshot(source, boundaries, placements);
     let global_environment_snapshot = global_environment
         .dirty
         .then(|| global_environment.draft.clone()); // 只有未保存全局草稿才加入场景批次，场景单独保存不制造无关全局写入。
@@ -486,12 +493,15 @@ pub(crate) fn start_draft_save(
     let io = *readiness.io;
     let terrain = readiness.terrain.tools();
     let glb_backend = readiness.glb_backend.as_deref().copied();
+    let report = readiness.report.as_deref_mut().map(|report| report.begin(
+        &draft, readiness.parked_documents.as_deref(), revision,
+        global_environment_snapshot.as_ref().map(|_| global_environment.revision), ticket,
+    ));
     save.task = Some(IoTaskPool::get().spawn(async move {
-        (
-            ticket,
-            revision,
-            super::batch::save_draft_with_volumes(io, terrain, draft, global_environment_snapshot.as_ref(), volumes, file_access, glb_backend, deleted_ids).await, // 自动GLB与placements同批发布，失败共同回滚。
-        )
+        let result = super::batch::save_draft_with_volumes(io, terrain, &mut draft, global_environment_snapshot.as_ref(),
+            volumes, file_access, glb_backend, deleted_ids, report.as_deref()).await;
+        if let Some(report) = &report { report.complete(&draft, &result); }
+        (ticket, revision, result)
     }));
     // 高度作者源由分页事务保存；场景模型继续使用既有scene.glb保存，不派生旧地形GLB/Blend。
     editor.status = if global_environment.dirty {

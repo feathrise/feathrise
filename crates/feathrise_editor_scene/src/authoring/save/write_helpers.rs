@@ -41,24 +41,29 @@ pub(super) fn encode_name_sync<T: serde::Serialize + serde::de::DeserializeOwned
     encode_json_bytes(path, &raw)
 }
 
+pub(super) fn needs_catalog(draft: &EditorSceneDraft) -> bool {
+    crate::authoring::terrain_documents::root_vegetation::source(draft)
+        .is_some_and(|source| source.registration_source_hash.is_some())
+        || crate::authoring::terrain_documents::root_water::source(draft).registration_required
+        || draft.boundary_catalog_registration_required
+        || draft.scene_name_pending()
+        || draft.domain.as_ref().is_some_and(|domain| domain.registration_required())
+}
+
 /// 场景名称同步和首次登记共用目录快照，实际替换由整批事务最后执行。
 pub(super) fn prepare_optional_catalog_bytes(
     root: &std::path::Path,
     draft: &EditorSceneDraft,
-) -> Result<Option<(PathBuf, Vec<u8>)>, String> {
+) -> Result<Option<(PathBuf, Vec<u8>)>, super::DraftSaveError> {
+    if !needs_catalog(draft) {
+        return Ok(None); // 没有新增入口时不读取也不重写全局目录。
+    }
     let root_water = crate::authoring::terrain_documents::root_water::source(draft);
     // 私有网格的植被入口由terrain对象记录持有，不能借活动槽把它登记成场景根植被。
     let root_vegetation_registration = crate::authoring::terrain_documents::root_vegetation::source(draft)
         .is_some_and(|source| source.registration_source_hash.is_some());
-    if !root_vegetation_registration // 旧Clipmap首次保存纳入相同目录事务。
-        && !root_water.registration_required
-        && !draft.boundary_catalog_registration_required
-        && !draft.scene_name_pending()
-        && !draft.domain.as_ref().is_some_and(|domain| domain.registration_required())
-    {
-        return Ok(None); // 没有新增入口时不读取也不重写全局目录。
-    }
     let catalog_path = root.join(SCENE_CATALOG_ASSET_PATH);
+    let conflict = |message: &str| super::DraftSaveError::from(message).with_conflict(&catalog_path);
     let bytes = std::fs::read(&catalog_path)
         .map_err(|error| format!("读取场景目录{}失败：{error}", catalog_path.display()))?;
     let mut catalog: SceneCatalogAsset = parse_json_bytes(&bytes)
@@ -67,7 +72,7 @@ pub(super) fn prepare_optional_catalog_bytes(
         return Err(format!(
             "场景目录版本{}与编辑器版本{}不一致",
             catalog.schema_version, SCENE_SCHEMA_VERSION
-        ));
+        ).into());
     }
     let position = catalog
         .scenes
@@ -93,7 +98,7 @@ pub(super) fn prepare_optional_catalog_bytes(
                 .is_some_and(|current| current != &path)
         {
             // 不覆盖打开后外部移动或重新登记。
-            return Err("场景植被目录入口已被外部修改，请重新打开场景后保存".to_owned()); // 整批尚未暂存，原作者文档完整保留。
+            return Err(conflict("场景植被目录入口已被外部修改，请重新打开场景后保存")); // 整批尚未暂存，原作者文档完整保留。
         } // 同路径登记可安全复用。
         entry.vegetation_path = Some(path); // JSON与作者R8全部写入后最后发布目录。
     } // 失败继续保留草稿登记责任。
@@ -104,7 +109,7 @@ pub(super) fn prepare_optional_catalog_bytes(
                 .as_ref()
                 .is_some_and(|current| current != root_water.asset_path)
         {
-            return Err("场景水域目录入口已被外部修改，请重新打开场景后保存".to_owned());
+            return Err(conflict("场景水域目录入口已被外部修改，请重新打开场景后保存"));
         } // 允许外部恰好登记相同路径，但文件摘要守卫仍会验证内容未改变。
         entry.water_path = Some(root_water.asset_path.to_owned()); // 根水和私有网格分别保存，目录只登记真正的场景根路径。
     }
@@ -114,7 +119,7 @@ pub(super) fn prepare_optional_catalog_bytes(
         if entry.folder.trim_end_matches('/') != draft.folder.trim_end_matches('/')
             || entry.boundary_path.as_ref().is_some_and(|current| current != &path)
         {
-            return Err("场景空气墙目录入口已被外部修改，请重新打开场景后保存".to_owned());
+            return Err(conflict("场景空气墙目录入口已被外部修改，请重新打开场景后保存"));
         }
         entry.boundary_path = Some(path); // 目录仍在正文完成后最后发布。
     }
@@ -122,7 +127,7 @@ pub(super) fn prepare_optional_catalog_bytes(
         if !entry.placements_glb || entry.folder != draft.folder
             || draft.scene_index_name.as_ref() != Some(&entry.display_name)
         {
-            return Err("场景目录名称或来源已变化，请重新打开场景".into());
+            return Err(conflict("场景目录名称或来源已变化，请重新打开场景"));
         }
         entry.display_name.clone_from(&draft.manifest.display_name);
         encode_name_sync(&catalog_path, &bytes, entry, Some(position))?

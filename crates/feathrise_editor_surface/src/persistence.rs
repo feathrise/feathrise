@@ -74,6 +74,7 @@ fn start_upsert(
     CATALOG.mutate(baseline.clone(), &mutation)?; // 提前验证结构；贴图校验与烘焙都留在后台。
     let baseline_revision = registry.revision;
     let root = workspace_asset_root();
+    state.catalog_save.begin("surface", tab_id, baseline_revision, root.join(SURFACE_PRESET_CATALOG_ASSET_PATH));
     state.status = "正在后台校验贴图并保存地表预设…".to_owned();
     state.save_feedback_target = Some(feedback_target); // 所有原预检通过后才登记反馈，不改变任务输入。
     state.save_feedback_error = None;
@@ -163,9 +164,9 @@ fn write_catalog_transaction(
     mutation: SurfaceCatalogMutation,
     baseline_revision: u64,
     tab_id: Option<u64>,
-) -> Result<SurfaceCatalogWriteResult, String> {
+) -> Result<SurfaceCatalogWriteResult, feathrise_editor_core::preset_catalog::CatalogFailure> {
     // 公共事务在作者锁内核对磁盘和引用，数组与烘焙回执先写，目录最后切换。
-    CATALOG.publish(&root, &baseline, &mutation, |updated| {
+    let derived = CATALOG.publish(&root, &baseline, &mutation, |updated| {
         // 纯参数调整复用已证实的数组，未改动草稿的显式保存仍允许重建贴图。
         if *updated != baseline && bake_receipt::can_reuse(&root, &baseline, updated) {
             Ok(Vec::new())
@@ -197,6 +198,7 @@ fn write_catalog_transaction(
         }
     };
     Ok(SurfaceCatalogWriteResult {
+        derived,
         baseline_revision,
         preset_id,
         deleted,
@@ -467,6 +469,7 @@ pub(crate) fn poll_catalog_write(
         state.write_task = None;
         match result {
             Ok(result) => {
+                state.catalog_save.published(result.derived);
                 #[cfg(feature = "validation")]
                 {
                     state.last_write_published = result.tab_id.map(|id| (id, result.published_at));
@@ -482,6 +485,7 @@ pub(crate) fn poll_catalog_write(
                 });
             }
             Err(error) => {
+                let error = state.catalog_save.failed(error);
                 editor.finish_delete();
                 editor.set_status(error.clone());
                 state.status = error;
@@ -501,6 +505,7 @@ pub(crate) fn poll_catalog_write(
     let registry_changed = registry
         .as_ref()
         .is_some_and(|registry| registry.is_changed());
+    let submitted_tab = adoption.tab_id;
     let Some(registry) = registry.as_deref() else {
         return;
     };
@@ -512,6 +517,7 @@ pub(crate) fn poll_catalog_write(
             return;
         }
         if registry_changed || state.save_feedback_error.is_none() {
+            state.catalog_save.adoption(submitted_tab, false, registry.last_error.as_deref());
             state.observe_save_adoption_error(editor, registry.last_error.as_deref()); // 只观察失败证据；原等待、重试和采用资格不变。
         }
         return;
@@ -523,6 +529,7 @@ pub(crate) fn poll_catalog_write(
             |error| format!("文件已发布，但新目录热采用失败：{error}"),
         );
         editor.set_status(message.clone());
+        state.catalog_save.adoption(submitted_tab, false, Some(&message));
         state.status = message;
         if let Some(target) = state.save_feedback_target.take() {
             editor.record_operation_result(
@@ -552,6 +559,9 @@ pub(crate) fn poll_catalog_write(
         };
         draft.descriptor = saved.clone();
         draft.baseline = saved;
+        state.catalog_save.adoption(submitted_tab, true, None);
+    } else if submitted_tab.is_some() {
+        state.catalog_save.adoption(submitted_tab, false, Some("预设目录已发布，原标签已变化"));
     }
     state.active_field = None;
     state.input_buffer.clear();
@@ -861,7 +871,7 @@ mod tests {
         // 空目录是新工程的有效格式。删除事务还须满足正式派生数组的发布条件。
         assert!(CATALOG.mutate(baseline.clone(), &mutation).unwrap().presets.is_empty());
         let error = write_catalog_transaction(root.0.clone(), baseline, mutation, 1, None)
-            .err().expect("真实删除事务不能发布零切片派生数组");
+            .err().expect("真实删除事务不能发布零切片派生数组").detail;
         assert!(error.contains("纹理数组至少需要一个切片"), "{error}");
         assert_eq!(std::fs::read(root.0.join(SURFACE_PRESET_CATALOG_ASSET_PATH)).unwrap(), before);
         assert!(!root.0.join("config/surface_presets").exists());
@@ -913,7 +923,7 @@ mod tests {
             // 两项确保失败来自真实历史引用，避免被最后一项的发布约束掩盖。
             let error = write_catalog_transaction(root.0.clone(), baseline,
                 SurfaceCatalogMutation::Delete { id: "soil".into() }, 1, None)
-                .err().expect("场景地表仍持有历史别名");
+                .err().expect("场景地表仍持有历史别名").detail;
             assert!(error.contains("仍被地表场景(SURFACE-TEST)引用"), "{error}");
             assert_eq!(std::fs::read(root.0.join(SURFACE_PRESET_CATALOG_ASSET_PATH)).unwrap(), before);
             for (path, bytes) in sources {
@@ -946,6 +956,7 @@ mod tests {
         root: &FixtureRoot,
         baseline: SurfacePresetCatalogAsset,
         meters: f32,
+        expected_derived: usize,
     ) -> SurfacePresetCatalogAsset {
         let mut descriptor = baseline.presets[0].clone();
         descriptor.tile_meters = meters;
@@ -953,10 +964,13 @@ mod tests {
             original_id: Some(descriptor.id.clone()),
             descriptor,
         };
-        write_catalog_transaction(root.0.clone(), baseline, mutation, 1, Some(1)).unwrap();
+        let result = write_catalog_transaction(root.0.clone(), baseline, mutation, 1, Some(1)).unwrap();
         let saved: SurfacePresetCatalogAsset =
             read_json_file(&root.0.join(SURFACE_PRESET_CATALOG_ASSET_PATH)).unwrap();
         assert_eq!(saved.presets[0].tile_meters, meters);
+        // 只列本次实际发布的文件。历史文件仍存在，不代表本次重写过。
+        let paths = array_files(root, &saved).into_iter().chain([root.0.join(bake_receipt::PATH)]);
+        assert_eq!(result.derived, paths.take(expected_derived).collect::<Vec<_>>());
         saved
     }
 
@@ -969,11 +983,53 @@ mod tests {
             SURFACE_PRESET_CATALOG_ASSET_PATH,
             &serde_json::to_vec(&baseline).unwrap(),
         );
-        save_tiling(root, baseline, 4.0)
+        save_tiling(root, baseline, 4.0, 4)
     }
 
     fn array_files(root: &FixtureRoot, catalog: &SurfacePresetCatalogAsset) -> [PathBuf; 3] {
         bake_receipt::array_paths(catalog).map(|path| root.0.join(path))
+    }
+
+    #[test]
+    fn rebake_reports_the_blocked_normal_array_and_restores_the_first_array() {
+        use feathrise_editor_core::{preset_catalog::CatalogSave, save_report::SaveState};
+        use std::fs;
+
+        let root = FixtureRoot::new();
+        let baseline = bake_fixture(&root);
+        let [base, normal, arm] = array_files(&root, &baseline);
+        let catalog = root.0.join(SURFACE_PRESET_CATALOG_ASSET_PATH);
+        let receipt = root.0.join(bake_receipt::PATH);
+        // 旧基础色与重烘结果刻意不同，证明第一张数组确实恢复。第二张的目录占位不能被覆盖。
+        fs::write(&base, b"old base").unwrap();
+        fs::remove_file(&normal).unwrap();
+        fs::create_dir(&normal).unwrap();
+        let untouched = [&catalog, &arm, &receipt].map(|path| fs::read(path).unwrap());
+        let mut save = CatalogSave::default();
+        save.begin("surface", 4, 9, catalog.clone());
+        let request = save.files().unwrap()[0].document.clone();
+        let descriptor = baseline.presets[0].clone();
+        let mutation = SurfaceCatalogMutation::Upsert {
+            original_id: Some(descriptor.id.clone()), descriptor,
+        };
+        let failure = write_catalog_transaction(root.0.clone(), baseline, mutation, 9, Some(4))
+            .err().expect("法线数组的正式路径被目录占用");
+        let detail = save.failed(failure);
+        let rows = save.files().unwrap();
+        assert_eq!(rows.len(), 5);
+        let expected = [
+            (&catalog, SaveState::Skipped), (&base, SaveState::RolledBack),
+            (&normal, SaveState::Failed), (&arm, SaveState::Skipped), (&receipt, SaveState::Skipped),
+        ];
+        for (row, (path, state)) in rows.iter().zip(expected) {
+            assert_eq!(row.document, request);
+            assert_eq!((&row.path, row.state), (path, state));
+            assert_eq!(row.detail.as_ref(), (state == SaveState::Failed).then_some(&detail));
+        }
+        assert!(detail.starts_with("替换失败"));
+        assert_eq!(fs::read(base).unwrap(), b"old base");
+        assert!(normal.is_dir());
+        assert_eq!([&catalog, &arm, &receipt].map(|path| fs::read(path).unwrap()), untouched);
     }
 
     fn modified(path: &Path) -> std::time::SystemTime {
@@ -1005,14 +1061,14 @@ mod tests {
         // 旧工程已有有效数组，却没有来源回执；第一次编辑保存仍须真实发布派生结果。
         std::fs::remove_file(&receipt).unwrap();
         let legacy_write = mark_old_write(&arrays[0]);
-        let migrated = save_tiling(&root, baked, 6.25);
+        let migrated = save_tiling(&root, baked, 6.25, 4);
         assert_eq!(array_files(&root, &migrated), arrays);
         assert_ne!(modified(&arrays[0]), legacy_write);
 
         // 重烘可能生成完全一致的字节，历史修改时间能证明快径没有提交派生文件。
         let baked_files = [&arrays[0], &arrays[1], &arrays[2], &receipt];
         let before = baked_files.map(|path| (mark_old_write(path), std::fs::read(path).unwrap()));
-        let updated = save_tiling(&root, migrated, 8.0);
+        let updated = save_tiling(&root, migrated, 8.0, 0);
         assert_eq!(array_files(&root, &updated), arrays);
         for (path, (old_write, bytes)) in baked_files.into_iter().zip(before) {
             assert_eq!(modified(path), old_write, "{} 被重写", path.display());
@@ -1020,7 +1076,7 @@ mod tests {
         }
 
         let clean_write = mark_old_write(&arrays[0]);
-        let rebuilt = save_tiling(&root, updated, 8.0);
+        let rebuilt = save_tiling(&root, updated, 8.0, 4);
         assert_eq!(array_files(&root, &rebuilt), arrays);
         assert_ne!(modified(&arrays[0]), clean_write);
     }
@@ -1035,7 +1091,7 @@ mod tests {
         std::fs::create_dir(&receipt).unwrap();
         let old_write = mark_old_write(&arrays[0]);
 
-        let updated = save_tiling(&root, baked, 6.25);
+        let updated = save_tiling(&root, baked, 6.25, 3);
         assert_eq!(array_files(&root, &updated), arrays);
         assert_ne!(modified(&arrays[0]), old_write);
         assert!(receipt.is_dir());
@@ -1054,7 +1110,7 @@ mod tests {
         set_modified(&source, old_write);
         assert_eq!(modified(&source), old_write);
 
-        let updated = save_tiling(&root, baked, 6.25);
+        let updated = save_tiling(&root, baked, 6.25, 4);
         let [new_base, ..] = array_files(&root, &updated);
         assert_ne!(new_base, base);
         assert_ne!(
@@ -1077,14 +1133,14 @@ mod tests {
         set_modified(normal, old_write);
         assert_eq!(modified(normal), old_write);
 
-        let repaired = save_tiling(&root, baked, 6.25);
+        let repaired = save_tiling(&root, baked, 6.25, 4);
         assert_eq!(array_files(&root, &repaired), arrays);
         assert_eq!(std::fs::read(normal).unwrap(), expected);
 
         let arm_height = &arrays[2];
         let expected = std::fs::read(arm_height).unwrap();
         std::fs::remove_file(arm_height).unwrap();
-        let restored = save_tiling(&root, repaired, 8.0);
+        let restored = save_tiling(&root, repaired, 8.0, 4);
         assert_eq!(array_files(&root, &restored), arrays);
         assert_eq!(std::fs::read(arm_height).unwrap(), expected);
     }
@@ -1104,7 +1160,7 @@ mod tests {
             SURFACE_PRESET_CATALOG_ASSET_PATH,
             &serde_json::to_vec(&baseline).unwrap(),
         );
-        let baked = save_tiling(&root, baseline, 4.0);
+        let baked = save_tiling(&root, baseline, 4.0, 4);
         let arrays = bake_receipt::array_paths(&baked).map(str::to_owned);
         let sources = [Some(SOURCE_IMAGE.into()), None, None];
         let matches = |slice| {

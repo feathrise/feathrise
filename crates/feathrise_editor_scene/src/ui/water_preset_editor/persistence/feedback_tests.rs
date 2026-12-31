@@ -1,6 +1,9 @@
 //! 水体保存回执与原目录采用门的适配回归，不运行文件发布或创建水面。
 
 use super::*;
+use super::super::types::WaterDraft;
+use crate::ui::preset_workspace::files_for;
+use feathrise_editor_core::save_report::{SaveOwner, SaveState};
 use feathrise_editor_water_model::WaterCatalogWriteResult;
 use feathrise_scene_content::ResolvedWaterPresetCatalog;
 use crate::types::{EditorStatusKind, EditorStatusOperation, EditorStatusTarget};
@@ -21,17 +24,25 @@ fn feedback_waits_for_catalog_adoption_and_keeps_failure_without_changing_origin
     app.world_mut()
         .resource_mut::<WaterPresetRegistry>()
         .revision = 1;
+    let mut state = WaterPresetEditorState::default();
+    let tab = state.open_draft(WaterDraft::new(WaterDraftMode::Create, catalog.presets[0].clone()));
+    state.catalog_save.begin("water", tab, 1, WATER_PRESET_CATALOG_ASSET_PATH.into());
     app.insert_resource(WaterPresetEditorState {
         save_feedback_target: Some(target.clone()),
         write_task: Some(ready_result(Ok(WaterCatalogWriteResult {
             baseline_revision: 1,
             preset_id: id.clone(),
             deleted: false,
-            tab_id: None,
+            tab_id: Some(tab),
             message: "已完整采用水体目录".into(),
         }))),
-        ..default()
+        ..state
     });
+    let running = files_for(app.world(), "water").unwrap().clone();
+    assert_eq!(running[0].state, SaveState::Running);
+    assert_eq!(running[0].document.owner, SaveOwner::Generation(tab));
+    assert_eq!(running[0].document.revision, 1);
+    assert!(files_for(app.world(), "surface").is_none());
     assert_eq!(snapshot(&mut app).0, "处理中");
     assert!(snapshot(&mut app).1.contains("后台处理中"));
     app.world_mut().run_system_once(poll_catalog_write).unwrap();
@@ -43,13 +54,18 @@ fn feedback_waits_for_catalog_adoption_and_keeps_failure_without_changing_origin
     );
     assert!(app.world().resource::<SceneEditorState>().status_results[slot].is_none());
     assert!(snapshot(&mut app).1.contains("等待运行时目录采用"));
+    assert_eq!(files_for(app.world(), "water").unwrap()[0].state, SaveState::PendingAdoption);
     app.world_mut()
         .resource_mut::<WaterPresetRegistry>()
         .last_error = Some("水体目录/中文加载失败\n尾部".into());
     app.world_mut().run_system_once(poll_catalog_write).unwrap();
     assert_eq!(snapshot(&mut app).0, "失败");
     let sequence = app.world().resource::<SceneEditorState>().status_sequence;
+    let pending = files_for(app.world(), "water").unwrap().clone();
+    assert_eq!(pending[0].state, SaveState::PendingAdoption);
+    assert!(pending[0].detail.as_deref().unwrap().contains("中文加载失败"));
     app.world_mut().run_system_once(poll_catalog_write).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&pending, files_for(app.world(), "water").unwrap()));
     assert_eq!(
         app.world().resource::<SceneEditorState>().status_sequence,
         sequence
@@ -69,6 +85,10 @@ fn feedback_waits_for_catalog_adoption_and_keeps_failure_without_changing_origin
     app.world_mut().run_system_once(poll_catalog_write).unwrap();
     let editor = app.world().resource::<SceneEditorState>();
     let receipt = editor.status_results[slot].as_ref().unwrap();
+    let written = &files_for(app.world(), "water").unwrap()[0];
+    assert_eq!(written.document, running[0].document);
+    assert_eq!(written.state, SaveState::Written);
+    assert!(written.detail.is_none());
     assert_eq!(receipt.kind, EditorStatusKind::Success);
     assert_eq!(receipt.target.id, target.id);
     assert_eq!(receipt.target.label.as_ref(), "冻结水体名称");

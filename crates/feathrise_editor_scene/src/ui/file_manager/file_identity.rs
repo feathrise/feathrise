@@ -151,22 +151,41 @@ impl ExternalFileAuthors<'_> {
 
     /// 与分帧草稿检查分开。启动真实文件操作前必须在同一输入回合复查在途任务。
     pub(crate) fn blocker(&self, sources: &FileSources) -> Option<String> {
-        if self.documents.as_ref().is_some_and(|state| state.protects_file_changes(sources)) {
-            return Some("选中文件包含未保存文档或正在写入的文档，请先保存或等待任务完成".into());
+        self.blocked_file(sources).map(|(_, reason)| reason)
+    }
+
+    fn blocked_file(&self, sources: &FileSources) -> Option<(PathBuf, String)> {
+        if let Some(path) = self.documents.as_ref().and_then(|state| state.protected_file_path(sources)) {
+            return Some((path.to_owned(), "选中文件包含未保存文档或正在写入的文档，请先保存或等待任务完成".into()));
         }
-        if self.animation.as_ref().is_some_and(|state| state.has_source_work(|path| sources.overlaps(path))) {
-            return Some(ANIMATION_FILE_BLOCKER.into());
+        // has_source_work 使用共享谓词核对原任务。在原检查中捕获路径，避免重复盘点。
+        let hit = std::cell::Cell::new(None);
+        if self.animation.as_ref().is_some_and(|state| state.has_source_work(|path| {
+            if !sources.overlaps(path) { return false; }
+            hit.set(Some(path.to_owned()));
+            true
+        })) {
+            return hit.take().map(|path| (path, ANIMATION_FILE_BLOCKER.into()));
         }
-        if self.weights.as_ref().is_some_and(|state| state.protects_file_changes(sources)) {
-            return Some("选中文件包含未保存蒙皮权重或调权任务的文件，请先保存或等待任务完成".into());
+        if let Some(path) = self.weights.as_ref().and_then(|state| state.protected_file_path(sources)) {
+            return Some((path, "选中文件包含未保存蒙皮权重或调权任务的文件，请先保存或等待任务完成".into()));
         }
         None
     }
 
     pub(crate) fn advance_blocker(&self, scan: &mut AnimationDraftScan, sources: &FileSources) -> Result<bool, String> {
-        if let Some(reason) = self.blocker(sources) { return Err(reason); }
-        match self.animation_drafts(scan, |path| sources.overlaps(path)) {
-            Some(true) => Err(ANIMATION_FILE_BLOCKER.into()),
+        self.advance_blocked_file(scan, sources).map_err(|(_, reason)| reason)
+    }
+
+    pub(crate) fn advance_blocked_file(&self, scan: &mut AnimationDraftScan, sources: &FileSources) -> Result<bool, (PathBuf, String)> {
+        if let Some(blocker) = self.blocked_file(sources) { return Err(blocker); }
+        let mut hit = None;
+        match self.animation_drafts(scan, |path| {
+            if !sources.overlaps(path) { return false; }
+            hit = Some(path.to_owned());
+            true
+        }) {
+            Some(true) => Err((hit.expect("动画草稿检查命中时已记录原路径"), ANIMATION_FILE_BLOCKER.into())),
             Some(false) => Ok(true),
             None => Ok(false),
         }

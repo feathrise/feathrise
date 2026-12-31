@@ -95,15 +95,16 @@ struct PreparedDraftWrites<'a> {
 pub(super) async fn save_draft_with_volumes(
     io: SceneIo,
     terrain: feathrise_editor_scene_queries::terrain::TerrainTools,
-    draft: EditorSceneDraft,
+    draft: &mut EditorSceneDraft,
     global_environment: Option<&WorldEnvironmentAsset>,
     volumes: super::volume::FrozenVolumes,
     file_access: Option<crate::ui::file_manager::SceneSaveReservation>,
     glb_backend: Option<super::super::source_glbs::deletion::GlbDeletionBackend>,
     deleted: std::collections::HashSet<String>,
+    report: Option<&super::report::SceneBatchReport>,
 ) -> Result<DraftSaveSuccess, DraftSaveError> {
     let verified_volumes = volumes.verify_async().await?; // CPU等值面校验完成前不持有作者IO锁，不创建stage。
-    let (terrain_manifest, object_drafts, terrain_saved) = super::terrain_documents::prepare(&draft, terrain).await?;
+    let (terrain_manifest, object_drafts, terrain_saved) = super::terrain_documents::prepare(draft, terrain).await?;
     let manifest_bytes = if let Some(manifest) = &terrain_manifest && !draft.scene_name_pending() {
         let snapshot = manifest.clone();
         let target = workspace_asset_root().join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME);
@@ -113,20 +114,21 @@ pub(super) async fn save_draft_with_volumes(
     } else { None };
     let root = workspace_asset_root();
     let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(&root)?; // 与AI及预设删除同源串行保护引用。
-    draft.source_glb_edits.verify_scene(&draft.placements_path(), draft.placement_glb_hash.as_deref())?;
+    draft.source_glb_edits.verify_scene(&draft.placements_path(), draft.placement_glb_hash.as_deref())
+        .map_err(|message| DraftSaveError::from(message).with_conflict(&root.join(draft.placements_path())))?;
     (io.check_references)(&root, &draft.manifest, &draft.placements)?;
-    let source_guard = super::domain_files::DraftSourceSaveGuard::prepare(&root, &draft)?;
+    let source_guard = super::domain_files::DraftSourceSaveGuard::prepare(&root, draft)?;
     let manifest_bytes = if let Some(bytes) = &source_guard.name_source {
         let manifest = terrain_manifest.as_ref().unwrap_or(&draft.manifest);
         let path = root.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME);
         Some(super::write_helpers::encode_name_sync(&path, bytes, manifest, None)?)
     } else { manifest_bytes };
-    let glb_deletions = super::super::source_glbs::deletion::preflight(&root, &draft, glb_backend)?;
-    let mut prepared = prepare_draft_writes(io, &root, &draft, global_environment, &deleted)?;
+    let glb_deletions = super::super::source_glbs::deletion::preflight(&root, draft, glb_backend)?;
+    let mut prepared = prepare_draft_writes(io, &root, draft, global_environment, &deleted)?;
     let mut terrain_reload_paths = Vec::new();
     let mut terrain_water_changed = std::collections::BTreeSet::new();
     let mut active_terrain_surface_changes = None;
-    let mut surface_source_identity = surface_save_identity(&draft, prepared.surface_definition_changed, prepared.surface_weights_changed)?;
+    let mut surface_source_identity = surface_save_identity(draft, prepared.surface_definition_changed, prepared.surface_weights_changed)?;
     for object in &object_drafts {
         let object_writes = prepare_draft_writes(io, &root, object, None, &Default::default())?;
         if object_writes.water_changed && let Some(active) = &object.terrain_documents.active {
@@ -146,13 +148,13 @@ pub(super) async fn save_draft_with_volumes(
         prepared.writes.retain(|write| write.path != path);
         prepared.writes.push(PreparedWrite::new(path, bytes)); // CPU编码后的独占清单最后发布，不把借用延伸到成功结果。
     }
-    let generated = volumes.prepare_verified(&root, &draft, &verified_volumes)?;
+    let generated = volumes.prepare_verified(&root, draft, &verified_volumes)?;
     prepared.writes.splice(0..0, generated); // 生成GLB先于引用它的placement JSON提交，回滚仍覆盖同一批。
     // 多源拖动、安全重命名和节点变换同场景一起暂存，任何一份过期都拒绝这批保存。
-    let mut source_glbs = super::super::source_glbs::SourceGlbSave::prepare(&root, &draft.source_glb_edits)?;
+    let mut source_glbs = super::super::source_glbs::SourceGlbSave::prepare_checked(&root, &draft.source_glb_edits)?;
     prepared.writes.append(&mut source_glbs.writes);
     let writes = std::mem::take(&mut prepared.writes);
-    super::output_paths::validate_preserved_document_outputs(&root, &draft, &writes, prepared.domain_hash.is_some())?;
+    super::output_paths::validate_preserved_document_outputs(&root, draft, &writes, prepared.domain_hash.is_some())?;
     // 私有画布和体积生成写项在此已全部合并，不能绕过根文档保留路径的零写入拒绝门。
     let relative = draft.placements_path();
     let placement_path = safe_asset_path(&root, &relative)?;
@@ -162,6 +164,7 @@ pub(super) async fn save_draft_with_volumes(
     } else if draft.scene_index_name.is_some() && prepared.placement_glb_hash.is_none() {
         Some(root.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME))
     } else { None };
+    // SDK 钩子按即将替换的目标回调；目录或主 GLB 守卫可能拒绝的是另一个依赖。
     let check_source = |path: &Path| {
         source_guard.check(path)?;
         source_glbs.check_source(path)?;
@@ -172,14 +175,21 @@ pub(super) async fn save_draft_with_volumes(
             // 目录最后发布。主文件可能没有写项，也可能已在本批变更，按本批实际结果核验。
             let expected = prepared.placement_glb_hash.as_ref().or(draft.placement_glb_hash.as_ref())
                 .ok_or("场景名称没有主 GLB 来源版本")?;
-            verify_placement_glb_hash(expected, &feathrise_scene_content::authoring_io::file_hash(&placement_path)?)?;
+            let actual = feathrise_scene_content::authoring_io::file_hash(&placement_path)
+                .map_err(|e| source_guard.remember(DraftSaveError::from(e).with_read_failure(&placement_path)))?;
+            verify_placement_glb_hash(expected, &actual)
+                .map_err(|e| source_guard.remember(DraftSaveError::from(e).with_conflict(&placement_path)))?;
         }
         Ok(())
     };
     let placement_basis = prepared.placement_glb_hash.as_ref().map(|_| super::super::source_glbs::MainPlacementBasis::capture(
         prepared.adopted_placements.as_ref().unwrap_or(&draft.placements), &draft.object_folders,
     )).transpose()?;
-    (io.commit)(SaveBatch { root: &root, writes, deletions: &glb_deletions, access: file_access.as_ref(), check_source: &check_source })?;
+    let batch = SaveBatch { root: &root, writes, deletions: &glb_deletions, access: file_access.as_ref(), check_source: &check_source };
+    if let Some(report) = report {
+        report.running(draft, &batch);
+    }
+    (io.commit)(batch).map_err(|error| source_guard.failure(error))?;
     let glb_deletions = glb_backend.map_or_else(Default::default, |backend| (backend.finish)(&root, glb_deletions));
     let source_glb_reload_paths = std::mem::take(&mut source_glbs.paths);
     drop(source_glbs); // 解除本批源文件的借用后再移交场景摆放数组。
@@ -204,7 +214,7 @@ pub(super) async fn save_draft_with_volumes(
         root_water_changed: water_changed,
         scene_id: draft.scene_id.clone(),              // 主线程只接纳同票据同作者修订结果。
         placements_changed, // 发布决策与实际事务目标严格同源。
-        placements_snapshot: adopted_placements.as_ref().cloned().unwrap_or(draft.placements),
+        placements_snapshot: adopted_placements.as_ref().cloned().unwrap_or_else(|| std::mem::take(&mut draft.placements)),
         adopted_placements,
         placement_glb_hash,
         surface_definition_changed, // 只发布本批真正替换的地表JSON。
@@ -236,10 +246,8 @@ fn prepare_draft_writes<'a>(
     draft: &'a EditorSceneDraft,
     global_environment: Option<&'a WorldEnvironmentAsset>,
     deleted: &std::collections::HashSet<String>,
-) -> Result<PreparedDraftWrites<'a>, String> {
+) -> Result<PreparedDraftWrites<'a>, DraftSaveError> {
     let canvas_only = draft.terrain_documents.detached;
-    let container = draft.manifest.terrains.is_some() && !canvas_only;
-    let root_water = super::super::terrain_documents::root_water::source(draft);
     if canvas_only { draft.terrain_canvas_snapshot().validate_paths(root, &draft.folder)?; }
     feathrise_scene_content::validate_terrain_objects(&draft.manifest)?;
     let relative_folder = draft.folder.trim_end_matches('/');
@@ -247,12 +255,6 @@ fn prepare_draft_writes<'a>(
     safe_asset_path(root, relative_folder)
         .map_err(|error| format!("场景{}私有目录无效：{error}", draft.scene_id))?;
     let folder = root.join(relative_folder);
-    let water_json_path = resolve_water_json_output_path(
-        &root,
-        &draft.folder,
-        root_water.asset_path,
-        root_water.water.is_some(),
-    )?; // 旧场景自定义water_path继续写回目录实际声明的私有文件。
 
     draft.manifest.environment.validate()?; // 非有限参数和伪天空路径不得进入权威清单。
     let placement_bounds = draft
@@ -269,16 +271,6 @@ fn prepare_draft_writes<'a>(
     {
         return Err("三维地形洞口只允许保存到 Clipmap 场景".into());
     }
-    let reserved_asset_paths = collect_reserved_asset_paths(&root, draft)?;
-    let water_files = (io.prepare_water)(
-        &root,
-        &draft.scene_id,
-        &draft.folder,
-        root_water.water,
-        root_water.dirty_layers,
-        root_water.masks,
-        &reserved_asset_paths,
-    )?; // 水域正式格式、运行时预算、输出路径与R8长度全部先纯验收。
 
     let mut writes: Vec<PreparedWrite<'a>> = Vec::new();
     let domain_hash = if canvas_only { None } else {
@@ -318,6 +310,54 @@ fn prepare_draft_writes<'a>(
         ));
     }
 
+    let (surface_definition_changed, surface_weights_changed, water_changed) =
+        prepare_canvas_writes(io, root, draft, &mut writes)?;
+    if !canvas_only && let Some((catalog_path, catalog_bytes)) = prepare_optional_catalog_bytes(&root, draft)? {
+        writes.push(PreparedWrite::new(catalog_path, catalog_bytes)); // 目录始终是本批最后一个可见目标。
+    }
+    super::output_paths::validate_preserved_document_outputs(root, draft, &writes, domain_hash.is_some())?;
+    // 根批次先拒绝领域正文与普通目标的别名，后续清单重编码不能移除真实领域写项后冒用它的权限。
+    Ok(PreparedDraftWrites {
+        domain_hash,
+        motion,
+        writes_motion,
+        writes,                     // transaction会在创建首个stage前再次拒绝任何目标路径别名。
+        placements_changed,         // 主线程据此决定是否建立正式placement交接门。
+        adopted_placements,
+        placement_glb_hash,
+        surface_definition_changed, // 主线程据此决定是否发布唯一正式地表定义句柄。
+        surface_weights_changed,    // 主线程据此决定是否显式重载权重KTX2。
+        water_changed,
+    })
+}
+
+/// 预览只取同一批延迟写项的目标，不执行图像派生、创建 stage 或重新编码场景模型。
+pub(super) fn prepare_canvas_writes<'a>(
+    io: SceneIo,
+    root: &Path,
+    draft: &'a EditorSceneDraft,
+    writes: &mut Vec<PreparedWrite<'a>>,
+) -> Result<(bool, bool, bool), DraftSaveError> {
+    let canvas_only = draft.terrain_documents.detached;
+    let container = draft.manifest.terrains.is_some() && !canvas_only;
+    let root_water = super::super::terrain_documents::root_water::source(draft);
+    let folder = root.join(draft.folder.trim_end_matches('/'));
+    let water_json_path = resolve_water_json_output_path(
+        &root,
+        &draft.folder,
+        root_water.asset_path,
+        root_water.water.is_some(),
+    )?; // 旧场景自定义water_path继续写回目录实际声明的私有文件。
+    let reserved_asset_paths = collect_reserved_asset_paths(&root, draft)?;
+    let water_files = (io.prepare_water)(
+        &root,
+        &draft.scene_id,
+        &draft.folder,
+        root_water.water,
+        root_water.dirty_layers,
+        root_water.masks,
+        &reserved_asset_paths,
+    )?; // 水域正式格式、运行时预算、输出路径与R8长度全部先纯验收。
     let mut surface_definition_changed = false; // 未声明地表的场景不制造定义写入或资产事件。
     let mut surface_weights_changed = false; // 高度等无关保存不能误触发权重纹理重载。
     if !container && let Some(surface) = draft.surface.as_ref() {
@@ -333,7 +373,7 @@ fn prepare_draft_writes<'a>(
             return Err(format!(
                 "场景{}的地表版本、身份或预设引用无效",
                 draft.scene_id
-            ));
+            ).into());
         }
         let mut layer_ids = BTreeSet::new();
         if surface
@@ -341,7 +381,7 @@ fn prepare_draft_writes<'a>(
             .iter()
             .any(|layer| !layer_ids.insert(layer.id.as_str()))
         {
-            return Err(format!("场景{}包含重复地表层 ID", draft.scene_id));
+            return Err(format!("场景{}包含重复地表层 ID", draft.scene_id).into());
         }
         let surface_path = folder.join(SCENE_SURFACE_FILE_NAME); // 比较与正式事务必须指向同一权威JSON。
         let saved_surface_bytes = std::fs::read(&surface_path).ok(); // 有界后台保存任务只读取这一份小型定义。
@@ -402,10 +442,10 @@ fn prepare_draft_writes<'a>(
         Some(super::super::terrain_documents::root_vegetation::VegetationSource::active(draft))
     };
     if let Some(source) = vegetation_source.filter(|source| !container || source.has_document()) {
-        prepare_vegetation_writes(root, &draft.folder, &source, &mut writes)?;
+        prepare_vegetation_writes(root, &draft.folder, &source, writes)?;
     }
 
-    if !container { super::super::puddles::prepare_writes(&root, draft, &mut writes)?; }
+    if !container { super::super::puddles::prepare_writes(&root, draft, writes)?; }
     let mut water_changed = false;
     if let Some(water) = root_water.water {
         let path = water_json_path.expect("存在水域资产时上方已解析权威JSON路径");
@@ -424,24 +464,7 @@ fn prepare_draft_writes<'a>(
             writes.push(PreparedWrite::json(path, water));
         } // 独立画布仅其他作者域变化时不重发相同水JSON；真实水改动仍与R8/KTX2共用唯一事务。
     }
-
-    if !canvas_only && let Some((catalog_path, catalog_bytes)) = prepare_optional_catalog_bytes(&root, draft)? {
-        writes.push(PreparedWrite::new(catalog_path, catalog_bytes)); // 目录始终是本批最后一个可见目标。
-    }
-    super::output_paths::validate_preserved_document_outputs(root, draft, &writes, domain_hash.is_some())?;
-    // 根批次先拒绝领域正文与普通目标的别名，后续清单重编码不能移除真实领域写项后冒用它的权限。
-    Ok(PreparedDraftWrites {
-        domain_hash,
-        motion,
-        writes_motion,
-        writes,                     // transaction会在创建首个stage前再次拒绝任何目标路径别名。
-        placements_changed,         // 主线程据此决定是否建立正式placement交接门。
-        adopted_placements,
-        placement_glb_hash,
-        surface_definition_changed, // 主线程据此决定是否发布唯一正式地表定义句柄。
-        surface_weights_changed,    // 主线程据此决定是否显式重载权重KTX2。
-        water_changed,
-    })
+    Ok((surface_definition_changed, surface_weights_changed, water_changed))
 }
 
 /// 读取旧正式摆放文档并做语义比较；缺失或损坏文件继续按旧行为由事务完整覆盖。
@@ -450,14 +473,12 @@ fn prepare_placements_write<'a>(
     draft: &'a EditorSceneDraft,
     writes: &mut Vec<PreparedWrite<'a>>,
     deleted: &std::collections::HashSet<String>,
-) -> Result<(bool, Option<String>, Option<crate::authoring::scene_motion::SceneMotionDocument>, Option<ScenePlacementsAsset>), String> {
+) -> Result<(bool, Option<String>, Option<crate::authoring::scene_motion::SceneMotionDocument>, Option<ScenePlacementsAsset>), DraftSaveError> {
     let relative = draft.placements_path();
     let path = safe_asset_path(root, &relative)?;
     let Some(expected) = &draft.placement_glb_hash else {
         let previous = std::fs::read(&path).ok();
-        let placements_changed = previous.as_ref().is_none_or(|bytes| !saved_placement_bytes_match(bytes, &draft.placements));
-        let folders_changed = previous.as_ref().and_then(|bytes| super::super::placement_folders::read_json(bytes).ok())
-            .unwrap_or_default() != *draft.object_folders;
+        let (placements_changed, folders_changed) = json_changes(previous.as_deref(), draft);
         if placements_changed && !folders_changed && draft.object_folders.is_empty() {
             writes.push(PreparedWrite::json(path, &draft.placements));
         } else if placements_changed || folders_changed {
@@ -467,7 +488,10 @@ fn prepare_placements_write<'a>(
         }
         return Ok((placements_changed, None, None, None));
     };
-    let previous = std::fs::read(&path).map_err(|error| format!("读取场景 GLB {} 失败：{error}", path.display()))?;
+    let previous = std::fs::read(&path).map_err(|error| {
+        let failure = DraftSaveError::from(format!("读取场景 GLB {} 失败：{error}", path.display()));
+        if error.kind() == std::io::ErrorKind::NotFound { failure.with_conflict(&path) } else { failure.with_read_failure(&path) }
+    })?;
     let (placements_changed, hash, motion, adopted, bytes) = prepare_main_glb_write(
         &path, &previous, MainGlbDraft {
             display_name: &draft.manifest.display_name,
@@ -494,19 +518,20 @@ pub(in crate::authoring) struct MainGlbDraft<'a> {
 pub(in crate::authoring) fn prepare_main_glb_write(
     path: &Path, previous: &[u8], draft: MainGlbDraft<'_>,
 ) -> Result<(bool, Option<String>, Option<crate::authoring::scene_motion::SceneMotionDocument>,
-    Option<ScenePlacementsAsset>, Option<Vec<u8>>), String> {
+    Option<ScenePlacementsAsset>, Option<Vec<u8>>), DraftSaveError> {
     use feathrise_scene_content::authoring_io::bytes_hash;
     use feathrise_scene_glb::{read_scene_placements, replace_scene_author_placements};
     let MainGlbDraft { relative, display_name, expected, placements, folders, motion, edits, deleted } = draft;
-    verify_placement_glb_hash(expected, &bytes_hash(&previous))?;
+    let conflict = |message: String| DraftSaveError::from(message).with_conflict(path);
+    verify_placement_glb_hash(expected, &bytes_hash(&previous)).map_err(conflict)?;
     let original = read_scene_placements(previous, relative)?;
     let standard = feathrise_scene_glb::read_scene_glb_name(previous, placements.scene_id.as_str())?;
-    feathrise_editor_scene_model::browser::scene_name::check_main_name(standard, display_name, display_name)?;
+    feathrise_editor_scene_model::browser::scene_name::check_main_name(standard, display_name, display_name).map_err(conflict)?;
     let source = edits.scene_version(relative);
     let encoded = source.map(|version| version.encoded_bytes()).transpose()?;
     let base = encoded.as_ref().map_or(previous, |bytes| bytes.as_slice());
     let (staged, desired) = if let Some(source) = source {
-        if source.original_hash != expected { return Err("主场景网格来源的磁盘基线已变化".into()); }
+        if source.original_hash != expected { return Err(conflict("主场景网格来源的磁盘基线已变化".into())); }
         let staged = read_scene_placements(base, relative)?;
         let merged = super::scene_native_merge::merge(&original, &staged, placements, Some(source))?;
         (staged, std::borrow::Cow::Owned(merged))
@@ -527,7 +552,7 @@ pub(in crate::authoring) fn prepare_main_glb_write(
     if !placements_changed && !motion.dirty && !folders_changed && !repair {
         return Ok((false, None, None, None, None));
     }
-    feathrise_editor_scene_files::check_scene_external(edits, relative)?;
+    feathrise_editor_scene_files::check_scene_external(edits, relative).map_err(conflict)?;
     // 删除票据以当前文档的同一修订为准。仅有差集说明暂时脱离，不能据此清空作者字段或关键帧。
     let mut removed = std::collections::HashSet::new();
     if patch_placements && !deleted.is_empty() {
@@ -535,7 +560,7 @@ pub(in crate::authoring) fn prepare_main_glb_write(
         for record in &desired.placements { removed.remove(record.id.as_str()); }
     }
     if let Some(id) = removed.iter().find(|id| motion.has_transform_track(id)) {
-        return Err(format!("对象 {id} 仍有关联的变换动画，请先处理相应轨道再删除"));
+        return Err(format!("对象 {id} 仍有关联的变换动画，请先处理相应轨道再删除").into());
     }
     let pruned = motion.without_removed_material_targets(&removed);
     let motion = pruned.as_ref().unwrap_or(motion);
@@ -579,6 +604,13 @@ pub(in crate::authoring) fn prepare_main_glb_write(
     if digest == expected { return Ok((false, None, saved, None, None)); }
     let adopted = (desired.placements != placements.placements).then(|| desired.into_owned());
     Ok((placements_changed, Some(digest), saved, adopted, Some(glb)))
+}
+
+pub(super) fn json_changes(previous: Option<&[u8]>, draft: &EditorSceneDraft) -> (bool, bool) {
+    let placements = previous.is_none_or(|bytes| !saved_placement_bytes_match(bytes, &draft.placements));
+    let folders = previous.and_then(|bytes| super::super::placement_folders::read_json(bytes).ok())
+        .unwrap_or_default() != *draft.object_folders;
+    (placements, folders)
 }
 
 /// JSON排版和默认字段省略不属于作者内容变化；损坏字节则继续沿旧行为完整覆盖。

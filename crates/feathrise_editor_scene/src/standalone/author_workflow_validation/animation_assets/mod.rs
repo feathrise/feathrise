@@ -3,6 +3,8 @@
 mod io;
 mod resources;
 mod systems;
+#[cfg(feature = "validation")]
+pub(in crate::standalone) use systems::{expanded_model_ready, reveal_asset};
 mod types;
 
 use bevy::prelude::*;

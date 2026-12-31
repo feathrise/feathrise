@@ -73,6 +73,7 @@ pub(super) fn start_upsert(
     }
     let baseline_revision = registry.revision;
     let root = workspace_asset_root();
+    state.catalog_save.begin("vegetation", tab_id, baseline_revision, root.join(VEGETATION_PRESET_CATALOG_ASSET_PATH));
     state.status = "正在后台校验并原子保存全局植被预设…".to_owned();
     state.save_feedback_target = Some(crate::types::EditorStatusTarget::new(
         &descriptor.id,
@@ -170,6 +171,7 @@ pub(super) fn poll_catalog_write(
         state.write_task = None;
         match result {
             Ok(result) => {
+                state.catalog_save.published(Vec::new());
                 asset_server.reload(VEGETATION_PRESET_CATALOG_ASSET_PATH);
                 state.status = "文件已原子保存，正在等待运行时热采用…".to_owned();
                 state.adoption = Some(CatalogAdoption {
@@ -181,6 +183,7 @@ pub(super) fn poll_catalog_write(
                 });
             }
             Err(error) => {
+                let error = state.catalog_save.failed(error);
                 if let Some(session) = session.as_deref_mut() { session.vegetation_preset_delete = None; }
                 editor.status = error.clone();
                 state.status = error;
@@ -200,6 +203,7 @@ pub(super) fn poll_catalog_write(
     let registry_changed = registry
         .as_ref()
         .is_some_and(|registry| registry.is_changed());
+    let submitted_tab = adoption.tab_id;
     let Some(registry) = registry.as_deref() else {
         return;
     };
@@ -209,6 +213,7 @@ pub(super) fn poll_catalog_write(
             return;
         }
         if registry_changed || state.save_feedback_error.is_none() {
+            state.catalog_save.adoption(submitted_tab, false, registry.last_error.as_deref());
             state.observe_save_adoption_error(&mut editor, registry.last_error.as_deref());
         }
         return;
@@ -222,6 +227,7 @@ pub(super) fn poll_catalog_write(
             "目录修订已变化，但目标预设状态不匹配；可能又被外部修改".to_owned()
         };
         editor.status = message.clone();
+        state.catalog_save.adoption(submitted_tab, false, Some(&message));
         state.status = message;
         if let Some(target) = state.save_feedback_target.take() {
             editor.record_operation_result(
@@ -250,6 +256,9 @@ pub(super) fn poll_catalog_write(
         };
         draft.descriptor = saved.clone();
         draft.baseline = saved; // 热采用后的正式值成为新的脏状态基线。
+        state.catalog_save.adoption(submitted_tab, true, None);
+    } else if submitted_tab.is_some() {
+        state.catalog_save.adoption(submitted_tab, false, Some("预设目录已发布，原标签已变化"));
     }
     state.active_field = None;
     state.input_buffer.clear();
@@ -346,7 +355,7 @@ mod tests {
             CatalogMutation::Delete { id: "tree".into() }, 1, None);
 
         let held = feathrise_scene_content::ContentAuthorLock::acquire(root).unwrap();
-        let error = delete().unwrap_err();
+        let error = delete().unwrap_err().detail;
         assert!(error.contains("另一作者正在修改"), "{error}");
         assert_eq!(std::fs::read(&path).unwrap(), before);
         drop(held);
@@ -403,7 +412,7 @@ mod tests {
             // 两种来源都没有登记场景根植被，旧扫描会成功删除目录中唯一的预设。
             let error = CATALOG.write(root.to_owned(), baseline,
                 CatalogMutation::Delete { id: "tree".into() }, 1, None)
-                .err().expect("正式地形和未落笔的绘制组都应阻止删除");
+                .err().expect("正式地形和未落笔的绘制组都应阻止删除").detail;
             assert!(error.contains("仍被植被场景(EDGE-TEST)引用"), "{error}");
             assert_eq!(files.map(|path| std::fs::read(path).unwrap()), before);
         }

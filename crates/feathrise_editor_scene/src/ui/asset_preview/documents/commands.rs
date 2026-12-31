@@ -197,10 +197,14 @@ fn glb_status<'a>(
         matches!(preview.content, AssetPreviewContent::Model { .. }) && preview.external_preview.is_none()
             && preview.selected_path.as_deref().is_some_and(|path| Path::new(path) == relative
                 && (animation_target.is_some_and(|(_, target)| target == path) || (tab == PresetWorkspaceTab::Scene
-                    // 单独运行的侧栏时间轴在悬停时处理自身历史，离开后由场景接收快捷键。
+                    // 侧栏选择在切回场景后仍保留。只认时间轴本帧发布的真实悬停，
+                    // 独立标签和场景原位工具则始终由上面的文档身份决定。
+                    && animation_target.is_none() && animation.wheel_owned
                     && host.is_some_and(|host| host.shared_document_commands && host.sidebar_assets_visible
                         && host.selected_asset.as_deref() == Some(path)))))
     };
+    // 后台源的写锁也只约束它自己的保存，不能阻断场景命令。
+    if !author_source && !geometry { return None; }
     let pose = session.pose.is_some();
     // 查看修复时仍由当前 GLB 接收命令。不能因动画暂不可写，改去撤销上次集合或材质编辑。
     let previewing_fix = author_source && animation.previewing_quality(source);
@@ -256,6 +260,23 @@ pub(crate) struct DocumentCommands<'w> {
 }
 
 impl DocumentCommands<'_> {
+    /// 与顶栏保存共用文档判定。文件键和写入时使用的物理路径可能不同。
+    pub(in crate::ui) fn save_key(&self) -> Option<(feathrise_editor_core::save_report::SaveKind, &Path, u64)> {
+        use feathrise_editor_core::save_report::SaveKind;
+        // 普通文本也走文档的原 Ctrl+S。工具栏的专用命令筛选只包含控制器和演出。
+        if let Some(documents) = self.documents.as_deref()
+            && (self.cinematic_active() || documents.in_center()
+                && self.workspace.as_ref().is_none_or(|tabs| tabs.active_tab == PresetWorkspaceTab::Document))
+            && let Some(document) = documents.current()
+        {
+            return Some((SaveKind::Text, Path::new(&document.path), document.content_revision()));
+        }
+        self.glb()?;
+        // 此处只标识当前来源。草稿和未插键姿态由原分帧盘点的文档版本统一通知。
+        let animation = self.animation.as_ref()?;
+        Some((SaveKind::Animation, animation.author_path()?, animation.source_revision()))
+    }
+
     pub(in crate::ui) fn changed_binding(
         &self,
         previous: &SharedDocumentTarget,
@@ -492,6 +513,44 @@ mod tests {
         app.world_mut().entity_mut(save).insert(EditorButtonClick::triggered());
         app.update();
         assert!(app.world().resource::<SceneEditorState>().save_requested);
+    }
+
+    #[test]
+    fn sidebar_glb_only_owns_save_while_its_timeline_is_hovered() {
+        use feathrise_editor_animation::test_support::set_track_hover;
+        use feathrise_editor_ui::UiInteraction;
+
+        let mut app = crate::ui::action_availability::test_editor_app(true);
+        app.add_plugins(MinimalPlugins);
+        install(&mut app);
+        let lane = crate::ui::asset_preview::animation::tests::install_timeline_input_for_tests(&mut app);
+        app.world_mut().resource_mut::<SceneEditorState>().dirty = true;
+        let mut animation = app.world_mut().resource_mut::<AnimationEditorState>();
+        animation.current_mut().unwrap().saved_cursor = None;
+        let path = animation.author_path().unwrap().to_owned();
+        let save = |app: &mut App| {
+            let mut keys = app.world_mut().resource_mut::<ButtonInput<KeyCode>>();
+            keys.reset_all();
+            keys.press(KeyCode::ControlLeft);
+            keys.press(KeyCode::KeyS);
+            drop(keys);
+            app.update();
+        };
+        save(&mut app);
+        assert!(!app.world().resource::<SceneEditorState>().save_requested);
+        assert!(matches!(app.world_mut().resource_mut::<AnimationEditorState>().pending.take(), Some(PendingAction::Save)));
+
+        // 场景已在前台，右侧属性仍显示同一份脏 GLB。离开时间轴无需再点一次场景对象。
+        set_track_hover(&mut app, lane, false);
+        *app.world_mut().get_mut::<UiInteraction>(lane).unwrap() = UiInteraction::None;
+        save(&mut app);
+        assert!(app.world().resource::<SceneEditorState>().save_requested);
+        assert!(app.world().resource::<AnimationEditorState>().pending.is_none());
+        let no_glb = |commands: DocumentCommands| commands.save_key().is_none();
+        assert!(app.world_mut().run_system_once(no_glb).unwrap());
+        app.world_mut().resource_mut::<DocumentState>().file_writes.add(1, 1,
+            [feathrise_editor_project_browser_model::file_operations::FileSources::from(vec![path])], 0);
+        assert!(app.world_mut().run_system_once(no_glb).unwrap());
     }
 
     #[test]

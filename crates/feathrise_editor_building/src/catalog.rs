@@ -188,6 +188,7 @@ mod tests {
         fn delete(&self, id: &str) -> Result<BuildingCatalogWriteResult, String> {
             (crate::OPERATIONS.write_catalog)(self.root.clone(), self.baseline.clone(),
                 BuildingCatalogMutation::Delete { id: id.into() }, 1, None)
+                .map_err(|failure| failure.detail)
         }
 
         fn courtyards(&self, presets: Vec<CourtyardPresetDescriptor>) -> PathBuf {

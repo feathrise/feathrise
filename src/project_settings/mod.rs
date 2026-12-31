@@ -1,6 +1,7 @@
 //! 当前工程的共享资料页。表单使用中央工作区原标签，读写交给项目清单后台任务。
 
 mod components;
+mod report;
 mod resources;
 mod scene;
 mod systems;
@@ -25,6 +26,7 @@ pub(crate) struct ProjectSettingsSaved {
 }
 
 pub(crate) use resources::ProjectSettingsPresentation;
+pub(crate) use report::{latest_files, planned_files};
 
 pub(crate) struct ProjectSettingsPlugin(Project);
 

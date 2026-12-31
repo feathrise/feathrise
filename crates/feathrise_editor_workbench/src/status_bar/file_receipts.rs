@@ -26,6 +26,16 @@ struct VisibleReceipt {
 }
 
 impl FileReceiptView {
+    /// 保存清单与文件任务共用翻页控制和手势代次，内容由原文档所有者提供。
+    pub fn save_page(&mut self, revision: u64, count: usize) -> (usize, usize) {
+        let pages = count.div_ceil(ITEMS_PER_PAGE).max(1);
+        self.page = self.page.min(pages - 1);
+        self.visible = Some(VisibleReceipt {
+            context: u64::MAX, id: revision, page: self.page, pages, earlier: None, later: None,
+        });
+        (self.page, pages)
+    }
+
     pub fn observe(&mut self, files: Option<&FileManagerState>, locale: EditorLocale, locale_changed: bool) -> bool {
         let previous = self.visible;
         let current = files.and_then(|files| {

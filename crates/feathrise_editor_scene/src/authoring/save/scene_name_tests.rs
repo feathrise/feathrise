@@ -24,7 +24,9 @@ fn standard_scene_name_stale_draft_is_rejected_before_a_noop_or_write() {
     fs::write(&path, &bytes).unwrap();
     draft.placement_glb_hash = Some(bytes_hash(&bytes));
     let mut writes = Vec::new();
-    assert!(prepare_placements_write(root, &draft, &mut writes, &Default::default()).err().unwrap().contains("外部改名"));
+    let error = prepare_placements_write(root, &draft, &mut writes, &Default::default()).err().unwrap();
+    assert!(error.to_string().contains("外部改名"));
+    assert_eq!(error.conflict_path(), Some(path.as_path()));
     assert!(writes.is_empty());
     drop(writes);
     draft.scene_index_name = Some(draft.manifest.display_name.clone());
@@ -65,6 +67,15 @@ fn standard_scene_name_repair_keeps_unknown_fields_and_rolls_back_conflicts() {
     assert!(!draft.scene_name_pending());
     draft.adopt_scene_name(Some("新名称".into())).unwrap();
     assert!(draft.scene_name_pending());
+
+    for path in [&catalog_path, &manifest_path] {
+        let original = fs::read(path).unwrap();
+        fs::write(path, b"{").unwrap();
+        let error = DraftSourceSaveGuard::prepare(root, &draft).err().unwrap();
+        assert_eq!(error.read_failure_path(), Some(path.as_path()));
+        assert!(error.conflict_path().is_none());
+        fs::write(path, original).unwrap();
+    }
 
     for conflict in [true, false] {
         let guard = DraftSourceSaveGuard::prepare(root, &draft).unwrap();

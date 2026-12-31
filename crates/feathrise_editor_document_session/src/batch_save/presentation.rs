@@ -34,7 +34,7 @@ pub(in super::super) fn sync(
             .count()
     };
     let summary = format!(
-        "{} · {} · 成功{} / 失败{} / 无需保存{} / 共{}",
+        "{} · {} · 成功{} / 未采用{} / 失败{} / 无需保存{} / 共{}",
         state.scope,
         if state.running {
             "保存中"
@@ -42,6 +42,7 @@ pub(in super::super) fn sync(
             "保存结果"
         },
         count(FileOutcome::Saved),
+        count(FileOutcome::NotAdopted),
         count(FileOutcome::Failed),
         count(FileOutcome::Unmodified),
         state.files.len()
@@ -51,6 +52,7 @@ pub(in super::super) fn sync(
         let outcome = match file.outcome {
             FileOutcome::Pending => "进行中",
             FileOutcome::Saved => "成功",
+            FileOutcome::NotAdopted => "已写入，未采用",
             FileOutcome::Failed => "失败",
             FileOutcome::Unmodified => "无需保存",
         };

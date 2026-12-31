@@ -47,6 +47,10 @@ mod domain_files; // 外部文档版本核对与流式写项，不解释或复�
 mod global; // 仅全局配置脏时绕过全部场景预检的单文件原子保存。
 mod handoff_helpers; // 水域文件事件代次基线保持独立小型纯辅助。
 mod output_paths; // 水输出与场景全部其他权威/引用资产在首写入前统一检查碰撞。
+mod report;
+pub(crate) use report::{SceneSaveReport, planned_files, poll_plans, request_plans};
+#[cfg(test)]
+use report::latest_files;
 mod placement_handoff; // 摆放内容变化检测后的正式发布、严格新修订门和原样失败重建。
 mod portal_handoff; // 传送图立即发布并在正式新Ready修订前保留作者预览。
 use feathrise_editor_scene_glb::scene_native_merge; // 主场景原生网格候选与摆放草稿共用一次保存。
@@ -90,6 +94,7 @@ pub(crate) struct SaveEnvironmentPublish<'w> {
 
 #[derive(SystemParam)]
 pub(crate) struct GlbSavePublish<'w> {
+    report: Option<ResMut<'w, SceneSaveReport>>,
     mesh: Option<ResMut<'w, super::mesh_edit::MeshEditState>>,
     documents: Option<ResMut<'w, crate::ui::asset_preview::DocumentState>>,
     writes: Option<ResMut<'w, crate::ui::file_manager::FileWriteReservations>>,
@@ -124,6 +129,9 @@ pub(crate) fn poll_draft_save(
 ) {
     let io = *environment_publish.io;
     let asset_server = &environment_publish.asset_server;
+    if let Some(report) = glb.report.as_mut() {
+        report.bypass_change_detection().settle(&water_handoff);
+    }
     if water_handoff.placement_preview_cleanup_pending() {
         return; // 上一精确实体批次按64项/帧释放完毕前，不消费可能已就绪的新IO结果。
     }
@@ -150,6 +158,7 @@ pub(crate) fn poll_draft_save(
         retirement.push((root_sources, copied_sources));
     }
     if ticket != save.ticket {
+        if let Some(report) = glb.report.as_deref_mut() { report.finish(ticket, false, None); }
         if let Some(retirement) = authoring_retirement.as_deref_mut() {
             retirement.push((result, placement_handoff_snapshot));
         }
@@ -603,6 +612,7 @@ pub(crate) fn poll_draft_save(
             }
             session.saving = false; // IO已经完成；文件交接另由明确关闭门保护，编辑器仍可继续工作。
             if let Some(error) = scene_handoff_start_error {
+                if let Some(report) = glb.report.as_deref_mut() { report.finish(ticket, true, Some(&scene_id)); }
                 if let Some(draft) = session.draft.as_mut() {
                     super::terrain_documents::root_water::restore_dirty(draft,
                         dirty_water_layer_ids.iter().cloned(), water_catalog_registration_required);
@@ -623,6 +633,7 @@ pub(crate) fn poll_draft_save(
                     water_handoff.remember_terrain_water_recovery(&snapshot.manifest_asset_path,
                         &mut snapshot.terrains, &mut terrain_water_changed);
                 } // 建门失败也按本批冻结对象恢复，不能只把当前检查器的水层标脏。
+                if let Some(report) = glb.report.as_deref_mut() { report.settle(&water_handoff); }
                 editor.cancel_close_with_error(format!(
                     "场景{scene_id}已保存，但无法建立正式场景交接：{error}；已进入不可关闭、可重试保存的安全状态"
                 ));
@@ -630,6 +641,9 @@ pub(crate) fn poll_draft_save(
                 return;
             }
             session.successful_save_sequence = session.successful_save_sequence.wrapping_add(1); // 文件事务及交接建门成功，切换场景续接才有正式回执。
+            if let Some(report) = glb.report.as_deref_mut() {
+                report.finish(ticket, true, (water_handoff_started || placement_handoff_started).then_some(&scene_id));
+            }
             let save_prefix = format!("场景{scene_id}已保存");
             editor.status = match (water_handoff_started, placement_handoff_started) {
                 (true, false) => {
@@ -660,6 +674,7 @@ pub(crate) fn poll_draft_save(
             if let Some(retirement) = authoring_retirement.as_deref_mut() { retirement.push(glb_deletions); }
         }
         Ok(success) => {
+            if let Some(report) = glb.report.as_deref_mut() { report.finish(ticket, false, None); }
             let scene_id = success.scene_id; // 旧作者修订已经落盘，但不得发布成当前会话正式完成证据。
             if let Some(retirement) = authoring_retirement.as_deref_mut() {
                 retirement.push(success.placements_snapshot);
@@ -673,6 +688,7 @@ pub(crate) fn poll_draft_save(
             editor.record_status_result(crate::types::EditorStatusKind::Warning);
         }
         Err(error) => {
+            if let Some(report) = glb.report.as_deref_mut() { report.finish(ticket, false, None); }
             if let Some(digest) = error.terrain_conflict_sha256()
                 && let Some(scene_id) = session.draft.as_ref().map(|draft| draft.scene_id.clone())
             {
@@ -762,3 +778,5 @@ pub(crate) fn poll_draft_save(
 mod tests;
 #[cfg(test)]
 pub(super) use tests::SaveTransactionTestDirectory;
+#[cfg(test)]
+pub(crate) use tests::linked_sources_fixture;

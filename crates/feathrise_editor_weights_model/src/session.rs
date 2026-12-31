@@ -637,9 +637,17 @@ impl WeightEditor {
     }
 
     pub fn protects_file_changes(&self, sources: &feathrise_editor_project_browser_model::file_operations::FileSources) -> bool {
-        let overlaps = |key: &Key| sources.overlaps(&key.root.join(&key.path));
-        self.work.as_ref().is_some_and(|work| overlaps(&work.key))
-            || self.session.as_ref().is_some_and(|session| (session.dirty() || self.busy()) && overlaps(&session.key))
+        self.protected_file_path(sources).is_some()
+    }
+
+    /// 删除被调权作者拒绝时，清单使用本次真实命中的路径。
+    pub fn protected_file_path(&self, sources: &feathrise_editor_project_browser_model::file_operations::FileSources) -> Option<std::path::PathBuf> {
+        let overlap = |key: &Key| {
+            let path = key.root.join(&key.path);
+            sources.overlaps(&path).then_some(path)
+        };
+        self.work.as_ref().and_then(|work| overlap(&work.key))
+            .or_else(|| self.session.as_ref().filter(|session| session.dirty() || self.busy()).and_then(|session| overlap(&session.key)))
     }
 
     pub fn apply_file_receipt(&mut self, receipt: &feathrise_editor_project_browser_model::file_operations::FileOperationReceipt) {

@@ -7,6 +7,7 @@ pub use resources::DocumentBatchSaveState;
 pub use types::{SaveReply, SaveScope};
 use super::{resources::DocumentState, types::{IoSlot, SaveRequest}};
 use crate::constants::MAX_DOCUMENTS;
+use feathrise_editor_core::save_report::SaveState;
 use types::{FileReport, FileOutcome, SaveInput};
 
 pub fn request(
@@ -39,11 +40,11 @@ pub fn request(
         state.hint = "一次最多保存8份文档，范围超限，未启动保存".into();
         return;
     }
-    state.ticket = state.ticket.wrapping_add(1);
     state.scope = label.into();
     state.files.clear();
     state.reset_scroll = true;
     let mut inputs = Vec::with_capacity(keys.len());
+    let mut files = Vec::with_capacity(keys.len());
     for key in keys {
         if state.files.iter().any(|file| file.path == key.path) {
             continue;
@@ -54,39 +55,48 @@ pub fn request(
             outcome: FileOutcome::Pending,
             detail: "正在保存点击时的草稿…".into(),
         };
-        match documents
+        let file = match documents
             .documents
             .iter_mut()
             .find(|doc| doc.path == key.path && doc.generation == key.generation)
         {
-            Some(doc) if doc.has_cinematic_form(&documents.cinematic_forms) => {
-                report.outcome = FileOutcome::Failed;
-                report.detail = super::cinematic::FORM_NOTICE.into();
-            }
-            Some(doc) if doc.dirty() => {
-                doc.confirm_reload = false;
-                doc.history.break_group(); // 后续连续输入必须另成一步，不能藏在提交保存点内。
-                doc.status = report.detail.clone();
-                inputs.push(SaveInput {
-                    index,
-                    key,
-                    revision: doc.content_revision(),
-                    disk: doc.disk.clone(),
-                    pages: doc.pages.clone(),
-                    source: doc.source.clone(),
-                });
-            }
-            Some(_) => {
-                report.outcome = FileOutcome::Unmodified;
-                report.detail = "没有未保存改动".into();
+            Some(doc) => {
+                let file = doc.planned_save(&documents.cinematic_forms);
+                if doc.has_cinematic_form(&documents.cinematic_forms) {
+                    report.outcome = FileOutcome::Failed;
+                    report.detail = super::cinematic::FORM_NOTICE.into();
+                } else if doc.dirty() {
+                    doc.confirm_reload = false;
+                    doc.history.break_group(); // 后续连续输入必须另成一步，不能藏在提交保存点内。
+                    doc.status = report.detail.clone();
+                    inputs.push(SaveInput {
+                        index,
+                        key,
+                        revision: doc.content_revision(),
+                        disk: doc.disk.clone(),
+                        pages: doc.pages.clone(),
+                        source: doc.source.clone(),
+                    });
+                } else {
+                    report.outcome = FileOutcome::Unmodified;
+                    report.detail = "没有未保存改动".into();
+                }
+                file
             }
             None => {
+                // 旧替换范围可能已被重载。只展示旧键对应的位置，不借用新会话的修订或写入许可。
+                let mut file = key.save_file(documents.physical_path(&key.path).unwrap_or_default(), 0);
                 report.outcome = FileOutcome::Failed;
                 report.detail = "本批文档已重载或离开会话，请确认当前文件后单独保存".into();
+                file.state = SaveState::Skipped;
+                file.detail = Some(report.detail.clone());
+                file
             }
-        }
+        };
+        files.push(file);
         state.files.push(report);
     }
+    state.ticket = documents.begin_save_files(files, true);
     state.running = !inputs.is_empty();
     state.hint = if state.running {
         "后台逐文件校验和保存，失败文件保留草稿"

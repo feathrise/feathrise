@@ -2,6 +2,7 @@
 pub(super) mod authors;
 pub(super) mod guards;
 mod presets;
+mod report;
 mod scenes;
 mod snapshot;
 #[cfg(test)]
@@ -21,11 +22,17 @@ use ui::asset_preview::animation::project_close::{AnimationCloseInventory, gathe
 pub fn install(app: &mut App) {
     app.insert_resource(SOURCES)
         .init_resource::<AnimationCloseInventory>()
-        .add_systems(Last, gather_inventory.before(ProjectSaveStep));
+        .init_resource::<feathrise_editor_domain_api::project_save::SavePlanRequest>()
+        .init_resource::<feathrise_editor_domain_api::project_save::ProjectSaveReport>()
+        .add_message::<feathrise_editor_domain_api::project_save::SaveFilesObserved>()
+        .add_systems(Last, (gather_inventory, report::refresh).chain().before(ProjectSaveStep));
 }
 
 pub const SOURCES: ProjectSaveSources = ProjectSaveSources {
     collect: snapshot::collect,
+    planned: report::planned,
+    request_plans: crate::authoring::save::request_plans,
+    poll_plans: crate::authoring::save::poll_plans,
     start,
     poll,
     selected: scenes::selected,

@@ -123,13 +123,27 @@ fn start(world: &mut World) -> Result<(), String> {
     Ok(())
 }
 
-fn request_window_close(world: &mut World) -> Result<(), String> {
+pub(crate) fn request_window_close(world: &mut World) -> Result<(), String> {
     let window = world
         .query_filtered::<Entity, With<PrimaryWindow>>()
         .single(world)
         .map_err(|error| error.to_string())?;
     world.write_message(WindowCloseRequested { window });
     Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn shows_save_plan(world: &mut World, label: &str) -> bool {
+    world.resource::<NativeProjectCloseState>().stage == CloseStage::Confirm
+        && world.query_filtered::<(&Text, &InheritedVisibility, &ComputedNode, &bevy::text::TextLayoutInfo),
+            With<super::components::CloseDocuments>>().iter(world)
+            .any(|(text, visible, node, layout)| visible.get() && !node.is_empty()
+                && !layout.glyphs.is_empty() && text.contains(label))
+}
+
+#[cfg(windows)]
+pub(crate) fn cancel_validation_close(world: &mut World) -> Result<(), String> {
+    choose(world, CloseAction::Cancel).map(|_| ())
 }
 
 fn choose(world: &mut World, action: CloseAction) -> Result<Entity, String> {

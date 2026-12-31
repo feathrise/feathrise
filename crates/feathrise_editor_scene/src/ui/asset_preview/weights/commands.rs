@@ -51,6 +51,13 @@ impl WeightCommands<'_> {
         self.session().map(|session| (session.owner, session.weights_revision()))
     }
 
+    /// 场景挂载和独立标签都只写权重工具命中的外链 GLB。加载时也不能回退到后台场景。
+    pub(in crate::ui) fn save_path(&self) -> Option<std::path::PathBuf> {
+        let key = self.session().map(|session| &session.key)
+            .or_else(|| self.weights.as_ref()?.work.as_ref().map(|work| &work.key).filter(|key| self.matches(key)))?;
+        Some(key.root.join(&key.path))
+    }
+
     pub(in crate::ui) fn status(&self) -> Option<WeightCommandStatus> {
         let state = self.weights.as_deref()?;
         let session = self.session();

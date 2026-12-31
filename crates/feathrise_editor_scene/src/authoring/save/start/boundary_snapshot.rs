@@ -6,7 +6,7 @@ pub(crate) struct BoundarySaveCapture {
     pub(super) identity: Option<(SceneId, u64)>, // 全部作者修订变化会重新开始。
     pub(super) capture: SceneBoundaryCapture,    // 4096点/64墙每帧。
 }
-pub(super) fn snapshot(
+pub(in crate::authoring::save) fn snapshot(
     source: &EditorSceneDraft,
     boundaries: Option<SceneBoundariesAsset>,
     placements: ScenePlacementsAsset,

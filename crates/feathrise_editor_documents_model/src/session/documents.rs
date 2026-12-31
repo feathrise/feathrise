@@ -2,6 +2,19 @@
 use super::{resources::DocumentState, types::*};
 use crate::constants::MAX_DOCUMENTS;
 use feathrise_editor_core::{PresetWorkspaceTab, PresetWorkspaceState};
+use feathrise_editor_core::save_report::{SaveDocument, SaveFile, SaveKind, SaveOwner, SaveState};
+
+impl SourceKey {
+    pub(super) fn save_file(&self, path: std::path::PathBuf, revision: u64) -> SaveFile {
+        SaveFile::planned(SaveDocument {
+            kind: SaveKind::Text,
+            key: self.path.as_str().into(),
+            owner: SaveOwner::Generation(self.generation),
+            revision,
+            ticket: 0,
+        }, path, "文件文档")
+    }
+}
 
 impl Document {
     /// 单文档载入和批量替换首次纳入磁盘文件都从相同的干净保存点起步。
@@ -32,6 +45,17 @@ impl Document {
 
     pub fn dirty(&self) -> bool {
         self.content_revision() != self.saved_revision
+    }
+    /// 清单和真正受理共享同一个内容保存点，撤销后的派生修订不能用作正文身份。
+    pub fn planned_save(&self, forms: &[super::cinematic::Identity]) -> SaveFile {
+        let mut file = self.source_key().save_file(self.disk.path.clone(), self.content_revision());
+        if self.has_cinematic_form(forms) {
+            file.state = SaveState::Skipped;
+            file.detail = Some(super::cinematic::FORM_NOTICE.into());
+        } else if !self.dirty() {
+            file.state = SaveState::Unchanged;
+        }
+        file
     }
     pub fn source_key(&self) -> SourceKey {
         SourceKey {
@@ -266,6 +290,9 @@ impl DocumentState {
         }
         if self.current().is_some_and(|doc| doc.has_cinematic_form(&self.cinematic_forms)) {
             self.current_mut().unwrap().status = super::cinematic::FORM_NOTICE.into();
+            if self.io.is_none() && !super::json::save_busy(self) {
+                self.begin_save_files(vec![self.current().unwrap().planned_save(&self.cinematic_forms)], false);
+            }
             return;
         }
         if self.io.is_some() || self.pending_load.is_some() {
@@ -279,19 +306,36 @@ impl DocumentState {
         };
         if !doc.dirty() {
             doc.status = "文档没有未保存改动".into();
+            if !super::json::save_busy(self) {
+                self.begin_save_files(vec![self.current().unwrap().planned_save(&self.cinematic_forms)], false);
+            }
             return;
         }
         doc.confirm_reload = false;
         doc.history.break_group(); // 保存点不能藏在连续输入分组内；保存之后的输入另成一步。
         let path = doc.path.clone();
+        let checking = super::json::save_busy(self);
         if super::json::before_save(self, &path) {
             self.start_save(&path);
+        } else if !checking && let Some(doc) = self.current() {
+            // 新受理的 JSON 可能先异步校验。已有诊断直接拒绝，重复点击不抢走在途票据。
+            let mut file = doc.planned_save(&self.cinematic_forms);
+            if self.json.save.is_none() {
+                file.state = SaveState::Failed;
+                file.detail = Some(doc.status.clone());
+            }
+            self.begin_save_files(vec![file], false);
         }
     }
 
     /// JSON仅在同修订校验通过后抵达这里；切文件仍结清用户明确提交的原文件。
     pub fn start_save(&mut self, path: &str) {
-        if self.file_change_pending(path) { return; }
+        if self.file_change_pending(path) {
+            if let Some(doc) = self.documents.iter().find(|doc| doc.path == path) {
+                self.reject_json_save(&doc.source_key(), SaveState::Skipped, "文件变更进行中，暂未保存");
+            }
+            return;
+        }
         let Some(doc) = self.documents.iter_mut().find(|doc| doc.path == path) else { return; };
         doc.status = "正在后台保存完整文档…".into();
         let path = doc.path.clone();
@@ -299,12 +343,34 @@ impl DocumentState {
         let revision = doc.content_revision(); // 保存回执结清内容身份，撤销仍使用单调增长的派生修订。
         let disk = doc.disk.clone();
         let pages = doc.pages.clone(); // 保存只共享有界源分块的Arc，不复制全文。
+        let key = doc.source_key();
+        let ticket = if self.pending_json_save(&key) {
+            self.save_ticket
+        } else {
+            self.begin_save_files(vec![key.save_file(disk.path.clone(), revision)], false)
+        };
         let roots = self.source_roots();
         self.saving = Some(path.clone());
         self.io = Some(IoSlot::Save {
             roots,
-            request: SaveRequest::One { path, generation, revision, disk, pages },
+            request: SaveRequest::One { ticket, path, generation, revision, disk, pages },
         });
+    }
+
+    /// 等待 JSON 校验时可以切走。只有原文件的同代请求能接续这张保存票据。
+    fn pending_json_save(&self, key: &SourceKey) -> bool {
+        let Some([row]) = self.save_files.as_deref() else { return false; };
+        !self.last_save_batch && row.state == SaveState::Running
+            && row.document.key.as_os_str() == key.path.as_str()
+            && row.document.owner == SaveOwner::Generation(key.generation)
+    }
+
+    pub fn reject_json_save(&mut self, key: &SourceKey, state: SaveState, message: &str) {
+        if self.pending_json_save(key) && let Some(files) = &mut self.save_files {
+            let row = &mut std::sync::Arc::make_mut(files)[0];
+            row.state = state;
+            row.detail = Some(message.into());
+        }
     }
 }
 

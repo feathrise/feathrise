@@ -253,6 +253,9 @@ fn check_active_transfer(relative: &str) {
         if cause == "解除" {
             assert_eq!(receipt, &Ok(()));
             assert!(!session.dirty() && !session.transfer_dirty());
+            // 后续 Ctrl+S 真实写入并采用了同名 GLB，但不能补签先前被拒绝的工程请求。
+            assert!(super::super::project_close::poll(app.world(), &path)
+                .unwrap_err().contains("动画保存请求或会话已变化"));
             let disk = AnimationDocument::load(&path).unwrap();
             assert_eq!(disk.source_structure().json()["materials"].as_array().unwrap().len(), 2);
         } else {

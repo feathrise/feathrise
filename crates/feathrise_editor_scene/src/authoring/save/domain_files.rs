@@ -1,6 +1,7 @@
 //! 外部作者文件与首次目录登记加入原场景事务；源冲突在暂存前与正式替换前各检查一次。
 
 use super::transaction::PreparedWrite;
+use super::DraftSaveError;
 use crate::authoring::EditorSceneDraft;
 use feathrise_scene_content::{
     SCENE_CATALOG_ASSET_PATH, SCENE_MANIFEST_FILE_NAME, SceneManifestAsset,
@@ -10,6 +11,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Default)]
 pub(super) struct DraftSourceSaveGuard {
+    rejection: std::cell::Cell<Option<DraftSaveError>>,
     domain: Vec<(PathBuf, String)>, // 精确原字节版本，不与语义摘要混用。
     domain_target: Option<String>,  // 正文替换后不再比较旧源版本；路径键统一Windows普通/扩展拼写。
     vegetation: Option<(PathBuf, String)>, // 首次Clipmap补登记不能覆盖打开后外部修改的私有植被JSON。
@@ -19,8 +21,28 @@ pub(super) struct DraftSourceSaveGuard {
     pub(super) name_source: Option<Vec<u8>>,
 }
 
+fn verify(path: &Path, expected: &str) -> Result<(), DraftSaveError> {
+    let actual = file_hash(path).map_err(|message| DraftSaveError::from(message).with_read_failure(path))?;
+    compare_content_hash(expected, &actual)
+        .map_err(|message| DraftSaveError::from(message).with_conflict(path))
+}
+
 impl DraftSourceSaveGuard {
-    pub(super) fn prepare(root: &Path, draft: &EditorSceneDraft) -> Result<Self, String> {
+    /// 原发布回调只接受错误文本。单个同步事务保留精确拒绝项，失败后与 SDK 回滚证据合并。
+    pub(super) fn remember(&self, error: DraftSaveError) -> String {
+        let message = error.to_string();
+        self.rejection.set(Some(error));
+        message
+    }
+
+    pub(super) fn failure(&self, error: DraftSaveError) -> DraftSaveError {
+        match self.rejection.take() {
+            Some(rejected) => error.with_source_failure(rejected),
+            None => error,
+        }
+    }
+
+    pub(super) fn prepare(root: &Path, draft: &EditorSceneDraft) -> Result<Self, DraftSaveError> {
         let mut guard = Self::default(); // 各可选内容域共享同一个正式替换前守卫。
         if let Some(index) = &draft.scene_index_name {
             use crate::authoring::files::safe_asset_path;
@@ -28,16 +50,26 @@ impl DraftSourceSaveGuard {
             let manifest_path = safe_asset_path(root, &format!(
                 "{}/{}", draft.folder.trim_end_matches('/'), SCENE_MANIFEST_FILE_NAME,
             ))?;
-            let catalog_bytes = std::fs::read(&catalog_path).map_err(|e| format!("读取场景目录失败：{e}"))?;
-            let bytes = std::fs::read(&manifest_path).map_err(|e| format!("读取场景清单失败：{e}"))?;
-            let catalog = parse_json_bytes(&catalog_bytes).map_err(|e| format!("场景目录损坏：{e}"))?;
-            let manifest: SceneManifestAsset = parse_json_bytes(&bytes)
-                .map_err(|e| format!("场景清单损坏：{e}"))?;
+            let catalog_bytes = std::fs::read(&catalog_path).map_err(|e|
+                DraftSaveError::from(format!("读取场景目录失败：{e}")).with_read_failure(&catalog_path))?;
+            let bytes = std::fs::read(&manifest_path).map_err(|e|
+                DraftSaveError::from(format!("读取场景清单失败：{e}")).with_read_failure(&manifest_path))?;
+            let catalog = parse_json_bytes(&catalog_bytes).map_err(|e|
+                DraftSaveError::from(format!("场景目录损坏：{e}")).with_read_failure(&catalog_path))?;
+            let manifest: SceneManifestAsset = parse_json_bytes(&bytes).map_err(|e|
+                DraftSaveError::from(format!("场景清单损坏：{e}")).with_read_failure(&manifest_path))?;
             feathrise_editor_scene_model::browser::scene_name::checked_position(
                 &catalog, &manifest, &draft.scene_id, &draft.folder, true, index,
-            )?;
+            ).map_err(|message| {
+                let changed = if manifest.id != draft.scene_id || &manifest.display_name != index {
+                    &manifest_path
+                } else {
+                    &catalog_path
+                };
+                DraftSaveError::from(message).with_conflict(changed)
+            })?;
             if manifest.notes != draft.manifest.notes {
-                return Err("场景备注已变化，请重新打开场景".into());
+                return Err(DraftSaveError::from("场景备注已变化，请重新打开场景").with_conflict(&manifest_path));
             }
             guard.catalog = Some((catalog_path, bytes_hash(&catalog_bytes)));
             guard.manifest = Some((manifest_path, bytes_hash(&bytes)));
@@ -51,7 +83,7 @@ impl DraftSourceSaveGuard {
             let path = root
                 .join(&draft.folder)
                 .join(feathrise_scene_content::SCENE_VEGETATION_FILE_NAME); // 与加载与保存使用同一标准私有文件。
-            compare_content_hash(expected, &file_hash(&path)?)?; // stage前拒绝旧内容被外部修改或新增。
+            verify(&path, expected)?; // stage前拒绝旧内容被外部修改或新增。
             guard.vegetation = Some((path, expected.clone())); // 替换前再次核对同一原字节。
         } // 已登记植被维持原保存行为。
         if let Some(expected) = root_water.registration_source_hash {
@@ -60,7 +92,7 @@ impl DraftSourceSaveGuard {
                 &draft.folder,
                 root_water.asset_path,
             )?;
-            compare_content_hash(expected, &file_hash(&path)?)?; // 原文件存在状态与SHA-256在任何暂存前核对。
+            verify(&path, expected)?; // 原文件存在状态与SHA-256在任何暂存前核对。
             guard.water = Some((path, expected.clone()));
         }
         if guard.catalog.is_none() && (root_vegetation_hash.is_some()
@@ -69,7 +101,8 @@ impl DraftSourceSaveGuard {
         {
             // 任何新入口都不能丢并发目录编辑。
             let path = root.join(feathrise_scene_content::SCENE_CATALOG_ASSET_PATH); // 目录是事务最后写项。
-            guard.catalog = Some((path.clone(), file_hash(&path)?)); // 冻结本批开始时完整目录版本。
+            let hash = file_hash(&path).map_err(|e| DraftSaveError::from(e).with_read_failure(&path))?;
+            guard.catalog = Some((path, hash)); // 冻结本批开始时完整目录版本。
         } // 后续编码合并最新目录，再次替换前检查仍未变化。
         if let Some(domain) = draft.domain.as_ref().filter(|domain| domain.dirty()) {
             let source = (domain.ops.guard)(root, &*domain.value)?;
@@ -90,31 +123,35 @@ impl DraftSourceSaveGuard {
     }
 
     pub(super) fn check(&self, path: &Path) -> Result<(), String> {
+        self.check_sources(path).map_err(|error| self.remember(error))
+    }
+
+    fn check_sources(&self, path: &Path) -> Result<(), DraftSaveError> {
         if let Some((target, expected)) = &self.manifest && path == target {
-            compare_content_hash(expected, &file_hash(target)?)?;
+            verify(target, expected)?;
         }
         if let Some((target, expected)) = &self.vegetation
             && path == target
         {
             // 植被写入后不重复拿旧摘要比较，其他文件替换只校验尚未发布的目录。
-            compare_content_hash(expected, &file_hash(target)?)?; // 防止stage期间的外部写入被覆盖。
+            verify(target, expected)?; // 防止stage期间的外部写入被覆盖。
         } // 失败由跨文件事务回滚已替换文件。
         if let Some((target, expected)) = &self.water
             && path == target
         {
-            compare_content_hash(expected, &file_hash(target)?)?; // stage到正式替换之间出现的外部水域修改必须使整批回滚。
+            verify(target, expected)?; // stage到正式替换之间出现的外部水域修改必须使整批回滚。
         }
         for (target, expected) in &self.domain {
             let key = asset_path_collision_key(target);
             if asset_path_collision_key(path) == key || self.domain_target.as_ref() != Some(&key) {
-                compare_content_hash(expected, &file_hash(target)?)?;
+                verify(target, expected)?;
             }
         }
         if let Some((target, expected)) = &self.catalog
             && (path == target || self.manifest.as_ref().is_none_or(|(manifest, _)| path == manifest))
         {
             // 主 GLB 的名称只在清单、目录发布时复核，避免每张地形纹理重复扫描全局目录。
-            compare_content_hash(expected, &file_hash(target)?)?;
+            verify(target, expected)?;
         }
         Ok(()) // 最后目录替换之后不再调用钩子，检查的是同一原版本。
     }

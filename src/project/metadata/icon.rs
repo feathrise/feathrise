@@ -1,12 +1,26 @@
 //! 已保存图标的工程归属及内容寻址导入。重复导入复用现有原始文件。
 
 use crate::{project::Project, project_identity::checked_path, startup_store::replace_project_file};
+use feathrise_editor_core::save_report::SaveState;
+use feathrise_editor_scene::project_icon::{self, DecodedProjectIcon};
 use std::{fs::{self, File}, io::Read, path::{Path, PathBuf}};
 
 const DIRECTORY: &str = "project-branding";
 
 pub(crate) fn preview_icon(path: &Path) -> Result<bevy::prelude::Image, String> {
-    feathrise_editor_scene::project_icon::decode(path).map(|icon| icon.preview())
+    project_icon::decode(path).map(|icon| icon.preview())
+}
+
+/// 预览任务已持有图标原字节。只在此处计算计划路径，不在主帧读盘，也不替保存授权。
+pub(crate) fn preview_import(project: &Project, selected: &Path) -> Result<(bevy::prelude::Image, Option<PathBuf>), String> {
+    let icon = project_icon::decode(selected)?;
+    let target = import_path(project, &icon).ok().map(|path| project.root.join(path));
+    Ok((icon.preview(), target))
+}
+
+fn import_path(project: &Project, icon: &DecodedProjectIcon) -> Result<PathBuf, String> {
+    let hash: String = super::digest(&icon.bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+    Ok(first_asset_root(project)?.join(DIRECTORY).join(format!("{hash}.{}", icon.extension)))
 }
 
 pub(crate) fn saved_icon_path(project: &Project, relative: &Path) -> Result<PathBuf, String> {
@@ -29,13 +43,14 @@ pub(super) struct Import {
 
 impl Import {
     pub(super) fn prepare(project: &Project, selected: &Path) -> Result<Self, String> {
-        let icon = feathrise_editor_scene::project_icon::decode(selected)?;
-        let hash: String = super::digest(&icon.bytes).iter().map(|byte| format!("{byte:02x}")).collect();
-        let relative = first_asset_root(project)?.join(DIRECTORY).join(format!("{hash}.{}", icon.extension));
+        let icon = project_icon::decode(selected)?;
+        let relative = import_path(project, &icon)?;
         Ok(Self { relative, bytes: icon.bytes })
     }
 
-    pub(super) fn publish(self, project: &Project, verify: impl Fn() -> Result<(), String>) -> Result<(), String> {
+    pub(super) fn publish(
+        self, project: &Project, mut verify: impl FnMut() -> Result<(), String>, state: &mut SaveState,
+    ) -> Result<(), String> {
         verify()?;
         let assets = first_asset_root(project)?;
         let assets = super::super::context::ensure_directory(&project.root, assets)?;
@@ -43,7 +58,11 @@ impl Import {
         let name = self.relative.file_name().ok_or("图标缺少文件名")?;
         let path = directory.join(name);
         match fs::symlink_metadata(&path) {
-            Ok(_) => return self.verify_existing(project),
+            Ok(_) => {
+                self.verify_existing(project, state)?;
+                *state = SaveState::Unchanged;
+                return Ok(());
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
             Err(error) => return Err(format!("无法检查工程图标：{error}")),
         }
@@ -51,21 +70,28 @@ impl Import {
             verify()?;
             checked_path(&assets, Path::new(DIRECTORY), true)?;
             Ok(())
-        }).map_err(|error| format!("发布工程图标失败：{error}"))
+        }).map_err(|error| format!("发布工程图标失败：{error}"))?;
+        *state = SaveState::Written;
+        Ok(())
     }
 
-    fn verify_existing(&self, project: &Project) -> Result<(), String> {
+    fn verify_existing(&self, project: &Project, state: &mut SaveState) -> Result<(), String> {
         let path = saved_icon_path(project, &self.relative)?;
         let mut file = File::open(path).map_err(|error| format!("无法读取同摘要图标：{error}"))?;
         let mut buffer = [0_u8; 8192];
         for bytes in self.bytes.chunks(buffer.len()) {
             let read = &mut buffer[..bytes.len()];
-            file.read_exact(read).map_err(|error| format!("无法读取同摘要图标：{error}"))?;
+            file.read_exact(read).map_err(|error| {
+                if error.kind() == std::io::ErrorKind::UnexpectedEof { *state = SaveState::Conflict; }
+                format!("无法读取同摘要图标：{error}")
+            })?;
             if read != bytes {
+                *state = SaveState::Conflict;
                 return Err("同摘要图标路径已有不同内容".into());
             }
         }
         if file.read(&mut buffer[..1]).map_err(|error| format!("无法读取同摘要图标：{error}"))? != 0 {
+            *state = SaveState::Conflict;
             return Err("同摘要图标路径已有不同内容".into());
         }
         Ok(())

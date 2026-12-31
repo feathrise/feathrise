@@ -2,6 +2,7 @@
 
 use super::types::*;
 use bevy::{prelude::*, tasks::Task};
+use feathrise_editor_core::save_report::{SaveFile, SaveState};
 use std::path::PathBuf;
 
 #[derive(Resource)]
@@ -26,6 +27,10 @@ pub struct DocumentState {
     pub io: Option<IoSlot>,
     pub saving: Option<String>,
     pub saving_batch: Vec<SourceKey>, // 保存期间撤销到干净状态也不能淘汰本批会话。
+    /// 单文件与批量共用票据。只保留上一笔轻量清单，不持有正文、历史或后台任务。
+    pub save_ticket: u64,
+    pub save_files: Option<std::sync::Arc<[SaveFile]>>,
+    pub last_save_batch: bool,
     pub parser: Option<Task<PreviewResult>>,
     pub json: super::json::JsonTools,
     pub visible: bool,
@@ -57,6 +62,9 @@ impl Default for DocumentState {
             io: None,
             saving: None,
             saving_batch: Vec::new(),
+            save_ticket: 0,
+            save_files: None,
+            last_save_batch: false,
             parser: None,
             json: default(),
             visible: false,
@@ -69,6 +77,19 @@ impl Default for DocumentState {
 }
 
 impl DocumentState {
+    pub(super) fn begin_save_files(&mut self, mut files: Vec<SaveFile>, batch: bool) -> u64 {
+        self.save_ticket = self.save_ticket.wrapping_add(1).max(1);
+        for file in &mut files {
+            file.document.ticket = self.save_ticket;
+            if file.state == SaveState::Planned {
+                file.state = SaveState::Running;
+            }
+        }
+        self.save_files = Some(files.into());
+        self.last_save_batch = batch; // 单文件批次也应归入「保存全部草稿」。
+        self.save_ticket
+    }
+
     /// 只冻结仍可能采用的重载目标；切标签失效的旧票据不阻止其他会话继续编辑。
     pub fn is_loading(&self, path: &str) -> bool {
         self.pending_load.iter().chain(self.loading.iter())

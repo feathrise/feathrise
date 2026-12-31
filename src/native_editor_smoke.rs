@@ -24,7 +24,7 @@ use std::{
 };
 
 #[derive(bevy::ecs::schedule::ScheduleLabel, Clone, Debug, PartialEq, Eq, Hash)]
-struct AnimationReplay;
+struct AuthorReplay;
 
 /// 每帧交换两次。编辑期间保留跨帧悬停，进入窗口后端前恢复同一主窗的原生坐标。
 /// IME 等功能也会修改 Window，单靠回放时跳过变更检测无法避免系统移动鼠标。
@@ -80,6 +80,8 @@ pub(super) fn install(
         .map_err(|error| format!("无法创建验收输出目录：{error}"))?;
     let font = feathrise_editor_core::editor_font(app.world().resource::<AssetServer>(), feathrise_editor_core::FONT_PATH);
     let save_fixture = feathrise_editor_scene::standalone::validation_fixture::install(app);
+    #[cfg(windows)]
+    crate::native_validation::save_list::install(app, project, &directory)?;
     native_authoring_validation::install(app, project_root.clone(), asset_root.clone());
     let close_fixture = crate::native_project_close::install_validation(app, directory.clone());
     app.insert_resource(SmokePlan {
@@ -95,6 +97,7 @@ pub(super) fn install(
         save_fixture,
         save_requested: false,
         save_error: None,
+        save_list: None,
         save_proof: None,
         expects_saved_scene_reopened: crate::native_validation::expects_saved_scene_reopened(),
         current_author_document: None,
@@ -121,13 +124,17 @@ pub(super) fn install(
             .chain()
             .after(crate::native_play_recovery_validation::RecoverySet),
     );
-    if animation_only {
-        // 命中检查要读这一帧的回放位置。先推进原驱动，再撤回坐标，让 Last 同步真实窗口。
+    #[cfg(windows)]
+    let replay_input = animation_only || crate::native_validation::save_list::enabled(app.world());
+    #[cfg(not(windows))]
+    let replay_input = animation_only;
+    if replay_input {
+        // 动画与保存清单都需跨帧命中原按钮。驱动推进后撤回回放坐标，让 Last 同步真实窗口。
         app.init_resource::<ReplayCursor>()
             .add_systems(First, exchange_cursor.before(bevy::picking::PickingSystems::Input))
-            .init_schedule(AnimationReplay)
-            .add_systems(AnimationReplay, (open_original_scene, exchange_cursor).chain());
-        app.world_mut().resource_mut::<bevy::app::MainScheduleOrder>().insert_before(Last, AnimationReplay);
+            .init_schedule(AuthorReplay)
+            .add_systems(AuthorReplay, (open_original_scene, exchange_cursor).chain());
+        app.world_mut().resource_mut::<bevy::app::MainScheduleOrder>().insert_before(Last, AuthorReplay);
     } else {
         app.add_systems(Last, open_original_scene
             .after(crate::native_play_recovery_validation::RecoverySet)
@@ -175,6 +182,25 @@ fn open_original_scene(world: &mut World) {
         }
     }
     let mut preview_ready = feathrise_editor_scene::standalone::preview_ready_for(world, "M1-SAMPLE");
+    #[cfg(windows)]
+    if crate::native_validation::save_list::enabled(world) {
+        // 允许原入口打开场景，不让启动探针在脚本切换到文本或 GLB 后反复抢回焦点。
+        let plan = world.resource::<SmokePlan>();
+        if plan.save_list.is_some() || plan.save_error.is_some() || plan.scene_error.is_some() || plan.screenshot_requested {
+            return;
+        }
+        let step = crate::native_validation::save_list::advance(world, preview_ready);
+        let mut plan = world.resource_mut::<SmokePlan>();
+        match step {
+            Ok(None) => plan.preview_ready = false,
+            Ok(Some(proof)) => {
+                plan.save_list = Some(proof);
+                plan.preview_ready = true;
+            }
+            Err(error) => plan.save_error = Some(error),
+        }
+        return;
+    }
     let plan = world.resource::<SmokePlan>();
     let surface_layer_startup = world.resource::<native_authoring_validation::NativeAuthoringValidation>()
         .checks_surface_layer_startup();
@@ -266,12 +292,13 @@ fn observe(
     cameras: Query<(&Camera, &Projection, &GlobalTransform), With<Camera3d>>,
     placements: Query<(&feathrise_scene::ScenePlacementInstance, &GlobalTransform)>,
     active: Res<feathrise_scene_content::ActiveDynamicScene>,
-    (play_status, code_iteration, project_logs): (
+    (play_status, code_iteration, project_logs, authoring): (
         Res<NativePlayStatus>,
         Option<Res<crate::code_iteration::CodeIterationState>>,
         Option<Res<crate::project_log::ProjectLogState>>,
+        Res<native_authoring_validation::NativeAuthoringValidation>,
     ),
-    authoring: Res<native_authoring_validation::NativeAuthoringValidation>,
+    #[cfg(windows)] save_list: Option<Res<crate::native_validation::save_list::Run>>,
     mut play: MessageWriter<RunSavedProject>,
     mut exit: MessageWriter<AppExit>,
     #[cfg(all(feature = "fsr3_frame_generation", target_os = "windows"))]
@@ -348,7 +375,14 @@ fn observe(
             .is_some_and(|proof| proof.error.is_some());
     let save_complete =
         !plan.save_fixture || plan.save_proof.as_ref().is_some_and(|proof| proof.complete);
-    let (authoring_complete, authoring_failed) = if plan.animation_only {
+    #[cfg(windows)]
+    let save_list = save_list.is_some();
+    #[cfg(not(windows))]
+    let save_list = false;
+    // 保存清单独占作者流程，只有收到本阶段的真实回执才算完成。预设驱动在此模式下未运行。
+    let (authoring_complete, authoring_failed) = if save_list {
+        (plan.save_list.is_some(), plan.save_error.is_some())
+    } else if plan.animation_only {
         (plan.animation_edit.as_ref().is_some_and(|proof| proof.complete),
             plan.animation_edit.as_ref().is_some_and(|proof| proof.error.is_some()))
     } else {
@@ -470,7 +504,8 @@ fn observe(
     };
     let mut report = json!({
         "schema": 2,
-        "scope": if plan.animation_only { "native_full_editor_animation_edit_mode" }
+        "scope": if save_list { "native_full_editor_save_list" }
+            else if plan.animation_only { "native_full_editor_animation_edit_mode" }
             else if plan.run_saved_play { "native_full_editor_saved_game_launcher_roundtrip" } else { "native_full_original_editor_startup_only" },
         "passed": passed,
         "project_root": plan.project_root,
@@ -513,6 +548,7 @@ fn observe(
     report["author_status"] = json!(plan.author_status);
     report["author_save_requested"] = json!(plan.save_requested);
     report["author_save_error"] = json!(plan.save_error);
+    if let Some(proof) = &plan.save_list { report["save_list"] = proof.clone(); }
     report["author_save"] = json!(plan.save_proof);
     if plan.animation_only {
         report["animation_edit"] = json!(plan.animation_edit);
@@ -521,7 +557,7 @@ fn observe(
     if !reopen_ready {
         report["scene_tree_reopen_error"] = json!("重开后未确认保存的场景数据及对应界面显示");
     }
-    report["preset_authoring"] = json!((!plan.animation_only).then(|| authoring.report()));
+    report["preset_authoring"] = json!((!save_list && !plan.animation_only).then(|| authoring.report()));
     report["saved_play_recovery"] = json!(plan.recovery_report);
     report["placement_instances"] = json!(instances);
     report["active_scene"] = json!(active.scene_id.as_ref().map(|id| &id.0));
@@ -535,7 +571,11 @@ fn observe(
     report["window_title"] = json!(window.single().ok().map(|window| &window.title));
     report["frames"] = json!(plan.frames);
     report["elapsed_ms"] = json!(plan.started.elapsed().as_secs_f64() * 1000.0);
-    report["not_verified"] = json!(["all professional tools beyond the explicit author_save and preset_authoring reports", "preset directory physical hit testing and IME entry", "physical F12 keyboard and native folder dialog", "same-World and unsaved instant play"]);
+    report["not_verified"] = if save_list {
+        json!(["preset authoring", "save-and-quit completion", "saved play and independent game", "physical input and native dialogs"])
+    } else {
+        json!(["all professional tools beyond the explicit author_save and preset_authoring reports", "preset directory physical hit testing and IME entry", "physical F12 keyboard and native folder dialog", "same-World and unsaved instant play"])
+    };
     report["rpg_author_plugins_installed"] = json!(false);
     // 分发验收记录实际运行事实；DLL 加载、设备附着和真实 2x 分别报告，不以画面就绪代替插帧。
     #[cfg(all(feature = "fsr3_frame_generation", target_os = "windows"))]

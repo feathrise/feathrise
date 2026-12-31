@@ -2,7 +2,7 @@
 
 use feathrise_editor_animation_model::{host::AnimationHost, media::{AssetPreviewWorkspace, AssetPreviewState}};
 use feathrise_editor_animation_model::request::GlbTreeSelection;
-use super::{context::AnimationContext, data::AnimationDocument, resources::*};
+use super::{context::AnimationContext, data::{AnimationDocument, GlbWrite}, resources::*};
 use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, IoTaskPool, futures::check_ready},
@@ -760,7 +760,8 @@ pub(super) fn drive(
                         }
                     }
                 },
-                TaskResult::Save { result, published, origin } => {
+                TaskResult::Save { result, write, origin } => {
+                    let published = write.published();
                     let saved_before = state.pending_saved_document.take();
                     if published && let Some(origin) = origin.clone() {
                         state.glb_publication_sequence = state.glb_publication_sequence.wrapping_add(1).max(1);
@@ -768,14 +769,14 @@ pub(super) fn drive(
                     }
                     // 新工程可能使用相同路径；旧工程保存不能替换新会话或伪造关闭回执。
                     if origin.as_ref().map(|origin| &origin.project) != host.project_identity.as_ref() {
-                        state.retired = Some(Retired::Result(TaskResult::Save { result, published: false, origin: None }));
+                        state.save_files = None;
+                        state.retired = Some(Retired::Result(TaskResult::Save { result, write, origin: None }));
                         return;
                     }
                     // 项目关闭和停放标签也要拿到真实发布状态，不能把已替换后的回读失败当成未写入。
-                    let result = result.map_err(|error| if published {
+                    let result = result.map_err(|error| if write == GlbWrite::Published {
                         format!("已写入，重开验证失败，草稿保留：{error}")
                     } else { error });
-                    state.project_save_receipt = Some((work.path.clone(), result.as_ref().map(|_| ()).map_err(Clone::clone)));
                     match result {
                     Ok(document) => {
                         let request = state.save_request_id;
@@ -789,13 +790,13 @@ pub(super) fn drive(
                                 session.source_changed = true;
                                 session.external_change_confirmed = false;
                             }
-                            state.project_save_receipt = Some((work.path.clone(), Err(error.into())));
+                            state.finish_document_save(&work.path, write, Err(error.into()));
                             if is_current {
                                 state.status = format!("{error}，新草稿仍保留");
                                 state.changed();
                             }
                             state.retired = Some(Retired::Result(TaskResult::Save {
-                                result: Ok(document), published: false, origin: None,
+                                result: Ok(document), write, origin: None,
                             }));
                             return;
                         };
@@ -808,6 +809,7 @@ pub(super) fn drive(
                         session.source_changed = stale_source;
                         session.external_change_confirmed = false;
                         session.record_disk_save(request);
+                        state.finish_document_save(&work.path, write, Ok(()));
                         // 写入、重读和外链均由保存事务验证，并且视图交接只能采用同一份原草稿。
                         state.saved_document_transition = transition;
                         debug_assert!(state.retired.is_none());
@@ -823,6 +825,7 @@ pub(super) fn drive(
                         }
                     }
                     Err(error) => {
+                        state.finish_document_save(&work.path, write, Err(error.clone()));
                         if is_current {
                             state.status = if published { error } else {
                                 format!("保存失败，草稿保留：{error}")
@@ -1306,7 +1309,7 @@ pub(super) fn launch_save(state: &mut AnimationEditorState, path: &std::path::Pa
     }
     if transfer && project.is_none() { return Err("组合工程已切换，未发布当前草稿".into()); }
     let gate = session.cleanup_gate(path, origin.as_ref(), None);
-    state.begin_document_save(AnimationDocumentVersion::capture(session));
+    state.begin_document_save(AnimationDocumentVersion::capture(session), session.planned_save(path));
     state.transfer_save = project.filter(|_| transfer).map(|project| (project.clone(), Arc::new(())));
     if let Some(gate) = gate {
         state.status = if gate.source_only { "正在检查已打开场景的同源 GLB 草稿…" }
@@ -1334,16 +1337,16 @@ fn start_save(state: &mut AnimationEditorState, path: std::path::PathBuf,
     state.work = Some(Work {
         path, generation,
         task: IoTaskPool::get().spawn(async move {
-            let (result, published) = match snapshot {
-                Ok(snapshot) => snapshot.save_rebased_checked(&source, || {
+            let (result, write) = match snapshot {
+                Ok(snapshot) => snapshot.save_rebased_report(&source, || {
                     if permit.as_ref().is_some_and(|ticket| ticket.strong_count() == 0) {
                         return Err(TRANSFER_SAVE_CANCELLED.into());
                     }
                     Ok(())
                 }),
-                Err(reason) => (Err(reason), false),
+                Err(reason) => (Err(reason), GlbWrite::Skipped),
             };
-            TaskResult::Save { result, published, origin }
+            TaskResult::Save { result, write, origin }
         }),
     });
 }

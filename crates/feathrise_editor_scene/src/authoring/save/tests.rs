@@ -4,6 +4,7 @@ use std::sync::Arc; // 最小R8画布与保存预检共享所有权。
 use std::sync::atomic::{AtomicU64, Ordering}; // 并行测试不会争用同一临时目录。
 
 use bevy::asset::AssetPlugin; // 构造真实Assets存储并验证同一强句柄原地替换。
+use feathrise_editor_core::save_report::SaveState;
 use feathrise_scene_content::{
     SCENE_SCHEMA_VERSION, SceneCatalogAsset, SceneContentHandles, SceneManifestAsset, ScenePlacementsAsset,
     ScenePortalsAsset, SceneSurfaceAsset, SceneVegetationAuthoring, SceneWaterAsset, SceneWaterRiver,
@@ -103,12 +104,9 @@ fn source_glb_deletion_checks_shared_placements_and_actually_removes_only_the_so
     assert_eq!(std::fs::read(manifest_path).unwrap(), manifest_bytes);
 }
 
-#[test]
-fn source_glb_edits_stage_both_files_and_reject_externally_changed_input() {
-    use super::transaction::commit_prepared_writes_checked;
-    use crate::authoring::source_glbs::{SourceGlbEdits, SourceGlbOperation, SourceGlbSave, SourceGlbTarget, SourceNodeAddress, edit};
-    use feathrise_editor_animation_model::data::{GlbParent, GlbStructure};
-    let tmp = SaveTransactionTestDirectory::new();
+/// 保存队列与场景事务共用一次真实跨来源移动。仅调用方创建的临时工程可作为根。
+pub(crate) fn linked_sources_fixture(root: &Path) -> crate::authoring::EditorSceneDraft {
+    use crate::authoring::source_glbs::{SourceGlbEdits, SourceGlbOperation, SourceGlbTarget, SourceNodeAddress, edit};
     let mut json = br#"{"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"name":"Original"}]}"#.to_vec();
     json.resize(json.len().next_multiple_of(4), b' ');
     let mut bytes = b"glTF".to_vec();
@@ -117,8 +115,8 @@ fn source_glb_edits_stage_both_files_and_reject_externally_changed_input() {
     bytes.extend((json.len() as u32).to_le_bytes());
     bytes.extend(b"JSON");
     bytes.extend(json);
-    let source = tmp.path.join("source.glb");
-    let target = tmp.path.join("target.glb");
+    let source = root.join("source.glb");
+    let target = root.join("target.glb");
     std::fs::write(&source, &bytes).unwrap();
     std::fs::write(&target, &bytes).unwrap();
     let origin = SourceGlbTarget {
@@ -127,16 +125,40 @@ fn source_glb_edits_stage_both_files_and_reject_externally_changed_input() {
         world: Mat4::IDENTITY,
     };
     let destination = SourceGlbTarget { path: "target.glb".into(), node: None, world: Mat4::IDENTITY };
-    let (draft, _) = edit(&tmp.path, &SourceGlbEdits::default(), origin, SourceGlbOperation::Move(destination))
+    let (edits, _) = edit(root, &SourceGlbEdits::default(), origin, SourceGlbOperation::Move(destination))
         .unwrap().unwrap();
     assert_eq!(std::fs::read(&source).unwrap(), bytes);
     assert_eq!(std::fs::read(&target).unwrap(), bytes);
+    let mut draft = crate::authoring::test_heightfield_draft(Arc::new(vec![0; 121]));
+    draft.source_glb_edits = edits;
+    draft
+}
+
+#[test]
+fn source_glb_edits_stage_both_files_and_reject_externally_changed_input() {
+    use super::transaction::commit_prepared_writes_checked;
+    use crate::authoring::source_glbs::SourceGlbSave;
+    use feathrise_editor_animation_model::data::{GlbParent, GlbStructure};
+    let tmp = SaveTransactionTestDirectory::new();
+    let draft = linked_sources_fixture(&tmp.path).source_glb_edits;
+    let source = tmp.path.join("source.glb");
+    let target = tmp.path.join("target.glb");
+    let bytes = std::fs::read(&source).unwrap();
     let mut batch = SourceGlbSave::prepare(&tmp.path, &draft).unwrap();
     std::fs::write(&target, b"external replacement").unwrap();
+    let failure = SourceGlbSave::prepare_checked(&tmp.path, &draft).err().unwrap();
+    assert_eq!(failure.conflict_path(), Some(target.as_path()));
     let writes = std::mem::take(&mut batch.writes);
     assert!(commit_prepared_writes_checked(writes, |_, path| batch.check_source(path)).is_err());
     assert_eq!(std::fs::read(&source).unwrap(), bytes);
     assert_eq!(std::fs::read(&target).unwrap(), b"external replacement");
+
+    // 冻结后被删除的来源在 canonicalize 阶段即被拒绝，仍需精确指出原工程目标。
+    std::fs::remove_file(&target).unwrap();
+    let failure = SourceGlbSave::prepare_checked(&tmp.path, &draft).err().unwrap();
+    assert_eq!(failure.conflict_path(), Some(target.as_path()));
+    assert!(!target.exists());
+    assert_eq!(std::fs::read(&source).unwrap(), bytes);
 
     std::fs::write(&target, &bytes).unwrap();
     let mut batch = SourceGlbSave::prepare(&tmp.path, &draft).unwrap();
@@ -601,6 +623,37 @@ fn global_only_save_uses_the_same_atomic_transaction_path() {
 }
 
 #[test]
+fn stale_global_completion_reports_why_the_written_revision_was_not_adopted() {
+    use bevy::ecs::system::RunSystemOnce;
+    use crate::authoring::resources::GlobalEnvironmentSaveTask;
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin::default()))
+        .init_resource::<SceneEditorState>()
+        .insert_resource(EditorAuthoringSession { revision: 2, saving: true, ..default() })
+        .insert_resource(GlobalEnvironmentAuthoringState { dirty: true, revision: 9, ..default() });
+    let mut report = SceneSaveReport::default();
+    report.global(8, 1, SaveState::Running, None);
+    app.insert_resource(report).insert_resource(GlobalEnvironmentSaveTask {
+        ticket: 1,
+        task: Some(bevy::tasks::IoTaskPool::get().spawn(async move {
+            (1, 2, 8, WorldEnvironmentAsset::default(), Ok(()))
+        })),
+    });
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while app.world().resource::<EditorAuthoringSession>().saving {
+        app.world_mut().run_system_once(poll_global_environment_save).unwrap();
+        assert!(std::time::Instant::now() < limit, "未收到全局配置保存回执");
+        std::thread::yield_now();
+    }
+    let file = &latest_files(app.world()).unwrap()[0];
+    assert_eq!(file.document.revision, 8);
+    assert_eq!(file.state, SaveState::PendingAdoption);
+    assert_eq!(file.detail.as_deref(), Some(global::STALE_GLOBAL));
+    assert_eq!(file.detail.as_deref(), Some(app.world().resource::<SceneEditorState>().status.as_str()));
+    assert!(app.world().resource::<GlobalEnvironmentAuthoringState>().dirty);
+}
+
+#[test]
 fn global_and_scene_files_commit_as_one_successful_batch() {
     let temporary = SaveTransactionTestDirectory::new();
     let global_path = temporary
@@ -667,6 +720,7 @@ fn combined_failure_rolls_back_both_global_and_scene_targets() {
         },
     ).expect_err("末项失败必须回滚全局与场景目标");
     assert!(failure.rollback_complete());
+    assert_eq!(failure.conflict_path(), Some(final_path.as_path()));
     assert_eq!(failure.reload_asset_paths(), [
         "config/world_environment.world_environment.json", "scenes/MAP-combined/scene.scene_manifest.json",
     ]);
@@ -1275,6 +1329,15 @@ fn completed_placement_save_app(
     placements_changed: bool,
     active_saved_scene: bool,
 ) -> (App, SceneId, Entity, Entity) {
+    completed_save_app(gate_failure, placements_changed, active_saved_scene, false)
+}
+
+fn completed_save_app(
+    gate_failure: bool,
+    placements_changed: bool,
+    active_saved_scene: bool,
+    global: bool,
+) -> (App, SceneId, Entity, Entity) {
     use crate::authoring::resources::{PlacementPreviewHandoffSnapshot, PlacementSaveHandoffSnapshot, WaterSaveHandoffSnapshot};
     use crate::components::EditorPlacedAsset;
 
@@ -1336,8 +1399,30 @@ fn completed_placement_save_app(
         adopted_placements: None,
         placements_changed, surface_definition_changed: false, surface_weights_changed: false,
         active_terrain_surface_changes: None, surface_source_identity: None,
-        placement_glb_hash: None, global_environment_saved: false,
+        placement_glb_hash: None, global_environment_saved: global,
     };
+    // 与原夹具一样只隔离磁盘后端，回执必须经过真实任务、轮询及正式交接门。
+    let mut report = SceneSaveReport::default();
+    let global_snapshot = global.then(|| (11, WorldEnvironmentAsset::default()));
+    if global {
+        let mut environment = app.world_mut().resource_mut::<GlobalEnvironmentAuthoringState>();
+        environment.dirty = true;
+        environment.revision = 11;
+    }
+    let batch = report.begin(&draft, None, revision, global.then_some(11), 1);
+    let asset_root = feathrise_editor_core::workspace_asset_root();
+    {
+        let mut writes = vec![PreparedWrite::json(asset_root.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME), &draft.manifest)];
+        if let Some((_, environment)) = &global_snapshot {
+            writes.push(PreparedWrite::json(asset_root.join(WORLD_ENVIRONMENT_ASSET_PATH), environment));
+        }
+        batch.running(&draft, &feathrise_editor_scene_model::io::save::SaveBatch {
+            root: &asset_root, writes, deletions: &[], access: None, check_source: &|_| Ok(()),
+        });
+    }
+    let result = Ok(success);
+    batch.complete(&draft, &result);
+    app.insert_resource(report);
     app.insert_resource(EditorAuthoringSession { draft: Some(draft), revision, saving: true,
         placement_previews: BTreeMap::from([(record.id.clone(), root)]), ..default() })
         .insert_resource(SceneEditorState { open: true, dirty: true, close_requested: true,
@@ -1346,8 +1431,9 @@ fn completed_placement_save_app(
             else { SceneId::parse("MAP-other-save-gate").unwrap() }) })
         .insert_resource(DraftSaveTask {
             ticket: 1,
-            task: Some(bevy::tasks::IoTaskPool::get().spawn(async move { (1, revision, Ok(success)) })),
+            task: Some(bevy::tasks::IoTaskPool::get().spawn(async move { (1, revision, result) })),
             water_handoff_snapshot,
+            global_environment_snapshot: global_snapshot,
             placement_handoff_snapshot: Some(PlacementSaveHandoffSnapshot {
                 scene_id: map.clone(), baseline_revision: 0, baseline_attempt_revision: 0,
                 retry_failed_runtime: false, editor_previews: vec![preview], deleted: Vec::new(),
@@ -1423,6 +1509,88 @@ fn incomplete_scene_rollback_without_water_blocks_close_until_same_scene_save() 
     assert_eq!(std::fs::read(second).unwrap(), b"second file");
 }
 
+fn await_handoff_detail(app: &mut App) {
+    use bevy::ecs::system::RunSystemOnce;
+    let limit = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while latest_files(app.world()).unwrap().iter()
+        .any(|file| file.state == SaveState::PendingAdoption && file.detail.is_none())
+    {
+        app.world_mut().run_system_once(poll_draft_save).unwrap();
+        assert!(std::time::Instant::now() < limit, "未收到正式交接失败原因");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn waiting_for_placement_is_not_an_error_until_the_runtime_refuses_adoption() {
+    use feathrise_editor_core::save_report::SaveKind;
+    let (mut app, map, _, _) = completed_save_app(false, true, true, true);
+    consume_completed_placement_save(&mut app);
+    let waiting = latest_files(app.world()).unwrap().clone();
+    let scene = waiting.iter().find(|file| file.document.kind == SaveKind::Scene).unwrap();
+    assert_eq!(scene.state, SaveState::PendingAdoption);
+    assert!(waiting.iter().all(|file| file.detail.is_none()));
+    let reason = "测试正式摆放接管失败";
+    app.world_mut().resource_mut::<WaterFileHandoff>().mark_placement_unresolved(map, reason.into());
+    await_handoff_detail(&mut app);
+    let files = latest_files(app.world()).unwrap();
+    assert_eq!(app.world().resource::<SceneSaveReport>().request_generation(), 1);
+    for file in files.iter() {
+        if file.document.kind == SaveKind::Global {
+            assert_eq!(file.state, SaveState::Written);
+            assert!(file.detail.is_none());
+        } else {
+            assert_eq!(file.state, SaveState::PendingAdoption);
+            assert_eq!(file.detail.as_deref(), Some(reason));
+        }
+    }
+}
+
+#[test]
+fn global_adoption_is_independent_of_scene_handoff_but_not_of_stale_revision() {
+    use feathrise_editor_core::save_report::SaveKind;
+    for stale in [false, true] {
+        let (mut app, map, _, _) = completed_save_app(true, true, true, true);
+        if stale { app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1; }
+        consume_completed_placement_save(&mut app);
+        if !stale { await_handoff_detail(&mut app); }
+        assert_eq!(app.world().resource::<SceneSaveReport>().request_generation(), 1);
+        let files = latest_files(app.world()).unwrap();
+        let scene = files.iter().find(|file| file.document.kind == SaveKind::Scene).unwrap();
+        let global = files.iter().find(|file| file.document.kind == SaveKind::Global).unwrap();
+        assert_eq!(scene.state, SaveState::PendingAdoption);
+        assert_eq!(global.document.revision, 11);
+        assert_eq!(global.state, if stale { SaveState::PendingAdoption } else { SaveState::Written });
+        if stale {
+            assert!(scene.detail.as_deref().unwrap().contains("过期"));
+            assert_eq!(global.detail, scene.detail);
+        } else {
+            assert_eq!(scene.detail.as_deref(), app.world().resource::<WaterFileHandoff>().unresolved_reason_for(&map));
+            assert!(global.detail.is_none());
+        }
+        assert_eq!(app.world().resource::<GlobalEnvironmentAuthoringState>().dirty, stale);
+        assert!(app.world().resource::<SceneEditorState>().dirty);
+    }
+}
+
+#[test]
+fn save_of_an_older_revision_keeps_the_current_draft_and_the_disk_receipt() {
+    let (mut app, _, _, _) = completed_placement_save_app(false, false, true);
+    let running = latest_files(app.world()).unwrap().clone();
+    assert_eq!(running[0].state, SaveState::Running);
+    assert!(Arc::ptr_eq(&running, latest_files(app.world()).unwrap()));
+    app.world_mut().resource_mut::<EditorAuthoringSession>().revision += 1;
+    consume_completed_placement_save(&mut app);
+    let files = latest_files(app.world()).unwrap();
+    assert_ne!(files, &running);
+    assert_eq!(files[0].document.revision, 7);
+    assert_eq!(files[0].state, SaveState::PendingAdoption);
+    assert!(files[0].detail.as_deref().unwrap().contains("过期"));
+    let session = app.world().resource::<EditorAuthoringSession>();
+    assert_eq!((session.revision, session.successful_save_sequence), (8, 0));
+    assert!(app.world().resource::<SceneEditorState>().dirty);
+}
+
 #[test]
 fn placement_save_gate_failure_keeps_retry_preview_and_never_queues_cleanup() {
     use bevy::ecs::system::RunSystemOnce;
@@ -1430,6 +1598,7 @@ fn placement_save_gate_failure_keeps_retry_preview_and_never_queues_cleanup() {
         // 水域建门失败会使整批保存进入重试态，摆放字节未变也不能误走无门清理。
         let (mut app, map, root, child) = completed_placement_save_app(true, placements_changed, true);
         consume_completed_placement_save(&mut app);
+        assert_eq!(latest_files(app.world()).unwrap()[0].state, SaveState::PendingAdoption);
         let editor = app.world().resource::<SceneEditorState>();
         assert!(editor.dirty && !editor.close_requested);
         assert!(editor.status.contains("清单或水域JSON路径为空"));
@@ -1457,6 +1626,7 @@ fn placement_save_valid_no_gate_paths_still_cleanup_saved_preview() {
     for (placements_changed, active_saved_scene) in [(false, true), (true, false)] {
         let (mut app, map, root, child) = completed_placement_save_app(false, placements_changed, active_saved_scene);
         consume_completed_placement_save(&mut app);
+        assert_eq!(latest_files(app.world()).unwrap()[0].state, SaveState::Written);
         assert!(app.world().resource::<WaterFileHandoff>().placement_preview_cleanup_pending(),
             "语义未变或非当前玩法场景仍应走合法无门回收");
         for _ in 0..4 {

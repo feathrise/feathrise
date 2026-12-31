@@ -2,6 +2,7 @@
 
 mod helpers;
 mod inputs;
+pub(crate) mod save_files;
 mod systems;
 
 use feathrise_editor_workbench::status_bar::{self, components, resources, types};
@@ -42,7 +43,7 @@ pub(crate) fn install(app: &mut App) {
         )
         .add_systems(
             PostUpdate,
-            (systems::hide_panel_status_texts, systems::observe_status, systems::sync_popup_layout, systems::sync_presentation)
+            (systems::hide_panel_status_texts, systems::observe_status, save_files::request, systems::sync_popup_layout, systems::sync_presentation)
                 .chain()
                 .after(feathrise_editor_ui::feedback::PanelStatusProjection)
                 .before(bevy::ui::UiSystems::Prepare)

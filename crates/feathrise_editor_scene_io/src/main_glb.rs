@@ -29,7 +29,13 @@ pub(super) async fn read_main_scene_glb(path: PathBuf, relative: String) -> Resu
             )?;
             let digest = bytes_hash(bytes);
             let folders = Arc::new(placement_folders::read_root(glb.source_structure().json())?);
-            let placement_basis = MainPlacementBasis::capture(&placements, &folders)?;
+            let mut placement_basis = MainPlacementBasis::capture(&placements, &folders)?;
+            // 复用后台已解码的原件和 SDK 的同一引用检查。检查错误仍由原保存预检处理。
+            let document = glb.source_structure().json();
+            if document["animations"].as_array().is_some_and(|clips| !clips.is_empty()) {
+                placement_basis.needs_binding_repair = feathrise_scene_glb::references::inspect_document(document)
+                    .is_ok_and(|report| !report.missing_bindings.is_empty());
+            }
             let motion = SceneMotionDocument::from_captured_glb(source, &placements)?;
             Ok((standard_scene_name, placements, digest, motion, folders, placement_basis))
         }).await?;

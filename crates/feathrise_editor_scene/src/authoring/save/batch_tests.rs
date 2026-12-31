@@ -47,7 +47,7 @@ fn ordinary_non_water_outputs_reject_preserved_document_alias_without_writing_or
         let error = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None, &Default::default())
             .err()
             .expect("普通非水目标必须拒绝冒用保留文档路径");
-        assert!(error.contains("保留的外部作者文档路径冲突"), "{error}");
+        assert!(error.to_string().contains("保留的外部作者文档路径冲突"), "{error}");
         for source in files {
             assert_eq!(std::fs::read(folder.join(source)).unwrap(), original);
         }
@@ -156,7 +156,7 @@ fn first_boundary_save_preserves_externally_changed_catalog_and_reopens_register
         let original = serde_json::to_vec(&catalog).unwrap();
         std::fs::write(&catalog_path, &original).unwrap();
         let failure = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None, &Default::default()).err().unwrap();
-        assert!(failure.contains("空气墙目录入口已被外部修改"), "{failure}");
+        assert!(failure.to_string().contains("空气墙目录入口已被外部修改"), "{failure}");
         assert_eq!(std::fs::read(&catalog_path).unwrap(), original);
         assert!(!default_boundary.exists());
         assert_eq!(std::fs::read_dir(temporary.path.join(&draft.folder)).unwrap().count(), 0);

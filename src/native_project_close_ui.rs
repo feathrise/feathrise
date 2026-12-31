@@ -1,6 +1,8 @@
 //! 按宿主实际目标呈现工程关闭或编辑器退出确认；原作者控件始终保留在后方。
 
 use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_domain_api::project_save::{ProjectSaveReport, SavePlan, SavePlanRequest, SaveScope};
+use feathrise_editor_scene::standalone::{SAVE_FILES_PER_PAGE, save_file_page};
 use super::{components::*, resources::*};
 use bevy::{
     input::mouse::{MouseScrollUnit, MouseWheel},
@@ -59,6 +61,12 @@ pub(super) fn mount(
                             )).with_children(|header| {
                                 header.spawn(Node { flex_grow: 1., min_width: px(0), ..default() })
                                     .with_child((CloseTitle, caption(&font, CloseTarget::default().title(), feathrise_editor_ui::metrics::FONT_BODY)));
+                                for (step, label) in [(-1, "‹"), (1, "›")] {
+                                    let mut style = feathrise_editor_ui::dialog_close_button_style();
+                                    style.node.display = Display::None;
+                                    feathrise_editor_ui::spawn_custom_text_button(header, SavePage(step),
+                                        font.clone(), label, style);
+                                }
                                 feathrise_editor_ui::spawn_custom_text_button(header, CloseHeaderClose,
                                     font.clone(), "×", feathrise_editor_ui::dialog_close_button_style());
                             });
@@ -158,10 +166,25 @@ pub(super) fn handle(
     }
 }
 
+#[derive(Component)]
+struct SavePage(isize);
+
+/// 原确认层只换页查看，不增加保存授权或确认步骤。未接入文件清单的外部作者仍保留原摘要。
+#[derive(bevy::ecs::system::SystemParam)]
+pub(super) struct CloseFiles<'w, 's> {
+    request: Option<ResMut<'w, SavePlanRequest>>,
+    plan: Option<Res<'w, SavePlan>>,
+    result: Option<Res<'w, ProjectSaveReport>>,
+    page: Local<'s, usize>,
+    steps: Query<'w, 's, (&'static SavePage, &'static mut Node, &'static mut feathrise_editor_ui::EditorButtonClick),
+        (Without<CloseAction>, Without<CloseOverlay>, Without<ClosePanel>, Without<CloseScroll>)>,
+}
+
 pub(super) fn present(
     locale: Option<Res<feathrise_editor_ui::localization::EditorLocale>>,
     mut commands: Commands,
     state: Res<NativeProjectCloseState>,
+    mut files: CloseFiles,
     mut overlays: Query<&mut Node, With<CloseOverlay>>,
     mut panels: Query<&mut Node, (With<ClosePanel>, Without<CloseOverlay>)>,
     mut statuses: Query<&mut Text, (With<CloseStatus>, Without<CloseDocuments>)>,
@@ -174,7 +197,34 @@ pub(super) fn present(
     mut buttons: Query<(Entity, &CloseAction, &mut Node, Has<InteractionDisabled>, &mut feathrise_editor_ui::EditorButtonClick),
         (Without<CloseOverlay>, Without<ClosePanel>, Without<CloseScroll>)>,
 ) {
-    if !state.is_changed() && mounted_documents.is_empty() {
+    let visible = state.active() && (state.needs_save_decision() || state.stage == CloseStage::Saving);
+    let drafts_changed = !state.documents.same_presentation(&rendered_documents);
+    if let Some(request) = files.request.as_mut()
+        && (request.closing != visible || (visible && drafts_changed))
+    {
+        request.closing = visible;
+        request.revision = request.revision.wrapping_add(1);
+    }
+    let report = files.result.as_deref().filter(|r| r.scope() == SaveScope::Project
+        && (state.stage == CloseStage::Saving || state.failed.is_some()));
+    let count = files.plan.as_deref().map_or(0, SavePlan::len) + report.map_or(0, ProjectSaveReport::len);
+    let pages = count.div_ceil(SAVE_FILES_PER_PAGE).max(1);
+    let mut refresh = drafts_changed || files.plan.as_ref().is_some_and(|p| p.is_changed())
+        || files.result.as_ref().is_some_and(|r| r.is_changed())
+        || locale.as_ref().is_some_and(|l| l.is_changed()) || !mounted_documents.is_empty();
+    if !visible { *files.page = 0; }
+    *files.page = (*files.page).min(pages - 1);
+    for (step, mut node, mut click) in &mut files.steps {
+        if refresh { click.invalidate(); }
+        if visible && node.display != Display::None && click.is_clicked() {
+            *files.page = files.page.saturating_add_signed(step.0).min(pages - 1);
+            refresh = true;
+        }
+        let show = visible && if step.0 < 0 { *files.page > 0 } else { *files.page + 1 < pages };
+        let next = if show { Display::Flex } else { Display::None };
+        if node.display != next { node.display = next; }
+    }
+    if !state.is_changed() && !refresh {
         return;
     }
     for mut node in &mut overlays {
@@ -212,8 +262,13 @@ pub(super) fn present(
             text.0 = status.as_ref().to_owned();
         }
     }
-    if !state.documents.same_presentation(&rendered_documents) || !mounted_documents.is_empty() {
-        let rows = state.documents.outline();
+    if refresh {
+        // 有文件投影时只列一次，保留未公开磁盘路径的插件文档和未提交表单。
+        let rows = if visible && files.request.is_some() {
+            save_file_page(locale, files.plan.as_deref(), report, *files.page, true)
+        } else if visible {
+            state.documents.outline()
+        } else { String::new() };
         for mut text in &mut documents {
             if text.0 != rows { text.0.clone_from(&rows); }
         }
@@ -221,7 +276,7 @@ pub(super) fn present(
     }
     // 干净工程只提供直接关闭和取消，保存/放弃仅在真实修改或未解决失败时出现。
     for mut node in &mut scrolls {
-        node.display = if state.documents.is_empty() { Display::None } else { Display::Flex };
+        node.display = if state.documents.is_empty() && !(visible && count > 0) { Display::None } else { Display::Flex };
     }
     for (entity, action, mut node, disabled, _) in &mut buttons {
         let display = if state.action_visible(*action) { Display::Flex } else { Display::None };

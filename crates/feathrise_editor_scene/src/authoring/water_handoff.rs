@@ -274,6 +274,15 @@ impl WaterFileHandoff {
     }
 }
 
+pub(super) const WAIT_FOR_HANDOFF: &str = "上一笔保存或回滚仍在等待正式水域/摆放完整交接；完成后会自动继续本次保存";
+
+/// 摆放已落盘但正式采用失败时，历史和草稿脏位可能都已清空。
+/// 只有原场景的完整保存能接管这笔责任，独立全局和高度保存不能代替它。
+pub(super) fn needs_scene_retry(session: &EditorAuthoringSession, handoff: Option<&WaterFileHandoff>) -> bool {
+    session.draft.as_ref().is_some_and(|draft|
+        handoff.is_some_and(|gate| gate.unresolved_reason_for(&draft.scene_id).is_some()))
+}
+
 /// 取得表示一项正式输入已经产生新可用内容的标准资产事件身份。
 fn successful_asset_event_id<A: Asset>(event: &AssetEvent<A>) -> Option<AssetId<A>> {
     match event {
@@ -538,10 +547,7 @@ pub(crate) fn poll_water_file_handoff(
                     completed.gate.scene_id
                 )
             } else {
-                format!(
-                    "场景{}已保存；正式摆放已完成新修订原子热交接",
-                    completed.gate.scene_id
-                )
+                format!("场景 {} 已保存，摆放已生效", completed.gate.scene_id)
             };
         }
         info!("{}", editor.status);

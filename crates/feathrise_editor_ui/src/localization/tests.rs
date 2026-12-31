@@ -8,6 +8,24 @@ fn placeholders(text: &str) -> BTreeSet<&str> {
 }
 
 #[test]
+fn save_file_details_translate_product_text_and_preserve_external_messages() {
+    let en = EditorLocale::English;
+    for source in [
+        "已保存完整文档", "原文件已写入，当前会话已变化，未采用本次结果",
+        "磁盘文档已被外部修改，保存已停止。草稿已保留，重新载入前请从编辑区复制需要的内容。",
+        "请先插入或重置未提交姿态，再保存动画", "GLB 已写入，当前动画会话或草稿已变化",
+    ] {
+        assert!(en.editor_notice(source).is_ascii(), "{source}");
+    }
+    let applied = "场景 M1-SAMPLE 已保存，摆放已生效";
+    assert_eq!(en.editor_notice(applied), "Saved M1-SAMPLE. Placements applied.");
+    assert_eq!(EditorLocale::Chinese.editor_notice(applied), applied);
+    let detail = "已写入，重开验证失败，草稿保留：东门.glb (os error 5)";
+    assert!(en.editor_notice(detail).ends_with("kept. 东门.glb (os error 5)"));
+    assert_eq!(EditorLocale::Chinese.editor_notice(detail), detail);
+}
+
+#[test]
 fn editor_catalog_has_both_locales_and_matching_parameters() {
     let mut keys = BTreeSet::new();
     for line in CATALOG.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {

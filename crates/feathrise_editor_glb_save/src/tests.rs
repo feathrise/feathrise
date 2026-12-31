@@ -70,6 +70,7 @@ fn no_op_still_checks_disk_and_same_size_replacement_does_not_get_overwritten() 
     let disk = fixture.version();
     let same = || Ok(disk.bytes.to_vec());
     assert_eq!(disk.write_checked(disk.path, &same, &|| Ok(())), (same(), false));
+    assert_eq!(disk.write_report(disk.path, &same, &|| Ok(())), (same(), GlbWrite::Unchanged));
     fs::write(disk.path, b"OLD").unwrap();
     assert!(!disk.unchanged(disk.path).unwrap());
     let (result, published) = disk.write_checked(disk.path, &same, &|| Ok(()));
@@ -110,8 +111,8 @@ fn write_checked_rejects_main_change_during_external_check() {
     let fixture = Fixture::new();
     let disk = DiskVersion { external: &[fixture.external()], ..fixture.version() };
     DURING_EXTERNAL_CHECK.set(Some(change_after_staging));
-    let (result, published) = disk.write_checked(disk.path, &|| Ok(b"new".to_vec()), &|| Ok(()));
-    assert!(!published, "主件在外链核验期间已改变，不能发布暂存版本");
+    let (result, outcome) = disk.write_report(disk.path, &|| Ok(b"new".to_vec()), &|| Ok(()));
+    assert_eq!(outcome, GlbWrite::Conflict, "主件在外链核验期间已改变，不能发布暂存版本");
     assert!(result.unwrap_err().contains("外部修改"));
     assert_eq!(fs::read(disk.path).unwrap(), b"OLD");
     assert_eq!(fs::read(&disk.external[0].path).unwrap(), b"mesh");
@@ -123,7 +124,7 @@ fn revoking_permission_at_replace_leaves_original_and_cleans_staging() {
     let fixture = Fixture::new();
     let disk = fixture.version();
     let attempts = Cell::new(0);
-    let (result, published) = disk.write_checked(disk.path, &|| Ok(b"new".to_vec()), &|| {
+    let (result, outcome) = disk.write_report(disk.path, &|| Ok(b"new".to_vec()), &|| {
         attempts.set(attempts.get() + 1);
         // 编码前、编码后均放行。等 SDK 暂存并备份原件，再撤回第一个替换尝试。
         if attempts.get() >= 3 {
@@ -132,7 +133,8 @@ fn revoking_permission_at_replace_leaves_original_and_cleans_staging() {
         Ok(())
     });
     assert_eq!(attempts.get(), 3);
-    assert!(!published && result.unwrap_err().contains("撤销许可"));
+    assert_eq!(outcome, GlbWrite::Skipped);
+    assert!(result.unwrap_err().contains("撤销许可"));
     assert_eq!(fs::read(disk.path).unwrap(), disk.bytes);
     assert_eq!(fs::read_dir(&fixture.dir).unwrap().count(), 1);
 }
@@ -173,14 +175,15 @@ fn final_check_rejects_changed_external_tail_and_draft_keeps_frozen_bytes() {
     assert!(disk.unchanged(disk.path).unwrap());
     *bytes.last_mut().unwrap() = 2;
     let attempts = Cell::new(0);
-    let (result, published) = disk.write_checked(disk.path, &|| Ok(b"new".to_vec()), &|| {
+    let (result, outcome) = disk.write_report(disk.path, &|| Ok(b"new".to_vec()), &|| {
         attempts.set(attempts.get() + 1);
         if attempts.get() == 2 {
             fs::write(&image, &bytes).unwrap();
         }
         Ok(())
     });
-    assert!(!published && result.unwrap_err().contains("外部资源"));
+    assert_eq!(outcome, GlbWrite::Conflict);
+    assert!(result.unwrap_err().contains("外部资源"));
     assert!(!disk.unchanged(disk.path).unwrap());
     assert_eq!(fs::read(disk.path).unwrap(), disk.bytes);
     assert_eq!(fs::read(&image).unwrap(), bytes);

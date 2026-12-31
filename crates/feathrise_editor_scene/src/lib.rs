@@ -161,7 +161,8 @@ impl Plugin for SceneEditorPlugin {
         let io = *app.world().resource::<feathrise_editor_scene_model::io::SceneIo>();
         let history = *app.world().resource::<feathrise_editor_scene_model::history::SceneHistory>();
         // 已有标签或工作台可预置任务和草稿，装配时只绑定当前 App 的实现。
-        app.init_resource::<SceneCreationTask>().init_resource::<EditorAuthoringSession>();
+        app.init_resource::<SceneCreationTask>().init_resource::<EditorAuthoringSession>()
+            .init_resource::<authoring::save::SceneSaveReport>();
         app.world_mut().resource_mut::<SceneCreationTask>().io = Some(io);
         let network = *app.world().resource::<feathrise_editor_scene_queries::water::WaterNetwork>();
         let mut session = app.world_mut().resource_mut::<EditorAuthoringSession>();

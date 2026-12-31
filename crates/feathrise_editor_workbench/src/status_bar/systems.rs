@@ -118,11 +118,19 @@ pub fn control_details(suppressed: bool, cancellable: Option<CancelFileTask>, pa
                 state.popup_open = !state.popup_open;
                 if state.popup_open {
                     state.file_receipt = Default::default(); // 每次展开先显示最近一次实际文件任务回执。
+                    state.save_list = false;
                 }
                 state.detail_dirty = true;
                 state.copy_result.clear();
             }
             StatusAction::Close => state.popup_open = false,
+            StatusAction::SaveList | StatusAction::Details => {
+                state.save_list = button.0 == StatusAction::SaveList;
+                state.file_receipt = Default::default();
+                state.detail_dirty = true;
+                state.copy_result.clear();
+                state.scroll_revision = state.scroll_revision.wrapping_add(1);
+            }
             StatusAction::Dismiss => {
                 state.retained = None;
                 state.notices = Default::default();
@@ -143,6 +151,7 @@ pub fn control_details(suppressed: bool, cancellable: Option<CancelFileTask>, pa
             }
             action => {
                 if state.file_receipt.navigate(action) {
+                    state.detail_dirty = true;
                     state.scroll_revision = state.scroll_revision.wrapping_add(1);
                 }
             }
@@ -231,9 +240,13 @@ pub fn sync_presentation(suppressed: bool, loading: bool, params: StatusPresenta
                 colors::TEXT_PRIMARY,
                 true,
             ),
-            StatusTextRole::Title => ("状态详情", colors::TEXT_PRIMARY, true),
+            StatusTextRole::Title => (if state.save_list { "保存清单" } else { "状态详情" }, colors::TEXT_PRIMARY, true),
             StatusTextRole::CopyResult => (
-                state.copy_result.as_str(),
+                if state.save_list && !state.copy_failed && !state.copy_result.is_empty() {
+                    "本页已复制"
+                } else {
+                    state.copy_result.as_str()
+                },
                 if state.copy_failed {
                     colors::DANGER_TEXT
                 } else {
@@ -267,14 +280,15 @@ pub struct PopupLayout<'w, 's> {
     roots: Query<'w, 's, &'static ComputedNode, With<SceneEditorRoot>>,
     sections: Query<'w, 's, (&'static mut Node, Has<StatusPopupHeader>, Has<StatusPopupFooter>),
         (Or<(With<StatusPopupHeader>, With<StatusPopupFooter>, With<StatusDetailScroll>)>, Without<StatusButton>)>,
-    buttons: Query<'w, 's, (&'static StatusButton, &'static mut Node, Option<&'static mut EditorButtonClick>),
+    buttons: Query<'w, 's, (&'static StatusButton, &'static mut Node, Option<&'static mut EditorButtonClick>, Option<&'static Children>),
         (Without<StatusPopupHeader>, Without<StatusPopupFooter>, Without<StatusDetailScroll>)>,
+    labels: Query<'w, 's, (&'static mut feathrise_editor_ui::localization::LocalizedText, &'static mut Text)>,
     displayed_task: Local<'s, Option<CancelFileTask>>,
     displayed_receipt: Local<'s, Option<(u64, u64, usize)>>,
 }
 
 pub fn sync_popup_layout(cancellable: Option<CancelFileTask>, params: PopupLayout) {
-    let PopupLayout { state, roots, mut sections, mut buttons, mut displayed_task, mut displayed_receipt } = params;
+    let PopupLayout { state, roots, mut sections, mut buttons, mut labels, mut displayed_task, mut displayed_receipt } = params;
     let Ok(root) = roots.single() else { return; };
     let size = root.size() * root.inverse_scale_factor();
     let available = Vec2::new((size.x - 16.).max(0.), (size.y * 0.6).min(280.));
@@ -290,7 +304,7 @@ pub fn sync_popup_layout(cancellable: Option<CancelFileTask>, params: PopupLayou
         if *node != next { *node = next; }
     }
     let receipt = state.file_receipt.identity().filter(|_| state.popup_open);
-    for (action, mut node, click) in &mut buttons {
+    for (action, mut node, click, children) in &mut buttons {
         // 24px底栏的入口不属于弹窗外壳，不因展开或缩放改变原命中范围。
         if action.0 == StatusAction::Toggle { continue; }
         let mut style = match (compact, action.0 == StatusAction::Close) {
@@ -299,12 +313,17 @@ pub fn sync_popup_layout(cancellable: Option<CancelFileTask>, params: PopupLayou
             (false, true) => feathrise_editor_ui::dialog_close_button_style(),
             (false, false) => feathrise_editor_ui::dialog_button_style(false),
         };
-        if action.0 == StatusAction::CancelFileTask {
+        if matches!(action.0, StatusAction::Details | StatusAction::SaveList | StatusAction::Dismiss) {
+            // 清除只处理原诊断，避免在只读清单中给出会影响其他视图的操作。
+            if (action.0 == StatusAction::Details) != state.save_list {
+                style.node.display = Display::None;
+            }
+        } else if action.0 == StatusAction::CancelFileTask {
             // 任务换位时废弃旧按下，释放不能把同一按钮的动作改派给新任务。
             if *displayed_task != cancellable {
                 if let Some(mut click) = click { click.invalidate(); }
             }
-            if cancellable.is_none() { style.node.display = Display::None; }
+            if cancellable.is_none() || state.save_list { style.node.display = Display::None; }
         } else if action.0.navigates_receipt() {
             // 在按下和松开之间切换任务或页时，旧操作不得作用到新显示的回执。
             if *displayed_receipt != receipt {
@@ -314,8 +333,61 @@ pub fn sync_popup_layout(cancellable: Option<CancelFileTask>, params: PopupLayou
                 style.node.display = Display::None;
             }
         }
+        let label = match action.0 {
+            // 高 DPI 下标题行要同时容纳切换入口和关闭键。紧凑档只缩短按钮标签，正文不缩放。
+            StatusAction::SaveList => Some(if compact { "清单" } else { "保存清单" }),
+            StatusAction::Details => Some(if compact { "状态" } else { "状态详情" }),
+            // 保存清单的 detail 只包含当前页，复制会包含该页滚动区内的全部内容。
+            StatusAction::Copy => Some(if state.save_list { "复制本页" } else { "复制" }),
+            _ => None,
+        };
+        if style.node.display != Display::None
+            && let Some(value) = label
+            && let Some(child) = children.and_then(|items| items.first())
+            && let Ok((mut message, mut text)) = labels.get_mut(*child)
+            && message.set_if_neq(feathrise_editor_ui::localization::LocalizedText::label(value))
+        {
+            **text = value.into();
+        }
         if *node != style.node { *node = style.node; }
     }
     *displayed_task = cancellable;
     *displayed_receipt = receipt;
+}
+
+#[test]
+fn save_list_copy_label_and_feedback_follow_the_active_view() {
+    use feathrise_editor_ui::localization::{EditorLocale, LocalizedText, editor_label};
+
+    let mut app = App::new();
+    app.init_resource::<EditorStatusBarState>()
+        .add_systems(Update, |params: PopupLayout| sync_popup_layout(None, params))
+        .add_systems(Update, |params: StatusPresentation| sync_presentation(false, false, params));
+    let root = app.world_mut().spawn((SceneEditorRoot, ComputedNode::default())).id();
+    let button = app.world_mut().spawn((StatusButton(StatusAction::Copy), Node::default())).id();
+    let label = app.world_mut().spawn((ChildOf(button), editor_label("复制"))).id();
+    let result = app.world_mut().spawn((StatusText(StatusTextRole::CopyResult), Text::default())).id();
+    let mut state = app.world_mut().resource_mut::<EditorStatusBarState>();
+    state.popup_open = true;
+    state.copy_result = copy_detail("正文", |_| Ok(())).1;
+
+    for (size, locale, copy, page, copied, page_copied) in [
+        (Vec2::new(800., 600.), EditorLocale::Chinese, "复制", "复制本页", "完整详情已复制", "本页已复制"),
+        (Vec2::new(208., 260.), EditorLocale::English, "Copy", "Copy page", "Copied Full Details", "Page copied"),
+    ] {
+        app.insert_resource(locale);
+        app.world_mut().get_mut::<ComputedNode>(root).unwrap().size = size;
+        for (save_list, caption, feedback) in [(false, copy, copied), (true, page, page_copied), (false, copy, copied)] {
+            app.world_mut().resource_mut::<EditorStatusBarState>().save_list = save_list;
+            app.update();
+            assert_eq!(app.world().get::<LocalizedText>(label).unwrap().render(locale), caption);
+            assert_eq!(app.world().get::<Text>(result).unwrap().as_str(), feedback);
+        }
+    }
+    let mut state = app.world_mut().resource_mut::<EditorStatusBarState>();
+    state.save_list = true;
+    state.copy_failed = true;
+    state.copy_result = "Clipboard error".into();
+    app.update();
+    assert_eq!(app.world().get::<Text>(result).unwrap().as_str(), "Clipboard error");
 }

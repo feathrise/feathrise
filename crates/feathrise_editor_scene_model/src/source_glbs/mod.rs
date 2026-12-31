@@ -222,13 +222,15 @@ struct SceneSource {
 pub struct MainPlacementBasis {
     records: String,
     folders: Arc<super::placement_folders::PlacementFolders>,
+    /// 旧场景仍有动画目标不在任一场景内。只用于预告保存修复，不计入本地摆放修改。
+    pub needs_binding_repair: bool,
 }
 
 impl MainPlacementBasis {
     pub fn capture(placements: &feathrise_scene_content::ScenePlacementsAsset,
         folders: &Arc<super::placement_folders::PlacementFolders>) -> Result<Self, String> {
         let records = feathrise_scene_content::authoring_io::content_hash(placements)?;
-        Ok(Self { records, folders: folders.clone() })
+        Ok(Self { records, folders: folders.clone(), needs_binding_repair: false })
     }
 
     pub fn matches(&self, other: &Self) -> bool {

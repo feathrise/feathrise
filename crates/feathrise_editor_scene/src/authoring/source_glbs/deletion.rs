@@ -4,7 +4,7 @@ use crate::authoring::{EditorSceneDraft, files::asset_path_collision_key};
 use crate::ui::scene_documents::SceneDocuments;
 use feathrise_scene_content::SceneId;
 use feathrise_editor_project_browser_model::file_operations::FileSources;
-use std::{collections::BTreeSet, path::Path, sync::Arc};
+use std::{collections::BTreeSet, path::{Path, PathBuf}, sync::Arc};
 pub(crate) use feathrise_editor_scene_model::source_glbs::deletion::{
     GlbDeletion, GlbDeletions, GlbDeletionBackend,
 };
@@ -55,18 +55,18 @@ impl GlbAuthorPreflight {
     }
 
     /// 停放场景与动画使用同一个待删除版本，已废弃的路径索引不能继续用于场景检查。
-    pub(crate) fn advance_parked(&mut self, documents: &SceneDocuments) -> Result<bool, String> {
+    pub(crate) fn advance_parked(&mut self, documents: &SceneDocuments) -> Result<bool, (PathBuf, String)> {
         let index = self.ready.as_ref().expect("先确认待删除源路径索引");
-        self.parked.advance(documents, &index.relative_keys)
+        self.parked.advance(documents, &index.root, &index.relative_keys)
     }
 
     pub(crate) fn advance(&mut self, root: &Path, pending: &GlbDeletions, backend: GlbDeletionBackend,
         authors: &crate::ui::file_manager::ExternalFileAuthors,
         retirement: Option<&mut crate::authoring::AuthoringRetirement>,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, (PathBuf, String)> {
         self.adopt_index();
         if let Some(index) = self.ready.as_ref().filter(|index| index.root == root && Arc::ptr_eq(&index.pending, pending)) {
-            return authors.advance_blocker(&mut self.check, &index.files);
+            return authors.advance_blocked_file(&mut self.check, &index.files);
         }
         self.retire_index(retirement);
         if self.task.is_none() {
@@ -86,7 +86,7 @@ struct ParkedGlbReferences {
 }
 
 impl ParkedGlbReferences {
-    fn advance(&mut self, documents: &SceneDocuments, paths: &BTreeSet<String>) -> Result<bool, String> {
+    fn advance(&mut self, documents: &SceneDocuments, root: &Path, paths: &BTreeSet<String>) -> Result<bool, (PathBuf, String)> {
         use std::ops::Bound::{Excluded, Unbounded};
 
         let revision = documents.parked.revision();
@@ -101,7 +101,7 @@ impl ParkedGlbReferences {
             let record = draft.and_then(|draft| draft.placements.placements.get(self.record));
             if let Some(record) = record {
                 if paths.contains(&asset_path_collision_key(Path::new(&record.asset_path))) {
-                    return Err(format!("源 GLB「{}」仍被打开的场景 {scene} 使用", record.asset_path));
+                    return Err((root.join(&record.asset_path), format!("源 GLB「{}」仍被打开的场景 {scene} 使用", record.asset_path)));
                 }
                 self.record += 1;
             } else {
@@ -148,7 +148,8 @@ mod tests {
         // 同一记录数量和作者修订下，改动已检查过的引用也必须重新检查。
         let parked = documents.parked.get_mut(&scene).unwrap();
         parked.session.draft.as_mut().unwrap().placements.placements[0].asset_path = "SKINNED_RIG.glb".into();
-        let error = preflight.advance_parked(&documents).unwrap_err();
+        let (blocked, error) = preflight.advance_parked(&documents).unwrap_err();
+        assert_eq!(blocked, preflight.ready.as_ref().unwrap().root.join("SKINNED_RIG.glb"));
         assert!(error.contains(scene.as_str()) && error.contains("SKINNED_RIG.glb"), "{error}");
 
         documents.parked.remove(&scene).unwrap();

@@ -26,5 +26,5 @@ pub struct WaterOperations {
     pub mutate_catalog: fn(WaterPresetCatalogAsset, &WaterCatalogMutation) -> Result<WaterPresetCatalogAsset, String>,
     pub write_catalog: fn(
         PathBuf, WaterPresetCatalogAsset, WaterCatalogMutation, u64, Option<u64>,
-    ) -> Result<WaterCatalogWriteResult, String>,
+    ) -> Result<WaterCatalogWriteResult, feathrise_editor_core::preset_catalog::CatalogFailure>,
 }

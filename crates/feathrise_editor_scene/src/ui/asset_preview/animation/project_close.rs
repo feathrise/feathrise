@@ -1,8 +1,9 @@
 //! 非活动动画源也由原GLB保存事务收口，未插键姿态必须回到原编辑器显式处理。
 
 use super::AnimationEditorState;
-use feathrise_editor_animation_model::{assembly::AnimationOperations, resources::AnimationDraftRevision};
+use feathrise_editor_animation_model::{assembly::AnimationOperations, resources::{AnimationDraftRevision, DocumentSaveWait}};
 use feathrise_editor_animation_model::host::AnimationProjectIdentity;
+use feathrise_editor_core::save_report::SaveFile;
 use crate::standalone::project_close::types::{AnimationCloseDrafts, ProjectCloseSnapshot};
 use bevy::prelude::*;
 use std::{path::{Path, PathBuf}, sync::Arc};
@@ -13,6 +14,17 @@ pub(crate) struct AnimationCloseInventory {
     after: Option<PathBuf>,
     gathering: AnimationCloseDrafts,
     ready: Option<Arc<AnimationCloseDrafts>>,
+}
+
+pub(crate) fn latest_files(world: &World) -> Option<&Arc<[SaveFile]>> {
+    world.get_resource::<AnimationEditorState>()?.save_files.as_ref()
+}
+
+/// 单项只查命中的源文件。全工程沿用下面的分帧盘点，不在清单打开时遍历所有动画。
+pub(crate) fn planned_files(world: &World, path: Option<&Path>) -> Vec<SaveFile> {
+    let Some(path) = path else { return Vec::new(); };
+    world.get_resource::<AnimationEditorState>().and_then(|state| state.sessions.get(path))
+        .filter(|session| session.dirty()).map(|session| session.planned_save(path)).into_iter().collect()
 }
 
 pub(crate) fn gather_inventory(
@@ -38,6 +50,7 @@ pub(crate) fn gather_inventory(
         if !capture.gathering.outline.is_empty() { capture.gathering.outline.push('\n'); }
         capture.gathering.outline.push_str("• ");
         capture.gathering.outline.push_str(&label);
+        capture.gathering.files.push(animation.sessions[path].planned_save(path));
         capture.gathering.entries.push((path.to_owned(), label));
     }
 }
@@ -75,6 +88,10 @@ pub(crate) fn project_identity(world: &World) -> Option<AnimationProjectIdentity
     Some(AnimationProjectIdentity { asset_root: root.to_owned(), context })
 }
 
+/// 工程队列单飞。保留派发时的原件票和弱会话身份，手动重存同一路径不能替它确认退出。
+#[derive(Resource)]
+struct ProjectAnimationSave(DocumentSaveWait);
+
 pub(crate) fn request(world: &mut World, path: &Path) -> Result<(), String> {
     let save = world.get_resource::<AnimationOperations>().ok_or("动画保存操作尚未初始化")?.save;
     let documents = world.get_resource::<super::DocumentState>().ok_or("工程资产目录尚未初始化")?;
@@ -100,19 +117,24 @@ pub(crate) fn request(world: &mut World, path: &Path) -> Result<(), String> {
     let mut state = world
         .get_resource_mut::<AnimationEditorState>()
         .ok_or("动画会话尚未初始化")?;
-    save(&mut state, path, project.as_ref())
+    save(&mut state, path, project.as_ref())?;
+    let mut wait = None;
+    if state.saving_source() != Some(path) || !state.track_document_save(&mut wait, path) {
+        return Err("动画保存请求与当前会话不符".into());
+    }
+    world.insert_resource(ProjectAnimationSave(wait.ok_or("动画保存缺少请求票据")?));
+    Ok(())
 }
 
 pub(crate) fn poll(world: &World, path: &Path) -> Result<bool, String> {
     let state = world
         .get_resource::<AnimationEditorState>()
         .ok_or("动画会话已变化")?;
-    if let Some((source, result)) = state
+    if let Some((_, result)) = state
         .project_save_receipt
         .as_ref()
         .filter(|(source, _)| source == path)
     {
-        let _ = source;
         result.as_ref().map_err(Clone::clone)?;
     } else if !state.busy() {
         return Err(format!("动画{}缺少原保存成功回执", path.display()));
@@ -130,6 +152,9 @@ pub(crate) fn poll(world: &World, path: &Path) -> Result<bool, String> {
             path.display(),
             state.status
         ));
+    }
+    if !world.get_resource::<ProjectAnimationSave>().is_some_and(|save| save.0.adopted(state)) {
+        return Err("动画保存请求或会话已变化，请核对后重新保存".into());
     }
     Ok(true)
 }

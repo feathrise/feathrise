@@ -2,6 +2,7 @@
 
 use super::super::resources::DocumentState;
 use feathrise_editor_documents_model::session::json::{types::*, process};
+use feathrise_editor_core::save_report::SaveState;
 use bevy::{
     prelude::*,
     tasks::{AsyncComputeTaskPool, futures::check_ready},
@@ -63,17 +64,20 @@ pub fn drive(
         let doc = state.documents.iter().find(|doc| key.current(doc));
         if doc.is_none() {
             state.json.save = None;
+            let message = "校验期间正文已变化，保存已取消；新草稿保留，请再次保存";
+            state.reject_json_save(&key.document, SaveState::Skipped, message);
             if let Some(doc) = state
                 .documents
                 .iter_mut()
                 .find(|doc| doc.source_key() == key.document)
             {
-                doc.status = "校验期间正文已变化，保存已取消；新草稿保留，请再次保存".into();
+                doc.status = message.into();
             }
         } else if let Some(checked) = state.json.checked(doc.unwrap()) {
             if let Some(error) = &checked.error {
                 let message = format!("{}；保存已停止，草稿保留，请修正后再保存", error.summary());
                 state.json.save = None;
+                state.reject_json_save(&key.document, SaveState::Failed, &message);
                 state
                     .documents
                     .iter_mut()

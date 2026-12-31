@@ -12,6 +12,7 @@ pub(super) fn install(app: &mut App) {
         .resource_mut::<ProjectAuthorAdapters>()
         .register(ProjectAuthorAdapter {
             domain: "native.plugins",
+            files: None,
             order: 20,
             collect,
             saved_play_blocker: blocker,

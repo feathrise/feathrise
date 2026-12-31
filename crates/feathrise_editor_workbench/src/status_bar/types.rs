@@ -38,6 +38,8 @@ pub enum StatusTextRole {
 pub enum StatusAction {
     #[default]
     Toggle,
+    SaveList,
+    Details,
     Copy,
     Dismiss,
     Close,

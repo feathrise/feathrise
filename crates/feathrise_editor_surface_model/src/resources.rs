@@ -13,7 +13,8 @@ pub struct SurfacePresetEditorState {
     pub input_buffer: String,
     /// 已二次确认且尚未写盘时冻结目录修订，作者草稿游标由场景宿主持有。
     pub delete_preflight: Option<u64>,
-    pub write_task: Option<Task<Result<SurfaceCatalogWriteResult, String>>>,
+    pub write_task: Option<Task<Result<SurfaceCatalogWriteResult, feathrise_editor_core::preset_catalog::CatalogFailure>>>,
+    pub catalog_save: feathrise_editor_core::preset_catalog::CatalogSave,
     /// 只供实窗验收读取后台发布时点，不将主线程下一帧轮询计入写盘。
     #[cfg(feature = "validation")]
     pub last_write_published: Option<(u64, std::time::Instant)>,
@@ -34,6 +35,7 @@ impl Default for SurfacePresetEditorState {
             input_buffer: String::new(),
             delete_preflight: None,
             write_task: None,
+            catalog_save: Default::default(),
             #[cfg(feature = "validation")]
             last_write_published: None,
             adoption: None,

@@ -2,6 +2,7 @@
 
 use super::{data::AnimationDocument, drive, editor_tests::app_context, resources::*};
 use bevy::{prelude::*, tasks::IoTaskPool};
+use feathrise_editor_core::save_report::SaveState;
 use feathrise_editor_animation_model::{
     data::tests::{TemporaryDirectory, write_directory_clip_fixture},
     host::{AnimationHost, AnimationProjectIdentity},
@@ -54,8 +55,17 @@ fn consecutive_glb_saves_publish_distinct_sequences() {
             drive::launch_save(&mut state, &path, Some(&project)).unwrap();
             before
         };
+        let running = app.world().resource::<AnimationEditorState>().save_files.clone().unwrap();
+        assert_eq!(running[0].state, SaveState::Running);
+        assert_eq!(running[0].path, path);
+        assert_eq!(running[0].document.key, path);
+        assert_ne!(running[0].document.ticket, 0);
         settle(&mut app);
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+        let files = state.save_files.as_ref().unwrap();
+        assert!(!Arc::ptr_eq(&running, files));
+        assert_eq!(files[0].document, running[0].document);
+        assert_eq!(files[0].state, SaveState::Written);
         let published = state.glb_publication.take().expect("每次真实写入都应发布");
         assert_eq!(published.sequence, index as u64 + 1);
         assert_eq!(published.origin, project.origin(&path).unwrap());
@@ -65,6 +75,27 @@ fn consecutive_glb_saves_publish_distinct_sequences() {
         assert!(std::ptr::eq(new.as_ptr(), Arc::as_ptr(&state.sessions[&path].document)));
         assert_eq!(AnimationDocument::load(&path).unwrap().clips[0].name, name);
     }
+}
+
+#[test]
+fn changed_glb_before_save_reports_conflict_and_keeps_both_versions() {
+    let (_folder, mut app, path, project) = real_save_fixture();
+    let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
+    let session = state.sessions.get_mut(&path).unwrap();
+    Arc::make_mut(&mut session.document).clips[0].name = "内存草稿".into();
+    session.saved_cursor = None;
+    write_directory_clip_fixture(&path, "外部版本");
+    drive::launch_save(&mut state, &path, Some(&project)).unwrap();
+    settle(&mut app);
+    let state = app.world().resource::<AnimationEditorState>();
+    let file = &state.save_files.as_ref().unwrap()[0];
+    assert_eq!(file.state, SaveState::Conflict);
+    assert_eq!(file.path, path);
+    assert!(file.detail.is_some());
+    assert!(state.glb_publication.is_none());
+    assert!(state.sessions[&path].dirty());
+    assert_eq!(state.sessions[&path].document.clips[0].name, "内存草稿");
+    assert_eq!(AnimationDocument::load(&path).unwrap().clips[1].name, "外部版本");
 }
 
 #[test]
@@ -120,6 +151,9 @@ fn completed_disk_save_cannot_clear_a_new_edit_or_reopened_session() {
         assert!(Arc::ptr_eq(&state.sessions[&path].document, &newer));
         assert!(state.sessions[&path].dirty());
         assert!(state.project_save_receipt.as_ref().unwrap().1.is_err());
+        let file = &state.save_files.as_ref().unwrap()[0];
+        assert_eq!(file.state, SaveState::PendingAdoption);
+        assert_eq!(file.document.owner == state.sessions[&path].planned_save(&path).document.owner, !reopen);
         assert_eq!(AnimationDocument::load(&path).unwrap().clips[0].name, "已提交磁盘");
     }
 }
@@ -135,13 +169,17 @@ fn failed_save_after_publication_keeps_draft_and_failure_receipt() {
         let mut state = app.world_mut().resource_mut::<AnimationEditorState>();
         let session = state.sessions.get_mut(&path).unwrap();
         session.cursor = 1;
-        session.document.clone()
+        let before = session.document.clone();
+        let version = AnimationDocumentVersion::capture(session);
+        let file = session.planned_save(&path);
+        state.begin_document_save(version, file);
+        before
     };
     let origin = project.origin(&path).unwrap();
     app.world_mut().resource_mut::<AnimationEditorState>().work = Some(Work {
         path: path.clone(), generation: None,
         task: IoTaskPool::get().spawn(async move {
-            TaskResult::Save { result: Err("写后复验失败".into()), published: true, origin: Some(origin) }
+            TaskResult::Save { result: Err("写后复验失败".into()), write: super::data::GlbWrite::Published, origin: Some(origin) }
         }),
     });
     settle(&mut app);
@@ -149,6 +187,7 @@ fn failed_save_after_publication_keeps_draft_and_failure_receipt() {
     assert!(Arc::ptr_eq(&before, &state.sessions[&path].document));
     assert!(state.sessions[&path].dirty());
     assert!(state.project_save_receipt.as_ref().unwrap().1.is_err());
+    assert_eq!(state.save_files.as_ref().unwrap()[0].state, SaveState::PendingAdoption);
     assert_eq!(state.glb_publication.as_ref().unwrap().sequence, 1);
 }
 
@@ -166,7 +205,7 @@ fn stale_project_save_cannot_adopt_same_path_session() {
     app.world_mut().resource_mut::<AnimationEditorState>().work = Some(Work {
         path: path.clone(), generation: None,
         task: IoTaskPool::get().spawn(async move {
-            TaskResult::Save { result: Ok(saved), published: true, origin: Some(origin) }
+            TaskResult::Save { result: Ok(saved), write: super::data::GlbWrite::Published, origin: Some(origin) }
         }),
     });
     settle(&mut app);

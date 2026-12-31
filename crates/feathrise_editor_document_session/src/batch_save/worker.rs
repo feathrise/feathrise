@@ -5,6 +5,7 @@ use super::{
     types::*,
 };
 use bevy::tasks::AsyncComputeTaskPool;
+use feathrise_editor_core::save_report::SaveState;
 pub(in super::super) async fn save_sources(
     ticket: u64, roots: super::super::source::SourceRoots, inputs: Vec<SaveInput>,
     content: feathrise_editor_documents_model::DocumentContentOperations,
@@ -28,8 +29,8 @@ pub(in super::super) async fn save_sources(
         } else {
             Ok(())
         };
-        let result =
-            checked.and_then(|_| io::save_source(&roots, &input.key.path, &input.disk, &input.pages));
+        let result = checked.map_err(|error| (SaveState::Failed, error))
+            .and_then(|_| io::save_source(&roots, &input.key.path, &input.disk, &input.pages));
         files.push(FileReceipt {
             index: input.index,
             key: input.key,
@@ -40,7 +41,7 @@ pub(in super::super) async fn save_sources(
     }
     SaveReply {
         ticket,
-        root: roots.assets,
+        roots,
         files,
     }
 }

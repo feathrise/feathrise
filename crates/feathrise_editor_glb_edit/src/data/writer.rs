@@ -246,15 +246,23 @@ impl AnimationDocument {
     pub fn save_rebased_checked(
         &self, path: &Path, permit: impl Fn() -> Result<(), String>,
     ) -> (Result<Self, String>, bool) {
+        let (result, outcome) = self.save_rebased_report(path, permit);
+        (result, outcome.published())
+    }
+
+    /// 原件的写入结果与回读结果分别保留。外部修改、未替换和发布后回读失败不能混报。
+    pub fn save_rebased_report(
+        &self, path: &Path, permit: impl Fn() -> Result<(), String>,
+    ) -> (Result<Self, String>, super::GlbWrite) {
         let disk = self.disk_version();
-        let (encoded, published) = disk.write_checked(path, &|| self.encode_for_save(), &permit);
+        let (encoded, outcome) = disk.write_report(path, &|| self.encode_for_save(), &permit);
         // 回读核验复用实际写入的编码字节。发布后即使重开失败也必须告知宿主刷新磁盘。
         let result = encoded.and_then(|expected| {
             let saved = Self::load(path)?;
             disk.verify_reloaded(&expected, &saved.disk_version())?;
             self.rebase(saved)
         });
-        (result, published)
+        (result, outcome)
     }
 
     pub(super) fn rebase(&self, mut saved: Self) -> Result<Self, String> {

@@ -128,6 +128,9 @@ pub fn popup() -> impl Scene {
                         TextColor(colors::TEXT_PRIMARY) TextLayout::no_wrap()
                         ~{FocusPolicy::Pass}
                         Node { flex_grow: 1.0, min_width: px(0), overflow: Overflow::clip_x() }--
+                    // 保存清单和原诊断共用滚动、复制和分页，不再叠一层对话框。
+                    @popup_button(StatusAction::SaveList, "保存清单", false)--
+                    @popup_button(StatusAction::Details, "状态详情", false)--
                     @popup_button(StatusAction::Close, "×", true)
                 ]--
             StatusDetailScroll feathrise_editor_ui::EditorScrollArea RelativeCursorPosition::default() ScrollPosition::default()

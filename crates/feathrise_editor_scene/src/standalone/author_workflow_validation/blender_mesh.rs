@@ -297,7 +297,7 @@ fn drive(world: &mut World, fixture: &mut Fixture) -> Result<Option<Value>, Stri
 }
 
 /// 大批量夹具中的目标可能在列表尾部。滚动后等行池更新，再从实际树行发菜单动作。
-fn placement_row_in_view(world: &mut World, id: &str) -> bool {
+pub(in crate::standalone) fn placement_row_in_view(world: &mut World, id: &str) -> bool {
     let browser = world.resource::<EditorGltfBrowserState>();
     let Some(index) = browser.entries.iter().position(|entry| {
         matches!(&entry.kind, EditorGltfBrowserEntryKind::Placement { placement_id, .. } if placement_id == id)

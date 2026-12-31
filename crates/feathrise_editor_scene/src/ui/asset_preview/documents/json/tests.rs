@@ -1,6 +1,8 @@
 //! JSON语法、Unicode诊断、词元保真、后台身份、保存事务与原生历史回归。
 
 use feathrise_editor_ui::UiInteraction;
+use feathrise_editor_core::save_report::SaveState;
+use super::super::project_close::latest_files;
 use super::super::{
     components::*, history, io, native, resources::DocumentState, session, types::*,
 };
@@ -119,6 +121,7 @@ fn json_invalid_save_keeps_draft_and_disk_then_valid_save_preserves_bom_crlf() {
     let state = app.world().resource::<DocumentState>();
     assert!(state.current().unwrap().dirty());
     assert!(state.current().unwrap().status.contains("保存已停止"));
+    assert_eq!(latest_files(app.world()).unwrap()[0].state, SaveState::Failed);
     assert_eq!(
         std::fs::read_to_string(fixture.root.join("设置.JSON")).unwrap(),
         original
@@ -131,7 +134,12 @@ fn json_invalid_save_keeps_draft_and_disk_then_valid_save_preserves_bom_crlf() {
             .edit("{\"中文\":2,\"其他\":3}\n");
         state.request_save();
     }
+    let submitted = latest_files(app.world()).unwrap().clone();
     settle(&mut app);
+    let completed = &latest_files(app.world()).unwrap()[0];
+    assert_eq!(submitted[0].state, SaveState::Running);
+    assert_eq!(completed.document, submitted[0].document);
+    assert_eq!(completed.state, SaveState::Written);
     assert!(
         !app.world()
             .resource::<DocumentState>()
@@ -164,6 +172,9 @@ fn json_save_waiting_for_validation_cancels_when_the_submitted_revision_changes(
     let doc = app.world().resource::<DocumentState>().current().unwrap();
     assert!(doc.dirty());
     assert!(doc.status.contains("保存已取消"));
+    let cancelled = &latest_files(app.world()).unwrap()[0];
+    assert_eq!(cancelled.state, SaveState::Skipped);
+    assert_ne!(cancelled.document.revision, doc.content_revision());
 }
 
 #[test]

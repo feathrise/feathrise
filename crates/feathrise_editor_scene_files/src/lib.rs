@@ -53,6 +53,11 @@ pub struct SourceGlbSave<'a> {
 
 impl<'a> SourceGlbSave<'a> {
     pub fn prepare(root: &Path, edits: &'a SourceGlbEdits) -> Result<Self, String> {
+        Self::prepare_checked(root, edits).map_err(|error| error.to_string())
+    }
+
+    pub fn prepare_checked(root: &Path, edits: &'a SourceGlbEdits)
+        -> Result<Self, feathrise_editor_scene_model::io::save::DraftSaveError> {
         let mut batch = Self {
             paths: Vec::new(),
             writes: Vec::new(),
@@ -61,7 +66,8 @@ impl<'a> SourceGlbSave<'a> {
         for (relative, version) in edits.versions() {
             let path = source_path_for_edits(root, relative, edits)?;
             let (original, external) = version.originals();
-            check_frozen_source(&path, original, external)?;
+            check_frozen_source(&path, original, external).map_err(|message|
+                feathrise_editor_scene_model::io::save::DraftSaveError::from(message).with_conflict(&path))?;
             batch.paths.push(relative.clone());
             // 主场景候选由摆放、动画和文件夹共同合并后只写入一次。
             let standalone = if edits.scene_version(relative).is_none() {
@@ -119,7 +125,7 @@ pub async fn freeze_source_with_original(
     let draft = draft.clone();
     let relative = relative.to_owned();
     let source = IoTaskPool::get_or_init(TaskPool::new).spawn(async move {
-        let path = source_path_for_edits(&root, &relative, &draft)?;
+        let path = source_path_for_edits(&root, &relative, &draft).map_err(|error| error.to_string())?;
         if let Some(staged) = draft.version(&relative) {
             let (original, external) = staged.originals();
             check_frozen_source(&path, original, external)?;
@@ -169,7 +175,7 @@ pub async fn freeze_baseline_async(
     let io_original = original.clone();
     let io_external = external.clone();
     IoTaskPool::get_or_init(TaskPool::new).spawn(async move {
-        let path = source_path_for_edits(&root, &relative, &draft)?;
+        let path = source_path_for_edits(&root, &relative, &draft).map_err(|error| error.to_string())?;
         check_frozen_source(&path, &io_original, &io_external)
     }).await?;
     Ok((original.bytes.clone(), source_content_hash(hash, external), external.clone()))
@@ -212,7 +218,8 @@ impl SourceCheck {
     }
 
     pub fn verify(&self, root: &Path, relative: &str, before: &SourceGlbEdits) -> Result<(), String> {
-        check_frozen_source(&source_path_for_edits(root, relative, before)?, &self.0, &self.1)
+        let path = source_path_for_edits(root, relative, before).map_err(|error| error.to_string())?;
+        check_frozen_source(&path, &self.0, &self.1)
     }
 }
 

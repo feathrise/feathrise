@@ -11,6 +11,47 @@ use std::{
 };
 
 #[test]
+fn save_observers_receive_both_authors_even_when_details_only_shows_the_last_request() {
+    use crate::ui::asset_preview::documents::DocumentState;
+    use feathrise_editor_animation_model::resources::AnimationEditorState;
+    use feathrise_editor_domain_api::project_save::{ProjectSaveReport, SaveDocument, SaveFile, SaveFilesObserved, SaveKind, SaveOwner, SaveState};
+    use std::sync::Arc;
+    let mut app = App::new();
+    install(&mut app);
+    app.init_resource::<DocumentState>().init_resource::<AnimationEditorState>();
+    let mut cursor = app.world().resource::<Messages<SaveFilesObserved>>().get_cursor();
+    let text = |state| {
+        let mut file = SaveFile::planned(SaveDocument {
+            kind: SaveKind::Text, owner: SaveOwner::Generation(1),
+            key: "a".into(), revision: 5, ticket: 7,
+        }, "a".into(), "文件文档");
+        file.state = state;
+        Arc::from([file])
+    };
+    app.world_mut().resource_mut::<DocumentState>().save_files = Some(text(SaveState::Running));
+    let mut glb = SaveFile::planned(SaveDocument {
+        kind: SaveKind::Animation, owner: SaveOwner::Generation(2),
+        key: "b.glb".into(), revision: 2, ticket: 1,
+    }, "b.glb".into(), "独立 GLB");
+    glb.state = SaveState::Failed;
+    app.world_mut().resource_mut::<AnimationEditorState>().save_files = Some(Arc::from([glb]));
+    app.update();
+    let messages = app.world().resource::<Messages<SaveFilesObserved>>();
+    let first = cursor.read(messages).cloned().collect::<Vec<_>>();
+    assert_eq!(first.len(), 2);
+    assert!(first[0].request < first[1].request);
+    app.world_mut().resource_mut::<DocumentState>().save_files = Some(text(SaveState::Written));
+    app.update();
+    let messages = app.world().resource::<Messages<SaveFilesObserved>>();
+    let late = cursor.read(messages).collect::<Vec<_>>();
+    assert_eq!(late.len(), 1);
+    assert_eq!(late[0].request, first[0].request);
+    assert_eq!(app.world().resource::<ProjectSaveReport>().get(0).unwrap().state, SaveState::Failed);
+    app.update();
+    assert_eq!(cursor.read(app.world().resource::<Messages<SaveFilesObserved>>()).count(), 0);
+}
+
+#[test]
 fn save_all_waits_for_inventory_and_includes_a_new_draft_before_its_cursor() {
     use feathrise_editor_animation_model::{data::tests::test_document, resources::{AnimationEditorState, Session}};
     let mut animation = AnimationEditorState::default();
@@ -28,8 +69,10 @@ fn save_all_waits_for_inventory_and_includes_a_new_draft_before_its_cursor() {
     assert!(project_close_snapshot(app.world()).pending.is_some());
     request_save_all(app.world_mut()).unwrap();
     assert!(app.world().resource::<ProjectSaveState>().awaiting_animation_inventory);
+    assert!(app.world().resource::<feathrise_editor_project_save::ProjectSaveReport>().preparing());
     cancel_project_save(app.world_mut());
     assert_eq!(project_save_progress(app.world()), ProjectSaveProgress::Idle);
+    assert!(app.world().resource::<feathrise_editor_project_save::ProjectSaveReport>().stopped_before_dispatch());
     request_save_all(app.world_mut()).unwrap();
     app.world_mut().resource_mut::<AnimationEditorState>().sessions.get_mut(&first).unwrap().saved_cursor = None;
     app.update();
@@ -43,7 +86,14 @@ fn save_all_waits_for_inventory_and_includes_a_new_draft_before_its_cursor() {
     let queued = app.world().resource::<ProjectSaveState>().animation.as_ref().unwrap();
     assert_eq!(queued.drafts.entries.first().map(|(path, _)| path), Some(&first));
     assert_eq!(queued.drafts.entries.len(), 34);
+    assert_eq!(queued.drafts.files.len(), queued.drafts.entries.len());
+    for ((key, _), row) in queued.drafts.entries.iter().zip(&queued.drafts.files) {
+        assert_eq!(&row.document.key, key);
+    }
     cancel_project_save(app.world_mut());
+    let report = app.world().resource::<feathrise_editor_domain_api::project_save::ProjectSaveReport>();
+    assert_eq!(report.len(), 34);
+    assert!(report.files().all(|file| file.state == feathrise_editor_core::save_report::SaveState::Skipped));
     assert!(app.world().resource::<AnimationEditorState>().sessions[&first].dirty());
 
     {
@@ -167,15 +217,19 @@ fn poll_text_file(world: &World, id: u64) -> Result<bool, String> {
     Ok(true)
 }
 
-#[test]
-fn cancelling_after_real_write_and_failed_adoption_preserves_failure_until_original_poll_recovers()
-{
+fn text_file_world() -> World {
     let mut world = World::new();
+    install_text_author(&mut world, None);
+    world
+}
+
+fn install_text_author(world: &mut World, files: Option<feathrise_editor_domain_api::project_save::ProjectAuthorFiles>) {
     world.insert_resource(TextFileAuthor::new());
     let mut adapters = ProjectAuthorAdapters::default();
     adapters
         .register(ProjectAuthorAdapter {
             domain: TextFileAuthor::DOMAIN,
+            files,
             order: 0,
             collect: text_file_snapshot,
             saved_play_blocker: |_| None,
@@ -187,6 +241,167 @@ fn cancelling_after_real_write_and_failed_adoption_preserves_failure_until_origi
         .unwrap();
     world.insert_resource(adapters);
     world.insert_resource(SOURCES);
+}
+
+#[test]
+fn failed_queue_links_only_its_dispatched_author_and_preserves_the_link_on_retry() {
+    use feathrise_editor_domain_api::project_save::{
+        ProjectAuthorFiles, SaveDocument, SaveFile, SaveFilesObserved, SaveKind, SaveOwner, SaveState,
+    };
+    use feathrise_editor_project_save::project_save_failed_request;
+    use std::sync::Arc;
+
+    #[derive(Resource)]
+    struct Receipt(Arc<[SaveFile]>);
+    fn planned(world: &World, id: u64) -> Vec<SaveFile> {
+        let path = world.resource::<TextFileAuthor>().path.clone();
+        vec![SaveFile::planned(SaveDocument {
+            kind: SaveKind::Text, key: path.clone(), owner: SaveOwner::Generation(id),
+            revision: 1, ticket: 0,
+        }, path, "文件文档")]
+    }
+    // 没有协议、同一作者的另一实例、正确实例三种情形都与同名文本同时上报。
+    let id = TextFileAuthor::ID;
+    for receipt_id in [None, Some(id + 1), Some(id)] {
+        let has_files = receipt_id.is_some();
+        let linked = receipt_id == Some(id);
+        let mut app = App::new();
+        install(&mut app);
+        app.add_plugins(ProjectSavePlugin);
+        install_text_author(app.world_mut(), has_files.then_some(ProjectAuthorFiles {
+            planned, latest: |world| world.get_resource::<Receipt>().map(|r| &r.0),
+        }));
+        let mut events = app.world().resource::<Messages<SaveFilesObserved>>().get_cursor();
+        request_save_all(app.world_mut()).unwrap();
+        app.update();
+        assert_eq!(app.world().resource::<TextFileAuthor>().requests, 1);
+        let mut issued = planned(app.world(), receipt_id.unwrap_or(id));
+        issued[0].document.ticket = 1;
+        issued[0].state = SaveState::PendingAdoption;
+        issued[0].detail = Some("正式目录尚未采用".into());
+        // 同帧另一文档即使有相同诊断，也不能替没有文件协议的作者提供关联。
+        let mut unrelated = issued[0].clone();
+        unrelated.document.owner = SaveOwner::Generation(id);
+        unrelated.document.ticket = 99;
+        unrelated.state = SaveState::Written;
+        let mut documents = crate::ui::asset_preview::documents::DocumentState::default();
+        documents.save_files = Some(Arc::from([unrelated]));
+        app.insert_resource(documents).insert_resource(Receipt(issued.into()));
+        app.update();
+        let requests = events.read(app.world().resource::<Messages<SaveFilesObserved>>())
+            .map(|event| event.request).collect::<Vec<_>>();
+        assert_eq!(requests.len(), 1 + usize::from(has_files));
+        let expected = linked.then(|| requests[1]);
+        assert!(matches!(project_save_progress(app.world()), ProjectSaveProgress::Failed { .. }));
+        assert_eq!(project_save_failed_request(app.world()), expected);
+        if has_files && !linked {
+            // 原任务没有取得本实例的回执。失败后另一笔同路径手动保存不能追认为原请求。
+            let mut manual = planned(app.world(), id);
+            manual[0].document.ticket = 2;
+            manual[0].state = SaveState::Written;
+            app.insert_resource(Receipt(manual.into()));
+            app.update();
+            assert_eq!(project_save_failed_request(app.world()), None);
+        }
+        request_save_all(app.world_mut()).unwrap();
+        assert_eq!(project_save_failed_request(app.world()), None);
+        app.update();
+        assert_eq!(project_save_failed_request(app.world()), expected);
+        let rows = app.world().resource::<feathrise_editor_project_save::ProjectSaveReport>();
+        assert_eq!(rows.len(), usize::from(linked));
+        if linked {
+            assert_eq!(rows.get(0).unwrap().document.ticket, 1);
+            assert_eq!(events.read(app.world().resource::<Messages<SaveFilesObserved>>()).count(), 0);
+        }
+        app.world_mut().resource_mut::<TextFileAuthor>().adopted = true;
+        request_save_all(app.world_mut()).unwrap();
+        app.update();
+        assert_eq!(project_save_progress(app.world()), ProjectSaveProgress::Succeeded);
+        assert_eq!(project_save_failed_request(app.world()), None);
+        assert_eq!(app.world().resource::<TextFileAuthor>().requests, 1);
+    }
+}
+
+fn finish_queue(world: &mut World) {
+    let start = std::time::Instant::now();
+    while matches!(project_save_progress(world), ProjectSaveProgress::Running { .. }) {
+        advance_project_save(world);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "只读计划未归还");
+        std::thread::yield_now();
+    }
+}
+
+#[test]
+fn save_all_freezes_linked_glbs_without_opening_details_before_failure_or_cancel() {
+    use feathrise_editor_domain_api::project_save::{ProjectSaveReport, SaveKind, SaveOwner, SaveState};
+    for cancel in [false, true] {
+        let mut world = text_file_world();
+        let root = world.resource::<TextFileAuthor>().root.clone();
+        let draft = crate::authoring::save::linked_sources_fixture(&root);
+        let scene = draft.scene_id.clone();
+        let mut documents = crate::ui::scene_documents::SceneDocuments::default();
+        documents.sessions.adopt(&scene);
+        let owner = SaveOwner::Session(std::sync::Arc::downgrade(documents.sessions.identity(&scene).unwrap()));
+        world.insert_resource(documents);
+        world.insert_resource(SceneEditorState {
+            open: true, dirty: true, selected_scene_id: Some(scene), ..default()
+        });
+        world.insert_resource(EditorAuthoringSession {
+            draft: Some(draft), revision: 33, ..default()
+        });
+        world.init_resource::<crate::authoring::save::SceneSaveReport>();
+        request_save_all(&mut world).unwrap();
+        assert!(world.resource::<ProjectSaveState>().preparing_files);
+        if cancel { cancel_project_save(&mut world); }
+        finish_queue(&mut world);
+        let report = world.resource::<ProjectSaveReport>();
+        assert_eq!(world.resource::<TextFileAuthor>().requests, usize::from(!cancel));
+        assert!(!world.resource::<SceneEditorState>().save_requested);
+        assert!(!report.in_queue());
+        for name in ["source.glb", "target.glb"] {
+            let rows = report.files().filter(|row| row.path.ends_with(name)).collect::<Vec<_>>();
+            assert_eq!(rows.len(), 1, "{name}");
+            assert_eq!(rows[0].state, SaveState::Skipped);
+            assert_eq!(rows[0].document.kind, SaveKind::Scene);
+            assert_eq!(rows[0].document.owner, owner);
+            assert_eq!(rows[0].document.revision, 33);
+        }
+        if !cancel {
+            // 首项已写盘但未采用。下一次清单尚在核对即取消，不能让旧回执随临时队列消失。
+            assert!(world.resource::<ProjectSaveState>().failed_active.is_some());
+            request_save_all(&mut world).unwrap();
+            assert!(world.resource::<ProjectSaveState>().preparing_files);
+            cancel_project_save(&mut world);
+            finish_queue(&mut world);
+            assert!(matches!(project_save_progress(&world),
+                ProjectSaveProgress::Failed { detail } if detail.contains("尚未采用")));
+            assert!(world.resource::<ProjectSaveState>().failed_active.is_some());
+            world.remove_resource::<EditorAuthoringSession>();
+            world.remove_resource::<SceneEditorState>();
+            assert!(project_close_snapshot(&world).unsaved.is_empty());
+            for adopted in [false, true] {
+                world.resource_mut::<TextFileAuthor>().adopted = adopted;
+                request_save_all(&mut world).unwrap();
+                finish_queue(&mut world);
+                assert_eq!(world.resource::<TextFileAuthor>().requests, 1);
+                if adopted {
+                    assert_eq!(project_save_progress(&world), ProjectSaveProgress::Succeeded);
+                } else {
+                    assert!(matches!(project_save_progress(&world),
+                        ProjectSaveProgress::Failed { detail } if detail.contains("尚未采用")));
+                }
+            }
+        }
+        for name in ["source.glb", "target.glb"] {
+            std::fs::remove_file(root.join(name)).unwrap();
+        }
+    }
+}
+
+#[test]
+fn cancelling_after_real_write_and_failed_adoption_preserves_failure_until_original_poll_recovers()
+{
+    let mut world = text_file_world();
     request_save_all(&mut world).unwrap();
     advance_project_save(&mut world);
     assert!(!world.resource::<TextFileAuthor>().dirty);
@@ -301,6 +516,7 @@ fn cancelling_while_restoring_a_parked_scene_never_starts_its_save_request() {
             },
             stage: SaveStage::SelectingScene,
             catalog_before: None,
+            file_request: None,
         }),
         ..default()
     });
@@ -332,6 +548,7 @@ fn embedded_play_allows_current_scene_without_saving_but_rejects_original_extern
     adapters
         .register(ProjectAuthorAdapter {
             domain: TextFileAuthor::DOMAIN,
+            files: None,
             order: 0,
             collect: text_file_snapshot,
             saved_play_blocker: |_| None,

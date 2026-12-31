@@ -1,6 +1,8 @@
 //! 真实临时文件验证批量范围、独立失败、保存点、代次隔离与单飞，不改正式资产。
 
 use super::super::{io, resources::DocumentState, session, types::*};
+use super::super::project_close::{latest_files, latest_is_batch, planned_files};
+use feathrise_editor_core::save_report::{SaveState, SaveOwner};
 use super::{control, resources::DocumentBatchSaveState, types::*};
 use feathrise_editor_core::PresetWorkspaceState;
 use crate::{
@@ -231,8 +233,19 @@ fn batch_save_project_and_asset_with_equal_display_paths_both_reach_disk() {
         documents.root = f.root.join("assets");
         documents.project_root = Some(f.root.clone());
     }
+    let plan = planned_files(app.world(), None);
+    assert_eq!(plan.len(), 2);
+    assert_eq!(plan[0].document.key.as_os_str(), "project://src/main.rs");
+    assert_eq!(plan[0].path, f.root.join("src/main.rs"));
+    assert_eq!(plan[1].path, f.root.join("assets/src/main.rs"));
+    assert_eq!(planned_files(app.world(), Some(&plan[1].document.key)), &plan[1..]);
     request(&mut app, SaveScope::All);
     settle(&mut app);
+    for (row, frozen) in latest_files(app.world()).unwrap().iter().zip(&plan) {
+        assert_eq!(row.state, SaveState::Written);
+        assert_eq!(row.path, frozen.path);
+        assert_eq!(row.document.key, frozen.document.key);
+    }
     assert_eq!(f.read("src/main.rs"), "// 新源码\n");
     assert_eq!(f.read("assets/src/main.rs"), "// 新资产\n",
         "同显示路径的资产不能被源码报告行当作重复文件跳过");
@@ -258,6 +271,7 @@ fn batch_save_only_saves_actual_batch_files_using_their_current_manual_edits() {
     request(&mut app, SaveScope::Batch(keys));
     settle(&mut app);
     assert_eq!(f.read("a.txt"), "手工修改替换结果");
+    assert_eq!(latest_files(app.world()).unwrap()[1].state, SaveState::Unchanged);
     assert_eq!(f.read("other.txt"), "old");
     let docs = app.world().resource::<DocumentState>();
     assert!(!docs.documents[0].dirty());
@@ -312,6 +326,11 @@ fn batch_save_invalid_json_external_changes_and_readonly_each_fail_without_stopp
     assert!(report.files[1].detail.contains("JSON第1行"));
     assert!(report.files[2].detail.contains("外部修改"));
     assert!(report.files[3].detail.contains("只读"));
+    let rows = latest_files(app.world()).unwrap();
+    assert_eq!(rows.iter().map(|row| row.state).collect::<Vec<_>>(), [
+        SaveState::Written, SaveState::Failed, SaveState::Conflict, SaveState::Failed, SaveState::Written,
+    ]);
+    assert_eq!(rows[2].detail.as_ref(), Some(&report.files[2].detail));
     let docs = app.world().resource::<DocumentState>();
     assert!(docs.documents[1..4].iter().all(|doc| doc.dirty()));
     assert!(!docs.documents[4].dirty());
@@ -340,8 +359,19 @@ fn batch_save_receipt_keeps_new_input_and_updates_disk_baseline_for_retry() {
     let doc = f.doc("a.txt", "old", "clicked draft");
     let mut app = f.app(vec![doc]);
     request(&mut app, SaveScope::All);
+    let running = latest_files(app.world()).unwrap().clone();
+    assert!(latest_is_batch(app.world()), "即使只有一个文件也应标明保存范围");
+    assert!(Arc::ptr_eq(&running, latest_files(app.world()).unwrap()));
+    assert_eq!(running[0].state, SaveState::Running);
     app.world_mut().resource_mut::<DocumentState>().documents[0].edit("later draft");
     settle(&mut app);
+    let completed = latest_files(app.world()).unwrap();
+    assert!(!Arc::ptr_eq(&running, completed));
+    assert_eq!(completed[0].document, running[0].document);
+    assert_eq!(completed[0].state, SaveState::Written);
+    let doc = &app.world().resource::<DocumentState>().documents[0];
+    assert_eq!(completed[0].document.revision, doc.saved_revision);
+    assert_ne!(doc.content_revision(), doc.saved_revision);
     assert_eq!(f.read("a.txt"), "clicked draft");
     assert!(app.world().resource::<DocumentState>().documents[0].dirty());
     assert!(
@@ -382,6 +412,9 @@ fn batch_save_generation_mismatch_reports_failed_scope_and_never_saves_reloaded_
     doc.generation = 2;
     let mut app = f.app(vec![doc]);
     request(&mut app, SaveScope::Batch(vec![old_key]));
+    let stale = &latest_files(app.world()).unwrap()[0];
+    assert_eq!(stale.state, SaveState::Skipped);
+    assert_eq!(stale.document.owner, SaveOwner::Generation(1));
     assert!(app.world().resource::<DocumentState>().io.is_none());
     assert_eq!(f.read("a.txt"), "old");
     assert!(app.world().resource::<DocumentState>().documents[0].dirty());
@@ -389,6 +422,73 @@ fn batch_save_generation_mismatch_reports_failed_scope_and_never_saves_reloaded_
         app.world().resource::<DocumentBatchSaveState>().files[0].outcome,
         FileOutcome::Failed
     );
+}
+
+#[test]
+fn project_close_waits_for_its_batch_and_rejects_a_replaced_receipt() {
+    use super::super::project_close;
+    let f = Fixture::new();
+    let mut app = f.app(vec![f.doc("a.txt", "old", "clicked")]);
+    project_close::request(app.world_mut()).unwrap();
+    settle(&mut app);
+    assert_eq!(project_close::poll(app.world()), Ok(true));
+    app.world_mut().resource_mut::<DocumentBatchSaveState>().running = true;
+    assert_eq!(project_close::poll(app.world()), Ok(false));
+    app.world_mut().resource_mut::<DocumentBatchSaveState>().running = false;
+    app.world_mut().resource_mut::<DocumentState>().documents[0].edit("manual");
+    request(&mut app, SaveScope::All);
+    settle(&mut app);
+    assert_eq!(f.read("a.txt"), "manual");
+    assert!(project_close::poll(app.world()).unwrap_err().contains("批次已变化"));
+}
+
+#[test]
+fn project_close_requires_adoption_even_when_the_replacement_session_is_clean() {
+    use feathrise_editor_animation_model::{
+        data::{AnimationDocument, tests::test_document},
+        resources::{AnimationEditorState, Session},
+    };
+    use feathrise_editor_project_save::{ProjectSavePlugin, ProjectSaveProgress, ProjectSaveReport,
+        project_save_progress, request_save_all};
+
+    for removed in [false, true] {
+        let f = Fixture::new();
+        let mut app = f.app(vec![f.doc("a.txt", "old", "clicked")]);
+        let model = f.root.join("later.glb");
+        let bytes = test_document().disk_bytes().clone();
+        std::fs::write(&model, bytes.as_ref()).unwrap();
+        let mut session = Session::new(AnimationDocument::load(&model).unwrap());
+        session.saved_cursor = None;
+        let mut animation = AnimationEditorState::default();
+        animation.sessions.insert(model.clone(), session);
+        crate::standalone::project_close::install(&mut app);
+        app.add_plugins(ProjectSavePlugin).insert_resource(animation);
+        app.update();
+        request_save_all(app.world_mut()).unwrap();
+        app.update();
+        // 任务已受理，旧文件仍应写盘。移除文档和同名重开都不会留下脏位来代替采用检查。
+        {
+            let mut docs = app.world_mut().resource_mut::<DocumentState>();
+            assert!(docs.io.is_some());
+            if removed {
+                docs.documents.clear();
+            } else {
+                let doc = &mut docs.documents[0];
+                doc.generation += 1;
+                doc.saved_revision = doc.content_revision();
+                assert!(!doc.dirty());
+            }
+        }
+        settle(&mut app);
+        assert_eq!(f.read("a.txt"), "clicked");
+        assert!(matches!(project_save_progress(app.world()), ProjectSaveProgress::Failed { .. }));
+        let report = app.world().resource::<ProjectSaveReport>();
+        assert_eq!(report.len(), 2);
+        assert_eq!(report.get(0).unwrap().state, SaveState::PendingAdoption);
+        assert_eq!(report.get(1).unwrap().state, SaveState::Skipped);
+        assert_eq!(report.get(1).unwrap().path, model);
+        assert_eq!(std::fs::read(&model).unwrap(), bytes.as_ref());
+    }
 }
 
 #[test]
@@ -409,6 +509,12 @@ fn batch_save_late_reply_cannot_clear_new_generation_or_other_root_draft() {
         }
         settle(&mut app);
         assert_eq!(f.read("a.txt"), "clicked");
+        assert!(app.world().resource::<DocumentBatchSaveState>().project_close_result().is_err());
+        if root_changed {
+            assert!(latest_files(app.world()).is_none());
+        } else {
+            assert_eq!(latest_files(app.world()).unwrap()[0].state, SaveState::PendingAdoption);
+        }
         assert!(app.world().resource::<DocumentState>().documents[0].dirty());
         assert_eq!(
             app.world().resource::<DocumentState>().documents[0].saved_revision,

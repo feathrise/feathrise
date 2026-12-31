@@ -18,7 +18,7 @@ pub struct BuildingOperations {
     pub mutate_catalog: fn(BuildingPresetCatalogAsset, &BuildingCatalogMutation) -> Result<BuildingPresetCatalogAsset, String>,
     pub write_catalog: fn(
         PathBuf, BuildingPresetCatalogAsset, BuildingCatalogMutation, u64, Option<u64>,
-    ) -> Result<BuildingCatalogWriteResult, String>,
+    ) -> Result<BuildingCatalogWriteResult, feathrise_editor_core::preset_catalog::CatalogFailure>,
     pub preset_from_placements: fn(
         String, String, &[(usize, ScenePlacementRecord)],
     ) -> Result<(CourtyardPresetDescriptor, Vec3, f32), String>,

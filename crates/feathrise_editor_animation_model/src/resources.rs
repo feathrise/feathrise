@@ -13,6 +13,7 @@ use std::{
 };
 pub use feathrise_editor_core::animation_timeline::{ChannelTree, ChannelTreeRow};
 use feathrise_editor_core::animation_timeline::{KeyingTracks, PlaybackMode, TreeState};
+use feathrise_editor_core::save_report::{SaveDocument, SaveFile, SaveKind, SaveOwner, SaveState};
 
 mod quality;
 mod transfer;
@@ -461,6 +462,23 @@ impl Session {
         self.pose.is_some() || self.saved_cursor != Some(self.cursor)
     }
 
+    /// 预览角色与动作源可以不同，实际写入仍指向当前文档冻结的规范路径。
+    pub fn planned_save(&self, source: &Path) -> SaveFile {
+        let mut file = SaveFile::planned(SaveDocument {
+            kind: SaveKind::Animation,
+            key: source.to_owned(),
+            owner: SaveOwner::Session(Arc::downgrade(&self.identity)),
+            revision: self.cursor as u64,
+            ticket: 0,
+        }, self.document.source_path().to_owned(), "独立 GLB");
+        if self.pose.is_some() || self.document.read_only {
+            file.state = SaveState::Skipped;
+            file.detail = Some(if self.pose.is_some() { "请先插入或重置未提交姿态，再保存动画" }
+                else { "该动画源为只读，草稿已保留" }.into());
+        }
+        file
+    }
+
     pub fn record_disk_save(&mut self, request: u64) {
         self.cleanup_steps.clear();
         self.disk_save = Some((request, AnimationDocumentVersion::capture(self)));
@@ -628,7 +646,7 @@ pub enum TaskResult {
     },
     Save {
         result: Result<AnimationDocument, String>,
-        published: bool,
+        write: GlbWrite,
         origin: Option<super::host::GlbSaveOrigin>,
     },
 }
@@ -1027,6 +1045,8 @@ impl AnimationDraftScan {
 pub struct AnimationEditorState {
     /// 原保存结果按源路径冻结，工程收尾不能借当前可见状态栏推断隐藏源的成功。
     pub project_save_receipt: Option<(PathBuf, Result<(), String>)>,
+    /// 宿主可延后读取这一笔，独立于会被热重载系统取走的发布通知。
+    pub save_files: Option<Arc<[SaveFile]>>,
     /// 同一路径可以连续保存，外部交接只认领自己发起且已采用的版本。
     pub save_request_id: u64,
     /// 单槽保存只冻结轻量来源；成功后才发布已核验的精确前后文档身份。
@@ -1121,6 +1141,7 @@ impl Default for AnimationEditorState {
     fn default() -> Self {
         Self {
             project_save_receipt: None,
+            save_files: None,
             save_request_id: 0,
             pending_saved_document: None,
             cleanup_gate: None,
@@ -1191,11 +1212,37 @@ impl Default for AnimationEditorState {
 }
 
 impl AnimationEditorState {
-    pub fn begin_document_save(&mut self, version: AnimationDocumentVersion) {
+    pub fn begin_document_save(&mut self, version: AnimationDocumentVersion, mut file: SaveFile) {
         self.save_request_id = next_animation_revision();
+        file.document.ticket = self.save_request_id;
+        file.state = SaveState::Running;
+        self.save_files = Some(Arc::from([file]));
         self.project_save_receipt = None;
         self.pending_saved_document = Some(version);
         self.saved_document_transition = None;
+    }
+
+    /// 只有采用了同一会话、同一文档与同一游标的回读结果，写入才结清本次保存。
+    pub fn finish_document_save(&mut self, source: &Path, write: GlbWrite, result: Result<(), String>) {
+        if let Some(file) = self.save_files.as_deref().and_then(|files| files.first())
+            .filter(|file| file.document.ticket == self.save_request_id && file.document.key == source)
+        {
+            let mut file = file.clone();
+            file.state = match write {
+                GlbWrite::Published if result.is_ok() => SaveState::Written,
+                GlbWrite::Published => SaveState::PendingAdoption,
+                GlbWrite::Unchanged if result.is_ok() => SaveState::Unchanged,
+                GlbWrite::Unchanged => SaveState::Failed,
+                GlbWrite::Conflict => SaveState::Conflict,
+                GlbWrite::Skipped => SaveState::Skipped,
+                GlbWrite::Failed => SaveState::Failed,
+                GlbWrite::RolledBack => SaveState::RolledBack,
+                GlbWrite::Uncertain => SaveState::Uncertain,
+            };
+            file.detail = result.as_ref().err().cloned();
+            self.save_files = Some(Arc::from([file]));
+        }
+        self.project_save_receipt = Some((source.to_owned(), result));
     }
 
     pub fn source_write_reserved(&self, path: &Path) -> bool {

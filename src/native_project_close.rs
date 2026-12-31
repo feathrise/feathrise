@@ -24,6 +24,8 @@ pub(crate) mod embedded_validation;
 use bevy::prelude::*;
 pub(crate) use resources::{CloseTarget, NativeProjectCloseState};
 pub(crate) use systems::authorize_exit;
+#[cfg(all(feature = "validation", windows))]
+pub(crate) use validation::{request_window_close as request_validation_close, shows_save_plan, cancel_validation_close};
 #[cfg(feature = "validation")]
 pub(crate) use validation::{
     begin as begin_validation, completion as validation_completion, drive as drive_validation,

@@ -34,7 +34,7 @@ pub(crate) mod list_layout; // 五类固定行池共享零项退出与按末页�
 pub(crate) mod scene_deletion; // 高亮项删除保护门；先关闭目标标签，不切换到固定场景。
 pub(crate) mod scene_documents; // 多场景标签保留独立作者草稿、历史和稀疏高度，活动图复用正式运行时。
 mod preset_numeric;
-mod preset_workspace; // 四类表单与场景页共用的挂载适配。
+pub(crate) mod preset_workspace; // 四类表单与场景页共用的挂载与保存回执适配。
 pub(crate) mod preset_reference_check; // 地表和水体全局预设复用同一草稿和历史引用预检。
 pub(crate) mod scene_loading; // 切换场景保留工作台，在中央显示真实进度并锁定作者输入。
 pub(crate) mod scene_loading_recovery; // 失败冷重试与取消回工作台，不放弃作者文档。

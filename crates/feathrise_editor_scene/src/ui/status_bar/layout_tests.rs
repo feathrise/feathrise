@@ -204,8 +204,9 @@ fn footer_and_viewport_do_not_move_when_details_expand_or_feedback_grows() {
                         continue;
                     }
                     let rect = Rect::from_center_size(transform.translation, node.size());
-                    assert!(rect.min.x >= panel.min.x - 1.01 && rect.max.x <= panel.max.x + 1.01);
-                    if button.0 == StatusAction::Close {
+                    assert!(rect.min.x >= panel.min.x - 1.01 && rect.max.x <= panel.max.x + 1.01,
+                        "{width}/{scale}/{dpi} {:?}: {rect:?}, {panel:?}", button.0);
+                    if matches!(button.0, StatusAction::Close | StatusAction::SaveList | StatusAction::Details) {
                         assert!(
                             rect.min.y >= panel.min.y - 1.01 && rect.max.y <= body.min.y + 1.01
                         );

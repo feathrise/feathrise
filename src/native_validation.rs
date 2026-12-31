@@ -12,6 +12,9 @@ mod boundary;
 #[path = "native_validation_fixture.rs"]
 mod fixture;
 #[cfg(windows)]
+#[path = "native_save_list.rs"]
+pub(crate) mod save_list;
+#[cfg(windows)]
 #[path = "native_material_import.rs"]
 mod material_import;
 #[path = "native_validation_geometry.rs"]
@@ -178,7 +181,11 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let layer_preset = matches!(layer_mode.as_deref(), Ok("1" | "batch"));
     let material_fill = std::env::var(grass_preset::FILL_SCENARIO).as_deref() == Ok("1");
     let mut steps = Vec::new();
+    let save_list = std::env::var(save_list::ENABLE).as_deref() == Ok("1");
     let result = (|| -> Result<(), String> {
+        if save_list {
+            return save_list::run(&work, &repository, &target, &control, &mut steps);
+        }
         if water_preset || material_fill || layer_preset || grass_preset || model_preset {
             let scenario = if water_preset { grass_preset::Scenario::Water }
                 else if material_fill { grass_preset::Scenario::MaterialFill }
@@ -432,7 +439,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     let passed = result.is_ok() && unchanged && !control.cleanup_failed();
     // 材质专项移出来源后另起进程重开同一工程，只有收到重开回执才计入实测范围。
     let material_reopened = steps.iter().any(|step| step["stage"] == "glb_material_import" && step["passed"] == true);
-    let scope = if water_preset { "water_preset_live_preview_save_reopen" }
+    let scope = if save_list { "current_and_project_save_files_conflict_and_reopen" }
+        else if water_preset { "water_preset_live_preview_save_reopen" }
         else if batch_preset { "vegetation_batch_preset_change_undo_save_reopen" }
         else if layer_preset { "vegetation_layer_preset_change_undo_save_reopen" }
         else if model_preset { "mesh_preset_lod_parts_collision_save_reopen" }
@@ -463,8 +471,9 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     }
     fs::write(&report, serde_json::to_vec_pretty(&json!({
         "schema":4,"scope":scope,"passed":passed,
-        "resident_mode_comparison_included":!water_preset && !layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !mesh_roundtrip && !export_lifecycle,
-        "excluded_scope":if water_preset || layer_preset || model_preset || grass_preset || glb_tree_pose || scene_clip || wall_line || motion_triggers { "independent game, packaged export, physical input" }
+        "resident_mode_comparison_included":!save_list && !water_preset && !layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !mesh_roundtrip && !export_lifecycle,
+        "excluded_scope":if save_list { "resident viewport comparison, saved play, independent game, packaged export, save-and-quit completion, physical input" }
+            else if water_preset || layer_preset || model_preset || grass_preset || glb_tree_pose || scene_clip || wall_line || motion_triggers { "independent game, packaged export, physical input" }
             else if shared_timeline { "role animation authoring, independent game, packaged export, physical keyboard and mouse, private RPG project" }
             else if animation_workspaces { "packaged export, physical keyboard and mouse, private RPG project" }
             else if scene_tree_startup { "saved play, independent game and export" }
@@ -487,7 +496,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
     if control.cleanup_failed() {
         return Err("验收进程收口未确认".into());
     }
-    let label = if water_preset { "静水预设实时预览与保存重开验收完成" }
+    let label = if save_list { "保存清单、外改冲突和重开验收完成" }
+        else if water_preset { "静水预设实时预览与保存重开验收完成" }
         else if batch_preset { "批量更换植被预设、撤销、保存重开验收完成" }
         else if layer_preset { "植被图层更换预设、撤销、保存重开验收完成" }
         else if model_preset { "模型预设距离档、部件与碰撞预览保存重开验收完成" }
@@ -2304,7 +2314,7 @@ fn tail(mut file: File) -> Result<String, String> {
 }
 
 /// 不以退出码代替内容证据；核对真实生产门、GPU回读和游戏读到的当前工程文件字节。
-fn verify_game(root: &Path, output: &Path) -> Result<Value, String> {
+pub(crate) fn verify_game(root: &Path, output: &Path) -> Result<Value, String> {
     verify_game_with_prior_manifest(root, output, None)
 }
 

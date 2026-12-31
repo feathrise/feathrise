@@ -1,21 +1,31 @@
 //! 唯一受检写入路径；单文件、批量和演出的原子替换共用相同校验。
 use super::{constants::MAX_FILE_BYTES, types::DiskIdentity};
+use feathrise_editor_core::save_report::SaveState;
 use feathrise_editor_documents_model::session::io::{checked_path, read_bytes};
 use feathrise_scene_content::authoring_io::ContentAuthorLock;
 use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
 use sha2::{Digest, Sha256};
 use std::{path::Path, sync::Arc};
 
-pub fn save_source(roots: &super::source::SourceRoots, key: &str, disk: &DiskIdentity, pages: &[Arc<str>]) -> Result<DiskIdentity, String> {
-    let (root, relative) = roots.resolve(key)?;
-    save(root, relative, disk, pages)
+pub fn save_source(roots: &super::source::SourceRoots, key: &str, disk: &DiskIdentity, pages: &[Arc<str>])
+    -> Result<DiskIdentity, (SaveState, String)> {
+    let (root, relative) = roots.resolve(key).map_err(|error| (SaveState::Failed, error))?;
+    let mut failure = SaveState::Failed;
+    save_checked(root, relative, disk, pages, &mut failure).map_err(|error| (failure, error))
 }
 
+#[cfg(feature = "test-support")]
 pub fn save(
     root: &Path,
     relative: &str,
     disk: &DiskIdentity,
     pages: &[Arc<str>],
+) -> Result<DiskIdentity, String> {
+    save_checked(root, relative, disk, pages, &mut SaveState::Failed)
+}
+
+fn save_checked(
+    root: &Path, relative: &str, disk: &DiskIdentity, pages: &[Arc<str>], failure: &mut SaveState,
 ) -> Result<DiskIdentity, String> {
     // 两个作者进程可能同时读到同一旧摘要。在界面、规则与演出校验和替换期间持有工程作者锁。
     let cinematic=feathrise_cinematic::is_cinematic_path(&disk.path);
@@ -45,11 +55,12 @@ pub fn save(
         validation().map_err(|error| format!("动画控制器校验失败，草稿已保留：{error}"))?;
     }
     // 检查在stage创建之前和每次原子替换重试之前执行；外部文件变更时拒绝覆盖。
-    let verify = || -> Result<(), String> {
+    let mut verify = || -> Result<(), String> {
         let path = checked_path(root, relative)?;
         if path != disk.path || Sha256::digest(read_bytes(&path)?).as_slice() != disk.digest {
+            *failure = SaveState::Conflict;
             return Err(
-                "磁盘文档已被外部修改，保存已停止；草稿保留，可先复制内容再重新载入".into(),
+                "磁盘文档已被外部修改，保存已停止。草稿已保留，重新载入前请从编辑区复制需要的内容。".into(),
             );
         }
         if path
@@ -71,6 +82,11 @@ pub fn save(
         vec![PreparedWrite::new(disk.path.clone(), bytes)],
         |_, _| verify(),
     )
-    .map_err(|error| format!("保存失败：{}", error.message()))?;
+    .map_err(|error| {
+        if !error.rollback_targets().is_empty() {
+            *failure = if error.rollback_complete() { SaveState::RolledBack } else { SaveState::Uncertain };
+        }
+        format!("保存失败：{}", error.message())
+    })?;
     Ok(next)
 }

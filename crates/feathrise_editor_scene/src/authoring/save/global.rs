@@ -9,8 +9,12 @@ use super::super::resources::{
     GlobalEnvironmentSaveTask,
 }; // 全局单文件任务与联合场景任务共用同一保存互斥位。
 use super::super::{SurfaceBrushStroke, SurfaceLayerEditTask}; // 全局保存也必须等待尚未dirty的地表删除或冻结单击。
+use super::super::water_handoff::{WaterFileHandoff, needs_scene_retry};
 use feathrise_editor_scene_model::io::SceneIo;
+use feathrise_editor_core::save_report::SaveState;
 use crate::resources::{SceneDeletionTask, SceneEditorState}; // 回收互斥、顶部保存请求、脏状态与关闭反馈。
+
+pub(super) const STALE_GLOBAL: &str = "全局世界环境保存结果已经过期；草稿和撤销记录均已保留，请重新保存";
 
 /// 只有全局配置脏且场景无修改时，直接启动唯一配置文件原子保存。
 pub(crate) fn start_global_environment_save(
@@ -27,6 +31,8 @@ pub(crate) fn start_global_environment_save(
     environment: super::EnvironmentSaveInputs,
     scene_motion: Option<Res<crate::ui::scene_motion::Workbench>>,
     mesh: Option<Res<crate::authoring::mesh_edit::MeshEditState>>,
+    handoff: Option<Res<WaterFileHandoff>>,
+    mut report: Option<ResMut<super::SceneSaveReport>>,
 ) {
     // 首次插键或网格修改尚在后台时场景可能仍是干净的，保留保存意图直到联合草稿可冻结。
     if mesh.as_ref().is_some_and(|state| state.committing_scene())
@@ -52,13 +58,16 @@ pub(crate) fn start_global_environment_save(
     if !editor.save_requested
         || !global.dirty
         || sparse_terrain.as_ref().is_some_and(|state| state.stroke_in_progress())
-        || session.has_scene_changes()
+        || needs_scene_retry(&session, handoff.as_deref()) || session.has_scene_changes()
     {
         return; // 场景也脏时保留请求，交给后续联合事务完整处理。
     }
     editor.save_requested = false; // 从此处起本系统完整拥有这次仅全局请求。
     if deletion.busy() {
         editor.cancel_global_close_with_error("场景回收事务完成前不能保存全局世界环境"); // 不建立任何 IO 任务。
+        if let Some(report) = report.as_deref_mut() {
+            report.global(global.revision, 0, SaveState::Failed, Some(&editor.status.clone().into()));
+        }
         return;
     }
     if task.task.is_some() || scene_save.task.is_some() || session.saving {
@@ -67,6 +76,9 @@ pub(crate) fn start_global_environment_save(
     }
     if let Err(error) = global.draft.validate() {
         editor.cancel_global_close_with_error(format!("全局世界环境无效，保存已停止：{error}")); // 非法值在首个 stage 前失败关闭。
+        if let Some(report) = report.as_deref_mut() {
+            report.global(global.revision, 0, SaveState::Failed, Some(&editor.status.clone().into()));
+        }
         return;
     }
     let snapshot = global.draft.clone(); // 六组小型值与 schema 作为同一不可变任务输入。
@@ -74,6 +86,7 @@ pub(crate) fn start_global_environment_save(
     let global_revision = global.revision; // 迟到结果不能清理新草稿。
     task.ticket = task.ticket.wrapping_add(1); // 每次启动使用不可复用票据。
     let ticket = task.ticket;
+    if let Some(report) = report.as_deref_mut() { report.global(global_revision, ticket, SaveState::Running, None); }
     session.saving = true; // 保存期间所有作者输入与撤销统一暂停。
     let save_global_environment = io.save_global_environment; // 后台只接收保存入口与冻结值，不持有 ECS 资源。
     task.task = Some(IoTaskPool::get().spawn(async move {
@@ -91,6 +104,8 @@ pub(crate) fn poll_global_environment_save(
     mut editor: ResMut<SceneEditorState>,          // 发布用户可见结果并推进关闭门。
     mut registry: Option<ResMut<WorldEnvironmentRegistry>>, // 正式运行时立即采用同一成功快照。
     asset_server: Res<AssetServer>,              // 成功或回滚后显式请求唯一配置资产重载。
+    handoff: Option<Res<WaterFileHandoff>>,
+    mut report: Option<ResMut<super::SceneSaveReport>>,
 ) {
     let Some(active_task) = task.task.as_mut() else {
         return; // 稳定帧没有任务时保持零工作。
@@ -102,13 +117,15 @@ pub(crate) fn poll_global_environment_save(
     };
     task.task = None; // 完成值只消费一次。
     session.saving = false; // 成功、失败或过期都归还作者输入。
-    if ticket != task.ticket
+    let stale = ticket != task.ticket
         || session_revision != session.revision
-        || global_revision != global.revision
-    {
-        editor.cancel_close_request(
-            "全局世界环境保存结果已经过期；草稿和撤销记录均已保留，请重新保存",
-        ); // 迟到结果不能清理较新的作者责任。
+        || global_revision != global.revision;
+    if let Some(report) = report.as_deref_mut() {
+        let state = if stale { SaveState::PendingAdoption } else { SaveState::Written };
+        report.global(global_revision, ticket, state, result.as_ref().err());
+    }
+    if stale {
+        editor.cancel_close_request(STALE_GLOBAL); // 迟到结果不能清理较新的作者责任。
         editor.record_global_status_result(crate::types::EditorStatusKind::Warning);
         return;
     }
@@ -124,8 +141,10 @@ pub(crate) fn poll_global_environment_save(
             session
                 .redo
                 .retain(|command| !command.is_global_environment()); // 重做分支同样不能越过新基线。
-            editor.dirty = session.has_scene_changes(); // 仅全局路径通常归零，但仍防御并发场景责任。
-            session.successful_save_sequence = session.successful_save_sequence.wrapping_add(1); // 仅全局保存也向冻结切换场景请求提供成功回执。
+            // 全局写入期间，上一次场景交接可能才报错。签收全局文件，保留同图重试入口。
+            let retry = needs_scene_retry(&session, handoff.as_deref());
+            editor.dirty = retry || session.has_scene_changes();
+            if !retry { session.successful_save_sequence = session.successful_save_sequence.wrapping_add(1); }
             if let Some(registry) = registry.as_deref_mut() {
                 registry.celestial_lighting = snapshot.celestial_lighting.clone().normalized(); // 同帧运行时使用成功落盘值。
                 registry.library = snapshot.library.clone();
@@ -135,6 +154,7 @@ pub(crate) fn poll_global_environment_save(
             }
             asset_server.reload(WORLD_ENVIRONMENT_ASSET_PATH); // 文件监听关闭或合并事件时仍显式交还 AssetServer 权威。
             editor.status = "全局太阳/月光基础设置已原子保存".to_owned();
+            if retry { editor.status.push_str("；正式场景交接仍未完成，请重新保存当前场景"); }
             editor.record_global_status_result(crate::types::EditorStatusKind::Success);
         }
         Err(error) => {

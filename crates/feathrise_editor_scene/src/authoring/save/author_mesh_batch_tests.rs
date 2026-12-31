@@ -522,7 +522,7 @@ fn real_scene_animation_reference_roundtrip() {
     let mut fewer = reopened.clone();
     let id = fewer.placements.remove(0).id;
     let error = prepare(&saved, &motion, &fewer, &[id].into()).err().expect("有动画的摆放不能被回收");
-    assert!(error.contains("动画"), "{error}");
+    assert!(error.to_string().contains("动画"), "{error}");
     assert_eq!(source, std::fs::read(&path).unwrap());
 }
 
@@ -569,7 +569,7 @@ fn deleting_a_placement_prunes_only_its_material_keys_without_an_animation_edit(
     // 已断开的历史目标不在本次删除清单中。禁止借这次删除把它也静默清掉。
     let mut stale = saved.clone();
     stale.replace("old-unmounted", saved.get("remove").cloned());
-    assert!(prepare(&stale).is_err_and(|error| error.contains("old-unmounted")));
+    assert!(prepare(&stale).is_err_and(|error| error.to_string().contains("old-unmounted")));
     assert!(saved.get("remove").is_some());
 }
 
@@ -971,6 +971,7 @@ fn folder_and_keyed_clip_retry_keeps_history_without_marking_placements_changed(
     };
     let error = save(&session, true).unwrap_err();
     assert!(error.to_string().contains("外部资源"));
+    assert_eq!(error.conflict_path(), Some(path.as_path()));
     assert!(error.rollback_complete() && error.reload_asset_paths().is_empty());
     assert_eq!(fs::read(&path).unwrap(), *opened.bytes);
     assert_eq!((session.undo.len(), session.redo.len()), (2, 0));

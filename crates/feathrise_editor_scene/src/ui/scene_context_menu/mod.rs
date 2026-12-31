@@ -101,7 +101,7 @@ pub(crate) fn press_action_for_validation(world: &mut World, action: SceneMenuAc
 
 /// 验收从本帧真实可见的场景树行发出菜单命令，沿用冻结、静默门和业务分派。
 #[cfg(any(test, feature = "validation"))]
-fn queue_visible_scene_action(
+pub(crate) fn queue_visible_scene_action(
     world: &mut World,
     action: SceneMenuAction,
     matches_key: impl Fn(&SceneObjectKey) -> bool,

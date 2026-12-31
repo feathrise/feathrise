@@ -10,11 +10,16 @@ pub const FILE_CHANGE_PENDING: &str = "正在整理此文件，收到文件任�
 
 impl DocumentState {
     pub fn protects_file_changes(&self, sources: &FileSources) -> bool {
-        self.documents.iter().any(|doc| {
+        self.protected_file_path(sources).is_some()
+    }
+
+    /// 保存前删除检查沿用文件服务的同一判断，直接返回被保护的磁盘路径。
+    pub fn protected_file_path(&self, sources: &FileSources) -> Option<&Path> {
+        self.documents.iter().find(|doc| {
             (doc.dirty() || self.has_pending_form(doc) || self.saving.as_deref() == Some(&doc.path)
                 || self.saving_batch.iter().any(|key| key.path == doc.path) || self.json.edits_path(&doc.path))
                 && sources.overlaps(&doc.disk.path)
-        })
+        }).map(|doc| doc.disk.path.as_path())
     }
 
     pub fn file_change_pending(&self, path: &str) -> bool {
@@ -25,7 +30,7 @@ impl DocumentState {
         )
     }
 
-    fn physical_path(&self, key: &str) -> Option<PathBuf> {
+    pub(super) fn physical_path(&self, key: &str) -> Option<PathBuf> {
         if is_project(key) {
             self.project_source_path(key).map(|(root, relative)| root.join(relative))
         } else {

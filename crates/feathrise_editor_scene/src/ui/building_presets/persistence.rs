@@ -35,6 +35,7 @@ pub(super) fn start_upsert(
     (ops.mutate_catalog)(baseline.clone(), &mutation)?; // 主线程先纯校验，错误不启动 IO。
     let baseline_revision = registry.revision; // 热采用必须观察到更高修订。
     let root = workspace_asset_root(); // 后台任务不依赖当前进程目录变化。
+    state.catalog_save.begin("building", tab_id, baseline_revision, root.join(BUILDING_PRESET_CATALOG_ASSET_PATH));
     state.status = "正在后台校验并原子保存建筑预设目录…".to_owned(); // 明确任务阶段。
     let write_catalog_transaction = ops.write_catalog;
     state.write_task = Some(IoTaskPool::get().spawn(async move {
@@ -123,11 +124,13 @@ pub(super) fn poll_catalog_write(
         state.write_task = None; // 完成值只消费一次。
         match result {
             Ok(result) => {
+                state.catalog_save.published(Vec::new());
                 asset_server.reload(BUILDING_PRESET_CATALOG_ASSET_PATH); // 进入公共加载和严格校验链。
                 state.status = "文件已原子发布，正在等待运行时采用新建筑目录…".to_owned();
                 state.adoption = Some(result); // 同一回执保留到 AssetServer 确认新修订。
             }
             Err(error) => {
+                let error = state.catalog_save.failed(error);
                 if let Some(session) = session.as_deref_mut() { session.building_preset_delete = None; }
                 editor.status = error.clone(); // 底栏显示具体 IO 或引用错误。
                 state.status = error; // 左栏同步显示。
@@ -137,12 +140,16 @@ pub(super) fn poll_catalog_write(
     let Some(adoption) = state.adoption.as_ref() else {
         return; // 没有待采用结果保持 O(1)。
     };
+    let submitted_tab = adoption.tab_id;
+    let registry_changed = registry.as_ref().is_some_and(|registry| registry.is_changed());
     let Some(registry) = registry.as_deref() else {
         return; // SceneContent 暂未提供注册表继续等待。
     };
     if registry.revision <= adoption.baseline_revision {
         if adoption.deleted && let Some(error) = registry.last_error.as_deref() {
             crate::ui::preset_reference_check::report_delete_error(ReferenceKind::Building, &mut editor, &mut state.status, error);
+        } else if registry_changed {
+            state.catalog_save.adoption(submitted_tab, false, registry.last_error.as_deref());
         }
         return; // 旧有效快照不能证明本次文件已采用。
     }
@@ -154,6 +161,7 @@ pub(super) fn poll_catalog_write(
             |error| format!("文件已发布，但新建筑目录热采用失败：{error}"),
         );
         editor.status = message.clone(); // 明确失败而不伪造保存成功。
+        state.catalog_save.adoption(submitted_tab, false, Some(&message));
         state.status = message;
         state.adoption = None; // 等待作者修复后重新保存。
         return;
@@ -175,6 +183,9 @@ pub(super) fn poll_catalog_write(
         };
         draft.descriptor = saved.clone(); // 采用公共规范化结果。
         draft.baseline = saved; // 清除脏星号。
+        state.catalog_save.adoption(submitted_tab, true, None);
+    } else if submitted_tab.is_some() {
+        state.catalog_save.adoption(submitted_tab, false, Some("预设目录已发布，原标签已变化"));
     }
     state.active_field = None; // 旧输入身份不能跨目录修订。
     state.input_buffer.clear(); // 清除已提交缓冲。

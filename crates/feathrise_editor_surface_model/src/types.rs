@@ -154,6 +154,7 @@ pub struct SaveSurfacePreset(pub u64);
 
 #[derive(Debug)]
 pub struct SurfaceCatalogWriteResult {
+    pub derived: Vec<std::path::PathBuf>,
     pub baseline_revision: u64,
     pub preset_id: String,
     pub deleted: bool,

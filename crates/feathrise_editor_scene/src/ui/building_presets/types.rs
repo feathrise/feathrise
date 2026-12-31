@@ -155,7 +155,8 @@ pub(crate) struct BuildingPresetEditorState {
     pub(super) active_field: Option<BuildingPresetField>, // 当前文本或数值控件，供退出保护和页签徽记使用。
     pub(super) input_buffer: String,   // 官方文本值或公共数字框上次编辑内容，供拒绝后继续修正。
     pub(super) delete_preflight: Option<crate::ui::preset_reference_check::CatalogDelete>,
-    pub(super) write_task: Option<Task<Result<BuildingCatalogWriteResult, String>>>, // 单在途 IO。
+    pub(super) write_task: Option<Task<Result<BuildingCatalogWriteResult, feathrise_editor_core::preset_catalog::CatalogFailure>>>, // 单在途 IO。
+    pub(crate) catalog_save: feathrise_editor_core::preset_catalog::CatalogSave,
     pub(super) adoption: Option<BuildingCatalogWriteResult>, // 文件成功后继续等待热采用。
     pub(super) status: String,         // 左栏和底栏共享明确反馈。
 }
@@ -171,6 +172,7 @@ impl Default for BuildingPresetEditorState {
             input_buffer: String::new(),  // 缓冲随焦点建立。
             delete_preflight: None,
             write_task: None,             // 尚无文件任务。
+            catalog_save: Default::default(),
             adoption: None,               // 尚无待热采用结果。
             status: String::new(), // 建筑预设教程集中到分组?帮助，初始状态不重复通知。
         }

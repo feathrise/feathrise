@@ -63,7 +63,7 @@ impl SaveMain {
             let (_, digest, _, _, bytes) = prepare_main_glb_write(&path, &basis.bytes, MainGlbDraft {
                 display_name: &self.manifest.display_name, relative: &relative, expected, placements: &desired, folders: &self.folders,
                 motion: &self.motion, edits: &self.edits, deleted,
-            })?;
+            }).map_err(|error| error.to_string())?;
             if let Some(bytes) = bytes {
                 commit_prepared_writes_checked(vec![PreparedWrite::new(path.clone(), bytes)], |_, path| {
                     if let Some(frozen) = &frozen { frozen.check_source(path)?; }

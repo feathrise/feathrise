@@ -71,6 +71,15 @@ pub(super) fn commit(batch: SaveBatch<'_, '_>) -> Result<(), DraftSaveError> {
                 .chain(deletion_paths.iter().map(|path| path.as_path())),
         )?;
     }
-    commit_prepared_writes_checked(writes, |_, path| check_source(path))
-        .map_err(|failure| DraftSaveError::from_transaction(root, failure))
+    // SDK 回滚清单只包含已经替换的文件。保留拒绝当前替换的独立来源，不能把整批标成已回滚。
+    let mut conflict = None;
+    commit_prepared_writes_checked(writes, |_, path| {
+        check_source(path).inspect_err(|_| conflict = Some(path.to_owned()))
+    }).map_err(|failure| {
+        let error = DraftSaveError::from_transaction(root, failure);
+        match conflict {
+            Some(path) => error.with_conflict(&path),
+            None => error,
+        }
+    })
 }

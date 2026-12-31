@@ -18,8 +18,14 @@ pub(crate) mod glb_tree_validation;
 #[cfg(feature = "validation")]
 pub use glb_tree_validation::install as install_glb_tree_validation;
 pub(crate) mod project_close;
+pub use crate::ui::status_bar::save_files::save_file_page;
+pub use feathrise_editor_workbench::status_bar::file_receipts::ITEMS_PER_PAGE as SAVE_FILES_PER_PAGE;
 mod resources;
 mod saved_play;
+#[cfg(feature = "validation")]
+pub mod save_list_documents;
+#[cfg(feature = "validation")]
+pub mod save_list_scene;
 #[cfg(feature = "validation")]
 pub mod scene_format_validation;
 mod systems;

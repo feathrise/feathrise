@@ -2,10 +2,16 @@
 
 use std::path::{Path, PathBuf};
 
-use feathrise_editor_core::preset_catalog::{CatalogMutation, CatalogWriteResult};
+use feathrise_editor_core::{
+    preset_catalog::{CatalogFailure, CatalogMutation, CatalogWriteResult},
+    save_report::SaveState,
+};
+use feathrise_scene_save::authoring_transaction::{
+    PreparedWrite, TransactionFailure, commit_prepared_writes,
+};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{commit_owned_files, files::safe_asset_path};
+use crate::{files::safe_asset_path, save_report::FailureReport};
 
 /// 同一适配同时供显式预检和文件任务使用，避免两个阶段采用不同的身份或校验规则。
 pub struct PresetCatalog<C, D> {
@@ -55,7 +61,7 @@ impl<C: Serialize + DeserializeOwned, D: Clone> PresetCatalog<C, D> {
         baseline: &C,
         mutation: &CatalogMutation<D>,
         prepare: impl FnOnce(&mut C) -> Result<Vec<(PathBuf, Vec<u8>)>, String>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<PathBuf>, CatalogFailure> {
         let kind = self.kind;
         let _author_lock = feathrise_scene_content::ContentAuthorLock::acquire(root)?;
         let path = safe_asset_path(root, self.path)?;
@@ -65,14 +71,17 @@ impl<C: Serialize + DeserializeOwned, D: Clone> PresetCatalog<C, D> {
             .map_err(|error| format!("解析{kind}目录{}失败：{error}", path.display()))?;
         (self.validate)(&disk)?;
         if !(self.same)(&disk, baseline) {
-            return Err(format!("{kind}目录已被外部修改；已拒绝覆盖，请等待热加载后重试"));
+            return Err(CatalogFailure {
+                state: SaveState::Conflict, derived: Vec::new(),
+                detail: format!("{kind}目录已被外部修改；已拒绝覆盖，请等待热加载后重试"),
+            });
         }
         if let CatalogMutation::Delete { id } = mutation {
             let preset = (self.entries)(&mut disk).iter().find(|item| (self.id)(item) == id)
                 .ok_or_else(|| format!("待删除{kind}{id}已不存在"))?;
             let references = (self.references)(root, preset)?;
             if !references.is_empty() {
-                return Err(format!("不能删除{kind}{}：仍被{}引用", (self.label)(preset), references.join("、")));
+                return Err(format!("不能删除{kind}{}：仍被{}引用", (self.label)(preset), references.join("、")).into());
             }
         }
         let mut updated = self.mutate(disk, mutation)?;
@@ -80,8 +89,14 @@ impl<C: Serialize + DeserializeOwned, D: Clone> PresetCatalog<C, D> {
         let mut bytes = serde_json::to_vec_pretty(&updated)
             .map_err(|error| format!("序列化{kind}目录失败：{error}"))?;
         bytes.push(b'\n');
-        files.push((path, bytes));
-        commit_owned_files(files)
+        let derived = files.iter().map(|(path, _)| path.clone()).collect();
+        files.push((path.clone(), bytes));
+        // 同一 SDK 提交，保留其结构化回滚结果，不从错误文字推测哪些文件曾被替换。
+        let writes = files.into_iter().map(|(path, bytes)| PreparedWrite::new(path, bytes)).collect();
+        if let Err(failure) = commit_prepared_writes(writes) {
+            return Err(transaction_failure(&path, derived, failure));
+        }
+        Ok(derived)
     }
 
     /// 单文件目录共用的发布回执。热采用、标签身份复核由各自的主线程会话处理。
@@ -92,7 +107,7 @@ impl<C: Serialize + DeserializeOwned, D: Clone> PresetCatalog<C, D> {
         mutation: CatalogMutation<D>,
         baseline_revision: u64,
         tab_id: Option<u64>,
-    ) -> Result<CatalogWriteResult, String> {
+    ) -> Result<CatalogWriteResult, CatalogFailure> {
         self.publish(&root, &baseline, &mutation, |_| Ok(Vec::new()))?;
         let kind = self.kind;
         let (preset_id, deleted, message) = match mutation {
@@ -104,5 +119,81 @@ impl<C: Serialize + DeserializeOwned, D: Clone> PresetCatalog<C, D> {
             CatalogMutation::Delete { id } => (id, true, format!("已安全删除{kind}")),
         };
         Ok(CatalogWriteResult { baseline_revision, preset_id, deleted, tab_id, message })
+    }
+}
+
+/// 目录最后发布。目录和派生项按正式目标读取同一份事务证据，不能将整个批次失败归到目录。
+fn transaction_failure(catalog: &Path, derived: Vec<PathBuf>, failure: TransactionFailure) -> CatalogFailure {
+    let report = FailureReport::new(Some(&failure), None, None, derived.is_empty());
+    CatalogFailure {
+        state: report.state(catalog),
+        detail: report.describe(failure.message()),
+        derived: derived.into_iter().map(|path| {
+            let state = report.state(&path);
+            (path, state)
+        }).collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use feathrise_editor_core::preset_catalog::CatalogSave;
+    use feathrise_scene_save::authoring_transaction::{FailurePhase, commit_prepared_writes_checked};
+    use std::fs;
+
+    #[test]
+    fn catalog_report_follows_stage_replace_and_partial_rollback_evidence() {
+        use SaveState::{Failed, RolledBack, Skipped, Uncertain};
+        // 正式提交顺序为三张数组、回执、目录。清单则一律目录在首行。
+        for (failed, expected) in [
+            (1, [Skipped, Skipped, Failed, Skipped, Skipped]),
+            (3, [Skipped, RolledBack, Uncertain, RolledBack, Failed]),
+            (4, [Failed, RolledBack, RolledBack, RolledBack, RolledBack]),
+        ] {
+            let root = std::env::temp_dir().join(format!("feathrise-catalog-{}-{failed}", std::process::id()));
+            fs::create_dir(&root).unwrap();
+            let paths = ["base.ktx2", "normal.ktx2", "arm.ktx2", "receipt.json", "catalog.json"]
+                .map(|name| root.join(name));
+            let mut save = CatalogSave::default();
+            save.begin("surface", 8, 13, paths[4].clone());
+            let request = save.files().unwrap()[0].document.clone();
+            let writes = paths.iter().enumerate().map(|(index, path)| {
+                fs::write(path, b"old").unwrap();
+                PreparedWrite::deferred(path.clone(), move || {
+                    if failed == 1 && index == failed { Err("中断测试".into()) } else { Ok(b"new".to_vec()) }
+                })
+            }).collect();
+            let failure = commit_prepared_writes_checked(writes, |_, path| {
+                if path != paths[failed] { return Ok(()); }
+                if failed == 3 {
+                    // 回执替换前法线路径被外部目录占用。只有这一项不能原子恢复旧文件。
+                    fs::remove_file(&paths[1]).unwrap();
+                    fs::create_dir(&paths[1]).unwrap();
+                }
+                Err("中断测试".into())
+            }).unwrap_err();
+            let stage = failed == 1;
+            assert_eq!(failure.phase(), Some(if stage { FailurePhase::Stage } else { FailurePhase::Replace }));
+            assert_eq!(failure.failed_target(), Some(paths[failed].as_path()));
+            assert_eq!(failure.rollback_targets(), &paths[..if stage { 0 } else { failed }]);
+            assert_eq!(failure.unrestored_targets(), if failed == 3 { &paths[1..2] } else { &[] });
+            let detail = save.failed(transaction_failure(&paths[4], paths[..4].to_vec(), failure));
+            assert!(detail.starts_with(if stage { "暂存失败" } else { "替换失败" }));
+            let rows = save.files().unwrap();
+            assert_eq!(rows.len(), expected.len());
+            for ((row, state), index) in rows.iter().zip(expected).zip([4, 0, 1, 2, 3]) {
+                assert_eq!(row.document, request);
+                assert_eq!((&row.path, row.state), (&paths[index], state));
+                assert_eq!(row.detail.as_ref(), matches!(state, Failed | Uncertain).then_some(&detail));
+                if state == Uncertain {
+                    assert!(row.path.is_dir());
+                } else {
+                    assert_eq!(fs::read(&row.path).unwrap(), b"old");
+                }
+            }
+            // 仅清理上面 create_dir 独占成功的测试目录，含故意阻止恢复所保留的备份。
+            fs::remove_dir_all(root).unwrap();
+        }
     }
 }

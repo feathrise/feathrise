@@ -7,6 +7,7 @@ use std::sync::Arc; // 后台冻结的局部块由编辑器和场景共享，不
 
 use bevy::prelude::*; // ECS 资源、输入、时间和查询。
 use super::super::terrain_documents::TerrainBackend;
+use super::super::water_handoff::{WAIT_FOR_HANDOFF, WaterFileHandoff, needs_scene_retry};
 use feathrise_editor_scene_model::terrain::height::{HeightOutcome, HeightRequest, HeightWorker, SparseTerrainTaskSuccess};
 #[cfg(test)]
 use bevy::tasks::IoTaskPool;
@@ -324,7 +325,10 @@ pub(crate) fn poll_sparse_terrain_task(
     mut editor: ResMut<SceneEditorState>,
     global: Res<GlobalEnvironmentAuthoringState>,
     mut live: ResMut<SparseHeightLiveOverride>,
+    handoff: Option<Res<WaterFileHandoff>>,
+    mut report: Option<ResMut<crate::authoring::save::SceneSaveReport>>,
 ) {
+    use feathrise_editor_core::save_report::SaveState;
     let Some(task) = state.task.as_mut() else {
         return;
     };
@@ -336,10 +340,19 @@ pub(crate) fn poll_sparse_terrain_task(
         return; // 此完成值只有小型身份，已在后台释放的旧页不再受当前场景身份影响。
     }
     let current_scene = session.draft.as_ref().map(|draft| &draft.scene_id);
-    if output.ticket != state.ticket
+    let stale = output.ticket != state.ticket
         || state.desired_scene_id.as_ref() != Some(&output.scene_id)
-        || current_scene != Some(&output.scene_id)
-    {
+        || current_scene != Some(&output.scene_id);
+    if matches!(output.context, SparseTerrainTaskContext::Save)
+        && let Some(report) = report.as_deref_mut() {
+        match &finished.result {
+            Ok(SparseTerrainTaskSuccess::Saved { dirty_tiles }) if stale => report.finish_sparse(output.ticket,
+                SaveState::PendingAdoption, format!("已保存{dirty_tiles}个稀疏高度块，原场景已切换"), false),
+            Err(error) => report.finish_sparse(output.ticket, SaveState::Failed, error.to_string(), false),
+            _ => {}
+        }
+    }
+    if stale {
         if matches!(
             &output.context,
             SparseTerrainTaskContext::Replay { .. }
@@ -492,7 +505,13 @@ pub(crate) fn poll_sparse_terrain_task(
             session.saving = false;
             session.sparse_terrain_dirty = false; // 块与清单事务完整成功后才清除责任。
             state.pending_save = false;
-            if session.has_non_sparse_scene_changes() || global.dirty {
+            let continuing = needs_scene_retry(&session, handoff.as_deref())
+                || session.has_non_sparse_scene_changes() || global.dirty;
+            if let Some(report) = report.as_deref_mut() {
+                report.finish_sparse(output.ticket, SaveState::Written,
+                    format!("已保存{dirty_tiles}个稀疏高度块"), continuing);
+            }
+            if continuing {
                 editor.save_requested = true; // 下一帧继续既有 JSON/地表/全局联合保存。
                 editor.status =
                     format!("已保存{dirty_tiles}个稀疏高度块；正在继续保存其余场景作者资源");
@@ -766,7 +785,21 @@ pub(crate) fn start_sparse_terrain_save(
     mut editor: ResMut<SceneEditorState>,
     gate: super::resources::SparseBuildingSaveGate,
     environment: crate::authoring::save::EnvironmentSaveInputs,
+    documents: Option<Res<crate::ui::scene_documents::SceneDocuments>>,
+    handoff: Option<Res<WaterFileHandoff>>,
+    deletion: Option<Res<crate::resources::SceneDeletionTask>>,
+    mut report: Option<ResMut<crate::authoring::save::SceneSaveReport>>,
 ) {
+    use feathrise_editor_core::save_report::SaveState;
+    // 由场景保存统一拒绝回收期间的请求，不能先发布高度首段。
+    if editor.save_requested && deletion.as_deref().is_some_and(crate::resources::SceneDeletionTask::busy) { return; }
+    // 检查失败时未发出高度任务，票据为零，不能沿用上次同一高度源的写入回执。
+    let mut rejected = |session: &EditorAuthoringSession, state, detail: &str| {
+        if let (Some(report), Some(draft)) = (report.as_deref_mut(), session.draft.as_ref()) {
+            report.start_sparse(draft, documents.as_deref(), session.revision, 0);
+            report.finish_sparse(0, state, detail.to_owned(), false);
+        }
+    };
     if editor.save_requested && state.stroke.active {
         state.stroke.release_requested = true;
         finish_sparse_stroke_if_ready(&mut state, &mut session);
@@ -792,6 +825,11 @@ pub(crate) fn start_sparse_terrain_save(
         return; // 不抢先冻结仍在作者源借用、目录写入或原成员成组中的建筑/院落操作。
     }
     if editor.save_requested && session.sparse_terrain_dirty {
+        // 高度与联合保存共用场景回执。正式交接仍在途时先保留原请求，不能冲掉上一笔待采用行。
+        if handoff.as_deref().is_some_and(|gate| gate.blocks_new_save_for(session.draft.as_ref().map(|d| &d.scene_id))) {
+            editor.status = WAIT_FOR_HANDOFF.into();
+            return;
+        }
         match crate::authoring::buildings::save_readiness(
             &session,
             gate.registry.as_deref(),
@@ -806,6 +844,7 @@ pub(crate) fn start_sparse_terrain_save(
             crate::authoring::buildings::BuildingSaveReadiness::Failed(message) => {
                 editor.save_requested = false;
                 editor.status = format!("保存未开始：{message}");
+                rejected(&session, SaveState::Skipped, &editor.status);
                 return;
             }
         }
@@ -831,12 +870,16 @@ pub(crate) fn start_sparse_terrain_save(
             session.saving = false;
             editor.dirty = true;
             editor.status = "稀疏高度清单载入失败，无法安全保存；请修复资产后重新进入场景".into();
+            rejected(&session, SaveState::Failed, &editor.status);
             return; // 不把未知磁盘版本当作空白清单覆盖。
         }
         editor.status = "稀疏高度清单尚未载入；就绪后自动继续保存".into();
         return;
     };
     let scene_id = author.scene_id().clone();
+    if let (Some(report), Some(draft)) = (report.as_deref_mut(), session.draft.as_ref()) {
+        report.start_sparse(draft, documents.as_deref(), session.revision, state.ticket);
+    }
     state.begin(scene_id, SparseTerrainTaskContext::Save, (backend.tools().height)(HeightRequest::Save(author)));
     editor.status = "正在后台原子保存稀疏高度块和版本化清单".into();
 }
@@ -1064,7 +1107,7 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
         };
-        for (delta_seconds, expected_height) in [(0.05, 1.0), (0.0, 0.0)] {
+        for (delta_seconds, expected_height, retry) in [(0.05, 1.0, false), (0.0, 0.0, false), (0.05, 1.0, true)] {
             let (mut world, root) = waiting_sculpt_world(EditorTool::Raise);
             let map = world.resource::<EditorAuthoringSession>().draft.as_ref().unwrap().scene_id.clone();
             let height_path = root.join(feathrise_scene_content::sparse_height_manifest_asset_path(&map));
@@ -1104,6 +1147,14 @@ mod tests {
             assert_eq!(std::fs::read(&height_path).unwrap(), baseline);
             world.resource_mut::<GlobalEnvironmentAuthoringState>().dirty = false;
             finish_task(&mut world);
+            if retry {
+                let mut gate = WaterFileHandoff::default();
+                gate.mark_placement_unresolved(map.clone(), "摆放采用失败".into());
+                world.insert_resource(gate);
+                world.init_resource::<crate::authoring::save::SceneSaveReport>();
+                world.resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().manifest.terrain.height_path =
+                    Some(feathrise_scene_content::sparse_height_manifest_asset_path(&map));
+            }
             world.run_system_once(start_sparse_terrain_save).unwrap();
             assert!(!world.resource::<SparseTerrainAuthoringState>().stroke.active);
             let session = world.resource::<EditorAuthoringSession>();
@@ -1112,7 +1163,17 @@ mod tests {
                 assert_eq!(session.undo.len(), 1);
                 assert!(session.saving);
                 finish_task(&mut world);
-                assert_eq!(world.resource::<EditorAuthoringSession>().successful_save_sequence, 1);
+                let session = world.resource::<EditorAuthoringSession>();
+                assert_eq!(session.successful_save_sequence, u64::from(!retry));
+                if retry {
+                    // 高度确已落盘，但正式摆放仍未采用。保留场景重试请求和历史，不能提前确认完整成功。
+                    let editor = world.resource::<SceneEditorState>();
+                    assert!(editor.save_requested && editor.dirty && !session.sparse_terrain_dirty);
+                    assert_eq!(session.undo.len(), 1);
+                    let (_, rows) = world.resource::<crate::authoring::save::SceneSaveReport>().scene_files().unwrap();
+                    assert_eq!(rows[0].state, feathrise_editor_core::save_report::SaveState::Written);
+                    assert!(rows[0].path.ends_with(feathrise_scene_content::sparse_height_manifest_asset_path(&map)));
+                }
             } else {
                 assert!(!session.saving && session.undo.is_empty());
                 assert!(world.resource::<SceneEditorState>().save_requested);

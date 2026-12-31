@@ -78,6 +78,7 @@ impl TestRoot {
     fn delete(&self, baseline: WaterPresetCatalogAsset) -> Result<WaterCatalogWriteResult, String> {
         (OPERATIONS.write_catalog)(self.0.clone(), baseline,
             WaterCatalogMutation::Delete { id: "water-main".into() }, 1, None)
+            .map_err(|failure| failure.detail)
     }
 
     fn map(&self, reference: &str, private: bool) -> (SceneCatalogEntry, SceneManifestAsset, String) {
@@ -121,6 +122,31 @@ fn editing_preserves_stable_id_but_allows_label_changes() {
     assert!((OPERATIONS.mutate_catalog)(catalog(), &WaterCatalogMutation::Upsert {
         original_id: Some("water-main".into()), descriptor: edited,
     }).unwrap_err().contains("稳定 ID"));
+}
+
+#[test]
+fn changed_catalog_reports_conflict_without_replacing_the_external_file() {
+    use bevy::ecs::system::RunSystemOnce;
+    use crate::ui::{preset_workspace::files_for, status_bar::feedback_tests::{asset_app, ready_result}};
+    use feathrise_editor_core::save_report::SaveState;
+    let root = TestRoot::new();
+    let mut external = catalog();
+    external.presets[0].label = "外部修订".into();
+    root.write(WATER_PRESET_CATALOG_ASSET_PATH, &external);
+    let before = root.catalog_bytes();
+    let path = root.0.join(WATER_PRESET_CATALOG_ASSET_PATH);
+    let mut state = WaterPresetEditorState::default();
+    state.catalog_save.begin("water", 3, 6, path.clone());
+    let mutation = WaterCatalogMutation::Upsert { original_id: Some("water-main".into()), descriptor: preset() };
+    state.write_task = Some(ready_result((OPERATIONS.write_catalog)(root.0.clone(), catalog(), mutation, 6, Some(3))));
+    let mut app = asset_app();
+    app.insert_resource(state);
+    app.world_mut().run_system_once(poll_catalog_write).unwrap();
+    let file = &files_for(app.world(), "water").unwrap()[0];
+    assert_eq!(file.path, path);
+    assert_eq!(file.state, SaveState::Conflict);
+    assert!(file.detail.as_deref().unwrap().contains("外部修改"));
+    assert_eq!(root.catalog_bytes(), before);
 }
 
 #[test]

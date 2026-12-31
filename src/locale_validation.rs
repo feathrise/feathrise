@@ -24,6 +24,9 @@ const ENV: &str = "FEATHRISE_LOCALE_VALIDATION_DIR";
 #[path = "locale_validation_details.rs"]
 mod details;
 use details::DetailStage;
+#[path = "locale_validation_matrix.rs"]
+mod matrix;
+pub(crate) use matrix::{capture_matrix, matrix_files};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
@@ -53,9 +56,19 @@ struct Run {
     started: Instant,
     mouse: Option<(Entity, bool)>,
     draft: Option<Value>,
-    capture: Option<async_channel::Receiver<Result<bool, String>>>,
-    capture_attempts: u8,
-    next_capture: Instant,
+    capture: Capture,
+}
+
+struct Capture {
+    pending: Option<async_channel::Receiver<Result<bool, String>>>,
+    attempts: u8,
+    next: Instant,
+}
+
+impl Capture {
+    fn new() -> Self {
+        Self { pending: None, attempts: 0, next: Instant::now() }
+    }
 }
 
 pub(crate) fn install(app: &mut App, project: Option<&Path>) -> Result<(), String> {
@@ -119,7 +132,7 @@ pub(crate) fn install(app: &mut App, project: Option<&Path>) -> Result<(), Strin
     let author_prefs_existed = root.join("prefs.author.json").is_file();
     app.insert_resource(Run {
         root, panels, details, floating_panels, quit_build, author_prefs_existed, stage, started: now, mouse: None, draft: None,
-        capture: None, capture_attempts: 0, next_capture: now,
+        capture: Capture::new(),
     })
         .add_systems(First, drive.before(bevy::picking::PickingSystems::Input));
     Ok(())
@@ -466,7 +479,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<(), String> {
     Ok(())
 }
 
-fn visible_text(world: &mut World, label: &str) -> bool {
+pub(crate) fn visible_text(world: &mut World, label: &str) -> bool {
     has_text(world, |text| text == label)
 }
 
@@ -548,7 +561,7 @@ pub(crate) fn click_entity(world: &mut World, pending: &mut Option<(Entity, bool
     false
 }
 
-fn move_to(world: &mut World, window: Entity, entity: Entity) -> bool {
+pub(crate) fn move_to(world: &mut World, window: Entity, entity: Entity) -> bool {
     let Some(transform) = world.get::<UiGlobalTransform>(entity) else { return false };
     let position = transform.translation.as_dvec2();
     world.get_mut::<Window>(window).unwrap().set_physical_cursor_position(Some(position));
@@ -569,17 +582,24 @@ fn press_key(world: &mut World, window: Entity, key_code: KeyCode, logical_key: 
 }
 
 fn capture(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String> {
-    if let Some(receiver) = &run.capture {
+    capture_window(world, &mut run.capture, &run.root, name, None)
+}
+
+/// 语言切换和业务专项共用同一个读回与重试流程。调整尺寸后拒绝上一张交换链的旧帧。
+fn capture_window(
+    world: &mut World, capture: &mut Capture, root: &Path, name: &str, expected: Option<UVec2>,
+) -> Result<bool, String> {
+    if let Some(receiver) = &capture.pending {
         return match receiver.try_recv() {
             Ok(result) => {
-                run.capture = None;
+                capture.pending = None;
                 if result.as_ref().is_ok_and(|accepted| *accepted) {
-                    run.capture_attempts = 0;
+                    capture.attempts = 0;
                 }
                 result
             }
             Err(async_channel::TryRecvError::Empty) => {
-                if Instant::now().saturating_duration_since(run.next_capture) > Duration::from_secs(12) {
+                if Instant::now().saturating_duration_since(capture.next) > Duration::from_secs(12) {
                     Err(format!("{name} 截图未收到 RenderApp 回执"))
                 } else {
                     Ok(false)
@@ -588,18 +608,18 @@ fn capture(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String>
             Err(async_channel::TryRecvError::Closed) => Err("GPU截图回执丢失".into()),
         };
     }
-    if Instant::now() < run.next_capture {
+    if Instant::now() < capture.next {
         return Ok(false);
     }
-    if run.capture_attempts >= 16 {
+    if capture.attempts >= 16 {
         return Err(format!("{name} 未读回包含可见界面的 GPU 像素"));
     }
-    run.capture_attempts += 1;
-    run.next_capture = Instant::now() + Duration::from_millis(250);
-    let path = run.root.join(format!("{name}.png"));
-    let first_frame = run.root.join(format!("{name}-clear.png"));
+    capture.attempts += 1;
+    capture.next = Instant::now() + Duration::from_millis(250);
+    let path = root.join(format!("{name}.png"));
+    let first_frame = root.join(format!("{name}-clear.png"));
     let (sender, receiver) = async_channel::bounded(1);
-    run.capture = Some(receiver);
+    capture.pending = Some(receiver);
     world.spawn(Screenshot::primary_window()).observe(move |event: On<ScreenshotCaptured>| {
         let image = event.image.clone();
         let path = path.clone();
@@ -608,6 +628,9 @@ fn capture(world: &mut World, run: &mut Run, name: &str) -> Result<bool, String>
         IoTaskPool::get().spawn(async move {
             let result = image.try_into_dynamic().map_err(|error| error.to_string())
                 .and_then(|image| {
+                    if expected.is_some_and(|size| size != UVec2::new(image.width(), image.height())) {
+                        return Ok(false);
+                    }
                     // 冷管线可能先返回清屏色，保留首张失败帧并等待实际 UI。
                     let pixels = image.to_rgba8();
                     let mut colors = std::collections::HashSet::new();

@@ -18,6 +18,8 @@ use crate::resources::{
 
 #[derive(SystemParam)]
 pub(super) struct StatusInputs<'w> {
+    pub(super) save_plan: Option<Res<'w, feathrise_editor_domain_api::project_save::SavePlan>>,
+    pub(super) save_report: Option<Res<'w, feathrise_editor_domain_api::project_save::ProjectSaveReport>>,
     pub(super) editor: Res<'w, SceneEditorState>,
     pub(super) session: Option<Res<'w, EditorAuthoringSession>>,
     pub(super) files: Option<Res<'w, FileManagerState>>,

@@ -29,7 +29,7 @@ pub(super) fn tooltip_copy(action: TooltipAction, mesh_edit: bool) -> TooltipCop
         ),
         TooltipAction::Editor(EditorAction::Save) => (
             "保存场景",
-            "保存当前场景草稿；预设与资产文档使用各自的保存入口。",
+            "保存当前场景及联动文件。在底栏“详情”中查看保存清单。",
             Some(EditorShortcutAction::Save),
             None,
         ),

@@ -89,7 +89,8 @@ pub struct VegetationPresetEditorState {
     pub(super) asset_reference: Option<AssetReferenceRequest>, // 同一时刻仅一个字段资产选择/验证，取消不改草稿。
     pub(super) next_reference_ticket: u64,                     // 旧选择按钮不能操作后续新请求。
     pub(super) delete_preflight: Option<crate::ui::preset_reference_check::CatalogDelete>,
-    pub(super) write_task: Option<Task<Result<CatalogWriteResult, String>>>,
+    pub(super) write_task: Option<Task<Result<CatalogWriteResult, feathrise_editor_core::preset_catalog::CatalogFailure>>>,
+    pub(crate) catalog_save: feathrise_editor_core::preset_catalog::CatalogSave,
     pub(super) adoption: Option<CatalogAdoption>,
     pub(super) save_feedback_target: Option<crate::types::EditorStatusTarget>,
     pub(super) save_feedback_error: Option<std::sync::Arc<str>>,
@@ -110,6 +111,7 @@ impl Default for VegetationPresetEditorState {
             next_reference_ticket: 1, // 零号保留为未初始化身份。
             delete_preflight: None,
             write_task: None,
+            catalog_save: Default::default(),
             adoption: None,
             save_feedback_target: None,
             save_feedback_error: None,

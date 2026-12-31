@@ -95,13 +95,7 @@ pub struct LoadRequest {
 pub enum IoResult {
     Checked(super::external::CheckReply),
     Loaded(LoadRequest, Result<(DiskIdentity, SourceContents), String>),
-    SavedBatch(super::batch_save::SaveReply),
-    Saved {
-        path: String,
-        generation: u64,
-        revision: u64,
-        result: Result<DiskIdentity, String>,
-    },
+    Saved(super::batch_save::SaveReply),
 }
 
 pub struct PreviewResult {
@@ -123,7 +117,7 @@ pub enum IoSlot {
 }
 
 pub enum SaveRequest {
-    One { path: String, generation: u64, revision: u64, disk: DiskIdentity, pages: Vec<Arc<str>> },
+    One { ticket: u64, path: String, generation: u64, revision: u64, disk: DiskIdentity, pages: Vec<Arc<str>> },
     Batch { ticket: u64, inputs: Vec<super::batch_save::types::SaveInput>, content: crate::DocumentContentOperations },
 }
 

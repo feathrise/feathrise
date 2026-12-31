@@ -32,6 +32,7 @@ pub struct EditorStatusBarState {
     pub observed_dirty: bool,
     pub observed_status: String,
     pub popup_open: bool,
+    pub save_list: bool,
     pub popup_hovered: bool,
     pub captured_this_frame: bool,
     pub copy_result: String,

@@ -932,7 +932,7 @@ fn command(
     bridge::command(world, action)
 }
 
-fn reveal_asset(world: &mut World, path: &str) -> Result<(), String> {
+pub(in crate::standalone) fn reveal_asset(world: &mut World, path: &str) -> Result<(), String> {
     world.resource_scope(|world, mut catalog: Mut<EditorAssetCatalog>| {
         world.resource_scope(|world, mut editor: Mut<SceneEditorState>| {
             request_asset_reveal(&mut catalog, &mut editor, &mut world.resource_mut::<SceneEditorSidebarState>(), path)
@@ -940,7 +940,7 @@ fn reveal_asset(world: &mut World, path: &str) -> Result<(), String> {
     })
 }
 
-fn expanded_model_ready(world: &mut World, path: &str) -> bool {
+pub(in crate::standalone) fn expanded_model_ready(world: &mut World, path: &str) -> bool {
     let media = world.resource::<AssetPreviewWorkspace>();
     if media.central_active && media.expanded.as_ref().is_some_and(|tab| tab.path == path) {
         let preview = world.resource::<AssetPreviewState>();

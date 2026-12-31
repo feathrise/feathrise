@@ -8,6 +8,8 @@ use std::{path::PathBuf, sync::Arc};
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct AnimationCloseDrafts {
     pub entries: Vec<(PathBuf, String)>,
+    /// 与 entries 同步分帧冻结，工程保存、查看清单和取消共享同一批目标。
+    pub files: Vec<super::SaveFile>,
     pub blocked: Option<String>,
     pub outline: String,
 }
@@ -18,8 +20,9 @@ impl Drop for AnimationCloseDrafts {
             && let Some(pool) = bevy::tasks::AsyncComputeTaskPool::try_get()
         {
             let rows = std::mem::take(&mut self.entries);
+            let files = std::mem::take(&mut self.files);
             pool.spawn(async move {
-                drop(rows);
+                drop((rows, files));
             })
             .detach();
         }

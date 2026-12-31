@@ -67,7 +67,7 @@ mod resources; // 草稿、撤销历史、预览资产和任务槽。
 pub(crate) mod scene_motion; // 稳定摆放的往返轨迹与场景源事务。
 pub(crate) mod source_glbs; // 场景引用的 GLB 源草稿随原作者事务提交。
 pub(crate) mod volume_sculpt; // 局部体积原型只通过密度后台、联合场景发布和场景原子保存进入作者流程。
-mod save; // JSON、场景模型scene.glb和作者资源的后台原子保存。
+pub(crate) mod save; // JSON、场景模型scene.glb和作者资源的后台原子保存。
 pub(crate) mod sparse_terrain; // 新图局部高度笔刷、差分与后台IO可调用的稀疏作者会话。
 mod surface_layer; // 点击预设立即创建作者层，笔刷复用相同去重与撤销事务。
 pub(crate) use surface_layer::create_surface_layer; // UI显式新建独立作者层。

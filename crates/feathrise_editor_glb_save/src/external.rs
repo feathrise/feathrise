@@ -124,7 +124,14 @@ impl FrozenExternal {
 
 /// 场景候选交接和独立文档写入调用相同的外链校验。
 pub fn check_external(source: &Path, entries: &[FrozenExternal]) -> Result<(), String> {
+    check_external_version(source, entries, &mut crate::GlbWrite::Failed)
+}
+
+pub(crate) fn check_external_version(
+    source: &Path, entries: &[FrozenExternal], outcome: &mut crate::GlbWrite,
+) -> Result<(), String> {
     if !unchanged(source, entries)? {
+        *outcome = crate::GlbWrite::Conflict;
         return Err("GLB 的外部资源已被修改，保存已停止；原草稿已保留".into());
     }
     Ok(())

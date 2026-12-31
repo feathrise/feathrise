@@ -7,7 +7,7 @@ mod types;
 pub use external::{
     check_external, decode_buffer_uri, file_matches_bytes, frozen_resource, same_external, snapshot_digest,
 };
-pub use types::{DiskVersion, ExternalCapture, ExternalInput, FrozenExternal};
+pub use types::{DiskVersion, ExternalCapture, ExternalInput, FrozenExternal, GlbWrite};
 
 #[cfg(test)]
 mod tests;

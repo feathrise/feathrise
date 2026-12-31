@@ -59,18 +59,8 @@ impl PlacementSaveCapture {
     pub(in crate::authoring) fn step_with(&mut self, session: &EditorAuthoringSession,
         mut preview: impl FnMut(&SceneId, &str, Entity) -> Option<PlacementPreviewHandoffSnapshot>) -> bool {
         let Some(draft) = session.draft.as_ref() else { return true; };
-        let source = &draft.placements.placements;
-        if self.identity.is_none() {
-            if !self.records.is_empty() || !self.previews.is_empty() { return false; }
-            self.identity = Some((draft.scene_id.clone(), session.revision, session.placement_structure_revision,
-                session.placement_derived_pose_revision));
-            self.records.reserve_exact(source.len());
-            self.previews.reserve_exact(session.placement_previews.len());
-        }
-        let start = self.records.len();
-        let copied = (source.len() - start).min(RECORD_BUDGET);
-        self.records.extend(source[start..start + copied].iter().cloned());
-        if self.records.len() < source.len() { return false; }
+        let Some(copied) = self.step_records(session) else { return false; };
+        if self.preview_after.is_none() { self.previews.reserve_exact(session.placement_previews.len()); }
 
         // 预览按稳定ID从上次位置继续，每项保留实体版本、姿态、父子关系的原有交接证据。
         let bound = self.preview_after.as_deref().map_or(Unbounded, Excluded);
@@ -86,6 +76,22 @@ impl PlacementSaveCapture {
             self.preview_after = Some(last.clone());
         }
         previews.next().is_none()
+    }
+
+    /// 清单只核对摆放数据，不采集、不分配实体交接信息。剩余帧预算仍由正式保存交给预览。
+    pub(in crate::authoring::save) fn step_records(&mut self, session: &EditorAuthoringSession) -> Option<usize> {
+        let draft = session.draft.as_ref()?;
+        let source = &draft.placements.placements;
+        if self.identity.is_none() {
+            if !self.records.is_empty() || !self.previews.is_empty() { return None; }
+            self.identity = Some((draft.scene_id.clone(), session.revision, session.placement_structure_revision,
+                session.placement_derived_pose_revision));
+            self.records.reserve_exact(source.len());
+        }
+        let start = self.records.len();
+        let copied = (source.len() - start).min(RECORD_BUDGET);
+        self.records.extend(source[start..start + copied].iter().cloned());
+        (self.records.len() == source.len()).then_some(copied)
     }
 
     pub(in crate::authoring) fn take(&mut self, source: &ScenePlacementsAsset)

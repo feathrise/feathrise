@@ -146,6 +146,29 @@ pub(super) fn model_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Enti
     (app, path, owner, roots)
 }
 
+#[test]
+fn open_save_plan_tracks_weight_target_in_tab_and_mounted_model_only() {
+    let (mut app, path, owner, _) = model_fixture();
+    let world = app.world_mut();
+    let mut commands = SystemState::<WeightCommands>::new(world);
+    assert_eq!(commands.get(world).unwrap().save_path().as_deref(), Some(path.as_path()));
+
+    // 停放原文件标签后，场景内的模型工具仍写该源文件。只播放场景动画时不接管保存。
+    world.resource_mut::<PresetWorkspaceState>().active_tab = PresetWorkspaceTab::Scene;
+    let mut media = world.resource_mut::<AssetPreviewWorkspace>();
+    media.central_active = false;
+    media.scene_animation = Some(feathrise_editor_animation_model::media::SceneAnimationTarget {
+        id: owner.tab, path: "fixture.glb".into(), scene: feathrise_scene_content::SceneId("scene".into()),
+        asset_root: path.parent().unwrap().into(), instance: "rig".into(), index: 0, root: owner.root,
+        world: Mat4::IDENTITY, layer: 0, model_tool: true,
+    });
+    assert_eq!(commands.get(world).unwrap().save_path().as_deref(), Some(path.as_path()));
+    world.resource_mut::<AssetPreviewWorkspace>().scene_animation.as_mut().unwrap().model_tool = false;
+    assert_eq!(commands.get(world).unwrap().save_path(), None);
+    std::fs::remove_file(&path).unwrap();
+    std::fs::remove_dir(path.parent().unwrap()).unwrap();
+}
+
 fn pose_handoff_fixture() -> (App, std::path::PathBuf, ModelEditOwner, [Entity; 2]) {
     let (mut app, path, owner, roots) = model_fixture();
     let mut editor = app.world_mut().resource_mut::<WeightEditor>();

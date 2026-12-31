@@ -3,6 +3,9 @@ use bevy::prelude::*;
 
 pub mod resources;
 pub mod types;
+mod report;
+pub use report::{ProjectSaveReport, SaveFilesObserved, SavePlan, SavePlanRequest, SaveScope, SaveTargets, SaveWatch};
+pub use feathrise_editor_core::save_report::{SaveDocument, SaveFile, SaveKind, SaveOperation, SaveOwner, SaveState};
 pub use resources::{ProjectCloseSaveAdapters, ProjectSaveSources, ProjectSaveStep};
 pub use types::{ProjectCloseSnapshot, ProjectSaveProgress, ProjectUnsavedDocuments};
 
@@ -20,10 +23,18 @@ pub struct ProjectAuthorSnapshot {
     pub unsaved: Vec<ProjectAuthorDocument>,
 }
 
+/// 只有知道实际路径和写入结果的领域才提供文件投影。无文件协议的插件仍只报告文档状态。
+#[derive(Clone, Copy)]
+pub struct ProjectAuthorFiles {
+    pub planned: fn(&World, u64) -> Vec<SaveFile>,
+    pub latest: fn(&World) -> Option<&std::sync::Arc<[SaveFile]>>,
+}
+
 /// 仅装配时登记已有作者事务入口；不负责插件发现、加载或领域文件格式。
 #[derive(Clone, Copy)]
 pub struct ProjectAuthorAdapter {
     pub domain: &'static str,
+    pub files: Option<ProjectAuthorFiles>,
     pub order: u8,
     pub collect: fn(&World) -> ProjectAuthorSnapshot,
     pub saved_play_blocker: fn(&World) -> Option<String>,
