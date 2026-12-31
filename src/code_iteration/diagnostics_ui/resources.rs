@@ -8,6 +8,7 @@ pub(super) const ROW_POOL: usize = 24;
 
 #[derive(Resource, Default)]
 pub(crate) struct DiagnosticsOverlayState {
+    pub(super) issues: super::issues::Issues,
     pub(super) revision: Option<u64>,
     pub(super) first: usize,
     pub(super) scroll: Vec2,

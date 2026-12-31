@@ -29,6 +29,8 @@ pub(super) fn query_request(fixture: &Fixture, query: &str) -> SearchRequest {
     SearchRequest {
         ticket: 1,
         root: fixture.root.clone(),
+        context: None,
+        previous_issues: default(),
         folder: String::new(),
         query: query.into(),
         references: false,

@@ -63,6 +63,7 @@ fn run_report(target: PathBuf, report: PathBuf, purpose: &str, exercise: fn(&Pat
 }
 
 fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String> {
+    let issues = std::env::var("FEATHRISE_FILE_MANAGER_ISSUES_PROBE").as_deref() == Ok("1");
     let name = crate::native_validation::fixture_project_name("文件桌面验收");
     let root = crate::project_template::create_with_control(
         &work.join("project"), &name, &crate::project_template_root(), &BuildControl::default(),
@@ -89,9 +90,11 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     let cancel_first = cancel_source.join("0000");
     fs::create_dir(&cancel_source).and_then(|_| fs::create_dir(&cancel_target)).map_err(|error| error.to_string())?;
     fs::create_dir(&cancel_first).map_err(|error| error.to_string())?;
-    for index in 1..CANCEL_ITEMS {
-        fs::write(cancel_first.join(format!("{index:04}.txt")), COPY_BYTES).map_err(|error| error.to_string())?;
-        fs::write(cancel_source.join(format!("{index:04}.txt")), COPY_BYTES).map_err(|error| error.to_string())?;
+    if !issues {
+        for index in 1..CANCEL_ITEMS {
+            fs::write(cancel_first.join(format!("{index:04}.txt")), COPY_BYTES).map_err(|error| error.to_string())?;
+            fs::write(cancel_source.join(format!("{index:04}.txt")), COPY_BYTES).map_err(|error| error.to_string())?;
+        }
     }
     let browser_assets = root.join("assets/浏览一致性");
     fs::create_dir(&browser_assets).map_err(|error| error.to_string())?;
@@ -106,16 +109,25 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     let catalog_path = assets.join(feathrise_scene_content::SCENE_CATALOG_ASSET_PATH);
     let mut scene_catalog = read_json(&catalog_path)?;
     let entries = scene_catalog["scenes"].as_array_mut().filter(|entries| entries.is_empty()).ok_or("验收工程不是零场景的空模板")?;
+    let mut originals = std::collections::BTreeMap::new();
     for (id, name) in REFERENCE_SCENES {
         let relative = format!("scenes/{name}");
         let folder = assets.join(&relative);
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        entries.push(json!({"id":id,"display_name":name,"folder":relative,"published":false,"placements_glb":true}));
+        let mut entry = json!({"id":id,"display_name":name,"folder":relative,"published":false,"placements_glb":true});
+        if issues {
+            // 与新建空场景一致。旧场景首次保存要补登记根水，不能让迁移写项混入本次摆放验收。
+            use feathrise_scene_content::{SCENE_WATER_FILE_NAME, SceneId};
+            let water = feathrise_editor_scene_model::io::water_defaults::default_water_asset(&SceneId::parse(id)?);
+            entry["water_path"] = json!(format!("{relative}/{SCENE_WATER_FILE_NAME}"));
+            write_new(&folder.join(SCENE_WATER_FILE_NAME), &serde_json::to_vec(&water).map_err(|e| e.to_string())?)?;
+        }
+        entries.push(entry);
         let manifest = json!({"schema_version":2,"id":id,"display_name":name,"runtime_scene":"data_driven",
             "world_min":[-32,-32],"world_max":[32,32],"default_spawn":[0,2,6],"terrains":[],"asset_roots":["整理目标","整理来源"]});
         let portals = json!({"schema_version":2,"scene_id":id,"portals":[]});
-        for (file, value) in [(feathrise_scene_content::SCENE_MANIFEST_FILE_NAME, manifest), (feathrise_scene_content::SCENE_PORTALS_FILE_NAME, portals)] {
-            write_new(&folder.join(file), &serde_json::to_vec(&value).map_err(|e| e.to_string())?)?;
+        for (file, value) in [(feathrise_scene_content::SCENE_MANIFEST_FILE_NAME, &manifest), (feathrise_scene_content::SCENE_PORTALS_FILE_NAME, &portals)] {
+            write_new(&folder.join(file), &serde_json::to_vec(value).map_err(|e| e.to_string())?)?;
         }
         let placements = serde_json::from_value(json!({"schema_version":2,"scene_id":id,"placements":[{
             "id":"fixture-model","asset_path":"整理来源/move-me.glb","translation":[0,0,0],"yaw_degrees":0,"scale":[1,1,1]
@@ -124,6 +136,7 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
         }]})).map_err(|e| e.to_string())?;
         let bytes = feathrise_scene_content::write_scene_placements_glb(&placements, &format!("scenes/{name}/scene.glb"), None)?;
         write_new(&folder.join("scene.glb"), &bytes)?;
+        if issues { originals.insert(id, (bytes, manifest, portals)); }
     }
     fs::write(&catalog_path, serde_json::to_vec(&scene_catalog).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
     let preset = config.join("引用预设.building_presets.json");
@@ -139,6 +152,17 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     let missing_fixture = config.join("文件管理验收缺失.json");
     let missing_bytes = b"{\"model_path\":\"file-manager-validation/absent.glb\"}\n";
     write_new(&missing_fixture, missing_bytes)?;
+    // 定位和复查不得批改引用。只有最后定位的一处摆放将经原保存更新 X。
+    let issue_inputs = || [relink_preset.clone(), missing_fixture.clone(), preset.clone(), source.join("move-me.glb"), catalog_path.clone()]
+        .into_iter().chain(REFERENCE_SCENES.into_iter().flat_map(|(_, name)| {
+            let folder = assets.join("scenes").join(name);
+            ["scene.glb", feathrise_scene_content::SCENE_MANIFEST_FILE_NAME, feathrise_scene_content::SCENE_PORTALS_FILE_NAME,
+                feathrise_scene_content::SCENE_WATER_FILE_NAME]
+                .map(|file| folder.join(file))
+        }))
+        .map(|path| fs::read(&path).map(|bytes| (path, sha256(&bytes))).map_err(|e| e.to_string()))
+        .collect::<Result<std::collections::BTreeMap<_, _>, _>>();
+    let before = issues.then(&issue_inputs).transpose()?;
     proof["asset_fixtures_before_sha256"] = json!(browser_original);
     write_new(&work.join(OWNER), &serde_json::to_vec(&owner(&project, work)).map_err(|error| error.to_string())?)?;
     let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
@@ -161,6 +185,62 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
     }
     if proof["window"]["title"] != format!("{} · Feathrise（羽立）", project.name) {
         return Err("文件桌面窗口标题与本轮夹具工程名称不符".into());
+    }
+    if let Some(mut expected) = before {
+        proof["original_sha256"] = json!(expected);
+        let steps = &proof["window"]["steps"];
+        check_court_locations(steps)?;
+        if steps["before"]["ticket"] == steps["after"]["ticket"] || steps["before"]["shared"] != 4 || steps["before"]["other"] != 1
+            || steps["after"]["shared"] != 0 || steps["after"]["other"] != 1
+            || steps["save"]["invalidated"] != steps["before"]["ticket"]
+            || steps["old_location_rejected"]["ticket"] != steps["before"]["ticket"]
+        { return Err(format!("两处院落定位、复查或旧定位失效证据不完整：{steps}")); }
+        let save = &steps["save"];
+        let (id, name) = REFERENCE_SCENES.into_iter().find(|(id, _)| save["scene"] == *id).ok_or("没有实际保存的院落")?;
+        if steps["old_location_rejected"]["retained"] != id { return Err("旧定位切离了保存的院落".into()); }
+        let folder = assets.join("scenes").join(name);
+        check_court_save(save, id, &folder)?;
+        let path = format!("scenes/{name}/scene.glb");
+        let saved = fs::read(assets.join(&path)).map_err(|e| e.to_string())?;
+        let (original, manifest, portals) = &originals[id];
+        let mut draft = feathrise_scene_content::read_scene_placements(original, &path)?;
+        let gate = draft.placements.iter_mut().find(|p| p.id == "fixture-missing" && p.translation[0] == 3.)
+            .ok_or("原场景缺少待修复的同名摆放")?;
+        gate.translation[0] = 4.;
+        let actual = feathrise_scene_content::read_scene_placements(&saved, &path)?;
+        if draft.scene_id != actual.scene_id || draft.placements != actual.placements {
+            return Err("本次保存应仅改变当前院落一处摆放的 X，其他记录及原引用应保留".into());
+        }
+        expected.insert(assets.join(&path), sha256(&saved));
+        // 保存事务还会用正式字段重编码当前清单与传送门。先核对完整语义，再锁定重开应保留的真实字节。
+        let scene = folder.join(feathrise_scene_content::SCENE_MANIFEST_FILE_NAME);
+        let links = folder.join(feathrise_scene_content::SCENE_PORTALS_FILE_NAME);
+        expected.insert(scene.clone(), checked_document::<feathrise_scene_content::SceneManifestAsset>(manifest, &scene)?);
+        expected.insert(links.clone(), checked_document::<feathrise_scene_content::ScenePortalsAsset>(portals, &links)?);
+        let shots = &proof["window"]["screenshots"];
+        for name in ["issues-zh-wide.png", "issues-en-wide.png", "issues-zh-narrow.png", "issues-en-narrow.png",
+            "issues-located-a.png", "issues-located-b.png", "issues-placement-a.png", "issues-placement-b.png", "issues-rechecked.png"] {
+            verify_screenshot(work, &shots[name], name)?;
+        }
+        let restored = || -> Result<(), String> {
+            if issue_inputs()? != expected || fs::read(assets.join("损坏/原模型.glb")).map_err(|e| e.to_string())? != model {
+                return Err("定位和复查改写了原件，或缺失模型未按原字节恢复".into());
+            }
+            Ok(())
+        };
+        restored()?;
+        command.env("FEATHRISE_ISSUES_SAVED_SCENE", id);
+        let output = reopen_input(&mut command, work, proof)?;
+        let reopened = &proof["input_reopen"];
+        if reopened["steps"]["after"]["shared"] != 0 || reopened["steps"]["after"]["other"] != 1
+            || reopened["steps"]["reopened"]["scene"] != id || reopened["steps"]["reopened"]["x"].as_f64() != Some(4.) {
+            return Err("新进程未读回保存位置或复查未保留独立缺失问题".into());
+        }
+        verify_screenshot(&output, &reopened["screenshots"]["issues-rechecked.png"], "issues-rechecked.png")?;
+        restored()?;
+        proof["saved_court"] = json!({"scene":id, "before":sha256(original), "after":sha256(&saved)});
+        proof["verified_sha256"] = json!(expected);
+        return Ok(());
     }
     if let Ok(mode @ ("1" | "glb-root")) = std::env::var("FEATHRISE_FILE_MANAGER_BLENDER_PROBE").as_deref() {
         let evidence = proof["window"]["steps"]["blender_file_import"].clone();
@@ -363,6 +443,114 @@ fn exercise(target: &Path, work: &Path, proof: &mut Value) -> Result<(), String>
 }
 
 fn reopen_wheel(command: &mut Command, work: &Path, proof: &mut Value, expected: &Value) -> Result<(), String> {
+    let output = reopen_input(command, work, proof)?;
+    let reopened = &proof["input_reopen"];
+    if &reopened["steps"]["wheel_scroll_reopened"] != expected {
+        return Err("独立进程没有恢复全局滚轮步幅".into());
+    }
+    let screenshot = "wheel-scroll-reopened.png";
+    verify_screenshot(&output, &reopened["screenshots"][screenshot], screenshot)
+}
+
+/// 缺件时定位到具体源文件，补回后用同一检查行进入真实摆放。两院落同名，但不能共用一行。
+fn check_court_locations(steps: &Value) -> Result<(), String> {
+    let ticket = steps["before"]["ticket"].as_u64().ok_or("缺少初次检查票号")?;
+    let requests = steps["location_requests"].as_object()
+        .filter(|rows| rows.len() == 2 * REFERENCE_SCENES.len()).ok_or("缺少两院落的文件和摆放定位请求")?;
+    let mut rows = std::collections::BTreeSet::new();
+    for (id, name) in REFERENCE_SCENES {
+        let request = requests.get(id).ok_or("缺少摆放定位请求")?;
+        let row = request["row"].as_u64().ok_or("缺少实际定位行号")?;
+        let source = &steps["source_locations"][id];
+        // 夹具节点 0 为场景标记，1 为完好的模型，2 才是两院落共同缺失的模型。
+        if request["ticket"] != ticket || !rows.insert(row) || requests.get(&format!("source-{id}")) != Some(request)
+            || source["source"] != format!("scenes/{name}/scene.glb") || source["node"] != 2
+            || source["field"] != "/asset_path" || source["path"] != "损坏/原模型.glb"
+            || source["placement"] != "fixture-missing" || steps["locations"][id] != source["placement"]
+        { return Err(format!("院落 {id} 的原始字段、定位请求或摆放不符：{source}，{requests:?}")); }
+    }
+    Ok(())
+}
+
+#[test]
+fn court_locations_keep_both_rows_from_source_to_placement() {
+    let mut steps = json!({"before":{"ticket":7}});
+    for (row, (id, name)) in REFERENCE_SCENES.into_iter().enumerate() {
+        for key in [id.to_owned(), format!("source-{id}")] {
+            steps["location_requests"][key] = json!({"ticket":7, "row":row});
+        }
+        steps["source_locations"][id] = json!({"source":format!("scenes/{name}/scene.glb"), "node":2,
+            "field":"/asset_path", "placement":"fixture-missing", "path":"损坏/原模型.glb"});
+        steps["locations"][id] = json!("fixture-missing");
+    }
+    check_court_locations(&steps).unwrap();
+    let [(a, _), (b, _)] = REFERENCE_SCENES;
+    let mut duplicate = steps.clone();
+    for key in [b.to_owned(), format!("source-{b}")] { duplicate["location_requests"][key]["row"] = json!(0); }
+    assert!(check_court_locations(&duplicate).is_err());
+    for (key, value) in [("source", steps["source_locations"][b]["source"].clone()), ("node", json!(1)),
+        ("field", json!("/controller")), ("path", json!("整理来源/move-me.glb")), ("placement", json!("fixture-model"))] {
+        let mut wrong = steps.clone();
+        wrong["source_locations"][a][key] = value;
+        assert!(check_court_locations(&wrong).is_err(), "{key}");
+    }
+    steps["location_requests"][format!("source-{a}")]["ticket"] = json!(6);
+    assert!(check_court_locations(&steps).is_err());
+}
+
+/// 两座院落使用相同的摆放 ID。必须逐项核对目标院落，拒绝同名对象的另一份场景或补回的原模型。
+fn check_court_save(save: &Value, id: &str, folder: &Path) -> Result<(), String> {
+    use feathrise_scene_content::{SCENE_MANIFEST_FILE_NAME, SCENE_PORTALS_FILE_NAME, authoring_io::asset_path_collision_key as key};
+    let before = save["before"].as_u64().ok_or("缺少修改前的保存序号")?;
+    if save["after"] != before.wrapping_add(1) { return Err("当前院落应仅完成一次保存".into()); }
+    let revision = save["author_revision_after"].as_u64().ok_or("缺少点击时的草稿修订")?;
+    let ticket = save["ticket"].as_u64().ok_or("缺少本次保存票号")?;
+    let mut expected = ["scene.glb", SCENE_MANIFEST_FILE_NAME, SCENE_PORTALS_FILE_NAME]
+        .map(|name| key(&folder.join(name))).into_iter().collect::<std::collections::BTreeSet<_>>();
+    for row in save["save_files"].as_array().ok_or("缺少院落保存清单")? {
+        let path = Path::new(row["target"].as_str().ok_or("回执缺少目标文件")?);
+        if row["document"] != id || row["kind"] != "Scene" || row["operation"] != "Write"
+            || row["ticket"] != ticket || row["revision"] != revision || row["state"] != "Written"
+            || !path.is_absolute() || !expected.remove(&key(path)) {
+            return Err(format!("院落保存回执跨文档、重复、越界或未完成：{row}"));
+        }
+    }
+    if !expected.is_empty() { return Err(format!("院落保存清单遗漏文件：{expected:?}")); }
+    Ok(())
+}
+
+#[test]
+fn court_save_accepts_only_the_three_files_of_this_revision_and_request() {
+    let folder = std::env::temp_dir().join(REFERENCE_SCENES[0].1);
+    let id = REFERENCE_SCENES[0].0;
+    let files = ["scene.glb", feathrise_scene_content::SCENE_MANIFEST_FILE_NAME, feathrise_scene_content::SCENE_PORTALS_FILE_NAME]
+        .map(|name| json!({"target":folder.join(name),"document":id,"kind":"Scene","operation":"Write",
+            "revision":9,"ticket":4,"state":"Written"}));
+    let valid = json!({"before":1,"after":2,"author_revision_after":9,"ticket":4,"save_files":files});
+    let check = |save: &Value| check_court_save(save, id, &folder);
+    check(&valid).unwrap();
+    for (field, value) in [("document", json!(REFERENCE_SCENES[1].0)), ("ticket", json!(3)), ("revision", json!(8)),
+        ("target", files[1]["target"].clone()), ("target", json!(folder.join("../损坏/原模型.glb"))),
+        ("operation", json!("Delete")), ("state", json!("PendingAdoption")), ("state", json!("Failed"))] {
+        let mut bad = valid.clone();
+        bad["save_files"][0][field] = value;
+        assert!(check(&bad).is_err(), "{field}");
+    }
+    let mut bad = valid;
+    bad["save_files"].as_array_mut().unwrap().pop();
+    assert!(check(&bad).is_err());
+}
+
+fn checked_document<T: serde::de::DeserializeOwned + serde::Serialize>(before: &Value, path: &Path) -> Result<String, String> {
+    let bytes = fs::read(path).map_err(|e| e.to_string())?;
+    let normalized = |value| serde_json::from_value::<T>(value).and_then(serde_json::to_value).map_err(|e| e.to_string());
+    if normalized(before.clone())? != normalized(serde_json::from_slice(&bytes).map_err(|e| e.to_string())?)? {
+        return Err(format!("修改摆放不应改变场景清单或传送门：{}", path.display()));
+    }
+    Ok(sha256(&bytes))
+}
+
+fn reopen_input(command: &mut Command, work: &Path, proof: &mut Value) -> Result<PathBuf, String> {
     let output = work.join("input-reopen");
     fs::create_dir(&output).map_err(|error| error.to_string())?;
     command.env(INPUT_REOPEN_ENV, "1");
@@ -373,10 +561,9 @@ fn reopen_wheel(command: &mut Command, work: &Path, proof: &mut Value, expected:
     proof["input_reopen"] = read_json(&output.join("window.json"))?;
     let reopened = &proof["input_reopen"];
     if child.exit_code != 0 || reopened["passed"] != true || reopened["title"] != proof["window"]["title"]
-        || reopened["pid"] == proof["window"]["pid"] || &reopened["steps"]["wheel_scroll_reopened"] != expected
-    { return Err(format!("独立进程没有恢复全局滚轮步幅：{}", reopened["error"])); }
-    let screenshot = "wheel-scroll-reopened.png";
-    verify_screenshot(&output, &reopened["screenshots"][screenshot], screenshot)
+        || reopened["pid"] == proof["window"]["pid"]
+    { return Err(format!("独立进程重开失败：{}", reopened["error"])); }
+    Ok(output)
 }
 
 fn verify_screenshot(work: &Path, capture: &Value, name: &str) -> Result<(), String> {

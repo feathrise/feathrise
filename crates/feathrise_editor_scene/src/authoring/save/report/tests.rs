@@ -37,6 +37,43 @@ fn model(count: usize) -> EditorSceneDraft {
 }
 
 #[test]
+fn scene_main_glb_receipt_binds_the_original_io_root_and_session() {
+    let temp = super::super::tests::SaveTransactionTestDirectory::new();
+    let draft = model(1);
+    let scene = &draft.scene_id;
+    let source = draft.placements_path();
+    let path = temp.path.join(&source);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let bytes = feathrise_scene_glb::write_scene_placements_glb(&draft.placements, &source, None).unwrap();
+    let batch = SaveBatch {
+        root: &temp.path,
+        writes: vec![super::super::transaction::PreparedWrite::new(path.clone(), bytes.clone())],
+        deletions: &[], access: None, check_source: &|_| Ok(()),
+    };
+    let mut docs = SceneDocuments::default();
+    docs.sessions.adopt(scene);
+    let mut report = SceneSaveReport::default();
+    let request = report.begin(&draft, Some(&docs), 4, None, 7);
+    assert!(report.main_glb(7, scene, Some(&docs)).is_none());
+    request.running(&draft, &batch);
+    (feathrise_editor_scene_io::SCENE_IO.commit)(batch).unwrap();
+    let main = report.main_glb(7, scene, Some(&docs)).unwrap();
+    assert_eq!(main.root, temp.path);
+    assert_eq!(main.source, source);
+    assert_eq!(std::fs::read(main.root.join(&main.source)).unwrap(), bytes);
+    assert!(report.main_glb(8, scene, Some(&docs)).is_none());
+
+    // 切院落保留旧场景的会话。即使别人还持有旧 Arc，同名重开也不能认领其回执。
+    let other = SceneId::parse("SCENE-west").unwrap();
+    docs.sessions.adopt(&other);
+    assert!(report.main_glb(7, &other, Some(&docs)).is_none());
+    assert!(report.main_glb(7, scene, Some(&docs)).is_some());
+    let _retained = docs.sessions.end(scene).unwrap();
+    docs.sessions.adopt(scene);
+    assert!(report.main_glb(7, scene, Some(&docs)).is_none());
+}
+
+#[test]
 fn scene_plan_uses_placement_basis_and_rejects_reopened_or_changed_captures() {
     let mut world = World::new();
     let mut draft = model(257);

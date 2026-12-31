@@ -103,7 +103,10 @@ pub fn spawn_preset_tab(
     active: bool,                      // 当前活动标签只使用选中填色与文字层级。
     close_confirmation: bool,          // 等待确认时仍显式显示“确认×”，不静默丢弃草稿。
 ) {
-    spawn_tab(parent, font, label, activate, close, active, close_confirmation);
+    let host = parent.target_entity();
+    let mut commands = parent.commands();
+    let tab = spawn_tab(&mut commands, font, label, activate, close, active, close_confirmation);
+    commands.entity(host).add_child(tab.frame);
 }
 
 fn tab_colors(active: bool) -> (Color, Color) {
@@ -121,7 +124,7 @@ struct TabEntities {
 }
 
 fn spawn_tab(
-    parent: &mut ChildSpawnerCommands,
+    commands: &mut Commands,
     font: &Handle<Font>,
     label: &str,
     activate: impl Bundle,
@@ -131,7 +134,7 @@ fn spawn_tab(
 ) -> TabEntities {
     let (background, text_color) = tab_colors(active);
     let mut buttons = None;
-    let frame = parent
+    let frame = commands
         .spawn((
             tab_frame_node(), // 用内容自然测量替代原168px固定宽度。
             BackgroundColor(background), // 外框、标题与关闭键基色一致，关闭键普通态不再显出独立方块。

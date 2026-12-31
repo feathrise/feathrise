@@ -17,6 +17,15 @@ pub(super) struct DiagnosticsEmpty;
 #[derive(Component)]
 pub(super) struct DiagnosticsClose;
 
+#[derive(Component, Clone, Copy, Eq, PartialEq)]
+pub(super) enum IssueAction { Recheck, Health, Previous, Next, Locate }
+
+#[derive(Component)]
+pub(super) struct IssueDetail;
+
+#[derive(Component)]
+pub(super) struct IssueScroll;
+
 #[derive(Component)]
 pub(super) struct DiagnosticRow {
     pub slot: usize,

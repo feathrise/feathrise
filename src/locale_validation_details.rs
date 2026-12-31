@@ -148,34 +148,37 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, detail: 
                 click(world, run, window, "Details");
                 return Ok(());
             }
-            if !click(world, run, window, "Code") { return Ok(()); }
+            if !click(world, run, window, "Issues") { return Ok(()); }
             DiagnosticsDetails
         }
-        DiagnosticsDetails if visible_text(world, "Code Diagnostics")
-            && visible_text(world, "Saving code starts a build")
-            && visible_containing(world, "No build diagnostics.")
-            && visible_containing(world, "Diagnostics: 0") => {
+        DiagnosticsDetails if visible_text(world, "Project Issues")
+            && visible_text(world, "Check References")
+            && (if world.get_resource::<crate::viewport_mode::AutoCompileOnSave>().is_some_and(|s| s.0) {
+                visible_text(world, "Saving code starts a build")
+            } else { visible_text(world, "Auto-build on save is off") })
+            && visible_text(world, "No issues reported yet.")
+            && visible_text(world, "0 groups · References not checked") => {
             if !capture(world, run, "code-diagnostics-en")? { return Ok(()); }
             DiagnosticsOutside
         }
-        DiagnosticsDetails if !visible_text(world, "Code Diagnostics") => {
-            click(world, run, window, "Code");
+        DiagnosticsDetails if !visible_text(world, "Project Issues") => {
+            click(world, run, window, "Issues");
             return Ok(());
         }
-        DiagnosticsOutside if visible_text(world, "Code Diagnostics")
+        DiagnosticsOutside if visible_text(world, "Project Issues")
             && click(world, run, window, "Sculpt") => CloseDiagnostics,
-        CloseDiagnostics if visible_text(world, "Code Diagnostics") => {
+        CloseDiagnostics if visible_text(world, "Project Issues") => {
             // 以工具页切换和浮窗实际显隐为准。冷启动中被输入门丢弃的点击只能重新从原按钮发起。
             if !visible_text(world, "Puddles") {
                 click(world, run, window, "Sculpt");
                 return Ok(());
             }
-            if !click(world, run, window, "Code") { return Ok(()); }
+            if !click(world, run, window, "Issues") { return Ok(()); }
             DiagnosticsClosed
         }
         DiagnosticsClosed => {
-            if visible_text(world, "Code Diagnostics") {
-                click(world, run, window, "Code");
+            if visible_text(world, "Project Issues") {
+                click(world, run, window, "Issues");
             } else {
                 run.stage = if run.panels { Stage::BuildMenu } else { Stage::OpenDocument };
             }
@@ -213,27 +216,27 @@ pub(super) fn advance(world: &mut World, run: &mut Run, window: Entity, detail: 
             click(world, run, window, "Follow: On");
             return Ok(());
         }
-        LogWithCode if click(world, run, window, "Code") => CaptureLogWithCode,
-        CaptureLogWithCode if visible_text(world, "Code Diagnostics") && visible_text(world, "Project Log") => {
+        LogWithCode if click(world, run, window, "Issues") => CaptureLogWithCode,
+        CaptureLogWithCode if visible_text(world, "Project Issues") && visible_text(world, "Project Log") => {
             if !capture(world, run, "project-log-with-code-en")? { return Ok(()); }
             CloseLog
         }
         CaptureLogWithCode if visible_text(world, "Project Log") => {
-            click(world, run, window, "Code");
+            click(world, run, window, "Issues");
             return Ok(());
         }
         CloseLog if click(world, run, window, "Log") => CloseLogCode,
-        CloseLogCode if visible_text(world, "Code Diagnostics") => {
+        CloseLogCode if visible_text(world, "Project Issues") => {
             if visible_text(world, "Project Log") {
                 click(world, run, window, "Log");
                 return Ok(());
             }
-            if !click(world, run, window, "Code") { return Ok(()); }
+            if !click(world, run, window, "Issues") { return Ok(()); }
             LogCodeClosed
         }
         LogCodeClosed if !visible_text(world, "Project Log") => {
-            if visible_text(world, "Code Diagnostics") {
-                click(world, run, window, "Code");
+            if visible_text(world, "Project Issues") {
+                click(world, run, window, "Issues");
             } else {
                 run.stage = Stage::StopBuild;
             }

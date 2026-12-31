@@ -182,7 +182,7 @@ pub(crate) fn handle_scene_document_buttons(
     }
 }
 
-fn activate_tab(map: &feathrise_scene_content::SceneId, editor: &mut SceneEditorState, workspace: &mut PresetWorkspaceState) {
+pub(in crate::ui) fn activate_tab(map: &feathrise_scene_content::SceneId, editor: &mut SceneEditorState, workspace: &mut PresetWorkspaceState) {
     if editor.selected_scene_id.as_ref() != Some(map) {
         editor.queue_scene_transition(map.clone(), "正在切换场景标签；原文档修改会保留");
     } else {

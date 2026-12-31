@@ -9,17 +9,16 @@ use crate::viewport_mode::AutoCompileOnSave;
 use bevy::{input::mouse::MouseWheel, input_focus::InputFocus, prelude::*, ui::{InteractionDisabled, RelativeCursorPosition}};
 use feathrise_editor_core::{EditorSettings, editor_scroll_delta};
 use feathrise_editor_scene::{standalone::OpenProjectSourceLocation,
-    workbench::{WorkbenchFloatingPanels, WorkbenchHostPageState, WorkbenchModel}};
+    workbench::{WorkbenchFloatingPanels, WorkbenchHostPageState}};
 use feathrise_editor_ui::{EditorButtonClick, colors as c, localization::EditorLocale};
 
 pub(super) fn current(row: &DiagnosticRow, state: &CodeIterationState, view: &DiagnosticsOverlayState, scroll: Vec2) -> bool {
     row.revision == state.diagnostic_revision && row.window_revision == view.window_revision
-        && view.scroll == scroll && row.index.is_some_and(|index| index < state.diagnostics.len())
+        && view.scroll == scroll && row.index.is_some_and(|index| index < view.count(state))
 }
 
 pub(super) fn control(
-    mut state: ResMut<CodeIterationState>, view: Res<DiagnosticsOverlayState>,
-    model: Option<Res<WorkbenchModel>>,
+    mut state: ResMut<CodeIterationState>, mut view: ResMut<DiagnosticsOverlayState>,
     settings: Option<Res<EditorSettings>>,
     blockers: (
         Option<Res<crate::native_project_close::NativeProjectCloseState>>,
@@ -34,7 +33,12 @@ pub(super) fn control(
     panels: WorkbenchFloatingPanels, overlays: Query<(), With<DiagnosticsOverlay>>,
     closes: Query<&EditorButtonClick, With<DiagnosticsClose>>,
     rows: Query<(&DiagnosticRow, &EditorButtonClick)>,
-    mut panes: Query<(&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition), With<DiagnosticsPane>>,
+    (mut panes, mut details): (
+        Query<(&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition), With<DiagnosticsPane>>,
+        Query<(&RelativeCursorPosition, &ComputedNode, &mut ScrollPosition), (With<IssueScroll>, Without<DiagnosticsPane>)>,
+    ),
+    actions: Query<(&IssueAction, &Node, &EditorButtonClick)>,
+    mut commands: Commands,
     mut open: MessageWriter<OpenProjectSourceLocation>,
 ) {
     let (close, plugins, export, about, host_page, host_overlay) = blockers;
@@ -54,8 +58,13 @@ pub(super) fn control(
             if cursor.cursor_over() && !node.is_empty() {
                 let delta = editor_scroll_delta(settings, wheel.unit, wheel.y, ROW_HEIGHT * 3.);
                 let height = node.content_box().height() * node.inverse_scale_factor();
-                let maximum = (state.diagnostics.len() as f32 * ROW_HEIGHT - height).max(0.);
+                let maximum = (view.count(&state) as f32 * ROW_HEIGHT - height).max(0.);
                 scroll.y = (scroll.y + delta).clamp(0., maximum);
+            }
+        }
+        for (cursor, node, mut scroll) in &mut details {
+            if cursor.cursor_over() && !node.is_empty() {
+                scroll.y += editor_scroll_delta(settings, wheel.unit, wheel.y, ROW_HEIGHT);
             }
         }
     }
@@ -64,13 +73,25 @@ pub(super) fn control(
             && keys.clear_just_pressed(KeyCode::Escape);
         if escape || closes.iter().any(EditorButtonClick::is_clicked) {
             state.diagnostics_open = false;
+        } else if view.revision == Some(state.diagnostic_revision)
+            && let Some((&action, _, _)) = actions.iter().find(|(_, node, click)| node.display != Display::None && click.is_clicked()) {
+            if view.issues.action(action, &mut commands) { state.diagnostics_open = false; }
         } else {
             let scroll = panes.single().ok().map(|(_, _, scroll)| scroll.0).unwrap_or_default();
             for (row, click) in &rows {
                 if !click.is_clicked() || !current(row, &state, &view, scroll) { continue; }
-                let Some(location) = state.diagnostics[row.index.unwrap()].location.as_ref() else { continue; };
+                let index = row.index.unwrap();
+                let code = view.active_code(&state);
+                if index >= code.len() {
+                    view.issues.select(index - code.len());
+                    break;
+                }
+                let Some(location) = code[index].location.as_ref() else {
+                    view.issues.select_code(index);
+                    break;
+                };
                 open.write(OpenProjectSourceLocation {
-                    context: model.as_ref().map_or(state.source_context, |model| model.context),
+                    context: state.source_context,
                     project_root: state.project_root.clone(), path: location.path.clone(), line: location.line, column: location.column,
                 });
                 state.diagnostics_open = false;
@@ -104,10 +125,11 @@ pub(super) fn present(
     let locale_changed = *presented_locale != Some(locale);
     *presented_locale = Some(locale);
     let reset = view.revision != Some(state.diagnostic_revision);
+    let count = view.count(&state);
     let mut scroll = Vec2::ZERO;
     for (node, mut position) in &mut panes {
         let height = node.content_box().height() * node.inverse_scale_factor();
-        let maximum = (state.diagnostics.len() as f32 * ROW_HEIGHT - height).max(0.);
+        let maximum = (count as f32 * ROW_HEIGHT - height).max(0.);
         position.y = if reset { 0. } else { position.y.clamp(0., maximum) };
         scroll = position.0;
     }
@@ -119,12 +141,12 @@ pub(super) fn present(
         view.window_revision = view.window_revision.wrapping_add(1);
     }
     for mut node in &mut contents {
-        let height = px(state.diagnostics.len() as f32 * ROW_HEIGHT);
+        let height = px(count as f32 * ROW_HEIGHT);
         if node.height != height { node.height = height; }
     }
     for (entity, mut binding, mut node, mut click, mut interaction, disabled) in &mut rows {
         let index = first.saturating_add(binding.slot);
-        let next = (index < state.diagnostics.len()).then_some(index);
+        let next = (index < count).then_some(index);
         let rebind = binding.index != next || binding.revision != state.diagnostic_revision
             || binding.window_revision != view.window_revision;
         if !rebind && !locale_changed { continue; }
@@ -137,7 +159,7 @@ pub(super) fn present(
             *interaction = UiInteraction::None;
             node.display = if next.is_some() { Display::Flex } else { Display::None };
             node.top = px(index as f32 * ROW_HEIGHT);
-            let can_open = next.is_some_and(|index| state.diagnostics[index].location.is_some());
+            let can_open = next.is_some();
             if can_open == disabled {
                 if can_open { commands.entity(entity).remove::<InteractionDisabled>(); }
                 else { commands.entity(entity).insert(InteractionDisabled); }
@@ -145,10 +167,14 @@ pub(super) fn present(
         }
         for (label, mut text, mut color) in &mut labels {
             if label.slot != binding.slot { continue; }
-            let value = next.map_or_else(String::new, |index| row_text(&state.diagnostics[index], label.message, locale));
+            let code = view.active_code(&state);
+            let value = next.map_or_else(String::new, |index| match code.get(index) {
+                Some(diagnostic) => row_text(diagnostic, label.message, locale),
+                None => view.issues.caption(index - code.len(), label.message, locale),
+            });
             if text.as_str() != value { **text = value; }
             color.0 = if label.message { c::TEXT_PRIMARY } else {
-                match next.map(|index| state.diagnostics[index].level) {
+                match next.and_then(|index| code.get(index).map(|d| d.level)) {
                     Some(DiagnosticLevel::Error) => Color::srgb(0.92, 0.45, 0.40),
                     Some(DiagnosticLevel::Warning) => Color::srgb(0.87, 0.72, 0.39),
                     _ => c::TEXT_MUTED,
@@ -172,10 +198,10 @@ pub(super) fn present(
     };
     let status = locale.editor_label(status);
     for mut text in &mut statuses { if text.as_str() != status { **text = status.into(); } }
-    let footer = locale.format("diagnostics.footer", &[("count", state.diagnostics.len().to_string())]);
+    let footer = view.issues.footer(count, locale);
     for mut text in &mut footers { if text.as_str() != footer { **text = footer.clone(); } }
     for mut node in &mut empties {
-        let display = if state.diagnostics.is_empty() { Display::Flex } else { Display::None };
+        let display = if count == 0 { Display::Flex } else { Display::None };
         if node.display != display { node.display = display; }
     }
 }
@@ -183,13 +209,17 @@ pub(super) fn present(
 pub(super) fn row_text(diagnostic: &CompilerDiagnostic, message: bool, locale: EditorLocale) -> String {
     if message {
         // 诊断保留完整有界文本供数据验证；固定行只准备首段和有限字形，完整上下文仍由原终端呈现。
-        let first = diagnostic.message.lines().next().unwrap_or_default();
-        let mut end = first.len().min(1024);
-        while !first.is_char_boundary(end) { end -= 1; }
-        return if end == first.len() { first.to_owned() } else { format!("{}…", &first[..end]) };
+        return summary(&diagnostic.message);
     }
     let code = diagnostic.code.as_deref().map_or(String::new(), |code| format!(" {code}"));
     let position = diagnostic.location.as_ref().map_or_else(|| locale.text("diagnostics.no_location").into(),
         |location| format!("{}:{}:{}", location.path.display(), location.line, location.column));
     format!("{}{code} · {position}", locale.editor_label(diagnostic.level.label()))
+}
+
+pub(super) fn summary(message: &str) -> String {
+    let mut end = message.len().min(1024);
+    while !message.is_char_boundary(end) { end -= 1; }
+    let first = message[..end].lines().next().unwrap_or_default();
+    if end == message.len() { first.to_owned() } else { format!("{first}…") }
 }

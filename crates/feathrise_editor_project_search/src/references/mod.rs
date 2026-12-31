@@ -12,5 +12,4 @@ mod types;
 
 pub(super) use helpers::{accepts, in_scope, valid_target};
 pub(super) use scanner::{collect_json, match_json, scan_scene};
-pub(super) use types::PathReference;
 pub(super) use sources::scan_sources;

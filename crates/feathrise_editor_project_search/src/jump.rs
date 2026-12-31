@@ -38,6 +38,18 @@ fn session<'a>(
         .map_or(browser, |tab| tab.map_unchanged(|tab| &mut tab.search))
 }
 
+const SOURCE_CHANGED: &str = "文件在搜索后已变化，请重新检查或搜索，当前草稿已保留";
+
+fn reject_source(state: &mut AssetSearchState, hint: &str) {
+    // 首次打开的磁盘文件不在草稿快照里。回读不符时同时撤销缺失报告的定位票据。
+    if state.missing_assets {
+        state.mark_stale(hint);
+    } else {
+        state.hint = hint.into();
+        state.jump = None;
+    }
+}
+
 pub(super) fn prepare(
     editor: Res<DocumentContext>,
     gate: SearchGate,
@@ -49,7 +61,7 @@ pub(super) fn prepare(
     let Some(jump) = &state.jump else {
         return;
     };
-    if gate.followup_blocked(&editor)
+    if gate.followup_blocked(&editor, state.diagnostic)
         || documents
             .expanded
             .as_ref()
@@ -63,14 +75,12 @@ pub(super) fn prepare(
     }
     let Some(doc) = documents.current_mut().filter(|doc| doc.path == jump.path) else {
         if !documents.error.is_empty() {
-            state.hint = documents.error.clone();
-            state.jump = None;
+            reject_source(&mut state, &documents.error);
         }
         return;
     };
     if !identity_matches(&jump.identity, doc) || doc.source.get(jump.range.clone()).is_none() {
-        state.hint = "文件在搜索后已变化，请重新搜索；当前草稿已保留".into();
-        state.jump = None;
+        reject_source(&mut state, SOURCE_CHANGED);
         return;
     }
     if doc.mode != ViewMode::Edit {
@@ -95,7 +105,7 @@ pub(super) fn select(
     if state.jump.is_none() {
         return;
     }
-    if gate.followup_blocked(&editor) || focus.get().is_some()
+    if gate.followup_blocked(&editor, state.diagnostic) || focus.get().is_some()
         || inputs.iter().any(|input| input.is_composing() || input.pending_paste.is_some())
     {
         state.jump = None;
@@ -114,8 +124,11 @@ pub(super) fn select(
     if binding.key.as_ref() != Some(&doc.source_key()) {
         return;
     }
-    if text.is_composing() || text.pending_paste.is_some() || !identity_matches(&jump.identity, doc)
-    {
+    if !identity_matches(&jump.identity, doc) {
+        reject_source(&mut state, SOURCE_CHANGED);
+        return;
+    }
+    if text.is_composing() || text.pending_paste.is_some() {
         state.jump = None;
         return;
     }

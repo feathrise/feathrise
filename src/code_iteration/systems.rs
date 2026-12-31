@@ -114,7 +114,7 @@ pub(super) fn adopt_event(state: &mut super::CodeIterationState, event: Event, c
                 Err(error) => {
                     state.pending = None;
                     state.phase = Phase::Failed;
-                    state.status = format!("代码：编译失败，点击“代码”查看诊断；{error}");
+                    state.status = format!("代码：编译失败，点击“问题”查看诊断。{error}");
                 }
             }
         }

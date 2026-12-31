@@ -22,6 +22,7 @@ use super::resources::{
 use super::terrain_external::TerrainExternalChangeState; // SHA冲突转为可见“采用/覆盖”模态状态。
 use super::water_handoff::WaterFileHandoff; // 保存完成路径只编排正式交接与分帧预览回收。
 use crate::resources::SceneEditorState;
+use feathrise_editor_documents_model::project_search::SceneGlbWritten;
 
 /// 三个保存入口都等到环境拖动提交或取消后才取快照。文字焦点和右键调速不改变草稿。
 #[derive(SystemParam)]
@@ -95,6 +96,8 @@ pub(crate) struct SaveEnvironmentPublish<'w> {
 #[derive(SystemParam)]
 pub(crate) struct GlbSavePublish<'w> {
     report: Option<ResMut<'w, SceneSaveReport>>,
+    scenes: Option<Res<'w, crate::ui::scene_documents::SceneDocuments>>,
+    scene_writes: Option<ResMut<'w, Messages<SceneGlbWritten>>>,
     mesh: Option<ResMut<'w, super::mesh_edit::MeshEditState>>,
     documents: Option<ResMut<'w, crate::ui::asset_preview::DocumentState>>,
     writes: Option<ResMut<'w, crate::ui::file_manager::FileWriteReservations>>,
@@ -146,6 +149,14 @@ pub(crate) fn poll_draft_save(
     let global_environment_snapshot = save.global_environment_snapshot.take(); // 联合成功、失败或过期结果都只消费一次冻结快照。
     save.task = None;
     // 磁盘变化即使属于旧场景修订也已生效。先通知实际来源，再归还编辑权。
+    if let Ok(success) = &result
+        && success.placement_glb_hash.is_some()
+        && let Some(report) = glb.report.as_deref()
+        && let Some(main) = report.main_glb(ticket, &success.scene_id, glb.scenes.as_deref())
+        && let Some(events) = glb.scene_writes.as_deref_mut()
+    {
+        events.write(main.clone());
+    }
     if let Ok(success) = &result
         && !success.glb_deletions.removed.is_empty()
         && let Some(animation) = glb.animation.as_deref_mut()

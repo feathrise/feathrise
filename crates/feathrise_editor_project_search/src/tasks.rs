@@ -1,6 +1,7 @@
 //! 搜索任务非阻塞采用及输入身份核验；改变条件、草稿或目录不会采用迟到结果。
 
 use feathrise_editor_documents_model::session::{DocumentContext, DocumentState, source};
+use feathrise_editor_documents_model::project_search::MissingAssetReport;
 use super::{resources::AssetSearchState, types::*, worker};
 use super::workspace::ReferenceWorkspace;
 use feathrise_editor_file_manager_model::catalog::EditorAssetCatalog;
@@ -51,6 +52,7 @@ pub(super) fn drive(
     documents: Res<DocumentState>,
     mut state: ResMut<AssetSearchState>,
     mut references: Option<ResMut<ReferenceWorkspace>>,
+    report: Option<Res<MissingAssetReport>>,
 ) {
     advance(state.reborrow(), &editor, &catalog, &documents);
     if let Some(tab) = references.as_mut() {
@@ -61,11 +63,11 @@ pub(super) fn drive(
             return;
         }
         if center.pending.is_some() {
-            start(center);
+            start(center, None);
             return;
         }
     }
-    start(state.reborrow());
+    start(state.reborrow(), report.as_deref());
 }
 
 fn advance(
@@ -74,23 +76,24 @@ fn advance(
     catalog: &EditorAssetCatalog,
     documents: &DocumentState,
 ) {
+    let context = catalog.hosted_source.as_ref().map(|source| source.0);
     let stale = state
         .pending
         .as_ref()
         .or(state.running.as_ref())
         .filter(|request| request.ticket == state.ticket)
         .is_some_and(|request| {
-            request.root != documents.root
+            request.root != documents.root || request.context != context
                 || (!request.references && state.current_folder && request.folder.as_str() != state.host_folder.as_deref().unwrap_or(&catalog.current_folder))
                 || !request_drafts_current(request, documents)
         })
         || state.current().is_some_and(|result| {
-            result.root != documents.root
+            result.root != documents.root || result.context != context
                 || (!result.references && state.current_folder && result.folder.as_str() != state.host_folder.as_deref().unwrap_or(&catalog.current_folder))
                 || !drafts_current(&result.drafts, documents)
         });
     if stale {
-        state.invalidate("文档或目录已变化，请重新搜索或查找引用");
+        state.mark_stale("文档或目录已变化，请重新搜索或查找引用");
     }
     if (!editor.open || editor.close_requested)
         && (state.reference_requested || state.pending.is_some()
@@ -147,13 +150,18 @@ fn advance(
     }
 }
 
-fn start(mut state: Mut<AssetSearchState>) {
+fn start(mut state: Mut<AssetSearchState>, report: Option<&MissingAssetReport>) {
     if state.task.is_none()
         && state.pending.is_some()
-        && let Some(request) = state.pending.take()
+        && let Some(mut request) = state.pending.take()
     {
         let retired = state.result.take();
         state.running = Some(request.clone());
+        if request.missing_assets && let Some(report) = report
+            && report.root == request.root && report.context == request.context
+        {
+            request.previous_issues = report.rows.clone();
+        }
         state.task = Some(IoTaskPool::get().spawn(worker::run(request, retired)));
     }
 }

@@ -95,12 +95,19 @@ impl SceneSaveReport {
             self.plans.observe_global(SaveKind::Scene, revision, ticket, SaveState::Running);
         }
         let batch = Arc::new(SceneBatchReport {
-            document, global, sparse, running: OnceLock::new(), finished: OnceLock::new(),
+            document, global, sparse, main: OnceLock::new(), running: OnceLock::new(), finished: OnceLock::new(),
         });
         self.waiting = None;
         self.latest = None;
         self.active = Some(batch.clone());
         batch
+    }
+
+    /// 取原事务冻结的资产根和相对路径。允许同会话的新修订，拒绝同名场景关闭重开前的旧票。
+    pub(super) fn main_glb(&self, ticket: u64, scene: &SceneId, docs: Option<&SceneDocuments>) -> Option<&super::SceneGlbWritten> {
+        let batch = self.active.as_ref()?;
+        if batch.document != scene_document(scene, docs, batch.document.revision, ticket) { return None; }
+        batch.main.get()
     }
 
     /// 已过期的批次仍可能完成磁盘替换，但不能把本次正式交接或新会话的成功授予它。
@@ -196,6 +203,7 @@ pub(super) struct SceneBatchReport {
     document: SaveDocument,
     global: Option<u64>,
     sparse: Option<SaveFile>,
+    main: OnceLock<super::SceneGlbWritten>,
     running: OnceLock<Files>,
     finished: OnceLock<Outcome>,
 }
@@ -233,6 +241,7 @@ impl SceneBatchReport {
             row.state = SaveState::Running;
             files.push(row);
         }
+        let _ = self.main.set(super::SceneGlbWritten { root: batch.root.to_owned(), source: draft.placements_path() });
         let _ = self.running.set(files.into());
     }
 

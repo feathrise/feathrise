@@ -31,7 +31,7 @@ mod interaction; // 对选中场景或图元执行预览并复制完整引用。
 mod loading; // 图片与Scene0选择、异步状态和离屏视图生命周期。
 pub(crate) mod compatible_texture; // UI与缩略图PBR共用的二维采样契约和后台数值可视化。
 mod messages;
-mod opening; // 列表和缩略图双击都按路径打开/激活多文件标签。
+pub(in crate::ui) mod opening; // 列表、缩略图和问题来源共用文件标签。
 pub(crate) mod documents; // 文本、源码、配置与Markdown连续排版，共用整篇草稿和显式受检保存。
 pub(crate) mod gltf_tree; // 中央 GLB 标签的左栏结构，数据只读并在后台解析。
 pub(in crate::ui) mod humanoid;

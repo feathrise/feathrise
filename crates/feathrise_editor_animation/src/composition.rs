@@ -9,6 +9,7 @@ use feathrise_editor_animation_model::retarget::{Plan, sdk::{Mapping, RootChain}
 use std::{collections::{HashMap, HashSet}, sync::{Arc, Weak, atomic::{AtomicBool, Ordering}}};
 
 mod panel;
+pub use panel::{GlbHealth, GlbHealthAction};
 pub(crate) use panel::{finish_export, start_export};
 #[cfg(test)]
 mod import_tests;

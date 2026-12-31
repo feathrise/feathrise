@@ -3,6 +3,7 @@
 pub(crate) mod evidence;
 mod assets;
 mod asset_references;
+mod issues;
 mod blender;
 mod project_rules;
 mod wheel;
@@ -42,6 +43,7 @@ const MOVED_ASSET: &str = "整理目标/move-me.glb";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Stage {
+    Issues(issues::Step),
     OpenSource, FixedSelection, FixedBlankContext, FixedBlankEscape, FixedBlankCopy, FixedBlankVerify,
     FixedEntry, FixedRootReady, EnterAssets, EnterSource, SourceReady, BlenderMenu, BlenderRoot, BlenderWait,
     ReferenceMenu(ReferenceSample), ReferenceResults(ReferenceSample), CloseReferences,
@@ -126,11 +128,14 @@ pub fn install(app: &mut App, work: PathBuf, project: PathBuf) -> Result<(), Str
     let project = crate::ui::external_files::platform_path(&project);
     let reopen = std::env::var("FEATHRISE_FILE_INPUT_REOPEN_VALIDATION").as_deref() == Ok("1");
     let work = if reopen { work.join("input-reopen") } else { work };
+    let stage = if std::env::var("FEATHRISE_FILE_MANAGER_ISSUES_PROBE").as_deref() == Ok("1") {
+        Stage::Issues(issues::begin(app, reopen))
+    } else if reopen { Stage::ReopenWheel } else { Stage::OpenSource };
     let now = Instant::now();
     app.insert_resource(Run {
         source: project.join("assets/整理来源"), destination: project.join("assets/整理目标"), work, project,
         source_window: None, target_window: None, started: now, stage_started: now,
-        stage: if reopen { Stage::ReopenWheel } else { Stage::OpenSource },
+        stage,
         click: None, first_directory_click: false, second_directory_click_at: None,
         right: None, menu_step: 0, pointer: None, drag: None, typed: 0, receipt: 0,
         cancel_sources: FileSources::default(), rect_before: None, restored: None,
@@ -198,6 +203,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<Option<Stage>, String> {
     let source = run.source_window.unwrap_or(0);
     let target = run.target_window.unwrap_or(0);
     let next = match run.stage {
+        Stage::Issues(step) => return issues::advance(world, run, window, step),
         Stage::OpenSource => {
             if !world.get_resource::<SceneEditorState>().is_some_and(|editor| editor.open && editor.pending_scene_transition.is_none())
                 || !world.contains_resource::<FileManagerState>() { return Ok(None); }

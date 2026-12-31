@@ -121,7 +121,9 @@ impl TabWriter<'_, '_> {
         let row = match self.list.rows.entry(key) {
             Entry::Vacant(entry) => {
                 let (activate, close) = actions();
-                let entities = spawn_tab(self.parent, self.font, &caption(), activate, close, active, confirm);
+                // 新外框先不挂父，sync 统一按顺序挂入标签组。若先挂到滚动宿主，已有子项的
+                // replace_children 会跳过旧父移除钩子，导致宿主和标签组都参与这张标签的布局。
+                let entities = spawn_tab(&mut self.parent.commands(), self.font, &caption(), activate, close, active, confirm);
                 entry.insert(Row { entities, name: name.to_owned(), locale, dirty, active, confirm, seen: false })
             }
             Entry::Occupied(entry) => {

@@ -1,7 +1,7 @@
 //! 选区依赖、整份 GLB 体检与清理预览共用文档工作槽、结果页与树定位。翻页只读一项和一处使用者。
 
 use super::{view::{button, wrap}, *};
-use crate::resources::{AnimationDocumentVersion, CleanupReferences, DependencyReport, InspectionReport};
+use crate::resources::{AnimationDocumentVersion, CleanupReferences, DependencyReport, HealthFile, InspectionReport};
 use bevy::tasks::AsyncComputeTaskPool;
 use feathrise_editor_animation_model::{
     data::GlbResourceId, media::{AssetPreviewContent, AssetPreviewPhase}, request::RevealGlbResource,
@@ -15,6 +15,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub(super) enum Action { Open, Health, Cleanup, ConfirmCleanup, Previous, Next, PreviousUser, NextUser, Locate, Close }
 
 mod cleanup;
+mod health;
+pub use health::{GlbHealth, GlbHealthAction};
+pub(super) use health::act_on_health;
 #[cfg(test)]
 mod cleanup_tests;
 pub(super) use cleanup::can_clean;
@@ -76,14 +79,14 @@ impl Inspection {
     }
 
     fn row(&self) -> Option<&crate::data::GlbDependency> {
-        let InspectionReport::Dependencies(report) = self.report.as_ref()? else { return None; };
+        let InspectionReport::Dependencies(report, _) = self.report.as_ref()? else { return None; };
         let row = self.page.checked_sub(report.data.issues.len())?;
         report.data.resources.get(*report.rows.get(row)?)
     }
 
     fn location(&self) -> Option<GlbResourceId> {
         let report = match self.report.as_ref()? {
-            InspectionReport::Dependencies(report) => report,
+            InspectionReport::Dependencies(report, _) => report,
             InspectionReport::Cleanup(review) => {
                 // 确认前定位原行，采用后已删除的编号不能再指向新占位者。
                 let row = cleanup::row(review, self.page)?;
@@ -99,8 +102,7 @@ impl Inspection {
             let row = self.row()?;
             row.users.get(self.user).map_or(row.id, |usage| usage.owner)
         };
-        matches!(owner.kind, "nodes" | "animations" | "meshes" | "skins" | "materials"
-            | "textures" | "images" | "cameras").then_some(owner)
+        health::locatable(owner).then_some(owner)
     }
 
     fn can(&self, action: Action) -> bool {
@@ -113,7 +115,7 @@ impl Inspection {
                 && self.references == Some(Ok(())),
             Action::Previous => self.page > 0,
             Action::Next => self.page + 1 < match report {
-                InspectionReport::Dependencies(r) => r.rows.len() + r.data.issues.len(),
+                InspectionReport::Dependencies(r, _) => r.rows.len() + r.data.issues.len(),
                 InspectionReport::Cleanup(r) => r.preview.removed.len() + r.preview.renumbered.len(),
             },
             Action::PreviousUser => self.user > 0,
@@ -124,7 +126,7 @@ impl Inspection {
 
     fn caption(&self, locale: EditorLocale) -> String {
         let report = match &self.report {
-            Some(InspectionReport::Dependencies(report)) => report,
+            Some(InspectionReport::Dependencies(report, _)) => report,
             Some(InspectionReport::Cleanup(review)) => return cleanup::caption(self, review, locale),
             None => return locale.text(match self.request {
                 Action::Cleanup => "animation.cleanup.running",
@@ -138,7 +140,7 @@ impl Inspection {
                 return locale.text("animation.deps.preview_failed").to_owned();
             }
             let mut summary = locale.format("animation.deps.health_summary", &[
-                ("resources", report.data.resources.len().to_string()), ("issues", issues.len().to_string()),
+                ("resources", report.resource_count.to_string()), ("issues", issues.len().to_string()),
             ]);
             // 预览器与作者文档有不同的加载边界。保留能读到的问题，不能把加载失败显示成体检合格。
             if self.preview_failed || issues.is_empty() {
@@ -208,12 +210,15 @@ fn inspect(doc: &AnimationDocument, spans: Option<&[ContentSpan]>, root: &Path, 
     let Some(spans) = spans else {
         if cancel.load(Ordering::Acquire) { return Err("GLB 资源操作已取消".into()); }
         let check = |glb: &crate::data::GlbStructure| glb.resource_dependencies_in(Some(root), cancel);
-        let data = if doc.read_only { check(doc.source_structure())? } else { doc.inspect_structure(check)? };
+        let mut data = if doc.read_only { check(doc.source_structure())? } else { doc.inspect_structure(check)? };
         // 非 GLB 输入也能被作者读取器降级为只读。没有任何可定位的问题时仍须说明降级原因。
         if doc.read_only && data.issues.is_empty() {
             return Err(doc.warnings.first().cloned().unwrap_or_else(|| "GLB 加载失败，无法检查。请重新加载文件。".into()));
         }
-        return Ok(DependencyReport { data, rows: Vec::new(), selected: 0 });
+        let groups = health::groups(&data, cancel)?;
+        let resource_count = data.resources.len();
+        data.resources = Vec::new();
+        return Ok(DependencyReport { data, resource_count, groups, rows: Vec::new(), selected: 0 });
     };
     // 稳定动画编号只在文档工作槽内转换。依赖检查与复制、另存使用同一份完整选区。
     let rows = doc.tree_rows_checked(spans, || cancel.load(Ordering::Acquire))?;
@@ -222,7 +227,7 @@ fn inspect(doc: &AnimationDocument, spans: Option<&[ContentSpan]>, root: &Path, 
     let mut rows: Vec<_> = data.resources.iter().enumerate().filter_map(|(i, r)| r.selected.then_some(i)).collect();
     let selected = rows.len();
     rows.extend(data.resources.iter().enumerate().filter_map(|(i, r)| (r.included && !r.selected).then_some(i)));
-    Ok(DependencyReport { data, rows, selected })
+    Ok(DependencyReport { resource_count: data.resources.len(), data, groups: Vec::new(), rows, selected })
 }
 
 pub(super) fn input(action: Action, panel: &mut State, state: &mut AnimationEditorState,
@@ -282,9 +287,15 @@ pub(super) fn input(action: Action, panel: &mut State, state: &mut AnimationEdit
     let cancel = Arc::new(AtomicBool::new(false));
     let generation = generation(state);
     let root = project.asset_root.clone();
+    let version = AnimationDocumentVersion::capture(session);
+    let health = (action == Action::Health).then(|| {
+        let previous = panel.health.as_ref().filter(|old| old.project == project)
+            .map(|old| old.files.clone()).unwrap_or_default();
+        (previous, path.clone(), version.cursor)
+    });
     panel.inspection = Some(Inspection {
         request: action, applied: false, requires_references: false, references: None, preview_failed: false,
-        version: AnimationDocumentVersion::capture(session), project, revision: selection.revision,
+        version, project, revision: selection.revision,
         generation, target, tab: preview.selected_tab, cancel: cancel.clone(), report: None, page: 0, user: 0,
     });
     panel.show_feedback = false;
@@ -292,7 +303,12 @@ pub(super) fn input(action: Action, panel: &mut State, state: &mut AnimationEdit
         TaskResult::Dependencies(if let Some(source) = source {
             cleanup::inspect(&doc, source, &root, &cancel)
         } else {
-            inspect(&doc, spans.as_deref(), &root, &cancel).map(InspectionReport::Dependencies)
+            inspect(&doc, spans.as_deref(), &root, &cancel).map(Arc::new).and_then(|report| {
+                let files = if let Some((previous, path, cursor)) = health {
+                    health::merge(&previous, HealthFile { path, generation, cursor, report: report.clone(), end: 0 }, &cancel)?
+                } else { Arc::default() };
+                Ok(InspectionReport::Dependencies(report, files))
+            })
         })
     }) });
     Ok(())
@@ -307,6 +323,7 @@ pub(super) fn close(panel: &mut State, retirement: Option<&mut AuthoringRetireme
 
 /// 任务归还前不释放文档信用。发起后换选区、重开同路径、热重载或取消时，整份结果随旧版本退役。
 pub(super) fn poll(mut panel: ResMut<State>, mut state: ResMut<AnimationEditorState>,
+    mut commands: Commands,
     context: AnimationContext, preview: Res<AssetPreviewState>, selection: Res<GlbTreeSelection>,
     media: Res<AssetPreviewWorkspace>,
     mut references: Option<ResMut<CleanupReferences>>,
@@ -339,12 +356,20 @@ pub(super) fn poll(mut panel: ResMut<State>, mut state: ResMut<AnimationEditorSt
     }
     if state.ready_dependencies.is_none() { return; }
     let Some(result) = state.ready_dependencies.take() else { return; };
+    let panel = &mut *panel;
     let Some(view) = panel.inspection.as_mut() else {
         if let Some(retirement) = retirement.as_deref_mut() { retirement.push(result); }
         return;
     };
     match result {
         Ok(report) => {
+            // 只有当前整份检查的成功回执才能替换问题列表。关闭或取消只会撤回旧定位资格。
+            if view.request == Action::Health && let InspectionReport::Dependencies(_, files) = &report {
+                let health = GlbHealth::from_view(view, files.clone());
+                if let Some(old) = panel.health.replace(health.clone())
+                    && let Some(retire) = retirement.as_deref_mut() { retire.push(old); }
+                commands.insert_resource(health);
+            }
             if let InspectionReport::Cleanup(review) = &report && review.preview.candidate.is_some() {
                 view.references = None;
                 if let Some(references) = references.as_deref_mut() {
@@ -359,7 +384,7 @@ pub(super) fn poll(mut panel: ResMut<State>, mut state: ResMut<AnimationEditorSt
         }
         Err(error) => {
             let whole_file = view.request == Action::Health;
-            close(&mut panel, retirement.as_deref_mut());
+            close(panel, retirement.as_deref_mut());
             panel.show_feedback = true;
             state.status = if whole_file { format!("整份 GLB 检查未完成。{error}") } else { error };
         }
@@ -501,14 +526,21 @@ mod tests {
         {
             let mut panel = app.world_mut().resource_mut::<State>();
             let view = panel.inspection.as_mut().unwrap();
-            assert!(view.request == Action::Health && matches!(&view.report, Some(InspectionReport::Dependencies(r)) if r.rows.is_empty()));
+            assert!(view.request == Action::Health && matches!(&view.report, Some(InspectionReport::Dependencies(r, _)) if r.rows.is_empty()));
             view.preview_failed = true;
             let locale = EditorLocale::default();
             let text = view.caption(locale);
             assert!(text.contains(locale.text("animation.deps.preview_failed")) && !text.contains(locale.text("animation.deps.no_issues")));
             assert!(!text.contains("1 / 0"));
         }
+        let projected = app.world().resource::<GlbHealth>().clone();
+        assert!(projected.current());
+        let current = projected.files.last().unwrap();
+        assert_eq!(current.path, path);
+        let view = app.world().resource::<State>().inspection.as_ref().unwrap();
+        assert!(matches!(&view.report, Some(InspectionReport::Dependencies(r, _)) if Arc::ptr_eq(r, &current.report)));
         command(&mut app, Action::Close);
+        assert!(!projected.current(), "关闭原检查必须撤销问题面板的旧定位资格");
         let session = app.world().resource::<AnimationEditorState>().current().unwrap();
         assert!(version.matches(session) && session.history.is_empty() && !session.dirty());
         let invalid = dir.0.join("invalid.glb");

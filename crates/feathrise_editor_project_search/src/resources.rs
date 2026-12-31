@@ -1,6 +1,7 @@
 //! 搜索会话的输入、快照与结果；后台统一等旧任务真正结束再启动下一项。
 
 use super::types::*;
+use feathrise_editor_documents_model::project_search::SearchIntent;
 use feathrise_editor_scene_model::external_files::{ExternalEditor, ExternalEditors};
 use bevy::{prelude::*, tasks::Task};
 use std::sync::{
@@ -23,12 +24,15 @@ pub struct AssetSearchState {
     pub reference_target: Option<String>,
     pub missing_assets: bool,
     pub(super) reference_requested: bool, // 两类路径查询等鼠标释放、候选与粘贴确认后再冻结草稿。
+    pub(super) diagnostic: bool, // 问题浮窗已受理的只读工作，不再读取鼠标手势。
+    pub(super) diagnostic_context: Option<u64>, // 仅绑定问题面板等待输入确认的复查请求。
     pub(super) reference_root: Option<std::path::PathBuf>, // 排队期间换根不能将旧目标用于另一资产目录。
     pub ticket: u64,
     pub(super) pending: Option<SearchRequest>,
     pub(super) running: Option<SearchRequest>,
     pub(super) task: Option<Task<SearchResult>>,
     pub result: Option<Arc<SearchResult>>,
+    pub(super) stale: bool,
     pub(super) jump: Option<PendingJump>,
     pub(super) reveal: Option<JumpReveal>,
     pub(super) wheel_owned: bool,
@@ -51,12 +55,15 @@ impl Default for AssetSearchState {
             reference_target: None,
             missing_assets: false,
             reference_requested: false,
+            diagnostic: false,
+            diagnostic_context: None,
             reference_root: None,
             ticket: 0,
             pending: None,
             running: None,
             task: None,
             result: None,
+            stale: false,
             jump: None,
             reveal: None,
             wheel_owned: false,
@@ -133,7 +140,28 @@ impl AssetSearchState {
                 && result.references == self.path_query() && result.missing_assets == self.missing_assets)
     }
 
+    /// 文件栏和问题面板共用同一打开回执及正文身份复核，二进制场景不能进入文本定位。
+    pub(super) fn open_hit(&mut self, intent: &mut SearchIntent, center: bool, file: usize, hit: usize) {
+        let Some(result) = self.current() else { return; };
+        let file = &result.files[file];
+        if matches!(file.identity, ContentIdentity::SceneGlb | ContentIdentity::ProjectSource(_)) { return; }
+        intent.open = Some((file.path.clone(), center));
+        self.jump = Some(PendingJump {
+            path: file.path.clone(),
+            identity: file.identity.clone(),
+            range: file.hits[hit].range.clone(),
+        });
+    }
+
+    pub(super) fn mark_stale(&mut self, hint: &str) {
+        self.invalidate(hint);
+        self.stale = true;
+    }
+
     pub(super) fn invalidate(&mut self, hint: &str) {
+        self.stale = false;
+        self.diagnostic = false;
+        self.diagnostic_context = None;
         self.ticket = self.ticket.wrapping_add(1);
         if let Some(request) = &self.running {
             request.cancel.store(true, Ordering::Relaxed);

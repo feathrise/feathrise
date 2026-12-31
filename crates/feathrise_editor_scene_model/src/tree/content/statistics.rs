@@ -87,6 +87,9 @@ pub(super) fn parse_directory(bytes: impl std::io::Read, cancel: &AtomicBool) ->
 }
 
 impl DiskSummary {
+    /// 文件树和引用诊断须来自同一份 JSON。复用建树时的摘要，不能在主帧重读目录。
+    pub fn matches_json(&self, digest: &[u8; 32]) -> bool { &self.digest == digest }
+
     pub(super) fn new(bytes: &[u8], document: &Document, cancel: &AtomicBool) -> Result<Self, String> {
         let digest = digest(bytes, cancel)?;
         let result = summarize(document, cancel).map_err(summary_error);
@@ -105,7 +108,7 @@ pub fn model_statistics(
     bytes: &[u8], cached: Option<&DiskSummary>, cancel: &AtomicBool,
 ) -> Result<ModelStatistics, String> {
     active(cancel)?;
-    if let Some(summary) = cached && digest(bytes, cancel)? == summary.digest {
+    if let Some(summary) = cached && summary.matches_json(&digest(bytes, cancel)?) {
         active(cancel)?;
         return summary.result.clone();
     }

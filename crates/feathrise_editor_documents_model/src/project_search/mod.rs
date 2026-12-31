@@ -1,8 +1,10 @@
-//! 搜索插件与工作台交换的可见状态和当帧意图。任务、结果、历史及票据留在搜索插件。
+//! 搜索插件向工作台提供可见状态、只读问题和当帧意图。任务与可编辑会话留在搜索插件。
 mod messages;
 mod resources;
-pub use messages::OpenAssetReferences;
+mod types;
+pub use messages::{CheckMissingAssets, LocateMissingAsset, OpenAssetReferences, SceneGlbWritten};
 pub use resources::*;
+pub use types::*;
 use bevy::prelude::*;
 use feathrise_editor_core::PresetWorkspaceTab;
 
