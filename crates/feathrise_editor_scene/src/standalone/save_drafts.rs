@@ -1,5 +1,6 @@
 //! 保存前退出专项。只在宿主核过归属的中性工程中投递原作者请求，重开进程只读。
 
+use super::scene_tree::history;
 use crate::{
     authoring::EditorAuthoringSession,
     resources::SceneEditorState,
@@ -28,6 +29,7 @@ enum Phase {
     #[default]
     Scene,
     Placing(author::AuthorProbe),
+    BatchLod,
     Model,
     Clip(Arc<AnimationDocument>),
     Text,
@@ -38,15 +40,16 @@ enum Phase {
 #[derive(Resource, Default)]
 struct Run {
     phase: Phase,
+    batch_lod: bool,
     reopen: Option<bool>,
     scene: Option<SceneSaveWait>,
     model: Option<AnimationDocumentVersion>,
 }
 
 /// 只启用有界场景与文本探针，不安装常驻视口输入或通用保存驱动。
-pub fn install(app: &mut App) {
+pub fn install(app: &mut App, batch_lod: bool) {
     super::install_locale_document_probe(app);
-    app.insert_resource(author::Installed).init_resource::<Run>();
+    app.insert_resource(author::Installed).insert_resource(Run { batch_lod, ..default() });
 }
 
 /// 宿主通过原场景入口打开 M1-SAMPLE 后逐帧调用。切到文件期间场景相机会暂停。
@@ -89,9 +92,19 @@ impl Run {
                     {
                         return Err("保存前退出专项需要未编辑的样例场景".into());
                     }
-                    author::request_cuboid(world, POSITION)?;
-                    self.phase = Phase::Placing(before);
+                    if self.batch_lod {
+                        history::begin(world, true)?;
+                        self.phase = Phase::BatchLod;
+                    } else {
+                        author::request_cuboid(world, POSITION)?;
+                        self.phase = Phase::Placing(before);
+                    }
                 }
+            }
+            Phase::BatchLod => {
+                if history::advance(world)?.is_none() { return Ok(false); }
+                reveal_asset(world, MODEL)?;
+                self.phase = Phase::Model;
             }
             Phase::Placing(before) => {
                 let current = author::probe(world)?;
@@ -211,6 +224,10 @@ pub fn observe(world: &World) -> Result<Value, String> {
     let wait = run.scene.as_ref().ok_or("场景初始身份丢失")?;
     let draft = session.draft.as_ref().ok_or("场景会话已丢失")?;
     let mut scene = serde_json::to_value(&current).map_err(|e| e.to_string())?;
+    // 多选只改显示 LOD，常规摆放探针里的 ID 和坐标无法识别丢稿或锁定项被改。
+    if run.batch_lod {
+        scene["recovery"] = super::recovery_author_snapshot(world).ok_or("缺少本轮多选草稿与历史快照")?;
+    }
     scene["scene_id"] = json!(draft.scene_id.as_str());
     scene["path"] = json!(draft.placements_path());
     scene["disk_sha256"] = json!(draft.placement_glb_hash);
@@ -281,7 +298,7 @@ mod tests {
     fn save_drafts_requires_install_and_cannot_edit_in_reopen_mode() {
         let mut app = App::new();
         assert!(step(app.world_mut(), false).is_err());
-        install(&mut app);
+        install(&mut app, false);
         assert!(step(app.world_mut(), true).unwrap().is_none());
         assert!(step(app.world_mut(), false).is_err());
         assert!(observe(app.world()).is_err());

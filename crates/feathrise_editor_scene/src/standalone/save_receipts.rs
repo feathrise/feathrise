@@ -41,7 +41,9 @@ pub(crate) fn scene_save_files(world: &World, key: &str, revision: u64, ticket: 
         let valid = if Some(&row.path) == height.as_ref() {
             let expected = height_ticket.ok_or("本次保存不应写入稀疏高度清单")?;
             ground = true;
-            row.document.kind == doc.kind && row.document.key == doc.key && row.document.revision == revision
+            // 两笔请求的票号可以不同，但地基和场景必须来自同一作者会话。
+            row.document.owner == doc.owner && row.document.kind == doc.kind
+                && row.document.key == doc.key && row.document.revision == revision
                 && row.document.ticket == expected && row.state == SaveState::Written
         } else { &row.document == doc };
         if !valid || row.operation != SaveOperation::Write {

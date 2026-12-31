@@ -6,6 +6,7 @@ use feathrise_scene_content::{
 };
 use sha2::{Digest, Sha256};
 
+const FIXTURE_IDS: [&str; 4] = ["sample-model", "chest-0", "chest-1", "chest-2"];
 const PLACEMENTS: &str = "scenes/M1-SAMPLE/placements.scene_placements.json";
 
 /// 父进程作为外部编辑者，只替换本轮文本。复用已存在的写入许可复核，不能截断或跟随链接改写原件。
@@ -32,13 +33,25 @@ fn text_matches(text: &Value, source: &str, disk: &str, dirty: bool) -> bool {
 /// 退出码或运行时的就绪截图单独都不够，必须是原作者进程在本次游戏退出后重读的草稿。
 pub(super) fn live_after_game(first: &Value, live: &Value, game: &Value, mut launch: Value) -> Result<(), String> {
     let author = &first["launch"];
-    // verify_game 已逐文件复算来源。还要确认包含本轮的摆放文件，实际运行没有采用未保存立方体。
-    if !game["source"]["files"].as_array().is_some_and(|files| files.iter().any(|f| f["path"] == PLACEMENTS))
-        || !matches!(game["placement_instances"].as_array().map(Vec::as_slice), Some([p]) if p["id"] == "sample-model")
-    {
-        return Err("独立游戏没有从原始摆放文件运行唯一的已保存模型".into());
+    // V1 的未保存立方体不能进游戏；T7 的三只宝箱已在主 GLB 中，运行时实例顺序不固定。
+    let batch = author["batch_lod"].as_bool().ok_or("缺少本轮场景编辑类型")?;
+    let ids = if batch { &FIXTURE_IDS[..] } else { &FIXTURE_IDS[..1] };
+    let path = if batch { fixture::SAMPLE_SCENE_GLB } else { PLACEMENTS };
+    let files = game["source"]["files"].as_array().ok_or("独立游戏缺少源文件指纹")?;
+    let mut sources = files.iter().filter(|f| f["path"] == PLACEMENTS || f["path"] == fixture::SAMPLE_SCENE_GLB);
+    let source = sources.next().ok_or("独立游戏没有读取本轮摆放文件")?;
+    if source["path"] != path || sources.next().is_some()
+        || batch && (!source["sha256"].is_string() || source["sha256"] != first["current"]["scene"]["disk_sha256"])
+        || !game["placement_instances"].as_array().is_some_and(|rows| rows.len() == ids.len()
+            && ids.iter().all(|&id| rows.iter().any(|row| row["id"] == id))) {
+        return Err("独立游戏的摆放来源或实际实例与已保存夹具不符".into());
     }
-    if game["interrupt"] != launch || game["scene_id"] != "M1-SAMPLE"
+    // Job 可能含控制台宿主。身份沿用启动时的根进程记录，退出后才要求活动计数为零。
+    if author["mode"] != "game-exit" || author["reopen"] != false
+        || launch["pid"].as_u64().is_none_or(|pid| pid == 0 || author["pid"] == pid)
+        || launch["created_filetime"].as_u64().is_none_or(|time| time == 0)
+        || launch["executable"].as_str().is_none_or(str::is_empty)
+        || game["interrupt"] != launch || game["scene_id"] != "M1-SAMPLE"
         || launch["scene_id"] != game["scene_id"] || launch["parent_pid"] != author["pid"]
         || ["project_id", "project_root", "nonce"].iter().any(|&key| launch[key] != author[key])
         || live["launch"] != *author || live["drafts"] != first["current"] {
@@ -50,6 +63,36 @@ pub(super) fn live_after_game(first: &Value, live: &Value, game: &Value, mut lau
     Ok(())
 }
 
+/// 由父进程独立从初值推导应有结果，逐字段核对未选民居、锁定宝箱、碰撞和组件。
+fn batch_lod(first: &Value, second: &Value, before: &Hashes) -> Result<(), String> {
+    use feathrise_scene_content::{MeshLodMode, ScenePlacementRecord};
+    let baseline = &first["initial_scene"]["placements"];
+    let mut expected: Vec<ScenePlacementRecord> = serde_json::from_value(baseline.clone()).map_err(|e| e.to_string())?;
+    if expected.iter().map(|r| r.id.as_str()).ne(FIXTURE_IDS)
+        || !expected[3].editor.locked {
+        return Err("多选退出缺少原始民居和三只宝箱".into());
+    }
+    for record in &mut expected[1..=2] {
+        let lod = record.mesh_lod.get_or_insert_default();
+        if record.editor.locked || lod.display == MeshLodMode::Disabled {
+            return Err("两只可写宝箱必须都发生显示 LOD 变更".into());
+        }
+        lod.display = MeshLodMode::Disabled;
+    }
+    let hash = before.get(Path::new(fixture::SAMPLE_SCENE_GLB)).ok_or("缺少原始场景 GLB")?;
+    let pending = &first["current"]["scene"];
+    let loaded = &second["current"]["scene"];
+    if [pending, loaded].iter().any(|s| s["path"] != fixture::SAMPLE_SCENE_GLB || s["disk_sha256"] != hash.as_str()
+        || ["revision", "undo_len", "redo_len"].iter().any(|&key| s["recovery"][key] != s[key]))
+        || pending["recovery"]["author"]["placements"] != json!(expected)
+        || !pending["recovery"]["undo_tail"]["kind"].is_string()
+        || second["initial_scene"]["placements"] != *baseline
+        || loaded["recovery"]["author"]["placements"] != *baseline {
+        return Err("多选草稿或重开后的完整摆放与原场景 GLB 不符".into());
+    }
+    Ok(())
+}
+
 pub(super) fn drafts(first: &Value, second: &Value, mode: &str, before: &Hashes) -> Result<Value, String> {
     let pending = &first["current"];
     let loaded = &second["current"];
@@ -57,21 +100,30 @@ pub(super) fn drafts(first: &Value, second: &Value, mode: &str, before: &Hashes)
     let placements: Vec<_> = base.iter().map(|p| json!({"id":p["id"],"translation":p["translation"]})).collect();
     let path = pending["scene"]["path"].as_str().ok_or("场景草稿没有文件身份")?;
     let original = before.get(Path::new(MODEL)).ok_or("缺少原独立 GLB")?;
-    // 旧 JSON 入口没有 GLB 字节身份，按目录实读散列、原始摆放和当前所有者联合核对。
-    if path != PLACEMENTS || !before.contains_key(Path::new(path))
-        || loaded["scene"]["path"] != path || [pending, loaded].iter().any(|v|
-            v["scene"]["scene_id"] != "M1-SAMPLE" || !v["scene"]["disk_sha256"].is_null()
+    let batch = first["launch"]["batch_lod"].as_bool().ok_or("缺少场景编辑类型")?;
+    if second["launch"]["batch_lod"] != batch || first["launch"]["reopen"] != false || second["launch"]["reopen"] != true
+        || first["launch"]["mode"] != mode || second["launch"]["mode"] != mode {
+        return Err("首次编辑和重开没有使用同一工况".into());
+    }
+    if batch {
+        batch_lod(first, second, before)?;
+    } else if path != PLACEMENTS || !before.contains_key(Path::new(path)) || loaded["scene"]["path"] != path
+        || [pending, loaded].iter().any(|v| !v["scene"]["disk_sha256"].is_null())
+        || !pending["scene"]["placements"].as_array().is_some_and(|items| {
+            items.starts_with(&placements) && items.len() == placements.len() + 1
+                && items.last().is_some_and(|p| p["id"].is_string() && p["id"] == pending["scene"]["last_added_id"]
+                    && p["translation"] == json!([7.,1.,-2.]))
+        }) {
+        return Err("旧 JSON 场景来源不符或未在指定坐标追加一次摆放".into());
+    }
+    if [pending, loaded].iter().any(|v| v["scene"]["scene_id"] != "M1-SAMPLE"
             || v["scene"]["same_session"] != true || v["scene"]["save_advanced"] != false
             || v["scene"]["redo_len"] != 0 || v["glb"]["path"] != MODEL
             || v["glb"]["same_document"] != true || v["glb"]["source_changed"] != false
             || v["glb"]["saved_cursor"] != 0 || v["glb"]["disk_sha256"] != original.as_str())
         || pending["glb"]["cursor"] != 1 || pending["glb"]["history_len"] != 1
         || pending["text"]["can_undo"] != true || pending["text"]["can_redo"] != true
-        || !pending["scene"]["placements"].as_array().is_some_and(|items| {
-            items.starts_with(&placements) && items.len() == placements.len() + 1
-                && items.last().is_some_and(|p| p["id"].is_string() && p["id"] == pending["scene"]["last_added_id"]
-                    && p["translation"] == json!([7.,1.,-2.]))
-        }) || pending["scene"]["dirty"] != true || pending["scene"]["undo_len"] != 1
+        || pending["scene"]["dirty"] != true || pending["scene"]["undo_len"] != 1
         || pending["glb"]["dirty"] != true || pending["glb"]["channels"] != json!([1,3])
         || pending["glb"]["material_rows"] != json!([2,2])
         || pending["glb"]["clips"].as_array().map(Vec::len) != Some(2)
@@ -276,8 +328,10 @@ mod tests {
 
     #[test]
     fn require_live_drafts_and_the_exact_ended_game() {
-        let first = json!({"launch":{"pid":7,"nonce":"n","project_id":"a","project_root":"r"},"current":{"undo":1}});
-        let launch = json!({"parent_pid":7,"nonce":"n","project_id":"a","project_root":"r","scene_id":"M1-SAMPLE"});
+        let first = json!({"launch":{"pid":7,"nonce":"n","project_id":"a","project_root":"r",
+            "mode":"game-exit","reopen":false,"batch_lod":false},"current":{"undo":1}});
+        let launch = json!({"parent_pid":7,"nonce":"n","project_id":"a","project_root":"r","scene_id":"M1-SAMPLE",
+            "pid":8,"created_filetime":100,"executable":"game.exe"});
         let game = json!({"interrupt":launch,"scene_id":"M1-SAMPLE","source":{"files":[{"path":PLACEMENTS}]},
             "placement_instances":[{"id":"sample-model"}]});
         let mut live = json!({"launch":first["launch"],"drafts":first["current"],"game":launch});
@@ -295,6 +349,31 @@ mod tests {
             let mut stale = live.clone();
             stale[field][key] = json!(99);
             assert!(!accepts(&stale));
+        }
+    }
+
+    #[test]
+    fn lod_game_requires_saved_glb_four_distinct_instances_and_original_process() {
+        let first = json!({"launch":{"pid":7,"nonce":"n","project_id":"a","project_root":"r",
+            "mode":"game-exit","reopen":false,"batch_lod":true},"current":{"scene":{"disk_sha256":"saved"}}});
+        let launch = json!({"parent_pid":7,"nonce":"n","project_id":"a","project_root":"r","scene_id":"M1-SAMPLE",
+            "pid":8,"created_filetime":100,"executable":"game.exe"});
+        let game = json!({"interrupt":launch,"scene_id":"M1-SAMPLE",
+            "source":{"files":[{"path":fixture::SAMPLE_SCENE_GLB,"sha256":"saved"}]},
+            "placement_instances":[{"id":"chest-2"},{"id":"sample-model"},{"id":"chest-0"},{"id":"chest-1"}]});
+        let mut live = json!({"launch":first["launch"],"drafts":first["current"],"game":launch});
+        live["game"]["exit_code"] = json!(build_process::native_save_game::EXIT_CODE);
+        live["game"]["active_processes"] = json!(0);
+        let accepts = |v: &Value| live_after_game(&first, &live, v, launch.clone()).is_ok();
+        assert!(accepts(&game));
+        for (path, wrong) in [
+            ("/source/files/0/path", json!(PLACEMENTS)), ("/source/files/0/sha256", json!("old")),
+            ("/placement_instances/0/id", json!("chest-0")), ("/placement_instances", json!([{"id":"sample-model"}])),
+            ("/interrupt/parent_pid", json!(8)), ("/interrupt/pid", json!(9)), ("/interrupt/nonce", json!("stale")),
+        ] {
+            let mut stale = game.clone();
+            *stale.pointer_mut(path).unwrap() = wrong;
+            assert!(!accepts(&stale), "{path}");
         }
     }
 

@@ -58,7 +58,7 @@ pub(crate) fn install(app: &mut App, project: &project::Project, output: &Path) 
     app.add_plugins(ReadinessPlugin);
     scene_format_validation::install(app, false);
     if is_v1(&mode) {
-        save_drafts::install(app);
+        save_drafts::install(app, launch["batch_lod"].as_bool().ok_or("缺少场景编辑类型")?);
         if !reopen && mode == "game-exit" { native_save_game::arm(project, output, &nonce)?; }
     } else if !reopen {
         // 只有作者窗口核完两侧身份后才签发一次性故障票据。启动时读取固定的两份微型源。

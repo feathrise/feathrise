@@ -94,6 +94,7 @@ struct Run<'a> {
     control: &'a BuildControl,
     work: &'a Path,
     mode: &'a str,
+    batch_lod: bool,
 }
 
 impl Run<'_> {
@@ -121,7 +122,8 @@ impl Run<'_> {
                     .env("FEATHRISE_V2_SAVE_NONCE", &nonce);
             }
         }
-        let request = json!({"mode":self.mode, "reopen":reopen,"nonce":nonce, "project_root":self.project.root,
+        let request = json!({"mode":self.mode, "batch_lod":self.batch_lod,
+            "reopen":reopen,"nonce":nonce, "project_root":self.project.root,
             "project_id":self.project.id, "parent_pid":std::process::id(), "executable":Path::new(command.get_program())});
         write(&output.join("request.json"), &request)?;
         let timeout = if !reopen && self.mode == "game-exit" { GAME_BUILD + WINDOW * 2 } else { WINDOW * 3 };
@@ -165,7 +167,12 @@ impl Run<'_> {
 }
 
 pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &BuildControl,
-    steps: &mut Vec<Value>, mode: &str) -> Result<(), String> {
+    steps: &mut Vec<Value>, requested: &str) -> Result<(), String> {
+    // lod- 只切换场景编辑。子窗及游戏冷构建时限共用原工况，最终报告保留完整名称。
+    let (mode, batch_lod) = match requested.strip_prefix("lod-") {
+        Some(mode) if is_v1(mode) => (mode, true),
+        _ => (requested, false),
+    };
     if !is_v1(mode) && !matches!(mode, "control" | "stage-error" | "replace-error" | "interrupt") {
         return Err(format!("未定义的中断验收：{mode}"));
     }
@@ -174,9 +181,10 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
     let project = project::open(&root)?;
     write_author_fixture_owner(&project)?;
     prepare(&project, is_v1(mode))?;
+    if batch_lod { super::history::prepare_chests(&project.root.join("assets"))?; }
     let before = snapshot(&project)?;
     write(&work.join("before.json"), &json!(before))?;
-    let run = Run { project: &project, target, control, work, mode };
+    let run = Run { project: &project, target, control, work, mode, batch_lod };
     let first = run.editor(false, steps)?;
     let mut disk = snapshot(&project)?;
     write(&work.join("after-exit.json"), &json!(disk))?;
@@ -209,6 +217,6 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
     }
     let review = if is_v1(mode) { verify::drafts(&first, &second, mode, &before)? }
         else { verify::batch(&project, &first, &second, mode)? };
-    steps.push(json!({"stage":"independent_reopen","mode":mode,"review":review,"passed":true}));
+    steps.push(json!({"stage":"independent_reopen","mode":requested,"review":review,"passed":true}));
     Ok(())
 }
