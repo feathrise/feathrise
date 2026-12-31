@@ -2,8 +2,6 @@
 use super::{ASSET_PATH, MODEL, native_mesh::{self, Step, instance_positions}};
 use crate::authoring::{EditorAuthoringSession, source_glbs::SourceGlbEdits};
 use bevy::prelude::*;
-use feathrise_editor_animation_model::types::EmbeddedNodeIndex;
-use feathrise_scene::ScenePlacementInstance;
 use serde_json::{Value, json};
 use std::time::Instant;
 
@@ -54,16 +52,6 @@ fn fixture_ids() -> Vec<String> {
     std::iter::once(MODEL.to_owned()).chain((0..count-1).map(|i| format!("scene-tree-group-{i}"))).collect()
 }
 
-/// 取得每个活动摆放的原始节点，避免把同一批旧实体继续显示草稿当作重载成功。
-fn nodes(world: &mut World, ids: &[String]) -> Option<Vec<Entity>> {
-    let roots: std::collections::HashMap<_, _> = world.query::<(Entity, &ScenePlacementInstance)>().iter(world)
-        .filter(|(_, p)| p.scene_id().as_str() == "M1-SAMPLE" && p.is_active() && p.asset_path() == ASSET_PATH)
-        .map(|(root, p)| (p.id().to_owned(), root)).collect();
-    let mut children = world.query::<&Children>();
-    ids.iter().map(|id| children.query(world).iter_descendants(*roots.get(id)?)
-        .find(|&node| world.get::<EmbeddedNodeIndex>(node).is_some_and(|index| index.0 == super::probe_mesh_node()))).collect()
-}
-
 pub(super) fn matches_all(world: &mut World, ids: &[String], expected: &[[f32; 3]]) -> bool {
     ids.iter().all(|id| instance_positions(world, id).as_deref() == Some(expected))
 }
@@ -111,7 +99,7 @@ impl Observation {
             if recover() { *step = Step::ReloadStart; }
         }
         if *step == Step::ReloadStart {
-            let Some(nodes) = nodes(world, &self.ids) else { return Ok(None); };
+            let Some(nodes) = native_mesh::instance_nodes(world, &self.ids, ASSET_PATH) else { return Ok(None); };
             if !matches_all(world, &self.ids, self.expected.as_deref().ok_or("未采集重载前几何")?) { return Ok(None); }
             let session = world.resource::<EditorAuthoringSession>();
             let edits = session.draft.as_ref().ok_or("重载前缺少场景草稿")?.source_glb_edits.clone();
@@ -135,7 +123,7 @@ impl Observation {
                         return Ok(None);
                     }
                     if reload.nodes.iter().any(|&node| world.get_entity(node).is_ok())
-                        || nodes(world, &self.ids).is_none() { return Ok(None); }
+                        || native_mesh::instance_nodes(world, &self.ids, ASSET_PATH).is_none() { return Ok(None); }
                     reload.elapsed_ms = Some(reload.start.elapsed().as_secs_f64() * 1000.0);
                 } else if !matches_all(world, &self.ids, expected) {
                     return Err("恢复后出现过期实例画面".into());

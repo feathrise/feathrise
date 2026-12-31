@@ -65,15 +65,13 @@ pub(super) fn reopened(world: &mut World) -> Option<Value> {
     let mut proof = json!({"summary":summary,"instances":rendered(world, with_blender())?});
     if with_direct() {
         use bevy::world_serialization::{WorldAsset, WorldAssetRoot};
-        use feathrise_scene::ScenePlacementInstance;
         use feathrise_scene_content::gltf_source::EmbeddedSceneRestPose;
         // 东门的动画控制器也会写平移。取新进程活动实例实际加载的源姿态，避免把某帧播放值当成文件。
-        let mut roots = world.query::<(&ScenePlacementInstance, &WorldAssetRoot)>();
         let assets = world.resource::<Assets<WorldAsset>>();
         let mut positions = Vec::new();
         for gate in gates(world)? {
-            let (_, root) = roots.iter(world).find(|(item, _)| item.is_active()
-                && item.scene_id().as_str() == "M1-SAMPLE" && item.id() == gate.id && item.asset_path() == gate.asset_path)?;
+            let entity = native_mesh::instance_root(world, &gate.id, &gate.asset_path)?;
+            let root = world.get::<WorldAssetRoot>(entity)?;
             let source = EmbeddedSceneRestPose::from_asset(assets.get(&root.0)?)?;
             positions.push(source.node(0)?.transform.translation.to_array());
         }

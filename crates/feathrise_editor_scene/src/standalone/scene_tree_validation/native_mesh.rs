@@ -1043,7 +1043,7 @@ fn advance_inner(
             else if reload_fixture() { Step::ReloadStart } else { Step::Finished }
         }
         Step::ReloadStart => {
-            let Some(nodes) = instance_nodes(world) else { return Ok(None); };
+            let Some(nodes) = instance_nodes(world, &INSTANCE_IDS, target().1) else { return Ok(None); };
             if !other_matches(world, &witness.after, witness) { return Ok(None); }
             let path = feathrise_editor_core::editor_project_paths().ok_or("缺少夹具资产根")?
                 .asset_root().join(target().1);
@@ -1077,7 +1077,7 @@ fn advance_inner(
                         format!("第 {} 帧：{detail}", witness.reload_frames));
                 }
             }
-            let Some(nodes) = instance_nodes(world) else { return Ok(None); };
+            let Some(nodes) = instance_nodes(world, &INSTANCE_IDS, target().1) else { return Ok(None); };
             if nodes.iter().zip(&witness.reload_nodes).any(|(current, old)| current == old) { return Ok(None); }
             let Some(instances) = all_instances(world) else { return Ok(None); };
             if instances.iter().any(|(_, positions)| positions != &witness.after) { return Ok(None); }
@@ -1263,17 +1263,49 @@ pub(super) fn instance_positions(world: &mut World, id: &str) -> Option<Vec<[f32
     instance_positions_at(world, id, target().1)
 }
 
+/// 撤销换源后，作者预览和被遮蔽的正式根可同 ID 同路径且都处于活动批次。
+/// 先核对唯一显示根，再核对来源，不能用路径过滤掩盖另一份仍在显示的模型。
+pub(super) fn instance_root(world: &World, id: &str, source: &str) -> Option<Entity> {
+    use crate::ui::placement_instances::{PlacementInstanceIndex, outer_activity_revision};
+    let scene = feathrise_scene_content::SceneId::parse("M1-SAMPLE").ok()?;
+    let index = world.resource::<PlacementInstanceIndex>();
+    let mut roots = index.roots_for(&scene, id).iter().filter_map(|&root| {
+        let item = world.get::<ScenePlacementInstance>(root)?;
+        (item.is_active() && item.scene_id() == &scene && item.id() == id
+            && outer_activity_revision(index, world, root).is_some()
+            && world.get::<Visibility>(root) != Some(&Visibility::Hidden)).then_some((root, item))
+    });
+    let (root, item) = roots.next()?;
+    (roots.next().is_none() && item.asset_path() == source).then_some(root)
+}
+
+#[test]
+fn mesh_probe_requires_one_visible_root_after_source_undo() {
+    use feathrise_scene_content::{SceneId, ScenePlacementRecord};
+    let scene = SceneId::parse("M1-SAMPLE").unwrap();
+    let mut record: ScenePlacementRecord = serde_json::from_value(json!({
+        "id": MODEL, "asset_path": "scene/gate.glb",
+        "translation": [0,0,0], "yaw_degrees": 0, "scale": [1,1,1],
+    })).unwrap();
+    let mut world = World::new();
+    let mut index = crate::ui::placement_instances::PlacementInstanceIndex::default();
+    let [old, preview] = [Visibility::Hidden, Visibility::Inherited].map(|visibility| {
+        let root = world.spawn((ScenePlacementInstance::new(&scene, &record), visibility)).id();
+        index.add_root(root, &scene, MODEL, &record.asset_path);
+        root
+    });
+    world.insert_resource(index);
+    assert_eq!(instance_root(&world, MODEL, &record.asset_path), Some(preview));
+    assert_eq!(instance_root(&world, MODEL, "scene/copy.glb"), None);
+    world.entity_mut(old).insert(Visibility::Inherited);
+    assert_eq!(instance_root(&world, MODEL, &record.asset_path), None);
+    record.asset_path = "scene/copy.glb".into();
+    world.entity_mut(old).insert(ScenePlacementInstance::new(&scene, &record));
+    assert_eq!(instance_root(&world, MODEL, "scene/gate.glb"), None);
+}
+
 pub(super) fn instance_positions_at(world: &mut World, id: &str, source: &str) -> Option<Vec<[f32; 3]>> {
-    let root = world
-        .query::<(Entity, &ScenePlacementInstance)>()
-        .iter(world)
-        .find_map(|(root, instance)| {
-            (instance.scene_id().as_str() == "M1-SAMPLE"
-                && instance.id() == id
-                && instance.asset_path() == source
-                && instance.is_active())
-            .then_some(root)
-        })?;
+    let root = instance_root(world, id, source)?;
     let node = if main_mesh_only() {
         root // 主场景原生节点由直接图元的活动摆放根承载。
     } else if source != target().1 {
@@ -1359,8 +1391,8 @@ fn reload_missing_surface(world: &mut World, id: &str) -> (&'static str, String)
         .filter(|(_, instance)| instance.scene_id().as_str() == "M1-SAMPLE" && instance.id() == id)
         .map(|(entity, instance)| (entity, instance.asset_path().to_owned(), instance.is_active()))
         .collect();
-    let Some(&(root, _, _)) = roots.iter().find(|(_, path, active)| path.as_str() == target().1 && *active) else {
-        return ("缺活动根", format!("实例 {id}：同名根 {roots:?}"));
+    let Some(root) = instance_root(world, id, target().1) else {
+        return ("缺唯一显示根", format!("实例 {id}：同名根 {roots:?}"));
     };
     let node = if main_mesh_only() { Some(root) } else {
         world.query::<&Children>().query(world).iter_descendants(root)
@@ -1396,18 +1428,20 @@ fn reload_missing_surface(world: &mut World, id: &str) -> (&'static str, String)
     (kind, format!("实例 {id}：根 {root:?}，节点 {node:?}，(实体,网格,可见,资产存在,图元,候选来源) {meshes:?}"))
 }
 
-fn instance_nodes(world: &mut World) -> Option<Vec<Entity>> {
-    [MODEL, "scene-tree-group-0", "scene-tree-group-1"].into_iter().map(|id| {
-        let root = world.query::<(Entity, &ScenePlacementInstance)>().iter(world).find_map(|(root, instance)|
-            (instance.scene_id().as_str() == "M1-SAMPLE" && instance.id() == id
-                && instance.asset_path() == target().1 && instance.is_active()).then_some(root))?;
-        world.query::<&Children>().query(world).iter_descendants(root)
-            .find(|&entity| world.get::<EmbeddedNodeIndex>(entity).is_some_and(|node| node.0 == super::probe_mesh_node()))
+/// 核对重载前后的原始节点，三门和同源压力验收共用同一组实例身份检查。
+pub(super) fn instance_nodes(world: &mut World, ids: &[impl AsRef<str>], source: &str) -> Option<Vec<Entity>> {
+    let mut children = world.query::<&Children>();
+    ids.iter().map(|id| {
+        let root = instance_root(world, id.as_ref(), source)?;
+        children.query(world).iter_descendants(root)
+            .find(|&node| world.get::<EmbeddedNodeIndex>(node).is_some_and(|index| index.0 == super::probe_mesh_node()))
     }).collect()
 }
 
+const INSTANCE_IDS: [&str; 3] = [MODEL, "scene-tree-group-0", "scene-tree-group-1"];
+
 fn all_instances(world: &mut World) -> Option<Vec<(String, Vec<[f32; 3]>)>> {
-    let ids: &[&str] = if main_mesh_only() { &[MAIN_MODEL] } else { &[MODEL, "scene-tree-group-0", "scene-tree-group-1"] };
+    let ids: &[&str] = if main_mesh_only() { &[MAIN_MODEL] } else { &INSTANCE_IDS };
     ids.iter().copied()
         .map(|id| Some((id.to_owned(), instance_positions(world, id)?)))
         .collect()
