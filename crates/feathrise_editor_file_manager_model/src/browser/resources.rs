@@ -91,9 +91,8 @@ impl BrowserSessions {
     pub fn picker_replacement<'a>(&'a self, window: &FileWindow) -> Option<&'a str> {
         let missing = window.relink_missing()?;
         let (_, path) = self.picker_asset(window)?;
-        if std::path::Path::new(missing).extension().is_some_and(|e| e.eq_ignore_ascii_case("glb"))
-            && !std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) { return None; }
-        (!path.contains('#')).then_some(path)
+        // 这里只选择目录中的物理文件。井号可以属于文件名，子资产与控制器约束由引用事务核对。
+        (!crate::asset_icons::is_glb(missing) || crate::asset_icons::is_glb(path)).then_some(path)
     }
 
     pub fn picker_clip<'a>(&'a self, window: &FileWindow) -> Option<(&'a str, &'a AnimationClipInfo)> {
@@ -236,6 +235,34 @@ pub struct BrowserScan {
     pub cancelled: Arc<AtomicBool>,
     pub progress: Option<Arc<Mutex<BrowserScanProgress>>>,
     pub task: Task<Result<BrowserSnapshot, String>>,
+}
+
+#[test]
+fn relink_picker_accepts_hash_in_glb_name_and_still_rejects_wrong_file_type() {
+    use feathrise_editor_project_browser_model::file_operations::{FileDirectory, FileEntry};
+    let root = PathBuf::from("assets");
+    let mut files = crate::resources::FileManagerState::default();
+    files.asset_root = Some(root.clone());
+    files.open_relink_picker(&root.join("区#1/门 #2.glb"));
+    let window = &mut files.windows[0];
+    let names = ["新门 #3.GLB", "其他文件.png"];
+    window.loading = false;
+    window.entries = Arc::new(FileDirectory::new(&root, names.map(|name| FileEntry {
+        path: root.join(name), name: name.into(), directory: false, bytes: 1,
+    }).into()));
+    let mut browser = BrowserSessions::default();
+    let mut session = BrowserSession::new(default());
+    session.assets = true;
+    session.applied = window.revision;
+    session.entries = names.map(|name| EditorAssetEntry {
+        asset_path: name.into(), display_name: name.into(), is_directory: false, kind: default(), metadata: default(),
+    }).into();
+    browser.sessions.insert(window.id, session);
+    for (index, expected) in [Some(names[0]), None].into_iter().enumerate() {
+        window.anchor = Some(index);
+        window.selection.select(&window.entries, index..index + 1, false);
+        assert_eq!(browser.picker_replacement(window), expected);
+    }
 }
 
 /// 目录页记住实际展示过的行和产生它们的任务。导航只切换前台页，同一查询可接回仍在运行的任务。

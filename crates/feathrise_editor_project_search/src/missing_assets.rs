@@ -2,7 +2,7 @@
 
 use super::{constants::MAX_PATH_BYTES, references, types::Hit, worker};
 use bevy::tasks::AsyncComputeTaskPool;
-use feathrise_editor_assets::json_fields::AuthoredJsonDocument;
+use feathrise_editor_assets::json_fields::{AuthoredJsonDocument, asset_path_label};
 use std::{
     path::{Component, Path},
     sync::{
@@ -29,7 +29,7 @@ fn inspect(
     cancel: &AtomicBool,
     metadata_checks: &mut usize,
 ) -> Result<Option<&'static str>, Stop> {
-    let physical = value.split('#').next().unwrap_or("");
+    let physical = asset_path_label(value).0;
     if value.len() > MAX_PATH_BYTES || !references::valid_target(physical) {
         return Ok(Some("路径无效")); // 不猜绝对路径、反斜杠或父目录的另一个写法。
     }
@@ -114,7 +114,7 @@ pub(super) async fn check_file(
             }
             if reference.authored && reason == "文件缺失" {
                 let mut physical = reference.path;
-                if let Some(fragment) = physical.find('#') { physical.truncate(fragment); }
+                physical.truncate(asset_path_label(&physical).0.len());
                 hit.missing_path = Some(physical);
             }
             hits.push(hit);

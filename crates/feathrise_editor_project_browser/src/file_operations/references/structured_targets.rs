@@ -85,6 +85,59 @@ fn relink_validates_mesh_primitive_and_material_bindings_from_each_saved_record_
 }
 
 #[test]
+fn relink_hash_model_names_preserves_labels_and_requires_implicit_scene_zero() {
+    let f = Fixture::new();
+    let mut r = missing_fixture(&f);
+    let old = "区#1/门 #2.glb";
+    let new = "out/新门 #3.glb";
+    let replacement = f.path("assets").join(new);
+    r.operation = FileOperation::Relink {
+        missing: old.into(), target: replacement.clone(), stamp: FileEntryStamp::Untracked,
+    };
+    let scene_path = "scenes/a/scene.glb";
+    let scene = f.path("assets").join(scene_path);
+    let legacy = f.path("assets/scenes/b/placements.scene_placements.json");
+    // 分别验证旧摆放 JSON 和主 GLB。裸模型路径里的井号不能免除默认 Scene0 检查。
+    fs::write(&replacement, model(&[1], 1)).unwrap();
+    let bare = json!({"placements":[{"asset_path":old}]}).to_string();
+    fs::write(&legacy, &bare).unwrap();
+    assert!(run(r.clone(), false).1.unwrap_err().contains("Scene0"));
+    assert_eq!(fs::read_to_string(&legacy).unwrap(), bare);
+    let tagged = json!({"placements":[{"asset_path":format!("{old}#Mesh0/Primitive0")}]}).to_string();
+    fs::write(&legacy, &tagged).unwrap();
+    assert_eq!(inspect(&r).documents.len(), 1);
+    let mut saved = placements(Target::Scene0);
+    saved.placements[0].asset_path = old.into();
+    let before = feathrise_scene_glb::write_scene_placements_glb(&saved, scene_path, None).unwrap();
+    fs::write(&scene, &before).unwrap();
+    assert!(run(r.clone(), false).1.unwrap_err().contains("Scene0"));
+    assert_eq!(fs::read(&scene).unwrap(), before);
+
+    fs::write(&replacement, mirrored_model(1., 1., 0, true)).unwrap();
+    r.references = Some(ReferenceUpdate::Confirm(inspect(&r)));
+    let (receipt, result) = run(r, false);
+    result.unwrap();
+    assert_eq!(receipt.repaired_documents, 2);
+    saved.placements[0].asset_path = new.into();
+    assert_eq!(feathrise_scene_glb::read_scene_placements(&fs::read(scene).unwrap(), scene_path).unwrap().placements, saved.placements);
+    assert_eq!(fs::read_to_string(legacy).unwrap(), tagged.replace(old, new));
+}
+
+#[test]
+fn relink_hash_target_cannot_break_animation_controller_paths() {
+    let f = Fixture::new();
+    let mut r = missing_fixture(&f);
+    let FileOperation::Relink { target, .. } = &mut r.operation else { unreachable!() };
+    *target = f.path("assets/out/门 #1.glb");
+    fs::write(target, mirrored_model(1., 1., 0, true)).unwrap();
+    let controller = f.path("assets/config/gate.animation_controller.json");
+    let text = json!({"preview_model":OLD}).to_string();
+    fs::write(&controller, &text).unwrap();
+    assert!(run(r, false).1.unwrap_err().contains("路径或文件格式"));
+    assert_eq!(fs::read_to_string(controller).unwrap(), text);
+}
+
+#[test]
 fn relink_requires_scene_zero_only_for_recognized_whole_scene_or_building_records() {
     let f = Fixture::new();
     let mut r = missing_fixture(&f);

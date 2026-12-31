@@ -87,6 +87,13 @@ fn wait<T>(mut poll: impl FnMut() -> Option<Result<T, String>>) -> T {
     }
 }
 
+fn copy_result(inspection: &mut CopyInspection, world: &World) -> Result<(), String> {
+    wait(|| match inspection.poll(world) {
+        Ok(false) => None,
+        result => Some(Ok(result.map(|_| ()))),
+    })
+}
+
 fn source_command(before: SourceGlbEdits, after: SourceGlbEdits) -> EditorCommand {
     let sources = before.paths().chain(after.paths()).filter(|path| before.differs_at(&after, path))
         .collect::<std::collections::BTreeSet<_>>().into_iter().cloned().collect();
@@ -155,6 +162,9 @@ fn a_fully_undone_cross_source_move_protects_both_files_before_launch() {
     world.insert_resource(session);
     for name in ["a.glb", "b.glb"] {
         assert!(inspect(&world, &fixture.0, &fixture.0.join(name)).err().unwrap().contains("跨文件"));
+        // 整件只读复制不会保存、撤销或拆散联合历史。
+        let mut copy = CopyInspection::new(&fixture.0, &fixture.0.join(name), &fixture.0.join("copy.glb"));
+        copy_result(&mut copy, &world).unwrap();
     }
     world.resource_mut::<EditorAuthoringSession>().redo.pop();
     assert!(inspect(&world, &fixture.0, &fixture.0.join("a.glb")).is_ok());
@@ -178,6 +188,8 @@ fn blender_history_keeps_live_undo_and_rejects_a_late_candidate_after_another_gl
     let mut world = World::new();
     world.insert_resource(session);
 
+    let mut copy = CopyInspection::new(&fixture.0, &path, &fixture.0.join("copy.glb"));
+    assert!(copy_result(&mut copy, &world).unwrap_err().contains("草稿"));
     let mut inspection = inspect(&world, &fixture.0, &path).unwrap();
     wait(|| inspection.poll(&world));
     let mut cancelled = resolve(&mut world, inspection, false).unwrap();
@@ -268,6 +280,54 @@ fn blender_final_main_export_waits_for_another_source_edit_and_keeps_its_history
         panic!("保留同一场景中独立模型的撤销");
     };
     draft.source_glb_edits.verify_current(after).unwrap();
+}
+
+#[test]
+fn placement_copy_checks_both_paths_without_rescanning_on_a_pose_change() {
+    let fixture = Fixture::new();
+    for name in ["original.glb", "copy.glb", "other.glb"] { fixture.model(name); }
+    let mut draft = test_heightfield_draft(Arc::new(vec![0; 121]));
+    let original = fixture.stage(&draft.source_glb_edits, "original.glb", "原件草稿");
+    let other = fixture.stage(&draft.source_glb_edits, "other.glb", "无关草稿");
+    let destination = fixture.stage(&draft.source_glb_edits, "copy.glb", "副本草稿");
+    draft.source_glb_edits = original;
+    let mut world = World::new();
+    world.insert_resource(EditorAuthoringSession { draft: Some(draft), ..default() });
+    let source = fixture.0.join(if cfg!(windows) { "ORIGINAL.GLB" } else { "original.glb" });
+    let path = fixture.0.join(if cfg!(windows) { "COPY.GLB" } else { "copy.glb" });
+    let mut copy = CopyInspection::new(&fixture.0, &source, &path);
+    assert!(!copy.poll(&world).unwrap(), "非空来源留给后台核对");
+    // 旧快照中的冲突已经撤销，不能误用迟到的失败回执。
+    world.resource_mut::<EditorAuthoringSession>().draft.as_mut().unwrap().source_glb_edits = other;
+    copy_result(&mut copy, &world).unwrap();
+    let mut session = world.resource_mut::<EditorAuthoringSession>();
+    session.revision += 1;
+    session.placement_derived_pose_revision += 1;
+    assert!(copy.poll(&world).unwrap(), "无关修订不重扫来源集合");
+
+    let mut docs = SceneDocuments::default();
+    for i in 0..17 {
+        let mut draft = test_heightfield_draft(Arc::new(vec![0; 121]));
+        draft.scene_id = SceneId::parse(&format!("PARKED{i:02}")).unwrap();
+        docs.parked.insert(draft.scene_id.clone(), SceneDocumentSnapshot::with_test_session(
+            EditorAuthoringSession { draft: Some(draft), ..default() },
+        ));
+    }
+    world.insert_resource(docs);
+    assert!(!copy.poll(&world).unwrap());
+    assert!(copy.next.is_some(), "停放文档分帧核对，不能漏掉下一批的来源");
+    copy_result(&mut copy, &world).unwrap();
+    let mut docs = world.resource_mut::<SceneDocuments>();
+    let last = docs.parked.get_mut(&SceneId::parse("PARKED16").unwrap()).unwrap();
+    last.session.draft.as_mut().unwrap().source_glb_edits = destination;
+    assert!(copy_result(&mut copy, &world).unwrap_err().contains("草稿"));
+
+    let deletion = feathrise_editor_scene_files::capture_deletion(&fixture.0, "removed".into(), "original.glb".into()).unwrap();
+    world.remove_resource::<SceneDocuments>();
+    copy_result(&mut copy, &world).unwrap();
+    let mut session = world.resource_mut::<EditorAuthoringSession>();
+    Arc::make_mut(&mut session.draft.as_mut().unwrap().glb_deletions).insert("removed".into(), deletion);
+    assert!(copy_result(&mut copy, &world).unwrap_err().contains("删除"));
 }
 
 #[test]

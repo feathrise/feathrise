@@ -9,10 +9,14 @@ pub(in super::super) fn any<T: Resource>(world: &World, check: impl FnOnce(&T) -
 
 /// 试玩允许未保存的草稿和未确认的删除，已确认的文件操作必须完成。
 pub(in super::super) fn writes_pending(world: &World) -> bool {
+    use crate::authoring::blender_mesh::PlacementCopyState;
+
     any::<resources::SceneEditorState>(world, |state| state.save_requested)
         || any::<authoring::EditorAuthoringSession>(world, |state| state.saving)
         || any::<authoring::DraftSaveTask>(world, |state| state.task.is_some())
         || any::<authoring::GlobalEnvironmentSaveTask>(world, |state| state.task.is_some())
+        // 副本预览只读。确认后等到换源或取消收尾，写入回执未到仍为 Writing，加载后复核仍为 Loading。
+        || any::<PlacementCopyState>(world, PlacementCopyState::write_pending)
         || any::<resources::SceneCreationTask>(world, resources::SceneCreationTask::busy)
         || any::<resources::SceneDeletionTask>(world, |state| {
             state.task.is_some() || state.pending_start.is_some()

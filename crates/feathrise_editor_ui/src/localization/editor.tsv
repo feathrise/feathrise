@@ -1436,6 +1436,11 @@ tooltip.controls.tree_search_help	按名称查找当前场景中的对象，选�
 tooltip.controls.tree_compact	精简显示	Compact View
 tooltip.controls.tree_compact_help	隐藏网格、图元和资源组。场景树还会隐藏「未加入场景的节点」。关闭后恢复完整目录和展开状态。	Hide meshes, primitives, and resource groups. The scene tree also hides Unassigned nodes. Turn off to restore the full tree and its expansion state.
 tooltip.controls.tree_full_name	完整名称	Full Name
+scene.tree.settings	场景配置	Scene Settings
+scene.tree.preview	场景预览	Scene Preview
+scene.tree.variables	场景变量	Scene Variables
+scene.tree.triggers	场景触发	Scene Triggers
+scene.tree.folder_count	{name}（{count}项）	{name} ({count})
 scene.tree.search_hint	输入对象名称或 GLB 文件名	Enter an object or GLB file name
 scene.tree.search_pending	正在查找…	Searching…
 scene.tree.search_empty	未找到匹配对象	No matching objects
@@ -1448,6 +1453,9 @@ scene.tree.socket_new	新建挂点	Add Socket
 scene.tree.socket_custom	自定义挂点…	Custom Socket…
 scene.tree.socket_suffix	挂点后缀（Socket_）	Socket suffix (Socket_)
 scene.tree.socket_delete	删除挂点	Delete Socket
+scene.tree.glb_name	请输入 GLB 名称	Enter a GLB name.
+scene.tree.glb_self	请选择当前主场景之外的 GLB 模型	Choose a GLB other than the current scene.
+scene.tree.glb_loading	正在读取所选 GLB	Loading the selected GLB…
 scene.tree.socket_invalid	请输入有效的 Socket_ 挂点名称	Enter a valid socket name beginning with Socket_.
 scene.tree.socket_duplicate	此 GLB 中已有同名挂点	A socket with this name already exists in this GLB.
 scene.tree.socket_protected	只能删除没有内容的空挂点	Only empty sockets can be deleted.
@@ -1698,6 +1706,7 @@ label.no-building-snap-points-in-range	吸附范围内没有现有建筑连接�
 label.only-incompatible-snap-point-types-are-in	吸附范围内只有不兼容的连接点类型	Only incompatible snap point types are in range
 settings.scale.auto_value	自动 {percent}%	Auto {percent}%
 settings.theme.current	当前：{theme}	Current: {theme}
+scene.layers.water_row	{owner} · {kind} {index} · {name}	{kind} {index} · {owner} · {name}
 scene.layers.count	{label}（{count}）	{label} ({count})
 code.diagnostics.count	代码 · {count}	Code · {count}
 code.apply.hot	应用热更新	Apply Hot Reload
@@ -2081,7 +2090,7 @@ asset.search.missing_scope	资产缺失检查 · 场景和配置	Missing Asset C
 asset.search.reference_target	引用目标：assets/{path}	Reference Target: assets/{path}
 asset.search.scope.missing	范围：config、scenes · 草稿优先	Scope: config and scenes · Prefer Drafts
 asset.search.scope.references	范围：场景摆放、动画控制器、config/scenes JSON、工程 Rust 源码 · 草稿优先	Scope: Scene Placements, Animation Controllers, config/scenes JSON and Project Rust Source · Prefer Drafts
-asset.search.references.invalid_target	该文件路径无法作为资产引用，请检查路径和文件名中的 # 等字符	This file path cannot be used in an asset reference. Check the path and characters such as # in the file name.
+asset.search.references.invalid_target	该文件路径无法作为资产引用，请使用资产根目录下的相对文件路径，去掉子资源标签	Use a file path relative to the asset root, without a subasset label.
 asset.search.references.opened	已打开资产引用	Opened asset references
 asset.search.references.summary	{hits} 处直接引用 · {files} 个文件	{hits} direct references · {files} files
 asset.search.references.partial	已找到 {hits} 处直接引用 · {files} 个文件 · 部分内容未查完	{hits} direct references found · {files} files · Search incomplete
@@ -2134,6 +2143,7 @@ mesh.field.yaw	朝向 Y	Yaw Y
 mesh.field.spacing_factor	格距倍率	Spacing Multiplier
 mesh.field.distance	覆盖距离	Coverage Distance
 scene.row.active	当前	Active
+scene.frame.calculating	正在按实际内容计算全图范围…	Calculating scene bounds…
 scene.frame.completed	已按实际内容查看全图	Framed the scene contents
 asset.shortcuts.added	已收藏 assets/{path}	Added assets/{path} to Favorites
 asset.shortcuts.removed	已取消收藏 assets/{path}	Removed assets/{path} from Favorites
@@ -3150,3 +3160,82 @@ status.run.worker_failed	工程运行 #{task}：工程运行工作线程异常�
 status.asset.red_set	颜色 R已设为{value}；资产 {asset} 已更新	Red set to {value} · {asset} updated
 status.asset.green_set	颜色 G已设为{value}；资产 {asset} 已更新	Green set to {value} · {asset} updated
 status.asset.blue_set	颜色 B已设为{value}；资产 {asset} 已更新	Blue set to {value} · {asset} updated
+placement.copy.preview	只改当前摆放	Make Unique
+placement.copy.confirm	创建并换用副本	Use New Copy
+placement.copy.checking	正在核对源文件和场景引用…	Checking the source and scene references…
+placement.copy.destination	新文件 · {file}	New file · {file}
+placement.copy.scope	仅此摆放改用同目录副本。外部文件仍共享。保存场景后记录新引用。	Only this placement will use the copy in the same folder. Linked files stay shared. Save the scene to keep the change.
+placement.copy.users	当前场景使用者 {index}/{count} · {name}	In this scene {index}/{count} · {name}
+placement.copy.link	共享外链 {index}/{count} · {file}	Shared link {index}/{count} · {file}
+placement.copy.range	查看工程中可识别的直接引用。副本预览另查当前场景草稿。	View known direct references in the project. The copy preview also checks this scene draft.
+placement.copy.writing	正在创建副本…	Creating the copy…
+placement.copy.loading	正在核对副本绑定…	Checking the copied model’s bindings…
+placement.copy.done	已换用副本，请保存场景。撤销仅恢复引用。	Now using the copy. Save the scene. Undo restores the reference only.
+placement.copy.applied	当前摆放已改用 {file}，请保存场景	This placement now uses {file}. Save the scene.
+placement.copy.cancelled	已取消，未创建副本。原引用未变。	Cancelled. No copy was created. The original reference is unchanged.
+placement.copy.cancelled_written	已取消换用副本，原引用未变。副本已写入 {file}	Switch cancelled. The original reference is unchanged. Copy written to {file}
+placement.copy.failed	未创建副本，原引用未变。{reason}	No copy was created. The original reference is unchanged. {reason}
+placement.copy.failed_written	换用副本失败，原引用未变。{reason} · 副本已写入 {file}	Could not switch to the copy. The original reference is unchanged. {reason} Copy written to {file}
+placement.copy.unavailable	无法创建摆放副本	Could not copy the placement’s model.
+placement.copy.occupied	副本目标已被占用：{file}	A file already exists at {file}. Preview again for a new name.
+placement.copy.publish_error	发布{file}失败：{error}	Could not write {file}. {error}
+placement.copy.stale	原选区、标签或来源已变化，请重新预览	The selection, tab or source changed. Preview again.
+placement.copy.selection	请重新选中一个可编辑的完整摆放	Select one editable placement, including all its parts.
+placement.copy.invalid	摆放来源无效	The placement source is invalid.
+placement.copy.project_busy	工程已关闭或正在处理其他操作	The project is closed or busy.
+placement.copy.project_changed	原工程已关闭或更换	The original project was closed or replaced.
+placement.copy.scene_closed	原场景已关闭	The original scene was closed.
+placement.copy.return_scene	请切回原场景	Switch back to the original scene.
+placement.copy.index	请等待摆放索引就绪	Wait for the placement index to finish loading.
+placement.copy.not_editable	摆放不可编辑或不是独立的外链 GLB	Choose an editable placement linked to a standalone GLB.
+placement.copy.no_object	找不到原场景对象	Could not find the original scene object.
+placement.copy.new_model	原对象的模型已在 Feathrise 中更改	The object’s model changed in Feathrise.
+placement.copy.scene_inactive	原场景不再活动或正在切换	The original scene is no longer active or is switching.
+placement.copy.scene_busy	当前场景正在保存或编辑，请完成后再试	Finish saving or editing the scene and try again.
+placement.copy.drafts	请先保存或放弃此 GLB 的模型、动画或蒙皮草稿	Save or discard this GLB’s model, animation or skin edits first.
+placement.copy.reservation	源 GLB 或副本的文件占用已变化	Another operation took control of the source GLB or its copy.
+placement.copy.reload	副本在回填前重新加载，请重新检查	The copy reloaded before the switch. Preview again.
+placement.copy.modified	副本在加载期间已被外部修改	Another program changed the copy while it was loading.
+placement.copy.moved	源 GLB 的所在目录已变化	The source GLB’s folder changed.
+placement.copy.source_changed	源 GLB 已在外部修改，请重开后再编辑：{file}	The source GLB changed on disk. Reopen {file} before editing.
+placement.copy.link_changed	摆放外链已变化：{file}	A linked file changed. Check {file}.
+placement.copy.external_changed	GLB 的外链资源已变化，请重新预览。	A linked GLB resource changed. Preview the copy again.
+placement.copy.both_changed	源 GLB 和外链资源已变化，请重开后再预览。源文件 {file}	The source GLB and its linked resources changed. Reopen the source before previewing the copy again. Source file {file}
+placement.copy.scene0	外链模型缺少摆放绑定的 Scene0	The linked model lacks the Scene0 used by this placement.
+placement.copy.primitive	找不到网格 {mesh} 的图元 {primitive}	Mesh {mesh} has no primitive {primitive}.
+placement.copy.skinned	网格 {mesh} 的图元 {primitive} 带有蒙皮，不能作为静态图元独立加载	Mesh {mesh}, primitive {primitive} is skinned and cannot load as a static primitive.
+placement.copy.material	网格 {mesh} 的图元 {primitive} 找不到材质 {index}	Mesh {mesh}, primitive {primitive} has no material {index}.
+placement.copy.slots	网格 {mesh} 的图元和摆放材质槽数量不一致	The number of primitives in mesh {mesh} differs from the placement’s material slots.
+placement.copy.builtin	内置几何没有可复制的外链 GLB	Built-in shapes have no external GLB to copy.
+placement.copy.binding	网格图元已失效	The mesh primitive is no longer available.
+placement.copy.mesh_failed	显式摆放的primitive网格加载失败	The placement’s mesh primitive could not be loaded.
+placement.copy.material_failed	显式摆放的primitive原关联材质加载失败	The material bound to the placement’s primitive could not be loaded.
+placement.copy.mesh_pending	显式摆放的primitive网格尚未进入主世界Assets	The placement’s mesh primitive is not ready in the editor.
+placement.copy.unreadable	显式摆放记录{id}的Mesh{mesh}/Primitive{primitive}顶点属性无法读取	Cannot read vertex data for Mesh{mesh}/Primitive{primitive} on placement {id}.
+placement.copy.runtime_skin	显式摆放记录{id}的Mesh{mesh}/Primitive{primitive}是蒙皮网格；请改用完整Scene0	Mesh{mesh}/Primitive{primitive} on placement {id} is skinned. Use the full Scene0.
+placement.copy.filename	源 GLB 文件名无效	The source GLB filename is invalid.
+placement.copy.open	无法打开源 GLB：{error}	Could not open the source GLB. {error}
+placement.copy.open_path	无法打开源 GLB {file}：{error}	Could not open the source GLB {file}. {error}
+placement.copy.open_link	无法打开外链 {file}：{error}	Could not open the linked file {file}. {error}
+placement.copy.asset_root	无法解析资产根：{error}	Could not resolve the asset folder. {error}
+placement.copy.outside_root	模型外链越出资产根：{file}	The linked file {file} is outside the asset folder.
+placement.copy.uri	GLB 外链 URI 不是字符串	The GLB contains a non-text link.
+placement.copy.uri_mismatch	模型外链与运行时解析路径不一致：{uri}	The runtime resolves {uri} to a different file.
+placement.copy.json	GLB JSON 无效：{error}	The GLB contains invalid JSON. {error}
+placement.copy.extra	摆放附加字段不是 JSON 字符串，无法核对外链	Cannot check links because the placement metadata is not a JSON string.
+placement.copy.file_job	文件正在整理，请在文件任务完成后重试	Try again after the file operation finishes.
+placement.copy.scene_save	场景正在写入此 GLB，请等待保存完成	Wait for the scene to finish saving this GLB.
+placement.copy.scene_handoff	请等待场景文档交接完成	Wait for the scene switch to finish.
+placement.copy.source_busy	请等待此 GLB 的源文件操作完成	Wait for the source GLB operation to finish.
+placement.copy.save_busy	请等待此 GLB 的场景保存完成	Wait for the scene to finish saving this GLB.
+placement.copy.deleted	目标 GLB 有待执行的源文件删除，请先撤销删除	This GLB is marked for deletion. Undo the deletion first.
+placement.copy.main_scene	主场景 GLB 不能作为独立摆放源复制	The main scene GLB cannot be copied as a placement model.
+placement.copy.scene_draft	请先保存或放弃场景中的源 GLB 草稿	Save or discard the scene’s source GLB edits first.
+placement.copy.document_changed	场景或 GLB 草稿在确认期间已变化，请重新打开	The scene or GLB draft changed. Reopen the preview.
+placement.copy.reopened	原场景标签已关闭或重新打开	The original scene tab was closed or reopened.
+placement.copy.removed	原场景对象已隐藏、锁定或移除	The original object was hidden, locked or removed.
+placement.copy.replaced	原场景对象的模型已更换	The original object now uses a different model.
+placement.copy.model_busy	目标 GLB 正在读取、修改或保存，请等待该文件的操作完成	Wait for the editor to finish reading, editing or saving this GLB.
+placement.copy.model_aliases	同一 GLB 有多个路径别名的未保存草稿，请先处理这些标签中的草稿	Several tabs have unsaved edits for the same GLB. Save or discard them first.
+placement.copy.blender_busy	原场景的主 GLB 正在 Blender 中编辑，无法同时修改其摆放	Finish editing the main scene GLB in Blender before changing its placements.
+placement.copy.lease	此 GLB 正在创建副本或交给 Blender 编辑，请等待任务完成或关闭对应 Blender 窗口	This GLB is being copied or edited in Blender. Wait for the task to finish or close the Blender window.

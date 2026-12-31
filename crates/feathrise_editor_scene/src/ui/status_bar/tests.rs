@@ -42,6 +42,24 @@ fn controls(app: &mut App) -> Entity {
 }
 
 #[test]
+fn placement_copy_translates_long_receipts_before_shortening_the_summary() {
+    use feathrise_editor_ui::localization::EditorLocale::{Chinese, English};
+    let mut app = app();
+    let path = format!("{}门 #1.glb", "验收工程/".repeat(22));
+    let reason = Chinese.format("placement.copy.both_changed", &[("file", path.clone())]);
+    let text = Chinese.format("placement.copy.failed_written", &[("reason", reason), ("file", path)]);
+    app.world_mut().resource_mut::<SceneEditorState>().status = text.clone();
+    for language in [English, Chinese, English] {
+        app.insert_resource(language);
+        app.update();
+        let state = app.world().resource::<EditorStatusBarState>();
+        assert_eq!(state.summary, summary(&language.editor_notice(&text)));
+        assert_eq!(state.observed_status, text);
+        if language == English { assert!(state.summary.starts_with("Could not switch to the copy.")); }
+    }
+}
+
+#[test]
 fn mesh_context_tracks_selection_without_overwriting_status() {
     use crate::authoring::mesh_edit::{MeshEditState, MeshElementKind};
     let mut app = app();

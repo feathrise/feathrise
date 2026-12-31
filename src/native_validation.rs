@@ -11,6 +11,7 @@ pub(crate) mod animation_workspaces;
 mod boundary;
 #[path = "native_validation_fixture.rs"]
 mod fixture;
+mod placement_copy;
 #[cfg(windows)]
 #[path = "native_save_list.rs"]
 pub(crate) mod save_list;
@@ -61,7 +62,7 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save")
+        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | placement_copy::MODE | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save")
             || is_scene_tree_mesh_mode(mode) || is_scene_tree_glb_mode(mode))
 }
 
@@ -87,7 +88,7 @@ pub(crate) fn expects_saved_scene_reopened() -> bool {
         return std::env::var("NEW_EDITOR_NATIVE_SMOKE_SAVE").as_deref() != Ok("1");
     }
     scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || is_scene_tree_mesh_mode(&mode)
-        || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save"))
+        || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | placement_copy::MODE | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -456,6 +457,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         else if scene_tree_glb { "scene_tree_choose_existing_glb_save_and_reopen" }
         else if scene_tree_rect_light { "scene_tree_rect_light_save_and_reopen" }
         else if scene_tree_wind_zone { "scene_tree_wind_zone_save_and_reopen" }
+        else if scene_tree_mode.as_deref() == Some(placement_copy::MODE) { "placement_copy_save_and_reopen" }
         else if scene_tree_startup { "native_editor_scene_tree_startup" }
         else if blender_mesh { "blender_mesh_roundtrip_saved_play_and_reopened_editor" }
         else if plane_surface { "plane_uv_material_saved_play_and_reopened_editor" }
@@ -845,6 +847,9 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     }
     if mode == "follow" {
         return run_scene_tree_follow(&root, work, target, control, steps);
+    }
+    if mode == placement_copy::MODE {
+        return placement_copy::run(&root, work, target, control, steps);
     }
     let loose_source = (mode == "loose").then(|| fs::read(root.join("assets/scene/probe.glb")))
         .transpose().map_err(|error| error.to_string())?;
@@ -1743,7 +1748,7 @@ fn save_scene_tree(root: &Path, target: &Path, output: &Path, control: &BuildCon
     if mode == "glb" && std::env::var_os(SCENE_RIG_DIR).is_some() { command.env("FEATHRISE_SCENE_RIG_VALIDATION", "1"); }
     if scene_mesh_stress(mode) { command.env(SCENE_MESH_STRESS, "1"); }
     if mode == "mesh-dense" { configure_dense_mesh(&mut command, root, None)?; }
-    if mode == "mesh-blender" {
+    if mode == "mesh-blender" || mode == placement_copy::MODE && placement_copy::with_blender() {
         // 只在本轮启动器需要时转交真实程序、驱动和随包脚本的来源。
         for name in ["FEATHRISE_VALIDATION_REAL_BLENDER", "FEATHRISE_VALIDATION_BLENDER_DRIVER", "FEATHRISE_VALIDATION_BUNDLED_EXPORTER"] {
             let value = std::env::var_os(name).ok_or_else(|| format!("Blender 交接验收缺少 {name}"))?;

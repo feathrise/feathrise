@@ -7,6 +7,30 @@ pub fn asset_path_field(key: &str) -> bool {
     key == "path" || key.ends_with("_path") || key.ends_with("_paths")
 }
 
+/// 正式摆放的目标另存于 asset_target。文件和目录中的井号属于原路径，只有扩展名后的
+/// 旧式子资源标签才拆出（保留开头的 #），例如 Tree #1.glb#Mesh0/Primitive0。
+pub fn asset_path_label(value: &str) -> (&str, &str) {
+    let Some(index) = value.rfind('#') else { return (value, ""); };
+    let (path, label) = value.split_at(index);
+    if label.contains('.') || !path.is_empty() && Path::new(path).extension().is_none() {
+        (value, "")
+    } else {
+        (path, label) // 单独的 #Scene0 没有物理文件，交给路径校验拒绝。
+    }
+}
+
+#[test]
+fn asset_path_label_keeps_hashes_before_the_file_extension() {
+    for path in ["scene/Tree #1.glb", "门#区/模型.Gltf", "a.glb#副本.glb", "a.glb#目录/门.glb"] {
+        assert_eq!(asset_path_label(path), (path, ""));
+        for label in ["#Scene0", "#Mesh0/Primitive0", "#Material0 (inverted)/std"] {
+            let reference = format!("{path}{label}");
+            assert_eq!(asset_path_label(&reference), (path, label));
+        }
+    }
+    assert_eq!(asset_path_label("#Scene0"), ("", "#Scene0"));
+}
+
 /// 文件整理和缺失检查共用可写范围。名称、节点路径和任意用户文本仍可用于搜索。
 pub fn authored_reference_document(path: &Path) -> bool {
     let name = path.file_name().and_then(|s| s.to_str()).unwrap_or_default();

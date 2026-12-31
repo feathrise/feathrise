@@ -1,6 +1,8 @@
 //! 同一套进程轮询和写入租约覆盖场景树与文件窗口。最后出件采用前，编辑器仍只能读取。
 
 mod adoption;
+mod copy_file;
+pub(super) mod placement_copy;
 mod targets;
 
 pub(super) use targets::{LaunchTarget, SavedSource, collect_file_requests, collect_scene_requests};
@@ -36,13 +38,8 @@ pub(crate) struct BlenderMainSceneAction {
 }
 
 pub(crate) fn supports(draft: &EditorSceneDraft, record: &ScenePlacementRecord) -> bool {
-    if record.terrain_patch.is_some() || record.building_preset_id.is_some() {
-        return false;
-    }
-    // 内嵌网格随主 GLB 整体交接。单件入口只接受真实的外链模型。
-    record.asset_target.is_scene0()
-        && Path::new(&record.asset_path).extension().is_some_and(|extension| extension.eq_ignore_ascii_case("glb"))
-        && !scene_drafts::matches_path(&record.asset_path, &draft.placements_path())
+    // Blender 会重导出，只有它的单件入口必须限制为完整场景。
+    record.asset_target.is_scene0() && placement_copy::can_preview(draft, record)
 }
 
 #[derive(Default, Resource)]
@@ -233,6 +230,7 @@ impl Job {
                 match result {
                     Ok(false) => Some(Phase::LoadMesh(process, ended, output, handle)),
                     Ok(true) => {
+                        report(world, &self.target, "已更新 Blender 模型，请保存场景".into());
                         self.preserve_files = false;
                         process.adopted(output);
                         self.mesh_ready(process, ended)
@@ -314,7 +312,7 @@ impl Job {
             Finished::MeshPublished(process, ended, result) => match result {
                 Ok(output) => {
                     world.trigger(ThumbnailSourceChanged(output.relative.clone()));
-                    let handle = world.resource::<AssetServer>().load(GltfAssetLabel::Scene(0).from_asset(output.relative.clone()));
+                    let handle = world.resource::<AssetServer>().load(GltfAssetLabel::Scene(0).from_asset(std::path::PathBuf::from(&output.relative)));
                     Some(Phase::LoadMesh(process, ended, output, handle))
                 }
                 Err(error) => {

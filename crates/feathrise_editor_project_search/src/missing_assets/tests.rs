@@ -104,6 +104,22 @@ fn missing_assets_fields_arrays_and_subassets_keep_precise_unicode_locations() {
 }
 
 #[test]
+fn missing_assets_inspect_the_complete_hash_name_and_keep_it_for_relink() {
+    let fixture = Fixture::new();
+    fixture.write_at("scene/Tree #1.glb", "存在");
+    fixture.write_at("区#1/门.gltf", "存在");
+    fixture.write_at("config/paths.json", r#"{"asset_paths":[
+        "scene/Tree #1.glb", "scene/Tree #1.glb#Scene0", "区#1/门.gltf#Mesh0/Primitive0",
+        "区#1/门 #2.glb#Scene0", "区#1/门 #2.glb"
+    ]}"#);
+    let result = search(request(&fixture));
+    assert_eq!((result.checked_paths, result.hits), (5, 2));
+    let hits = &result.files[0].hits;
+    assert!(hits.iter().all(|hit| hit.missing_path.as_deref() == Some("区#1/门 #2.glb")));
+    assert!(hits[0].snippet.contains("区#1/门 #2.glb#Scene0"));
+}
+
+#[test]
 fn missing_assets_json_escapes_use_decoded_path_and_original_string_range() {
     let fixture = Fixture::new();
     fixture.write_at("textures/雪.png", "存在");

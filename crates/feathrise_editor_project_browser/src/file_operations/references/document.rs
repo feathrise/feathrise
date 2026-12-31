@@ -3,7 +3,7 @@
 use super::Moves;
 use feathrise_editor_assets::files::gltf_uri::{self, GltfUri};
 use feathrise_editor_assets::{glb_metadata, json_fields::{
-    AuthoredAssetReference, AuthoredJsonDocument, placement_asset_field, placement_node, visit_strings,
+    AuthoredAssetReference, AuthoredJsonDocument, asset_path_label, placement_asset_field, placement_node, visit_strings,
 }};
 pub(super) use feathrise_editor_assets::json_fields::authored_reference_document as supported;
 use feathrise_scene_content::ScenePlacementAssetTarget;
@@ -163,15 +163,16 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
         Some(target)
     };
     let mut remap = |value: &str, reference: AuthoredAssetReference, fragments: &mut BTreeSet<String>| -> Option<Option<String>> {
-        let (physical, fragment) = value.find('#').map_or((value, ""), |i| value.split_at(i));
+        let (physical, fragment) = asset_path_label(value);
         if physical.is_empty() || physical.contains(['\\', ':']) || physical.split('/').any(|c| c.is_empty() || c == "." || c == "..")
             || !Path::new(physical).components().all(|c| matches!(c, Component::Normal(_))) { return None; }
         let target = moved_target(&root.join(physical))?;
         count += 1;
         if inspect_bindings && let Some(label) = fragment.strip_prefix('#') { fragments.insert(label.to_owned()); }
         let relative = target.strip_prefix(root).ok().and_then(Path::to_str);
-        // 搬移可以改变扩展名；引用确认只写回 SDK 能按原类型装载的资产。
-        let Some(relative) = relative.filter(|s| !s.is_empty() && !s.contains('#') && reference.accepts_target(s, fragment)) else {
+        // 仅缺失重联会核验目标模型的实际绑定。普通搬移到含 # 的路径仍须提示仅移动文件。
+        let Some(relative) = relative.filter(|s| !s.is_empty() && reference.accepts_target(s, fragment)
+            && (!s.contains('#') || exact && matches!(reference, AuthoredAssetReference::Asset) && is_model(Path::new(s)))) else {
             unrepresentable = true; return None;
         };
         // 外层表示命中，只有暂存阶段才需要生成内层的替换字符串。
@@ -219,7 +220,7 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
                     if inspect_bindings && pointer == "/asset_path" {
                         // GLB 子资产标签只约束模型替换，动画控制器是独立的 JSON 资产。
                         let record = serde_json::from_str(value).map_err(|e| e.to_string())?;
-                        require_target(&record, path.contains('#'), &mut fragments)?;
+                        require_target(&record, !asset_path_label(path).1.is_empty(), &mut fragments)?;
                     }
                     if let Some(next) = replacement { inner.push((range, json_string(&next)?)); }
                 }
@@ -235,7 +236,7 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
             if inspect_bindings && matched.is_some() && key == "asset_path"
                 && let Some((list, index)) = pointer.strip_prefix('/').and_then(|s| s.strip_suffix("/asset_path")).and_then(|s| s.split_once('/'))
                 && records == Some(list) && let Ok(index) = index.parse::<usize>() {
-                matched_records.push((index, value.contains('#')));
+                matched_records.push((index, !asset_path_label(value).1.is_empty()));
             }
             matched.flatten().map(|next| next + &value[reference.len()..])
         } else { None };

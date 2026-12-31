@@ -91,7 +91,7 @@ impl AssetSearchState {
     pub(crate) fn request_references(&mut self, path: String, root: std::path::PathBuf) -> &str {
         let valid = super::references::valid_target(&path);
         self.invalidate(if valid { "等待输入确认后查看直接引用…" }
-            else { "该文件路径无法作为资产引用，请检查路径和文件名中的 # 等字符" });
+            else { "该文件路径无法作为资产引用，请使用资产根目录下的相对文件路径，去掉子资源标签" });
         self.missing_assets = false;
         self.reference_target = Some(path);
         self.reference_requested = valid;

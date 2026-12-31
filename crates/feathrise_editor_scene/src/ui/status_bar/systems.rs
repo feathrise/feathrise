@@ -183,10 +183,11 @@ pub(super) fn observe_status(
     } else {
         StatusPhase::Ready
     };
-    let message = state
-        .retained
-        .as_ref()
-        .map_or(editor.status.as_str(), |(_, detail)| detail.as_ref());
+    // 完整回执可能带两个长路径。先翻译整句再裁摘要，避免截掉模板分隔符；稳定帧只复用短串。
+    let changed = state.observed_status != editor.status;
+    if changed || locale_changed || state.observed_summary.is_empty() {
+        state.observed_summary = summary(&locale.editor_notice(&editor.status));
+    }
     // 工程加载放在主摘要，窄窗仍能看到当前阶段，作者反馈继续留在原状态资源。
     let short = if let Some(stage) = project_open {
         summary(stage)
@@ -205,7 +206,7 @@ pub(super) fn observe_status(
     {
         summary(failure.summary)
     } else {
-        summary(message)
+        state.retained.as_ref().map_or_else(|| state.observed_summary.clone(), |(_, detail)| summary(detail))
     };
     if state.phase != phase {
         state.phase = phase;
@@ -226,7 +227,7 @@ pub(super) fn observe_status(
         state.context = context;
         state.detail_dirty = true;
     }
-    if state.observed_status != editor.status {
+    if changed {
         state.observed_status.clone_from(&editor.status);
         state.detail_dirty = true;
     }

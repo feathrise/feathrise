@@ -130,9 +130,10 @@ pub(super) fn sync(
     let count = |list: LayerList| draft.map_or(0, |draft|
         list.count(draft, &inventory, domain.as_deref())
         + usize::from(list == LayerList::Boundary && pending.is_some()));
+    let locale = locale.as_deref().copied().unwrap_or_default();
     let object = |list, index| {
         rows::object(&session, &inventory, Some(&assets), list, index, domain.as_deref(),
-            (&editor.vegetation_visibility, visibility.as_deref()))
+            (&editor.vegetation_visibility, visibility.as_deref()), locale)
         .or_else(|| {
             let sketch = pending.filter(|_| list == LayerList::Boundary && index + 1 == count(list))?;
             Some(rows::boundary(&sketch.scene, session.revision, index, &sketch.path, true))
@@ -161,7 +162,6 @@ pub(super) fn sync(
             node.display = display;
         }
     }
-    let locale = locale.as_deref().copied().unwrap_or_default();
     for (category, interaction, mut binding, mut click, mut background, mut border) in &mut headers {
         let list = category.0;
         let Some(category) = list.author_category() else { continue; };

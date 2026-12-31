@@ -343,7 +343,7 @@ pub(super) fn advance_visible_entries_build(state: &mut EditorGltfBrowserState) 
                         name: name.clone(), count: *count, collapsed: *collapsed, expandable: *expandable,
                         first_member: *first_member, toggles: *toggles,
                     },
-                    display_name: format!("{name}（{count}项）"),
+                    display_name: name.clone(),
                     depth: *depth, selection: None,
                 });
                 operations += 1; rows += 1; build.placement_index += 1; continue;

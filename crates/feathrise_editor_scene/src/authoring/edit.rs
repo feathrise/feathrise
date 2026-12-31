@@ -487,7 +487,7 @@ pub(crate) fn spawn_placement_preview(
         }
         _ => {
             root_commands.insert(WorldAssetRoot(
-                asset_server.load(GltfAssetLabel::Scene(0).from_asset(record.asset_path.clone())),
+                asset_server.load(GltfAssetLabel::Scene(0).from_asset(std::path::PathBuf::from(&record.asset_path))),
             ));
         }
     }

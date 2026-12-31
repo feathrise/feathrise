@@ -142,6 +142,15 @@ fn placement_arrows_and_icons_expand_while_names_select() {
     let revision = app.world().resource::<EditorGltfBrowserState>().published_entries_revision;
     let model = row_at(&mut app, false);
     let group = row_at(&mut app, true);
+    let caption_text = row_name(&app, group);
+    use feathrise_editor_ui::localization::EditorLocale;
+    for (locale, expected) in [(EditorLocale::English, "摆放组 (1)"), (EditorLocale::Chinese, "摆放组（1项）")] {
+        app.insert_resource(locale);
+        for _ in 0..2 {
+            app.update();
+            assert_eq!(app.world().get::<Text>(caption_text).unwrap().as_str(), expected);
+        }
+    }
     let model_icon = type_icon(&app, model, "icons/editor/tree_glb.png");
     click_name(&mut app, model);
     assert_eq!(app.world().resource::<EditorGltfBrowserState>().selected_placement_id.as_deref(), Some("主模型"));

@@ -39,6 +39,46 @@ pub(super) fn with_two_primitives(bytes: &[u8]) -> Result<Vec<u8>, String> {
     glb.to_vec().map_err(|error| error.to_string())
 }
 
+fn read_blender(output: &Path, name: &str) -> Result<Value, String> {
+    serde_json::from_slice(&fs::read(output.join(name)).map_err(|error| format!("{name}：{error}"))?)
+        .map_err(|error| format!("{name}：{error}"))
+}
+
+fn verify_blender_log(output: &Path, phase: &str, saves: usize) -> Result<(), String> {
+    let log = fs::read_to_string(output.join(format!("{phase}.log"))).map_err(|error| error.to_string())?;
+    if log.matches("[Bevy GLB 自动导出] 已更新").count() != saves || !log.contains("[Feathrise 建模] 已打开：") {
+        return Err(format!("{phase} 缺少真实 Blender 导入或出件日志"));
+    }
+    Ok(())
+}
+
+/// 草稿交接与独立摆放沿用同一套 Blender 两次保存回执，并独立比对编辑器实际采用的版本。
+pub(super) fn verify_blender_saves(
+    output: &Path, source_hash: &str, preview: &Value, export: &Value,
+) -> Result<(Value, Vec<Value>), String> {
+    let saved = read_blender(output, "blender-save.imported.json")?;
+    let first = read_blender(output, "blender-save.exported.json")?;
+    let last = read_blender(output, "blender-save.finished.json")?;
+    if saved["source_sha256"] != source_hash || saved["pid"].as_u64().is_none() || !saved["session"].is_string()
+        || saved["receipt"] != json!(["0", "ready"]) || first["receipt"] != json!(["1", "ready"])
+        || last["receipt"] != json!(["2", "ready"]) || first["positions"] == saved["positions"]
+        || last["positions"] == first["positions"] || first["glb_sha256"] == last["glb_sha256"]
+    {
+        return Err(format!("Blender 导入来源或连续两次保存不符：{saved}，{first}，{last}"));
+    }
+    for (receipt, adopted) in [(&first, preview), (&last, export)] {
+        if receipt["pid"] != saved["pid"] || receipt["session"] != saved["session"]
+            || receipt["glb_sha256"] != adopted["glb_sha256"] || receipt["positions"] != adopted["positions"]
+        {
+            return Err(format!("Blender 出件与编辑器采用的会话或几何不符：{receipt}，{adopted}"));
+        }
+    }
+    verify_blender_log(output, "blender-save", 3)?;
+    let shots = ["blender-save-import.png", "blender-save-export.png"].into_iter()
+        .map(|name| read_author_screenshot(&output.join(name))).collect::<Result<Vec<_>, _>>()?;
+    Ok((saved, shots))
+}
+
 pub(super) fn verify_blender_handoff(
     root: &Path, work: &Path, target: &Path, control: &BuildControl, steps: &mut Vec<Value>,
     observed: &Value, original: &[u8], project_name: &str,
@@ -49,32 +89,19 @@ pub(super) fn verify_blender_handoff(
     let output = work.join("editor-1");
     let author = &observed["author_save"];
     let proof = &author["scene_tree"]["startup"]["blender_handoff"];
-    let read = |name: &str| -> Result<Value, String> {
-        serde_json::from_slice(&fs::read(output.join(name)).map_err(|error| error.to_string())?)
-            .map_err(|error| error.to_string())
-    };
-    let discarded = read("blender-discard.finished.json")?;
-    let saved = read("blender-save.imported.json")?;
-    let preview = read("blender-save.exported.json")?;
-    let finished = read("blender-save.finished.json")?;
+    let discarded = read_blender(&output, "blender-discard.finished.json")?;
     let before = digest(original);
     let source = fs::read(assets.join("scene/probe.glb")).map_err(|error| error.to_string())?;
     let peer = fs::read(assets.join("scene/blender-peer.glb")).map_err(|error| error.to_string())?;
     let after = digest(&source);
     let export = &proof["export"];
+    let (saved, save_shots) = verify_blender_saves(&output, &after, &proof["preview"], export)?;
     if proof["editor_pid"].as_u64().is_none()
         || !proof["window_title"].as_str().is_some_and(|title| title.contains(project_name))
         || proof["cancel"]["disk_sha256"] != before || proof["cancel"]["draft_sha256"] == before
         || proof["discard"] != discarded || discarded["source_sha256"] != before
-        || saved["source_sha256"] != after || before == after || peer != original
-        || saved["pid"] != finished["pid"] || saved["session"] != finished["session"]
-        || preview["pid"] != saved["pid"] || preview["session"] != saved["session"]
-        || discarded["session"] == finished["session"] || discarded["positions"] == saved["positions"]
-        || discarded["receipt"] != json!(["0", "ready"]) || saved["receipt"] != discarded["receipt"]
-        || preview["receipt"] != json!(["1", "ready"]) || preview["positions"] == saved["positions"]
-        || finished["receipt"] != json!(["2", "ready"]) || finished["positions"] == preview["positions"]
-        || preview["glb_sha256"] == finished["glb_sha256"] || proof["preview"]["glb_sha256"] != preview["glb_sha256"]
-        || export["glb_sha256"] != finished["glb_sha256"] || export["positions"] != finished["positions"]
+        || before == after || peer != original || discarded["session"] == saved["session"]
+        || discarded["positions"] == saved["positions"] || discarded["receipt"] != saved["receipt"]
         || proof["locked_placement"] != "scene-tree-group-0" || proof["unlocked_placement"] != proof["locked_placement"]
         || proof["editable_peer"] != "scene-tree-blender-peer"
         || author["original_save_sequence"].as_u64().and_then(|value| value.checked_add(1))
@@ -93,16 +120,10 @@ pub(super) fn verify_blender_handoff(
     {
         return Err("磁盘主场景没有保留采用的 Blender 版本及未替换的同源摆放".into());
     }
-    for (phase, saves) in [("blender-discard", 1), ("blender-save", 3)] {
-        let log = fs::read_to_string(output.join(format!("{phase}.log"))).map_err(|error| error.to_string())?;
-        if log.matches("[Bevy GLB 自动导出] 已更新").count() != saves || !log.contains("[Feathrise 建模] 已打开：") {
-            return Err(format!("{phase} 缺少真实 Blender 导入或出件日志"));
-        }
-    }
-    let screenshots = [
-        "blender-handoff-dialog.png", "blender-handoff-source-locked.png",
-        "blender-discard-import.png", "blender-save-import.png", "blender-save-export.png",
-    ].into_iter().map(|name| read_author_screenshot(&output.join(name))).collect::<Result<Vec<_>, _>>()?;
+    verify_blender_log(&output, "blender-discard", 1)?;
+    let mut screenshots = ["blender-handoff-dialog.png", "blender-handoff-source-locked.png", "blender-discard-import.png"]
+        .into_iter().map(|name| read_author_screenshot(&output.join(name))).collect::<Result<Vec<_>, _>>()?;
+    screenshots.extend(save_shots);
     steps.push(json!({"stage":"scene_source_glb_blender_handoff","passed":true,"report":observed,
         "source_sha256":after,"screenshots":screenshots}));
 

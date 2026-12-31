@@ -35,6 +35,8 @@ pub(crate) use systems::publish_saved_play;
 mod tests;
 #[cfg(any(test, feature = "validation"))]
 pub mod validation_fixture;
+#[cfg(feature = "validation")]
+pub mod save_receipts;
 #[cfg(any(test, feature = "validation"))]
 pub mod embedded_validation;
 #[cfg(feature = "validation")]

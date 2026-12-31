@@ -78,8 +78,8 @@ fn submit(
     let input = request.name.trim();
     let name = input.rsplit_once('.').filter(|(_, extension)| extension.eq_ignore_ascii_case("glb"))
         .map_or(input, |(name, _)| name).trim();
-    if name.is_empty() || name.contains('#') {
-        return Err("请输入 GLB 名称，名称不能包含 #".into());
+    if name.is_empty() {
+        return Err("请输入 GLB 名称".into());
     }
     let filename = format!("{name}.glb");
     let root = feathrise_editor_core::workspace_asset_root();
@@ -172,15 +172,14 @@ pub(super) fn advance(
         return;
     }
     if let (Some(picker), Some(choice)) = (picker.as_mut(), choice) {
-        let own_glb = draft.placement_glb_hash.is_some() && if cfg!(windows) {
-            draft.placements_path().eq_ignore_ascii_case(&choice.path)
-        } else { draft.placements_path() == choice.path };
-        // 文件窗只交回已确认的工程资产相对路径；当前主 GLB 不得递归引用自身。
-        if own_glb || choice.path.contains('#') {
+        // 选择器交回物理文件名，井号不是子资产标签。仍禁止主场景通过路径别名引用自己。
+        if draft.placement_glb_hash.is_some()
+            && crate::authoring::blender_mesh::matches_path(&draft.placements_path(), &choice.path)
+        {
             picker.selection = None;
-            editor.status = "请选择当前主场景之外、名称不含 # 的 GLB 模型".into();
+            editor.status = "请选择当前主场景之外的 GLB 模型".into();
         } else {
-            let handle = assets.load(GltfAssetLabel::Scene(0).from_asset(choice.path.clone()));
+            let handle = assets.load(GltfAssetLabel::Scene(0).from_asset(std::path::PathBuf::from(&choice.path)));
             picker.selection = Some((choice.path.clone(), handle));
             editor.status = if placements_locked { BLENDER_FILE_BLOCKER } else { "正在读取所选 GLB" }.into();
         }
@@ -332,7 +331,7 @@ mod tests {
         // 每次确认只发布一帧；第一次仍在等待回执时，第二次也须交给文件服务。
         for (name, key, target_name) in [
             ("根空模型", SceneObjectKey::PlacementTreeRoot, ""),
-            ("夹内空模型", SceneObjectKey::PlacementFolder { empty: true }, "文件夹"),
+            ("夹内空模型 #1", SceneObjectKey::PlacementFolder { empty: true }, "文件夹"),
         ] {
             app.world_mut().resource_mut::<SceneContextMenuState>().ready = Some(SceneObjectRequest {
                 target: SceneObjectTarget {
@@ -344,12 +343,38 @@ mod tests {
             });
             app.update();
         }
-        assert_eq!(backend.names.lock().unwrap().as_slice(), ["根空模型.glb", "夹内空模型.glb"]);
+        assert_eq!(backend.names.lock().unwrap().as_slice(), ["根空模型.glb", "夹内空模型 #1.glb"]);
         assert!(app.world().resource::<EditorAuthoringSession>().draft.as_ref().unwrap().placements.placements.is_empty());
         app.world_mut().resource_mut::<SceneContextMenuState>().ready = None;
         app.world_mut().resource_mut::<SceneEditorState>().close_requested = true;
         app.update();
         assert_eq!(backend.cancelled.lock().unwrap().as_slice(), [1, 2]);
+    }
+
+    #[test]
+    fn glb_picker_keeps_hashes_but_rejects_the_scene_itself() {
+        let mut draft = crate::authoring::test_heightfield_draft(vec![0; 121].into());
+        draft.placement_glb_hash = Some("fixture".into());
+        let main = draft.placements_path();
+        let scene_id = draft.scene_id.clone();
+        let mut app = with_draft(draft, Arc::new(HeldCreations::default()));
+        let revision = app.world().resource::<EditorAuthoringSession>().revision;
+        app.world_mut().resource_mut::<SceneContextMenuState>().ready = Some(SceneObjectRequest {
+            target: SceneObjectTarget { scene_id, revision, key: SceneObjectKey::PlacementTreeRoot,
+                name: String::new(), hidden: false, locked: false, copyable: false },
+            action: SceneMenuAction::ChooseExistingGlb, name: String::new(),
+        });
+        app.update();
+        app.world_mut().resource_mut::<SceneContextMenuState>().ready = None;
+        let window = app.world().resource::<FileManagerState>().windows[0].id;
+        app.world_mut().write_message(PickedSceneGlb { window, path: main });
+        app.update();
+        assert_eq!(app.world().resource::<SceneEditorState>().status, "请选择当前主场景之外的 GLB 模型");
+        let path = "scene/Tree #1.glb";
+        app.world_mut().write_message(PickedSceneGlb { window, path: path.into() });
+        app.update();
+        let asset = GltfAssetLabel::Scene(0).from_asset(Path::new(path).to_owned());
+        assert!(app.world().resource::<AssetServer>().get_handle::<WorldAsset>(asset).is_some());
     }
 
     #[test]

@@ -39,7 +39,7 @@ pub struct FileWriteReservations {
     scene_save: Weak<Mutex<SceneSaveFiles>>,
 }
 
-pub const BLENDER_FILE_BLOCKER: &str = "Blender 正在编辑此 GLB，请先关闭对应 Blender 窗口";
+pub const BLENDER_FILE_BLOCKER: &str = "此 GLB 正在创建副本或交给 Blender 编辑，请等待任务完成或关闭对应 Blender 窗口";
 const FILE_JOB_WRITE_BLOCKER: &str = "文件正在整理，请在文件任务完成后重试";
 pub const SCENE_SAVE_BLOCKER: &str = "场景正在写入此 GLB，请等待保存完成";
 

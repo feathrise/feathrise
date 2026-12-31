@@ -22,7 +22,7 @@ use std::{fs, io::{self, Write}, path::{Path, PathBuf}};
 
 const SAME_SOURCE: &str = "scene-tree-group-0";
 const PEER: &str = "scene-tree-blender-peer";
-const BLOCKED: &str = "Blender 正在编辑此 GLB，请先关闭对应 Blender 窗口";
+const BLOCKED: &str = feathrise_editor_file_access::BLENDER_FILE_BLOCKER;
 const DIALOG_IMAGE: &str = "blender-handoff-dialog.png";
 const LOCK_IMAGE: &str = "blender-handoff-source-locked.png";
 
@@ -416,7 +416,7 @@ fn tab(world: &mut World) -> Result<bool, String> {
     Ok(true)
 }
 
-fn active(world: &World) -> bool {
+pub(super) fn active(world: &World) -> bool {
     world.resource::<BlenderMeshSession>().has_open_session()
 }
 
@@ -439,11 +439,11 @@ fn file_digest(path: &Path) -> Result<String, String> {
     fs::read(path).map(|bytes| bytes_hash(&bytes)).map_err(|error| format!("{}：{error}", path.display()))
 }
 
-fn positions(value: &Value, key: &str) -> Result<Positions, String> {
+pub(super) fn positions(value: &Value, key: &str) -> Result<Positions, String> {
     serde_json::from_value(value[key].clone()).map_err(|error| error.to_string())
 }
 
-fn same_positions(a: &[[f32; 3]], b: &[[f32; 3]]) -> bool {
+pub(super) fn same_positions(a: &[[f32; 3]], b: &[[f32; 3]]) -> bool {
     // glTF 重导会拆分或重排属性相同的顶点，实际空间点集仍须一致。
     let equal = |a: &[[f32; 3]], b: &[[f32; 3]]| a.iter().all(|p|
         b.iter().any(|q| p.iter().zip(q).all(|(p, q)| (p - q).abs() < 0.00005)));
@@ -457,7 +457,7 @@ fn adopted_model(world: &mut World) -> Option<(String, Positions)> {
     Some((path, positions))
 }
 
-fn confirm_export(world: &mut World, assets: &Path, mut evidence: Value) -> Result<Option<Value>, String> {
+pub(super) fn confirm_export(world: &mut World, assets: &Path, mut evidence: Value) -> Result<Option<Value>, String> {
     let Some((path, actual)) = adopted_model(world) else { return Ok(None); };
     let expected = positions(&evidence, "positions")?;
     let digest = evidence["glb_sha256"].as_str().ok_or("缺少 Blender 导出摘要")?;
@@ -477,7 +477,7 @@ pub(super) fn reopened(world: &mut World) -> Option<Value> {
     Some(json!({"asset_path":path,"positions":positions,"source_positions":source_positions}))
 }
 
-fn read_evidence(output: &Path, visit: Visit, name: &str) -> Result<Option<Value>, String> {
+pub(super) fn read_evidence(output: &Path, visit: Visit, name: &str) -> Result<Option<Value>, String> {
     if let Ok(error) = fs::read_to_string(output.join(format!("{}.failed.json", visit.phase()))) {
         return Err(format!("本轮 Blender 驱动失败：{error}"));
     }
@@ -489,7 +489,7 @@ fn read_evidence(output: &Path, visit: Visit, name: &str) -> Result<Option<Value
     }
 }
 
-fn signal(output: &Path, visit: Visit, name: &str) -> Result<(), String> {
+pub(super) fn signal(output: &Path, visit: Visit, name: &str) -> Result<(), String> {
     // 验收文件仅指挥本轮 Blender 执行下一步，实际 GLB 和保存回执由发布的导出脚本写入。
     fs::File::create_new(output.join(format!("{}.{name}", visit.phase()))).map(|_| ()).map_err(|error| error.to_string())
 }

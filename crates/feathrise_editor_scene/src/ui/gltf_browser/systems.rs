@@ -614,7 +614,13 @@ pub(crate) fn sync_gltf_browser_rows(
                 if image.color != tint { image.color = tint; }
             }
             if let Ok((mut text, mut color)) = row_texts.get_mut(child) {
-                if (asset_active || source.is_some() || read_only.is_some()) && !rebound {
+                if let Some(EditorGltfBrowserEntryKind::Group { name, count, .. }) = placement.map(|entry| &entry.kind) {
+                    // 文件夹名是作者原文，数量只在可见槽换绑或切换语言时套用模板。
+                    if rebound {
+                        text.set_if_neq(Text::new(locale.format("scene.tree.folder_count",
+                            &[("name", name.clone()), ("count", count.to_string())])));
+                    }
+                } else if (asset_active || source.is_some() || read_only.is_some()) && !rebound {
                     // 已绑定的 GLB 行沿用名称，避免在每帧重新分配格式化字符串。
                 } else if prefix.is_empty() && text.as_str() != name {
                     name.clone_into(&mut **text);

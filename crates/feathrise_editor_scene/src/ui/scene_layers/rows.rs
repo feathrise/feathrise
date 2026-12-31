@@ -16,6 +16,7 @@ pub(in crate::ui) fn object(
     index: usize,
     domain: Option<&SceneInteractionState>,
     visibility: (&VegetationEditorVisibility, Option<&LayerCategoryVisibility>),
+    locale: feathrise_editor_ui::localization::EditorLocale,
 ) -> Option<(SceneObjectTarget, String)> {
     let draft = session.draft.as_ref()?;
     if list == LayerList::Boundary {
@@ -60,7 +61,12 @@ pub(in crate::ui) fn object(
                     terrain: terrain.map(|object| object.id.clone()),
                 },
                 name.clone(),
-                format!("{} · {kind_label} {} · {name}", terrain.map_or("场景", |object| object.display_name.as_str()), index + 1),
+                // 英文窄栏优先露出类型和序号；水体名和地形名即便与词条同名也保留原文。
+                locale.format("scene.layers.water_row", &[
+                    ("owner", terrain.map_or_else(|| locale.text("label.scene").into(), |object| object.display_name.clone())),
+                    ("kind", locale.editor_label(kind_label).into()), ("index", (index + 1).to_string()),
+                    ("name", name.clone()),
+                ]),
                 hidden,
                 category_locked || locked,
             )
@@ -72,7 +78,7 @@ pub(in crate::ui) fn object(
             let vegetation = vegetation?;
             let label = |name: &str| match terrain {
                 Some(object) => format!("{name} · {}", object.display_name),
-                None => format!("{name} · 场景"),
+                None => format!("{name} · {}", locale.text("label.scene")),
             };
             if let Some(authoring) = &vegetation.authoring {
                 let item = authoring.layers.get(index)?;

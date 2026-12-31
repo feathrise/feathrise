@@ -364,6 +364,9 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
         write_new(&assets.join(&peer.asset_path), &read_small(&assets.join(&source.asset_path))?)?;
         placements.placements.push(peer);
     }
+    if mode.as_deref() == Some(super::placement_copy::MODE) {
+        super::placement_copy::prepare_gates(assets, &mut placements)?;
+    }
     write_sample_scene_glb(assets, &placements, None)?;
     if source_coordinates {
         // 在本轮夹具预置一个空文件夹，整夹归类和落盘随后由原窗口完成。
@@ -379,6 +382,9 @@ fn write_scene_tree_group(assets: &Path, source_coordinates: bool) -> Result<(),
             document["extras"]["feathrise_object_folder_parents"] = json!({"定位子文件夹":"定位父文件夹"});
         } else {
             document["extras"]["feathrise_object_folders"] = json!(["验收目标"]);
+        }
+        if mode.as_deref() == Some(super::placement_copy::MODE) {
+            super::placement_copy::attach_parent(&mut document)?;
         }
         if matches!(mode.as_deref(), Some("1" | "loose")) {
             let nodes = document["nodes"].as_array_mut().ok_or("场景树夹具缺少节点")?;
@@ -621,6 +627,25 @@ pub(super) fn scene_fixture(name: &str) -> Result<&'static [u8], String> {
     }
 }
 
+/// 场景树与 Blender 交接的探针会换目录，贴图随内嵌几何一起走。
+pub(super) fn embed_probe_image(glb: &mut bevy::gltf::gltf::Glb<'_>, document: &mut Value) -> Result<(), String> {
+    let pixels = scene_fixture("albedo.png")?;
+    let mut binary = glb.bin.take().ok_or("坐标验收 GLB 缺少 BIN")?.into_owned();
+    let image_offset = binary.len().next_multiple_of(4);
+    binary.resize(image_offset, 0);
+    binary.extend_from_slice(pixels);
+    let views = document["bufferViews"].as_array_mut().ok_or("坐标验收 GLB 缺少缓冲视图")?;
+    let image_view = views.len();
+    views.push(json!({"buffer":0,"byteOffset":image_offset,"byteLength":pixels.len()}));
+    let image = document["images"][0].as_object_mut().ok_or("坐标验收 GLB 缺少贴图描述")?;
+    image.remove("uri");
+    image.insert("bufferView".into(), json!(image_view));
+    image.insert("mimeType".into(), json!("image/png"));
+    document["buffers"][0]["byteLength"] = json!(binary.len());
+    glb.bin = Some(binary.into());
+    Ok(())
+}
+
 fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, String> {
     use std::borrow::Cow;
 
@@ -641,6 +666,8 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
             |path| path.to_string_lossy().into_owned());
         let embedded = source.is_none();
         let bytes = scene_fixture(name)?;
+        let gate = (source_coordinates && name == "probe.glb" && mode.as_deref() == Some(super::placement_copy::MODE))
+            .then(super::placement_copy::gate_source);
         let bytes = if name == "probe.glb" && mode.as_deref() == Some("mesh-recipe") {
             // 直接用 SDK 生成参数网格。保留 0 号场景标记和 1 号对象，检验普通引用入口能展开真实四边面。
             let scene = serde_json::from_value(json!({
@@ -662,6 +689,8 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
                 return Err("验收要求 mesh 为多图元、mesh-dense 为单图元，资源完整内嵌在 GLB 中".into());
             }
             Cow::Owned(bytes)
+        } else if gate.is_some() {
+            Cow::Owned(super::placement_copy::gate_model(assets, bytes, super::placement_copy::with_blender())?)
         } else if source_coordinates && name == "probe.glb" {
             // 保留原几何与贴图；新增父节点后，源 GLB 坐标与网格的直接局部坐标不同。
             let mut glb = bevy::gltf::gltf::Glb::from_slice(bytes).map_err(|error| error.to_string())?;
@@ -685,20 +714,7 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
                 feathrise_editor_scene::standalone::validation_fixture::add_unused_material(&mut document, None)?;
             }
             // 场景树会把这个网格拖到另一个 GLB。贴图随原 BIN 一起迁移，保留实际材质。
-            let pixels = scene_fixture("albedo.png")?;
-            let mut binary = glb.bin.take().ok_or("坐标验收 GLB 缺少 BIN")?.into_owned();
-            let image_offset = binary.len().next_multiple_of(4);
-            binary.resize(image_offset, 0);
-            binary.extend_from_slice(pixels);
-            let views = document["bufferViews"].as_array_mut().ok_or("坐标验收 GLB 缺少缓冲视图")?;
-            let image_view = views.len();
-            views.push(json!({"buffer":0,"byteOffset":image_offset,"byteLength":pixels.len()}));
-            let image = document["images"][0].as_object_mut().ok_or("坐标验收 GLB 缺少贴图描述")?;
-            image.remove("uri");
-            image.insert("bufferView".into(), json!(image_view));
-            image.insert("mimeType".into(), json!("image/png"));
-            document["buffers"][0]["byteLength"] = json!(binary.len());
-            glb.bin = Some(Cow::Owned(binary));
+            embed_probe_image(&mut glb, &mut document)?;
             glb.json = Cow::Owned(serde_json::to_vec(&document).map_err(|error| error.to_string())?);
             let encoded = glb.to_vec().map_err(|error| error.to_string())?;
             // 场景建模和独立模型往返共用双材质夹具，来源摘要记录最终字节。
@@ -711,10 +727,14 @@ fn copy_probe(assets: &Path, source_coordinates: bool) -> Result<Vec<Value>, Str
         } else {
             Cow::Borrowed(bytes)
         };
-        write_new(&assets.join("scene").join(name), &bytes)?;
         let sha256: String = Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
         let origin = if name == "probe.glb" && mode.as_deref() == Some("mesh-recipe") { "SDK:recipe-cube" } else { &relative };
-        sources.push(json!({"source":origin,"embedded":embedded,"destination":format!("scene/{name}"),"bytes":bytes.len(),"sha256":sha256}));
+        // 建筑与植被样例仍用 probe.glb。普通三门另用含 # 的同目录文件，两个来源均登记原始字节。
+        let sample = format!("scene/{name}");
+        for destination in std::iter::once(sample.as_str()).chain(gate.filter(|&path| path != sample)) {
+            write_new(&assets.join(destination), &bytes)?;
+            sources.push(json!({"source":origin,"embedded":embedded,"destination":destination,"bytes":bytes.len(),"sha256":sha256}));
+        }
     }
     Ok(sources)
 }
@@ -947,6 +967,34 @@ mod tests {
         let float = |offset| f32::from_le_bytes(binary[offset..offset + 4].try_into().unwrap());
         assert_eq!((float(36), float(40)), (0., 1.));
         assert_eq!((float(56), float(60), float(64)), (0., 0.1, 0.));
+    }
+
+    #[test]
+    fn placement_copy_keeps_external_links_and_embeds_the_blender_model() {
+        let source = scene_fixture("probe.glb").unwrap();
+        let image = scene_fixture("albedo.png").unwrap();
+        let original = bevy::gltf::gltf::Glb::from_slice(source).unwrap().bin.unwrap();
+        for blender in [false, true] {
+            let dir = OwnedDirectory::new();
+            let bytes = super::super::placement_copy::gate_model(&dir.0, source, blender).unwrap();
+            let glb = bevy::gltf::gltf::Glb::from_slice(&bytes).unwrap();
+            let doc: Value = serde_json::from_slice(&glb.json).unwrap();
+            assert_eq!(doc["nodes"][0]["name"], "NativeAnimation");
+            let file = dir.0.join("scene/gate.bin");
+            if blender {
+                let binary = glb.bin.unwrap();
+                assert!(!file.exists() && doc["buffers"][0].get("uri").is_none() && doc["images"][0].get("uri").is_none());
+                assert_eq!(&binary[..original.len()], original.as_ref());
+                let view = &doc["bufferViews"][doc["images"][0]["bufferView"].as_u64().unwrap() as usize];
+                let start = view["byteOffset"].as_u64().unwrap() as usize;
+                assert_eq!(&binary[start..start + image.len()], image);
+            } else {
+                assert!(glb.bin.is_none());
+                assert_eq!(doc["buffers"][0]["uri"], "gate.bin");
+                assert_eq!(doc["images"][0]["uri"], "albedo.png");
+                assert_eq!(fs::read(file).unwrap().as_slice(), original.as_ref());
+            }
+        }
     }
 
     #[test]

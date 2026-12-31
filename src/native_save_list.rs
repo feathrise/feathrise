@@ -4,12 +4,12 @@ use super::{BuildControl, author_window_command, fixture, fixture_project_name, 
 use crate::{locale_validation, native_play_recovery_validation::check_owner};
 use bevy::{prelude::*, window::PrimaryWindow};
 use feathrise_editor_domain_api::project_save::{
-    ProjectSaveReport, SaveDocument, SaveFile, SaveKind, SaveOperation, SavePlan, SaveScope, SaveState,
+    ProjectSaveReport, SaveDocument, SaveKind, SaveOperation, SavePlan, SaveScope, SaveState,
 };
 use feathrise_editor_project_save::{ProjectSaveProgress, project_save_progress, request_save_all};
 use feathrise_editor_scene::standalone::{
     embedded_validation, save_list_documents::{Documents, INITIAL_TEXT, file_hashes}, save_list_scene as scene,
-    validation_fixture::{self as view, StatusAction, StatusTextRole},
+    save_receipts::file, validation_fixture::{self as view, StatusAction, StatusTextRole},
 };
 use serde_json::{Value, json};
 use std::{collections::BTreeMap, path::{Component, Path, PathBuf}};
@@ -170,12 +170,6 @@ pub(crate) fn advance(world: &mut World, ready: bool) -> Result<Option<Value>, S
         }
         Ok(result.then(|| std::mem::take(&mut run.proof)))
     })
-}
-
-fn file(row: &SaveFile) -> Value {
-    json!({"target":row.path,"document":row.document.key,"revision":row.document.revision,
-        "ticket":row.document.ticket,"reason":row.reason,"operation":format!("{:?}",row.operation),
-        "state":format!("{:?}",row.state),"detail":row.detail})
 }
 
 fn window(world: &mut World) -> Result<Entity, String> {

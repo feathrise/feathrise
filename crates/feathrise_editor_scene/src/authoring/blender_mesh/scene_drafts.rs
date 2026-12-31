@@ -1,11 +1,11 @@
 //! Blender 交接前只认领目标 GLB 的场景草稿，活跃和停放文档沿用同一个来源事务。
 
-use std::{path::{Path, PathBuf}, sync::Arc};
+use std::{collections::BTreeMap, path::{Path, PathBuf}, sync::{Arc, Weak}};
 
 use bevy::{prelude::*, tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready}};
 use feathrise_editor_file_access::receipt_relative_path;
 use feathrise_editor_project_browser_model::file_operations::path_key;
-use feathrise_editor_scene_model::io::SceneIo;
+use feathrise_editor_scene_model::{io::SceneIo, source_glbs::{SourceGlbIdentity, deletion::GlbDeletion}};
 use feathrise_scene_content::{ContentAuthorLock, SceneId, ScenePlacementsAsset, authoring_io::bytes_hash};
 use feathrise_scene_save::authoring_transaction::commit_prepared_writes_checked;
 
@@ -112,7 +112,7 @@ fn open_drafts(world: &World) -> impl Iterator<Item = (Slot, &EditorAuthoringSes
     active.into_iter().chain(parked)
 }
 
-pub(super) fn matches_path(actual: &str, wanted: &str) -> bool {
+pub(crate) fn matches_path(actual: &str, wanted: &str) -> bool {
     actual == wanted || path_key(Path::new(actual)) == path_key(Path::new(wanted))
 }
 
@@ -189,6 +189,104 @@ pub(super) struct Inspection {
     main: Option<CheckedMain>,
 }
 
+pub(super) fn verify_source_access(world: &World, path: &Path) -> Result<(), String> {
+    if transitioning(world) { return Err("请等待场景文档交接完成".into()); }
+    if crate::ui::scene_source_glb::preparing_file_write(world, path) {
+        return Err("请等待此 GLB 的源文件操作完成".into());
+    }
+    Ok(())
+}
+
+/// 只读复制不认领或改写作者历史。原件和副本共用一次盘点，两个地址都不能有未落盘的来源。
+pub(super) struct CopyInspection {
+    root: PathBuf,
+    paths: [PathBuf; 2],
+    active: Option<(SourceGlbIdentity, Weak<BTreeMap<String, GlbDeletion>>)>,
+    parked: Option<Arc<()>>,
+    next: Option<SceneId>,
+    task: Option<Task<Result<(), String>>>,
+}
+
+impl CopyInspection {
+    pub(super) fn new(root: &Path, source: &Path, destination: &Path) -> Self {
+        Self {
+            root: root.to_owned(), paths: [path_key(source), path_key(destination)],
+            active: None, parked: None, next: None, task: None,
+        }
+    }
+
+    pub(super) fn poll(&mut self, world: &World) -> Result<bool, String> {
+        use std::ops::Bound::{Excluded, Unbounded};
+
+        for path in &self.paths { verify_source_access(world, path)?; }
+        let session = world.resource::<EditorAuthoringSession>();
+        let draft = session.draft.as_ref().ok_or("原场景已关闭")?;
+        let parked = world.get_resource::<SceneDocuments>().map(|docs| &docs.parked);
+        let matches = |path: &str| self.paths.contains(&path_key(&self.root.join(path)));
+        let check_scene = |session: &EditorAuthoringSession, draft: &EditorSceneDraft| -> Result<(), String> {
+            if draft.placement_glb_hash.is_some() && matches(&draft.placements_path()) {
+                return Err("主场景 GLB 不能作为独立摆放源复制".into());
+            }
+            if session.saving && draft.terrain_dirty && matches(&draft.manifest.terrain.glb_path) {
+                return Err("请等待此 GLB 的场景保存完成".into());
+            }
+            Ok(())
+        };
+        check_scene(session, draft)?;
+        // 至多一个后台任务。快照换代后忽略旧回执，普通摆放位姿和历史变化不触发重新盘点。
+        let result = if let Some(task) = &mut self.task {
+            let Some(result) = check_ready(task) else { return Ok(false); };
+            self.task = None;
+            result
+        } else { Ok(()) };
+        let active = (draft.source_glb_edits.identity(), Arc::downgrade(&draft.glb_deletions));
+        let revision = parked.map(|p| p.revision());
+        let mut batch = Vec::new();
+        let mut capture = |draft: &EditorSceneDraft| {
+            if !draft.source_glb_edits.is_empty() || !draft.glb_deletions.is_empty() {
+                batch.push((draft.source_glb_edits.clone(), draft.glb_deletions.clone()));
+            }
+        };
+        if !self.active.as_ref().is_some_and(|(edits, pending)| edits == &active.0 && pending.ptr_eq(&active.1))
+            || !same_identity(self.parked.as_ref(), revision)
+        {
+            self.active = Some(active);
+            self.parked = revision.cloned();
+            self.next = parked.and_then(|p| p.first_key_value()).map(|(scene, _)| scene.clone());
+            capture(draft);
+        } else {
+            result?;
+        }
+        // 和停放场景源文件删除检查一样按帧推进，只取共享快照，不在输入帧遍历路径。
+        if let Some(parked) = parked {
+            for _ in 0..16 {
+                let Some(scene) = self.next.take() else { break; };
+                let session = &parked[&scene].session;
+                if let Some(draft) = &session.draft {
+                    check_scene(session, draft)?;
+                    capture(draft);
+                }
+                self.next = parked.range((Excluded(scene), Unbounded)).next().map(|(scene, _)| scene.clone());
+            }
+        }
+        if batch.is_empty() { return Ok(self.next.is_none()); }
+        let (root, paths) = (self.root.clone(), self.paths.clone());
+        self.task = Some(AsyncComputeTaskPool::get().spawn(async move {
+            let matches = |path: &str| paths.contains(&path_key(&root.join(path)));
+            for (edits, pending) in batch {
+                if pending.values().any(|deletion| matches(deletion.relative())) {
+                    return Err("目标 GLB 有待执行的源文件删除，请先撤销删除".into());
+                }
+                if edits.paths().any(|path| matches(path)) {
+                    return Err("请先保存或放弃场景中的源 GLB 草稿".into());
+                }
+            }
+            Ok(())
+        }));
+        Ok(false)
+    }
+}
+
 /// 盘点只按一次打开请求和一个目标路径展开。主场景摆放分帧捕获后在后台和磁盘比对。
 pub(super) fn inspect(world: &World, root: &Path, path: &Path) -> Result<Inspection, String> {
     let relative = receipt_relative_path(root, path);
@@ -198,10 +296,7 @@ pub(super) fn inspect(world: &World, root: &Path, path: &Path) -> Result<Inspect
         owners: Vec::new(), versions: Vec::new(), capture: None, checking_main: None, main: None,
     };
     let Some(relative) = relative else { return Ok(inspection); };
-    if transitioning(world) { return Err("请等待场景文档交接完成".into()); }
-    if crate::ui::scene_source_glb::preparing_file_write(world, path) {
-        return Err("请等待此 GLB 的源文件操作完成".into());
-    }
+    verify_source_access(world, path)?;
     for (slot, session, dirty) in open_drafts(world) {
         let Some(draft) = session.draft.as_ref() else { continue; };
         if session.saving && crate::ui::file_manager::scene_save_may_write(root, draft, path) {
@@ -269,10 +364,7 @@ impl Inspection {
 
     pub(super) fn verify(&mut self, world: &World) -> Result<(), String> {
         let Some(relative) = &self.relative else { return Ok(()); };
-        if transitioning(world) { return Err("请等待场景文档交接完成".into()); }
-        if crate::ui::scene_source_glb::preparing_file_write(world, &self.root.join(relative)) {
-            return Err("请等待此 GLB 的源文件操作完成".into());
-        }
+        verify_source_access(world, &self.root.join(relative))?;
         let current = active_revision(world);
         let active_matches = match (&self.active, &current) {
             (None, None) => true,
@@ -370,7 +462,7 @@ impl Inspection {
     }
 }
 
-fn same_identity<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+pub(crate) fn same_identity<T>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
     match (a, b) {
         (Some(a), Some(b)) => Arc::ptr_eq(a, b),
         (None, None) => true,
@@ -621,7 +713,7 @@ fn save_sources(root: &Path, sources: Vec<SourceGlbEdits>) -> Result<String, Str
     Ok(digest)
 }
 
-fn retire(world: &mut World, value: impl Send + Sync + 'static) {
+pub(super) fn retire(world: &mut World, value: impl Send + Sync + 'static) {
     if let Some(mut retirement) = world.get_resource_mut::<AuthoringRetirement>() { retirement.push(value); }
 }
 

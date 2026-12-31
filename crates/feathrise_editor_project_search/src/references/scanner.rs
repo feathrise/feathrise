@@ -2,7 +2,7 @@
 
 use super::super::{constants::MAX_PATH_BYTES, types::Hit};
 use super::types::PathReference;
-use feathrise_editor_assets::json_fields::{AuthoredJsonDocument, asset_path_field, placement_asset_field, placement_node, visit_strings};
+use feathrise_editor_assets::json_fields::{AuthoredJsonDocument, asset_path_field, asset_path_label, placement_asset_field, placement_node, visit_strings};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(in super::super) fn match_json(
@@ -37,7 +37,7 @@ pub(in super::super) fn scan_scene<T>(
         let Some(node) = placement_node(pointer) else { return Ok(()); };
         visit_strings(placement, None, &stopped, |field, _, path, _| {
             if placement_asset_field(field).is_none() || path.is_empty()
-                || target.is_some_and(|target| path.split('#').next() != Some(target)) {
+                || target.is_some_and(|target| asset_path_label(path).0 != target) {
                 return Ok(());
             }
             if paths.len() == maximum { limited = true; return Ok(()); }
@@ -64,7 +64,7 @@ fn parse_json(
     let mut limited = false;
     visit_strings(source, Some(MAX_PATH_BYTES), &|| cancel.load(Ordering::Relaxed), |pointer, key, value, range| {
         let authored = document.asset_field(key, pointer).is_some();
-        if !(asset_path_field(key) || authored) || value.is_empty() || target.is_some_and(|target| value.split('#').next() != Some(target)) {
+        if !(asset_path_field(key) || authored) || value.is_empty() || target.is_some_and(|target| asset_path_label(value).0 != target) {
             return Ok(());
         }
         if hits.len() >= maximum { limited = true; return Ok(()); }

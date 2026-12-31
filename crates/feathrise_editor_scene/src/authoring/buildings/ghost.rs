@@ -114,7 +114,7 @@ fn spawn_ghost_root(
         }
         _ => {
             let scene = asset_server.load(
-                GltfAssetLabel::Scene(0).from_asset(preset.asset_path.clone()), // 与正式placement完全相同的Scene0来源。
+                GltfAssetLabel::Scene(0).from_asset(std::path::PathBuf::from(&preset.asset_path)), // 与正式placement完全相同的Scene0来源。
             );
             commands.entity(root).insert(WorldAssetRoot(scene)); // World实例完成事件启动后代扫描。
             (root, BuildingGhostPhase::Loading, None) // 根保持隐藏直到完整层级隔离完成。

@@ -260,6 +260,13 @@ pub struct SavedEditProof {
     pub original_save_sequence: u64,
     pub final_save_sequence_before: u64,
     pub successful_save_sequence: u64,
+    /// 保留顶栏本轮场景保存的完整写入范围，供宿主与独立重开的文件对照。
+    #[cfg(feature = "validation")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub save_files: Vec<serde_json::Value>,
+    #[cfg(feature = "validation")]
+    #[serde(skip)]
+    final_ticket: u64,
     pub author_revision_before: u64,
     pub author_revision_after: u64,
     pub draft_clean: bool,
@@ -372,7 +379,8 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
     #[cfg(not(feature = "validation"))]
     let choose_glb = false;
     #[cfg(feature = "validation")]
-    let without_cube = choose_glb || (scene_tree::enabled() && (scene_tree::blender_handoff_only() || scene_tree::materials_only()));
+    let without_cube = choose_glb || (scene_tree::enabled()
+        && (scene_tree::blender_handoff_only() || scene_tree::materials_only() || scene_tree::placement_copy_only()));
     #[cfg(not(feature = "validation"))]
     let without_cube = choose_glb;
     let session = world.resource::<EditorAuthoringSession>();
@@ -420,6 +428,10 @@ pub fn request_edit_and_save(world: &mut World, scene_id: &str) -> Result<(), St
         original_save_sequence: sequence,
         final_save_sequence_before: sequence,
         successful_save_sequence: sequence,
+        #[cfg(feature = "validation")]
+        save_files: Vec::new(),
+        #[cfg(feature = "validation")]
+        final_ticket: 0,
         author_revision_before: revision,
         author_revision_after: revision,
         draft_clean: false,
@@ -728,7 +740,8 @@ fn drive(world: &mut World) {
                         } else if scene_tree::mesh_drag_save() {
                             // 只等松手后的快捷键回执。若请求丢失，禁止通过末尾保存按钮补写。
                             fixture.phase = Phase::Saving;
-                        } else if scene_tree::air_wall_only() || scene_tree::mesh_drag_only() || scene_tree::native_mesh_only() || scene_tree::blender_handoff_only() || scene_tree::materials_only() {
+                        } else if scene_tree::air_wall_only() || scene_tree::mesh_drag_only() || scene_tree::native_mesh_only()
+                            || scene_tree::blender_handoff_only() || scene_tree::materials_only() || scene_tree::placement_copy_only() {
                             fixture.phase = Phase::SaveButton;
                         } else {
                             begin_geometry_unification(world, fixture);
@@ -816,8 +829,12 @@ fn drive(world: &mut World) {
                     fail(&mut fixture, "原保存按钮已被重建，未发送陈旧按钮动作"); return;
                 }
                 // 专项可为画布切换执行中途保存；最终按钮必须获得自己的新回执，不能借用较早的成功序号。
-                fixture.proof.as_mut().unwrap().final_save_sequence_before =
-                    world.resource::<EditorAuthoringSession>().successful_save_sequence;
+                let proof = fixture.proof.as_mut().unwrap();
+                proof.final_save_sequence_before = world.resource::<EditorAuthoringSession>().successful_save_sequence;
+                #[cfg(feature = "validation")]
+                if scene_tree::placement_copy_only() {
+                    proof.final_ticket = world.resource::<DraftSaveTask>().ticket.wrapping_add(1);
+                }
                 world.entity_mut(entity).insert((UiInteraction::Pressed, feathrise_editor_ui::EditorButtonClick::triggered()));
                 fixture.click_pulse = Some(entity);
                 fixture.phase = Phase::SavePulse;
@@ -845,6 +862,14 @@ fn drive(world: &mut World) {
                 proof.draft_clean = clean;
                 proof.handoff_complete = !handoff;
                 if clean && !handoff {
+                    #[cfg(feature = "validation")]
+                    if scene_tree::placement_copy_only() {
+                        match super::save_receipts::scene_save_files(world, &proof.scene_id, proof.author_revision_after, proof.final_ticket) {
+                            Ok(Some(files)) => proof.save_files = files,
+                            Ok(None) => { fixture.phase = Phase::Saving; return; }
+                            Err(error) => { fail(&mut fixture, error); return; }
+                        }
+                    }
                     if let Some(blender) = proof.blender_mesh.as_mut() {
                         let Some(record) = blender_mesh::saved_model(world) else {
                             fail(&mut fixture, "场景保存后失去 Blender 模型记录"); return;
@@ -858,6 +883,14 @@ fn drive(world: &mut World) {
                     if scene_tree::source_glb_entry_enabled() {
                         fixture.phase = Phase::SourceGlbAfterSave;
                         return;
+                    }
+                    #[cfg(feature = "validation")]
+                    if scene_tree::placement_copy_only() {
+                        let Some(summary) = scene_tree::saved_summary(world) else {
+                            fixture.phase = Phase::Saving;
+                            return;
+                        };
+                        proof.scene_tree.as_mut().unwrap()["startup"]["placement_copy"]["saved_summary"] = summary.into();
                     }
                     proof.complete = true;
                     fixture.phase = Phase::Complete;

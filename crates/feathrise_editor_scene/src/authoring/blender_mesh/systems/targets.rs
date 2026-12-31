@@ -1,6 +1,6 @@
 //! 冻结打开 Blender 的实际来源。切换文件选择或重复使用场景 ID 不会改派原请求。
 
-use super::{BlenderMainSceneAction, BlenderMeshAction, supports};
+use super::{BlenderMainSceneAction, BlenderMeshAction, placement_copy::can_preview};
 use crate::{
     authoring::{EditorAuthoringSession, EditorSceneDraft, asset_target_with_mesh_collision, blender_mesh::{files::SourceVersion, scene_drafts}},
     resources::SceneEditorState,
@@ -88,6 +88,19 @@ impl SceneOrigin {
 }
 
 impl LaunchTarget {
+    pub(super) fn for_placement(world: &World, action: BlenderMeshAction) -> Result<Self, String> {
+        let (project, root) = open_project(world).ok_or("工程已关闭或正在处理其他操作")?;
+        let scene = SceneOrigin::capture(world, &action.scene_id).ok_or("原场景已关闭")?;
+        let (draft, true) = scene.current(world)? else { return Err("请切回原场景".into()); };
+        let index = selected_index(world, &action.placement_id).ok_or("请等待摆放索引就绪")?;
+        let basis = find_placement(draft, index, &action.placement_id).cloned()
+            .ok_or("摆放不可编辑或不是独立的外链 GLB")?;
+        Ok(Self {
+            project, path: root.join(&basis.asset_path), root, version: SourceVersion::Current,
+            kind: TargetKind::Placement(Placement { scene, action, index, basis }), main: None,
+        })
+    }
+
     pub(in crate::authoring::blender_mesh) fn path(&self) -> &Path { &self.path }
 
     pub(in crate::authoring::blender_mesh) fn root(&self) -> &Path { &self.root }
@@ -181,16 +194,11 @@ pub(in crate::authoring::blender_mesh) fn collect_scene_requests(
     }
     for action in placements.read().cloned() {
         commands.queue(move |world: &mut World| {
-            let Some((project, root)) = open_project(world) else { return; };
-            let Some(scene) = SceneOrigin::capture(world, &action.scene_id) else { return; };
-            let Ok((draft, true)) = scene.current(world) else { return; };
-            let Some(index) = selected_index(world, &action.placement_id) else { return; };
-            let Some(basis) = find_placement(draft, index, &action.placement_id).cloned() else { return; };
-            let path = root.join(&basis.asset_path);
-            submit(world, LaunchTarget {
-                project, root, path, version: SourceVersion::Current,
-                kind: TargetKind::Placement(Placement { scene, action, index, basis }), main: None,
-            });
+            if let Ok(target) = LaunchTarget::for_placement(world, action)
+                && matches!(&target.kind, TargetKind::Placement(p) if p.basis.asset_target.is_scene0())
+            {
+                submit(world, target);
+            }
         });
     }
 }
@@ -261,11 +269,12 @@ fn selected_index(world: &World, placement: &str) -> Option<usize> {
 
 fn find_placement<'a>(draft: &'a EditorSceneDraft, index: usize, id: &str) -> Option<&'a ScenePlacementRecord> {
     let record = draft.placements.placements.get(index)?;
-    (record.id == id && supports(draft, record) && !record.editor.locked && !record.editor.hidden).then_some(record)
+    (record.id == id && can_preview(draft, record) && !record.editor.locked && !record.editor.hidden).then_some(record)
 }
 
 pub(super) fn same_source(before: &ScenePlacementRecord, after: &ScenePlacementRecord) -> bool {
-    let source = |record: &ScenePlacementRecord| asset_target_with_mesh_collision(&record.asset_target, false);
+    let source = |record: &ScenePlacementRecord| asset_target_with_mesh_collision(&record.asset_target, false)
+        .unwrap_or_else(|| record.asset_target.clone());
     path_key(Path::new(&before.asset_path)) == path_key(Path::new(&after.asset_path)) && source(before) == source(after)
 }
 

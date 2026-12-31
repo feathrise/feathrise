@@ -6,13 +6,16 @@ mod model_drafts;
 mod scene_drafts;
 mod systems;
 
+pub(crate) use scene_drafts::{matches_path, same_identity};
 pub(crate) use systems::{BlenderMainSceneAction, BlenderMeshAction, BlenderMeshSession, supports};
+pub(crate) use systems::placement_copy::{PlacementCopyAction, PlacementCopyPhase, PlacementCopyState, can_preview};
 #[cfg(feature = "validation")]
 pub(crate) use systems::stop_validation_file;
 
 use bevy::prelude::*;
 
 pub(crate) fn install(app: &mut App) {
+    systems::placement_copy::install(app);
     app.init_resource::<systems::BlenderMeshSession>()
         .init_resource::<handoff::Handoffs>()
         .add_message::<BlenderMeshAction>()

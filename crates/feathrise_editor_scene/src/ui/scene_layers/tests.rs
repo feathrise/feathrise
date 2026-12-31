@@ -15,7 +15,7 @@ fn test_object(session: &EditorAuthoringSession, list: types::LayerList, index: 
     let draft = session.draft.as_ref()?;
     let mut inventory = inventory::LayerInventory::default();
     inventory.sync(session, draft, None);
-    rows::object(session, &inventory, None, list, index, Some(&fixtures::state(draft.adopted_domain_hash(), 60)), (&Default::default(), None))
+    rows::object(session, &inventory, None, list, index, Some(&fixtures::state(draft.adopted_domain_hash(), 60)), (&Default::default(), None), default())
 }
 
 
@@ -107,7 +107,7 @@ pub(crate) fn water_snapshot(session: &EditorAuthoringSession) -> Vec<crate::ui:
     let mut inventory = inventory::LayerInventory::default();
     inventory.sync(session, draft, None);
     (0..inventory.count(AuthorLayerCategory::Water)).filter_map(|index|
-        rows::object(session, &inventory, None, types::LayerList::Water, index, None, (&default(), None)).map(|item| item.0)).collect()
+        rows::object(session, &inventory, None, types::LayerList::Water, index, None, (&default(), None), default()).map(|item| item.0)).collect()
 }
 
 pub(crate) fn assert_snapshot_glyphs(app: &mut App) {
@@ -224,6 +224,26 @@ pub(crate) fn add_scene_root_water_fixture(app: &mut App) -> feathrise_scene_con
     root.layers.push(water);
     draft.terrain_documents.root_water = Some(RootWaterCanvas { water: Some(root), ..default() });
     draft.terrain_documents.active.as_ref().unwrap().definition.id.clone()
+}
+
+#[test]
+fn water_tree_translates_source_and_kind_but_preserves_author_names() {
+    use feathrise_editor_ui::localization::EditorLocale;
+    let (mut app, _) = crate::ui::scene_inspector::tests::page(0);
+    load_author_layers_fixture(&mut app);
+    add_scene_root_water_fixture(&mut app);
+    let session = app.world().resource::<EditorAuthoringSession>();
+    let mut inventory = inventory::LayerInventory::default();
+    inventory.sync(session, session.draft.as_ref().unwrap(), None);
+    for (locale, expected) in [
+        (EditorLocale::English, "Still Water 1 · Scene · 测试场景静水"),
+        (EditorLocale::Chinese, "场景 · 静水 1 · 测试场景静水"),
+    ] {
+        let (target, label) = rows::object(session, &inventory, None, types::LayerList::Water, 0,
+            None, (&default(), None), locale).unwrap();
+        assert_eq!(target.name, "测试场景静水");
+        assert_eq!(label, expected);
+    }
 }
 
 fn section_type_icon(world: &World, arrow_button: Entity) -> Entity {

@@ -702,6 +702,7 @@ impl Plugin for SceneEditorPlugin {
                                     sync_scene_config_presentation, // 场景配置入口常驻，属性跟随当前场景草稿。
                                     (
                                         ui::scene_inspector::sync_scene_inspector, // 概览和反馈只读取同帧最终选择与真实状态。
+                                        ui::scene_inspector::sync_instance,
                                     )
                                         .chain(),
                                     (

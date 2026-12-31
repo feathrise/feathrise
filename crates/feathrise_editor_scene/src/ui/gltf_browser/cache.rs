@@ -106,7 +106,7 @@ fn reconcile_asset_path(
         }
         // 独立文件复用根加载器已登记的标签。纯材质库只走原有文件目录任务，不请求不存在的 Scene0。
         let handle = wants_scene.then(|| {
-            let label = GltfAssetLabel::Scene(0).from_asset(asset_path.to_owned());
+            let label = GltfAssetLabel::Scene(0).from_asset(std::path::PathBuf::from(asset_path));
             // load 复用已加载的身份，也会重试先前加载失败的同名标签。
             let handle = asset_server.load(label);
             state.asset_paths_by_id.insert(handle.id(), asset_path.to_owned());

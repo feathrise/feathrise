@@ -17,7 +17,7 @@ use std::{collections::VecDeque, ops::Bound::{Excluded, Unbounded}, sync::Arc};
 
 #[derive(PartialEq, Eq)]
 enum Scope {
-    Scene(SceneId, u64, u64, u64, bool),
+    Scene(SceneId, u64, u64, u64, bool, EditorLocale),
     Asset(String, u64, bool),
 }
 
@@ -224,10 +224,11 @@ fn advance(
         return;
     }
     // 查询使用本帧的显示设置，旧结果在虚拟树采用新行序前就失效。
+    let locale = locale.as_deref().copied().unwrap_or_default();
     let scope = view.path().map(|path| Scope::Asset(path.to_owned(), view.revision(), view.compact())).or_else(|| {
         let draft = session.draft.as_ref().filter(|draft| editor.selected_scene_id.as_ref() == Some(&draft.scene_id))?;
         Some(Scope::Scene(draft.scene_id.clone(), session.revision, browser.entries_revision, inventory.generation(),
-            browser.compact_tree))
+            browser.compact_tree, locale))
     });
     if let Some((revision, index)) = choice
         && let Some(search) = active.as_ref().filter(|search| Some(&search.scope) == scope.as_ref() && search.revision == revision && search.published)
@@ -249,7 +250,7 @@ fn advance(
     }
     let search = active.as_mut().expect("已有搜索草稿");
     if search.published { return; }
-    let mut frame = SearchFrame::new(locale.as_deref().copied().unwrap_or_default());
+    let mut frame = SearchFrame::new(locale);
     let done = match &search.scope {
         Scope::Asset(path, revision, compact) => {
             let (path, revision, compact) = (path.clone(), *revision, *compact);
@@ -285,7 +286,7 @@ fn advance(
                     let list = LayerList::ALL[list];
                     if index >= list.count(draft, &inventory, domain.as_deref()) { return None; }
                     tree_object(&session, &inventory, Some(&assets), list, index, domain.as_deref(),
-                        (&editor.vegetation_visibility, Some(&visibility)))
+                        (&editor.vegetation_visibility, Some(&visibility)), locale)
                 }) {
                     Step::Continue => {}
                     Step::NextFrame => break,
@@ -317,7 +318,7 @@ mod tests {
         let mut browser = EditorGltfBrowserState { main_file: Some(MainFile::new(file, &Default::default())), ..default() };
         for compact in [true, false] {
             browser.compact_tree = compact;
-            let mut search = Search::new(0, Scope::Scene(draft.scene_id.clone(), 0, 0, 0, compact), "保留".into());
+            let mut search = Search::new(0, Scope::Scene(draft.scene_id.clone(), 0, 0, 0, compact, default()), "保留".into());
             search.next_stage(Stage::Files(None));
             let mut frame = SearchFrame::new(Default::default());
             while matches!(search.scene_step(&draft, &browser, &mut frame, |_, _| None), Step::Continue) {}
@@ -334,7 +335,7 @@ mod tests {
             placement_group_names: ["Group A".into(), "Group B".into()].into(),
             ..default()
         };
-        let mut search = Search::new(0, Scope::Scene(draft.scene_id.clone(), 0, 0, 0, false), "group".into());
+        let mut search = Search::new(0, Scope::Scene(draft.scene_id.clone(), 0, 0, 0, false, default()), "group".into());
         search.next_stage(Stage::Folders(None));
         let mut frame = SearchFrame::new(Default::default());
         for _ in 0..3 { search.scene_step(&draft, &browser, &mut frame, |_, _| None); }
@@ -354,7 +355,7 @@ mod tests {
         let owner = file.index.node_row(1).unwrap();
         let browser = EditorGltfBrowserState { compact_tree: true, main_file: Some(MainFile::new(file.clone(), &Default::default())), ..default() };
         for needle in ["领口", "衣架"] {
-            let mut scene = Search::new(0, Scope::Scene(draft.scene_id.clone(), 0, 0, 0, true), needle.into());
+            let mut scene = Search::new(0, Scope::Scene(draft.scene_id.clone(), 0, 0, 0, true, default()), needle.into());
             scene.next_stage(Stage::Files(None));
             let mut asset = Search::new(0, Scope::Asset("scene.glb".into(), 1, true), needle.into());
             asset.index = owner;

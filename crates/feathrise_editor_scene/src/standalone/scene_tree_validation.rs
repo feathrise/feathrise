@@ -59,6 +59,9 @@ mod follow;
 mod loose;
 #[path = "scene_tree_validation/materials.rs"]
 mod materials;
+#[path = "scene_tree_validation/placement_copy.rs"]
+mod placement_copy;
+pub(super) use placement_copy::saved_summary;
 #[path = "scene_tree_validation/lights.rs"]
 mod lights;
 #[path = "scene_tree_validation/wind_zone.rs"]
@@ -114,6 +117,7 @@ pub(super) enum Step {
     StartupScreenshot,
     Loose(loose::Stage),
     Materials(materials::Stage),
+    PlacementCopy(placement_copy::Stage),
     StillWater(still_water::Step),
     StillWaterScreenshot,
     SelectCube,
@@ -183,6 +187,10 @@ pub(super) fn enabled() -> bool {
 
 pub(super) fn materials_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("materials")
+}
+
+pub(super) fn placement_copy_only() -> bool {
+    std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("placement-copy")
 }
 
 fn startup_enabled() -> bool {
@@ -296,6 +304,7 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
         return Some(proof);
     }
     preflight(paths.project_root(), &scene).ok()?;
+    if placement_copy_only() { return placement_copy::reopened(world); }
     if blender_handoff_only() { return blender_handoff::reopened(world); }
     if native_mesh_only() { return mesh_instances::reopened(world); }
     if mesh_drag_only() {
@@ -374,7 +383,7 @@ pub(super) fn advance(
     if session.revision != *revision && !(follow_only() && matches!(step, Step::Open))
         && !matches!(step, Step::SourceSpaceEdited | Step::MeshScaleApplied | Step::MeshRenamed
         | Step::FolderRenamed | Step::ChildFolderCreated | Step::CreateObjects(_) | Step::CreateLights(_) | Step::FolderDropped(_) | Step::StillWater(_) | Step::Loose(_) | Step::Materials(_)
-        | Step::AirWall(_) | Step::NativeMesh(_) | Step::BlenderHandoff(_) | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
+        | Step::AirWall(_) | Step::NativeMesh(_) | Step::BlenderHandoff(_) | Step::PlacementCopy(_) | Step::Environment(_) | Step::Follow(_) | Step::CreateWindZone(_))
     {
         return Err(format!("切换视口工具和树行选择不应修改场景修订：{step:?}，{} → {}", *revision, session.revision));
     }
@@ -405,6 +414,8 @@ pub(super) fn advance(
                     Step::BlenderHandoff(blender_handoff::begin(world)?)
                 } else if materials_only() {
                     Step::Materials(materials::Stage::Show(0))
+                } else if placement_copy_only() {
+                    Step::PlacementCopy(placement_copy::begin(world)?)
                 } else if follow_only() {
                     Step::Follow(follow::begin(world, revision))
                 } else if main_mesh_only() {
@@ -476,6 +487,11 @@ pub(super) fn advance(
         Step::Materials(mut stage) => {
             let proof = materials::advance(world, &mut stage, revision, pulse)?;
             *step = Step::Materials(stage);
+            return Ok(proof);
+        }
+        Step::PlacementCopy(mut stage) => {
+            let proof = placement_copy::advance(world, &mut stage, revision, pulse)?;
+            *step = Step::PlacementCopy(stage);
             return Ok(proof);
         }
         Step::Loose(mut stage) => {

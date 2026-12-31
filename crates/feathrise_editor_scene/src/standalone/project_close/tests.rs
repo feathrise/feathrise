@@ -602,6 +602,33 @@ fn embedded_play_dirty_surface_form_keeps_draft_and_still_obeys_original_input_g
 }
 
 #[test]
+fn placement_copy_only_holds_clean_project_until_confirmed_work_settles() {
+    use crate::{
+        authoring::blender_mesh::{PlacementCopyPhase as Phase, PlacementCopyState},
+        standalone::{exit_blocker, saved_play_blocker},
+    };
+
+    // 换源入栈前场景仍干净。取消请求发出后仍需等待写入回执，收到后不能继续拦截。
+    for (phase, pending) in [
+        (Phase::Idle, false), (Phase::Checking, false), (Phase::Ready, false),
+        (Phase::Writing, true), (Phase::Loading, true),
+        (Phase::Applied, false), (Phase::Cancelled, false), (Phase::Failed, false),
+    ] {
+        let mut world = World::new();
+        world.insert_resource(SOURCES);
+        world.init_resource::<PlacementCopyState>();
+        world.resource_mut::<PlacementCopyState>().phase = phase;
+        let snapshot = project_close_snapshot(&world);
+        assert!(snapshot.unsaved.is_empty() && snapshot.blocked.is_none(), "{phase:?}");
+        assert_eq!(snapshot.pending.is_some(), pending, "{phase:?}");
+        assert_eq!(exit_blocker(&world).is_some(), pending, "{phase:?}");
+        assert_eq!(embedded_play_blocker(&world).is_some(), pending, "{phase:?}");
+        assert_eq!(saved_play_blocker(&world).is_some(), pending, "{phase:?}");
+        assert_eq!(request_save_all(&mut world).err(), snapshot.pending, "{phase:?}");
+    }
+}
+
+#[test]
 fn pending_delete_only_becomes_a_write_after_author_confirmation() {
     use crate::{
         resources::SceneDeletionTask,

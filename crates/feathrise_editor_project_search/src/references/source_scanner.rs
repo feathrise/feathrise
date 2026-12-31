@@ -1,6 +1,7 @@
 //! 后台识别Rust完整路径字符串；词法解析与转义复用已锁定库，不把注释或部分文件名算作引用。
 
 use super::super::types::Hit;
+use feathrise_editor_assets::json_fields::asset_path_label;
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -64,7 +65,7 @@ fn scan(
                     continue;
                 };
                 let value = value.value();
-                if value.split('#').next() != Some(target) {
+                if asset_path_label(&value).0 != target {
                     continue;
                 }
                 let Some(raw) = source.get(range.clone()) else {

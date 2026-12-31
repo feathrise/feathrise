@@ -9,7 +9,7 @@ use crate::private_roots::{
     check_isolation, contains_folder, folder_tail, overlaps, sdk_folder, separate_sdk_folder,
 };
 use feathrise_editor_assets::json_fields::{
-    AuthoredJsonDocument, authored_reference_document, push_pointer_index, push_pointer_key,
+    AuthoredJsonDocument, asset_path_label, authored_reference_document, push_pointer_index, push_pointer_key,
 };
 use feathrise_scene_content::{
     SceneCatalogEntry, SceneId, SceneManifestAsset, ScenePlacementsAsset, ScenePortalsAsset,
@@ -109,12 +109,6 @@ impl<'a> CopyPaths<'a> {
             Some(format!("{}{tail}{label}", root.target))
         })
     }
-}
-
-fn asset_path_label(value: &str) -> (&str, &str) {
-    value
-        .find('#')
-        .map_or((value, ""), |index| value.split_at(index))
 }
 
 pub(super) fn require_private_file(paths: &CopyPaths, relative: &str) -> Result<(), String> {

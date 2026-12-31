@@ -8,7 +8,7 @@ mod snapshot;
 #[cfg(test)]
 mod tests;
 
-use crate::ui;
+use crate::{authoring::blender_mesh::PlacementCopyState, ui};
 use bevy::prelude::*;
 pub(crate) use feathrise_editor_domain_api::project_save::types;
 pub use feathrise_editor_domain_api::project_save::{
@@ -55,6 +55,8 @@ pub fn project_close_snapshot(world: &World) -> ProjectCloseSnapshot {
     // 这份回执只撤销工程关闭授权。保存全部、应用代码和重新发起的预览仍按当前文档检查。
     if let Some(reason) = ui::scene_source_glb::confirmed_failure(world) {
         snapshot.blocked = Some(format!("已确认的网格或源 GLB 修改失败，{reason}"));
+    } else if let Some(reason) = world.get_resource::<PlacementCopyState>().and_then(PlacementCopyState::close_failure) {
+        snapshot.blocked = Some(reason);
     }
     snapshot
 }
@@ -67,7 +69,13 @@ pub fn project_document_snapshot(world: &World) -> ProjectCloseSnapshot {
 
 /// 宿主在展示失败并撤销本次关闭授权后消费回执；下次显式关闭无需重复阻挡。
 pub fn take_scene_source_close_failure(world: &mut World) -> Option<String> {
-    ui::scene_source_glb::take_confirmed_failure(world)
+    // 两种失败都撤回同一次关闭意图。仅消费已失败的副本，等待中的任务仍须完成。
+    let copy = world.get_resource_mut::<PlacementCopyState>().and_then(|mut copy| {
+        let reason = copy.close_failure()?;
+        copy.set_close_waiting(false);
+        Some(reason)
+    });
+    ui::scene_source_glb::take_confirmed_failure(world).or(copy)
 }
 
 /// 在发起关闭及确认动作时触发实际的 Blender 导出检查，取消后恢复普通回填。
@@ -77,6 +85,9 @@ pub fn prepare_project_close_exports(world: &mut World) {
     {
         session.prepare_close();
     }
+    if let Some(mut copy) = world.get_resource_mut::<PlacementCopyState>() {
+        copy.set_close_waiting(true);
+    }
 }
 
 pub fn cancel_project_close_exports(world: &mut World) {
@@ -84,6 +95,9 @@ pub fn cancel_project_close_exports(world: &mut World) {
         world.get_resource_mut::<crate::authoring::blender_mesh::BlenderMeshSession>()
     {
         session.cancel_close();
+    }
+    if let Some(mut copy) = world.get_resource_mut::<PlacementCopyState>() {
+        copy.set_close_waiting(false);
     }
 }
 

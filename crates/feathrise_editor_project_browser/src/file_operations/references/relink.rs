@@ -2,6 +2,7 @@
 
 use super::{files, inspect, publish};
 use super::super::Control;
+use feathrise_editor_assets::json_fields::asset_path_label;
 use feathrise_editor_project_browser_model::file_operations::*;
 use feathrise_scene_content::{ContentAuthorLock, authoring_io::file_hash};
 use serde_json::Value;
@@ -40,7 +41,8 @@ pub(super) fn execute(request: &FileOperationRequest, root: &Path, roots: &[Path
 
 /// 缺失允许任一级父目录不存在。逐级检查已经存在的部分，不能通过目录联接或无权访问推断缺失。
 fn replacement(root: &Path, missing: &str, target: &Path, stamp: FileEntryStamp) -> Result<(PathBuf, PathBuf), String> {
-    if missing.is_empty() || missing.contains(['\\', '#', ':']) || missing.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+    if missing.is_empty() || missing.contains(['\\', ':']) || !asset_path_label(missing).1.is_empty()
+        || missing.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
         return Err("缺失来源必须是工程内的资产相对路径".into());
     }
     let source = root.join(missing);
@@ -55,7 +57,7 @@ fn replacement(root: &Path, missing: &str, target: &Path, stamp: FileEntryStamp)
     }
     let (target, metadata) = files::checked_entry(target, &[root.to_owned()])?;
     files::verify_source_stamp(&target, stamp, &metadata)?;
-    if !metadata.is_file() || !target.strip_prefix(root).ok().and_then(Path::to_str).is_some_and(|s| !s.contains('#')) {
+    if !metadata.is_file() || !target.strip_prefix(root).ok().and_then(Path::to_str).is_some_and(|s| asset_path_label(s).1.is_empty()) {
         return Err("替代资产必须是工程资产根内可表示为引用的普通文件".into());
     }
     if source.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) && !target.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) {

@@ -26,6 +26,18 @@ fn save_file_details_translate_product_text_and_preserve_external_messages() {
 }
 
 #[test]
+fn scene_tree_translates_editor_labels_without_interpreting_folder_names() {
+    let en = EditorLocale::English;
+    let heading = LocalizedText::label("场景配置");
+    assert_eq!(heading.render(en), "Scene Settings");
+    assert_eq!(heading.render(EditorLocale::Chinese), "场景配置");
+    assert_eq!(en.editor_notice("正在按实际内容计算全图范围…"), "Calculating scene bounds…");
+    let args = [("name", "场景配置（2项）{count}".into()), ("count", "0".into())];
+    assert_eq!(en.format("scene.tree.folder_count", &args), "场景配置（2项）{count} (0)");
+    assert_eq!(EditorLocale::Chinese.format("scene.tree.folder_count", &args), "场景配置（2项）{count}（0项）");
+}
+
+#[test]
 fn editor_catalog_has_both_locales_and_matching_parameters() {
     let mut keys = BTreeSet::new();
     for line in CATALOG.lines().filter(|line| !line.is_empty() && !line.starts_with('#')) {

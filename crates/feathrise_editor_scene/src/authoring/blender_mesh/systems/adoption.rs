@@ -22,7 +22,7 @@ pub(super) fn mesh_loaded(world: &World, handle: &Handle<WorldAsset>) -> Result<
     load_state(world.resource::<AssetServer>(), handle.id())
 }
 
-fn load_state<A: Asset>(server: &AssetServer, id: AssetId<A>) -> Result<bool, String> {
+pub(super) fn load_state<A: Asset>(server: &AssetServer, id: AssetId<A>) -> Result<bool, String> {
     match server.get_load_states(id) {
         Some((LoadState::Failed(error), _, _)) | Some((_, _, RecursiveDependencyLoadState::Failed(error))) => Err(error.to_string()),
         Some((LoadState::Loaded, _, RecursiveDependencyLoadState::Loaded)) => Ok(true),
@@ -30,10 +30,11 @@ fn load_state<A: Asset>(server: &AssetServer, id: AssetId<A>) -> Result<bool, St
     }
 }
 
-pub(super) fn adopt_mesh(
-    world: &mut World, state: &mut SystemState<Author<'static, 'static>>, target: &mut LaunchTarget, path: &str, closing: bool,
-) -> Result<bool, String> {
-    let TargetKind::Placement(placement) = &mut target.kind else { return Err("摆放回填来源无效".into()); };
+/// 确认创建副本前与实际换源时共用同一作者门，避免已知无法回填时仍发布文件。
+pub(super) fn placement_author<'w, 's>(
+    world: &'w mut World, state: &'s mut SystemState<Author<'static, 'static>>, target: &LaunchTarget, closing: bool,
+) -> Result<Option<Author<'w, 's>>, String> {
+    let TargetKind::Placement(placement) = &target.kind else { return Err("摆放回填来源无效".into()); };
     let (draft, _) = placement.scene.current(world)?;
     if draft.placement_glb_hash.is_some()
         && world.get_resource::<FileWriteReservations>().is_some_and(|writes|
@@ -41,8 +42,15 @@ pub(super) fn adopt_mesh(
     {
         return Err("原场景的主 GLB 正在 Blender 中编辑，无法同时修改其摆放".into());
     }
-    let mut author = state.get_mut(world).map_err(|error| error.to_string())?;
-    if author.busy(closing) { return Ok(false); }
+    let author = state.get_mut(world).map_err(|error| error.to_string())?;
+    Ok((!author.busy(closing)).then_some(author))
+}
+
+pub(super) fn adopt_mesh(
+    world: &mut World, state: &mut SystemState<Author<'static, 'static>>, target: &mut LaunchTarget, path: &str, closing: bool,
+) -> Result<bool, String> {
+    let Some(mut author) = placement_author(world, state, target, closing)? else { return Ok(false); };
+    let TargetKind::Placement(placement) = &mut target.kind else { return Err("摆放回填来源无效".into()); };
     let index = author.browser.placement_record_index(&placement.action.placement_id, author.session.placement_structure_revision)
         .ok_or("找不到原场景对象")?;
     let before = author.session.draft.as_ref().and_then(|draft| draft.placements.placements.get(index))
@@ -54,7 +62,6 @@ pub(super) fn adopt_mesh(
     let after = ScenePlacementRecord { asset_path: path.to_owned(), ..before.clone() };
     author.world.commit_record(index, &before, &after, &mut author.session, &mut author.editor)?;
     placement.basis = after;
-    author.editor.status = "已更新 Blender 模型，请保存场景".into();
     state.apply(world);
     Ok(true)
 }
@@ -69,6 +76,7 @@ pub(in crate::authoring::blender_mesh) struct Author<'w, 's> {
     objects: Option<Res<'w, SceneObjectState>>,
     moving: Res<'w, PlacementMoveState>,
     numeric_mouse: Res<'w, SceneEditorNumericScrubMouseGuard>,
+    pointer: crate::ui::input_ownership::PointerCapture<'w, 's>,
     numeric_input: Option<Res<'w, feathrise_editor_ui::ActiveNumericInput>>,
     world: EditWorld<'w, 's>,
 }
@@ -77,7 +85,8 @@ impl Author<'_, '_> {
     fn busy(&self, closing: bool) -> bool {
         // 关闭层占用公共鼠标门。只等待实际手势，避免已完成的出件与工程关闭互等。
         let input_busy = if closing {
-            self.mesh_edit.changing_document() || self.numeric_input.as_ref().is_some_and(|input| input.entity.is_some())
+            self.pointer.active() || self.mesh_edit.changing_document()
+                || self.numeric_input.as_ref().is_some_and(|input| input.entity.is_some())
         } else {
             self.mesh_edit.active() || self.numeric_mouse.blocked()
         };

@@ -268,7 +268,7 @@ fn other_instance() -> &'static str {
 
 /// 单图元引用先验证实例交接；原双材质专项仍独立覆盖跨图元建模。
 fn single_primitive_fixture() -> bool {
-    super::chosen_glb::skinned() || main_mesh_only() || dense_mesh_only() || blender_handoff_only()
+    super::chosen_glb::skinned() || main_mesh_only() || dense_mesh_only() || blender_handoff_only() || super::placement_copy_only()
         || matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh-single" | "mesh-recipe"))
 }
 

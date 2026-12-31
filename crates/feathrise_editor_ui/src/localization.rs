@@ -48,6 +48,10 @@ impl EditorLocale {
 
     /// 旧状态通道已有完整中文回执。只匹配本程序定义的模板，捕获的参数直接交给英文模板。
     pub fn editor_notice(self, source: &str) -> Cow<'_, str> {
+        self.render_notice(source, true)
+    }
+
+    fn render_notice(self, source: &str, translate_reason: bool) -> Cow<'_, str> {
         if self == Self::Chinese || source.is_empty() {
             return Cow::Borrowed(source);
         }
@@ -58,7 +62,13 @@ impl EditorLocale {
         if let Some(patterns) = source.chars().next().and_then(|initial| catalog().patterns.get(&initial)) {
             for key in patterns {
                 let pattern = &catalog().keys[key].zh;
-                if let Some(args) = notice_args(pattern, source) {
+                if let Some(mut args) = notice_args(pattern, source) {
+                    // 只有副本失败的 reason 是嵌入的编辑器诊断。只展开一层，文件名和诊断里的参数均为原文。
+                    if translate_reason && matches!(*key, "placement.copy.failed" | "placement.copy.failed_written")
+                        && let Some((_, reason)) = args.iter_mut().find(|(name, _)| *name == "reason")
+                    {
+                        *reason = self.render_notice(reason, false).into_owned();
+                    }
                     return Cow::Owned(self.format(key, &args));
                 }
             }

@@ -223,6 +223,45 @@ fn references_worker_finds_formal_animation_paths_with_original_locations() {
 }
 
 #[test]
+fn references_worker_preserves_hash_names_in_scene_json_and_rust() {
+    let fixture = Fixture::new();
+    let model = "scene/Tree #1.glb";
+    let controller = "actors/tree.animation_controller.json";
+    let scene = "scenes/a/scene.glb";
+    let formal: feathrise_scene_content::ScenePlacementsAsset = serde_json::from_value(serde_json::json!({
+        "schema_version": 2, "scene_id": "SCENE-a", "placements": [{
+            "id": "tree", "asset_path": model,
+            "asset_target": {"kind": "scene0", "animation_controller": controller},
+            "translation": [0, 0, 0], "yaw_degrees": 0, "scale": [1, 1, 1]
+        }]
+    })).unwrap();
+    fixture.write_at("Cargo.toml", "[workspace]\n");
+    fixture.write_at(&format!("assets/{scene}"), feathrise_scene_glb::write_scene_placements_glb(&formal, scene, None).unwrap());
+    fixture.write_at("assets/config/preset.json",
+        r#"{"model_paths":["scene/Tree #1.glb#Scene0","scene/Tree #11.glb","scene/Tree.glb#副本.glb"]}"#);
+    fixture.write_at("src/main.rs", r#"const MODEL: &str = "scene/Tree #1.glb#Mesh0/Primitive0";"#);
+
+    let query = |target| {
+        let mut request = query_request(&fixture, target);
+        request.root = fixture.root.join("assets");
+        request.references = true;
+        let result = search(request);
+        assert!(result.error.is_empty() && !result.limited && result.skipped == 0);
+        result
+    };
+    // 正式摆放只把源模型记在 asset_path，控制器另有独立命中，不能拿井号前缀冒充文件。
+    let result = query(model);
+    assert_eq!((result.files.len(), result.hits), (3, 3));
+    let placement = result.files.iter().find(|file| file.path == scene).unwrap();
+    assert!(placement.hits[0].snippet.ends_with(" · asset_path"));
+    let result = query(controller);
+    assert_eq!(result.hits, 1);
+    assert!(result.files[0].hits[0].snippet.ends_with(" · asset_target/animation_controller"));
+    assert_eq!(query("scene/Tree.glb").hits, 0);
+    assert_eq!(query("scene/Tree.glb#副本.glb").hits, 1);
+}
+
+#[test]
 fn references_targets_are_physical_asset_paths() {
     for path in ["gltf/中文.glb", "scenes/MAP-1/terrain/height.png"] {
         assert!(valid_target(path));
@@ -239,10 +278,13 @@ fn references_targets_are_physical_asset_paths() {
     }
     let mut state = AssetSearchState::default();
     state.request_references("models/a.glb".into(), "assets".into());
-    let hint = state.request_references("models/a#1.glb".into(), "assets".into());
+    state.request_references("models/a#1.glb".into(), "assets".into());
+    assert!(state.open && state.reference_requested);
+    assert_eq!(state.reference_target.as_deref(), Some("models/a#1.glb"));
+    let hint = state.request_references("models/a#1.glb#Scene0".into(), "assets".into());
     assert!(hint.contains("无法作为资产引用"));
     assert!(state.open && !state.reference_requested);
-    assert_eq!(state.reference_target.as_deref(), Some("models/a#1.glb"));
+    assert_eq!(state.reference_target.as_deref(), Some("models/a#1.glb#Scene0"));
 }
 
 fn settle(app: &mut App) {

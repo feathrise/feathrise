@@ -18,7 +18,7 @@ fn surface_scene_tree_keeps_saved_sources_and_prefers_loaded_canvases() {
     let legacy = EditorAuthoringSession { draft: Some(draft), ..default() };
     let mut inventory = LayerInventory::default();
     inventory.sync(&legacy, legacy.draft.as_ref().unwrap(), None);
-    let root = tree_object(&legacy, &inventory, None, LayerList::Surface, 0, None, (&default(), None)).unwrap().0;
+    let root = tree_object(&legacy, &inventory, None, LayerList::Surface, 0, None, (&default(), None), default()).unwrap().0;
     assert!(matches!(root.key, SceneObjectKey::Surface { terrain: None, cold: None, .. }));
 
     let mut draft = legacy.draft.unwrap();
@@ -124,7 +124,7 @@ fn surface_rows(session: Res<EditorAuthoringSession>, mut inventory: ResMut<Laye
     let draft = session.draft.as_ref().unwrap();
     inventory.sync(&session, draft, Some(&assets));
     (0..inventory.count(AuthorLayerCategory::Surface)).filter_map(|index| {
-        let (row, _) = tree_object(&session, &inventory, Some(&assets), LayerList::Surface, index, None, (&default(), None))?;
+        let (row, _) = tree_object(&session, &inventory, Some(&assets), LayerList::Surface, index, None, (&default(), None), default())?;
         let SceneObjectKey::Surface { index, .. } = &row.key else { unreachable!(); };
         let definition = assets.surface_row_definition(draft, &row.key).unwrap();
         assert_eq!(definition.layers[*index].label, row.name);
