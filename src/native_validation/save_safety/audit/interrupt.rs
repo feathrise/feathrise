@@ -6,13 +6,13 @@ use feathrise_scene_content::authoring_io::bytes_hash;
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, fs::{self, File}, os::windows::fs::OpenOptionsExt, path::Path};
 
-fn identity(file: &File, path: &Path) -> Result<Identity, String> {
+pub(in crate::native_validation::save_safety) fn identity(file: &File, path: &Path) -> Result<Identity, String> {
     let key = file_key(file, path)?;
     Ok((key.volume, key.id))
 }
 
 // 本机夹具的 Windows 事务使用 DWORD 卷号和 64 位文件号。完整 128 位文件号仍留在验收报告里。
-fn journal_id((volume, id): Identity) -> [u64; 2] {
+pub(in crate::native_validation::save_safety) fn journal_id((volume, id): Identity) -> [u64; 2] {
     [u64::from(volume as u32), u64::from_le_bytes(id[..8].try_into().unwrap())]
 }
 

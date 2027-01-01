@@ -131,8 +131,12 @@ fn recovery_waits_for_matching_scene_and_rejects_dirty_or_replaced_source() {
     let mut other = draft.clone();
     other.scene_id.0.push_str("-other");
     let current = opened(draft.clone(), false);
-    assert!((adapter().opened)(&current, draft.scene_id.as_str()));
-    assert!(!(adapter().opened)(&current, other.scene_id.as_str()));
+    let key = draft.scene_id.as_str();
+    let target = (adapter().bind)(&current, key).unwrap();
+    assert_eq!(target(&current, key), Some(true));
+    assert_eq!(target(&opened(other.clone(), false), key), None);
+    assert_eq!(target(&opened(draft.clone(), false), key), Some(false));
+    assert!((adapter().bind)(&current, other.scene_id.as_str()).is_none());
     assert!(!prepared.ready(&mut opened(other, false)).unwrap());
     assert!(prepared.ready(&mut opened(draft.clone(), true)).is_err());
     let mut changed = draft.clone();
@@ -197,6 +201,107 @@ fn recovery_checks_active_dirty_layers_and_gives_new_edits_priority_over_old_sav
     let mut world = opened(draft, true);
     world.get_resource_or_init::<crate::authoring::recovery::Captures>().saved.insert(id);
     assert!(snapshot(&mut world).is_ok());
+}
+
+fn edit_sky(world: &mut World, yaw: f32) {
+    world.resource_scope(|world, mut session: Mut<EditorAuthoringSession>| {
+        let before = session.draft.as_ref().unwrap().manifest.environment.clone();
+        let mut after = before.clone();
+        after.skybox_yaw_degrees = yaw;
+        crate::authoring::commit_environment_change(&mut session,
+            &mut world.resource_mut::<SceneEditorState>(), before, after, "旋转天空");
+    });
+}
+
+#[test]
+fn recovery_adopted_scene_waits_for_the_first_actual_change() {
+    let original = source();
+    let mut edited = opened(original.clone(), false);
+    edit_sky(&mut edited, 47.);
+    for immediate in [true, false] {
+        let mut apply = apply_document(roundtrip(&mut edited, &original));
+        let mut world = opened(original.clone(), false);
+        assert_eq!(apply(&mut world, DraftStep::Probe).unwrap(), DraftProgress::Ready);
+        let DraftProgress::Adopted(serial) = apply(&mut world, DraftStep::Adopt).unwrap() else { panic!() };
+        let mut docs = Vec::new();
+        if !immediate {
+            for saving in [true, false, false] {
+                world.resource_mut::<SceneEditorState>().save_requested = saving;
+                (adapter().collect)(&mut world, &mut docs);
+                assert!(docs.is_empty(), "同一副本不应再次冻结");
+            }
+        }
+        edit_sky(&mut world, 91.);
+        (adapter().collect)(&mut world, &mut docs);
+        let capture = docs.pop().unwrap();
+        assert_ne!(capture.revision, serial);
+        let bytes = capture.encode.unwrap()().unwrap().bytes;
+        let payload: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        let sky: SceneEnvironmentDescriptor = serde_json::from_value(payload["environment"].clone()).unwrap();
+        assert_eq!(sky.skybox_yaw_degrees, 91.);
+    }
+}
+
+#[test]
+fn recovery_parking_an_unedited_adoption_must_not_encode_it_again() {
+    use crate::ui::scene_documents::{SceneDocumentSnapshot, SceneDocuments};
+    let original = source();
+    let mut edited = opened(original.clone(), false);
+    edit_sky(&mut edited, 47.);
+    let mut apply = apply_document(roundtrip(&mut edited, &original));
+    let mut world = opened(original.clone(), false);
+    assert!(matches!(apply(&mut world, DraftStep::Adopt).unwrap(), DraftProgress::Adopted(_)));
+    let mut session = world.resource_mut::<EditorAuthoringSession>().take_session();
+    // 原切签 split_history 将空栈重建为另一份空栈，来源、保存点与草稿内容不变。
+    assert!(session.undo.is_empty() && !session.undo.saved_start());
+    session.undo = Default::default();
+    let mut tabs = SceneDocuments::default();
+    let id = original.scene_id;
+    tabs.parked.insert(id.clone(), SceneDocumentSnapshot::with_test_session(session));
+    world.insert_resource(tabs);
+    let mut docs = Vec::new();
+    (adapter().collect)(&mut world, &mut docs);
+    assert!(docs.is_empty(), "空历史换壳不应重写已接管的同一份场景");
+    // 即使别的修订没动，交接时加入命令也必须让原有采集证明失效。
+    world.resource_mut::<SceneDocuments>().parked.get_mut(&id).unwrap().session.undo
+        .push(EditorCommand::PlacementAdded(record("after-handoff")));
+    (adapter().collect)(&mut world, &mut docs);
+    assert!(docs.pop().unwrap().encode.is_some());
+}
+
+#[test]
+fn recovery_busy_frame_preserves_the_completed_scene_revision() {
+    #[cfg(feature = "validation")]
+    use crate::authoring::recovery::current_capture;
+
+    let mut world = opened(source(), false);
+    let mut docs = Vec::new();
+    edit_sky(&mut world, 47.);
+    #[cfg(feature = "validation")]
+    assert_eq!(current_capture(&world), None);
+    (adapter().collect)(&mut world, &mut docs);
+    let first = docs.pop().unwrap();
+    let bytes = first.encode.unwrap()().unwrap().bytes;
+    #[cfg(feature = "validation")]
+    assert_eq!(current_capture(&world), Some(first.revision));
+
+    // 保存请求暂时占用采集入口，取消后没有任何内容变化，不能让公共层重编整份场景。
+    world.resource_mut::<SceneEditorState>().save_requested = true;
+    (adapter().collect)(&mut world, &mut docs);
+    assert!(docs.is_empty());
+    world.resource_mut::<SceneEditorState>().save_requested = false;
+    (adapter().collect)(&mut world, &mut docs);
+    assert_eq!(docs.pop().unwrap().revision, first.revision);
+
+    edit_sky(&mut world, 91.);
+    #[cfg(feature = "validation")]
+    assert_eq!(current_capture(&world), None);
+    (adapter().collect)(&mut world, &mut docs);
+    let changed = docs.pop().unwrap();
+    #[cfg(feature = "validation")]
+    assert_eq!(current_capture(&world), Some(changed.revision));
+    assert_ne!(changed.revision, first.revision);
+    assert_ne!(changed.encode.unwrap()().unwrap().bytes, bytes);
 }
 
 #[test]

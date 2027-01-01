@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::Path;
 
-mod interrupt;
+pub(super) mod interrupt;
 #[cfg(test)]
 mod tests;
 
@@ -16,9 +16,9 @@ const TARGETS: [&str; 7] = [
     SAMPLE_SCENE_GLB, "scenes/M1-SAMPLE/portals.scene_portals.json", "scenes/M1-SAMPLE/water.scene_water.json",
     super::super::CLOSE_SCENE_MANIFEST_PATH, SOURCES[0], SOURCES[1], "scenes/catalog.scene_catalog.json",
 ];
-const JOURNAL: &str = ".feathrise-save/manifest.jsonl";
+pub(super) const JOURNAL: &str = ".feathrise-save/manifest.jsonl";
 pub(super) const ARCHIVE: &str = "v2-before-recovery";
-type Identity = (u64, [u8; 16]);
+pub(super) type Identity = (u64, [u8; 16]);
 
 #[derive(Deserialize)]
 struct Entry {
@@ -72,18 +72,21 @@ pub(super) fn audit(
     Ok(report)
 }
 
+pub(super) fn sharing_error(text: &str) -> Result<i32, String> {
+    [5, 32, 33].into_iter()
+        .find(|&n| std::io::Error::from_raw_os_error(n).to_string() == text)
+        .ok_or_else(|| format!("V2 缺少本次系统共享拒绝证据：{text}"))
+}
+
 /// 拒绝来自正式目标的系统共享冲突。独立副本不应再被同一个读句柄阻止清理。
 fn refusal(assets: &Path, entry: &Entry, error: &str) -> Result<Value, String> {
-    let code = |text: &str| [5, 32, 33].into_iter()
-        .find(|&n| std::io::Error::from_raw_os_error(n).to_string() == text)
-        .ok_or_else(|| format!("V2 缺少本次系统共享拒绝证据：{text}"));
     let target = assets.join(SOURCES[1]);
     let stage = assets.join(&entry.stage);
     let prefix = format!("原子替换{}失败（源{}）：", target.display(), stage.display());
     let normalized = error.replace('\\', "/");
     let (primary, rollback) = normalized.strip_prefix(&prefix.replace('\\', "/"))
         .and_then(|body| body.split_once('；')).ok_or("V2 原子替换目标或暂存身份不符")?;
-    let replace_code = code(primary)?;
+    let replace_code = sharing_error(primary)?;
     if rollback != "已恢复保存前全部场景文件" {
         return Err("V2 回滚声明与实际诊断不符".into());
     }

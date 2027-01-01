@@ -8,7 +8,7 @@ use crate::{
     resources::SceneEditorState,
 };
 use bevy::prelude::*;
-use feathrise_editor_core::recovery::{ApplyDraft, DraftPayload};
+use feathrise_editor_core::recovery::{ApplyDraft, DraftPayload, DraftProgress, DraftStep};
 use feathrise_scene_content::{
     SCENE_MANIFEST_FILE_NAME, SCENE_PLACEMENTS_FILE_NAME, SCENE_PLACEMENTS_GLB_FILE_NAME,
     SceneEnvironmentDescriptor, SceneManifestAsset, ScenePlacementsAsset,
@@ -57,21 +57,26 @@ pub(super) fn prepare(key: &str, payload: DraftPayload) -> Result<ApplyDraft, St
     let sources = Sources {
         root, path: path.to_owned(), placements: Some(hash), manifest: Some(manifest_hash),
     };
-    let mut pending = Some(decode(key, json, sources, manifest, original)?);
-    Ok(Box::new(move |world| {
+    Ok(apply_document(decode(key, json, sources, manifest, original)?))
+}
+
+fn apply_document(document: Prepared) -> ApplyDraft {
+    let mut pending = Some(document);
+    Box::new(move |world, step| {
         let Some(next) = pending.as_ref() else { return Err("这份场景草稿已处理".into()); };
         match next.ready(world) {
-            Ok(false) => Ok(false),
+            Ok(false) => Ok(DraftProgress::Busy),
             Err(error) => {
                 world.get_resource_or_init::<AuthoringRetirement>().push(pending.take());
                 Err(error)
             }
             Ok(true) => {
+                if step == DraftStep::Probe { return Ok(DraftProgress::Ready); }
                 pending.take().unwrap().adopt(world);
-                Ok(true)
+                Ok(DraftProgress::Adopted(super::capture::adopted(world)))
             }
         }
-    }))
+    })
 }
 
 fn decode(key: &str, mut json: serde_json::Value, sources: Sources, manifest: SceneManifestAsset,

@@ -54,6 +54,18 @@ pub fn install(app: &mut App, batch_lod: bool, recover_text: bool) {
     app.insert_resource(author::Installed).insert_resource(Run { batch_lod, recover_text, ..default() });
 }
 
+/// 复用原验收的按钮脉冲，但连续操作时必须先确认顶栏已从上一笔换绑到当前修订。
+pub fn pulse_scene_history(world: &mut World, redo: bool) -> Result<Option<Entity>, String> {
+    let Some(button) = author::pulse_history(world, redo)? else { return Ok(None); };
+    if super::ui_visible(world, button)
+        && crate::ui::asset_preview::documents::validation::bound_to_scene(world, button) {
+        Ok(Some(button))
+    } else {
+        author::release_pulse(world, button);
+        Ok(None)
+    }
+}
+
 /// 宿主通过原场景入口打开 M1-SAMPLE 后逐帧调用。切到文件期间场景相机会暂停。
 pub fn step(world: &mut World, reopen: bool) -> Result<Option<Value>, String> {
     if !world.contains_resource::<Run>() {

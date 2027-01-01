@@ -7,13 +7,13 @@ mod storage;
 pub mod validation;
 
 use bevy::{prelude::*, tasks::{IoTaskPool, Task, futures::check_ready}};
-use feathrise_editor_core::{editor_project_paths, recovery::{self, ApplyDraft, DraftAdapters, DraftCapture}};
+use feathrise_editor_core::{editor_project_paths, recovery::{self, ApplyDraft, DraftAdapters, DraftCapture, DraftProgress, DraftStep, DraftTarget}};
 use feathrise_editor_ui::localization::EditorLocale;
 use std::{collections::{HashMap, HashSet, VecDeque}, time::{Duration, Instant}};
 use storage::{Document, Record, Store};
 pub use prompt::RecoveryPrompt;
 
-type Owned = HashMap<Document, (Record, Option<u64>)>;
+type Owned = HashMap<Document, (Record, u64)>;
 // 只收集轻量身份和修订。连续输入期间也留一个进度点，避免每次采样都编码整份模型。
 struct Edit {
     version: u64,
@@ -35,13 +35,24 @@ impl Edit {
     }
 }
 
+// 当前标签切走可释放模型，仍保留首次派发绑定，拒绝把旧请求转给同名的新会话。
+struct Pending {
+    record: Record,
+    target: Option<DraftTarget>,
+    ready: Option<ApplyDraft>,
+}
+
+impl Pending {
+    fn new(record: Record) -> Self { Self { record, target: None, ready: None } }
+}
+
 #[derive(Resource)]
 struct Session {
     store: Option<Store>,
     job: Option<Task<Work>>,
     // 只追踪本次会话实际取得所有权的记录，不能因首次加载文档为干净状态而清空旧稿。
     owned: Owned,
-    pending: VecDeque<(Record, Option<ApplyDraft>)>,
+    pending: VecDeque<Pending>,
     selected: HashSet<Document>,
     edits: HashMap<Document, Edit>,
     next: Instant,
@@ -53,7 +64,7 @@ struct Session {
 
 enum Work {
     Open(Result<(Store, RecoveryPrompt), String>),
-    Prepared(Record, Result<ApplyDraft, String>),
+    Prepared(Pending, Result<ApplyDraft, String>, DraftStep),
     Discarded(Vec<String>),
     Saved(Owned, Vec<String>),
 }
@@ -95,6 +106,7 @@ pub fn ready_to_exit(world: &mut World) -> bool {
 
 fn tick(world: &mut World) {
     world.resource_scope(|world, mut state: Mut<Session>| {
+        let mut step = DraftStep::Probe;
         if let Some(job) = &mut state.job {
             let Some(done) = check_ready(job) else { return };
             state.job = None;
@@ -107,10 +119,15 @@ fn tick(world: &mut World) {
                     state.warn(world, vec![error]);
                     world.resource_mut::<RecoveryPrompt>().unavailable();
                 }
-                Work::Prepared(record, result) => match result {
-                    Ok(apply) => state.pending.push_front((record, Some(apply))),
+                Work::Prepared(mut request, result, next) => match result {
+                    Ok(apply) => {
+                        request.ready = Some(apply);
+                        state.pending.push_front(request);
+                        // 只有刚复核的队首能在本帧采用。弹窗或忙态推迟后不再沿用。
+                        step = next;
+                    }
                     Err(e) => {
-                        state.selected.remove(&record.doc);
+                        state.selected.remove(&request.record.doc);
                         state.warn(world, vec![e]);
                     }
                 },
@@ -132,13 +149,13 @@ fn tick(world: &mut World) {
             } else {
                 for record in rows {
                     state.selected.insert(record.doc.clone());
-                    state.pending.push_back((record, None));
+                    state.pending.push_back(Pending::new(record));
                 }
             }
             return;
         }
         if world.resource::<RecoveryPrompt>().captures_input() { return; }
-        state.restore_one(world);
+        state.restore_one(world, step);
         let now = Instant::now();
         if state.job.is_some() || now < state.next { return; }
         state.next = now + Duration::from_millis(500);
@@ -155,7 +172,7 @@ fn tick(world: &mut World) {
                     let retire = previous.is_some();
                     state.edits.remove(&doc);
                     retire
-                } else if previous.is_some_and(|(_, rev)| *rev == Some(capture.revision)) {
+                } else if previous.is_some_and(|(_, rev)| *rev == capture.revision) {
                     state.edits.remove(&doc);
                     false
                 } else {
@@ -172,41 +189,72 @@ fn tick(world: &mut World) {
 
 impl Session {
     // 每帧只看一个候选。未打开时只保留文件身份，后台回来时若已经切走，释放模型而保留副本。
-    fn restore_one(&mut self, world: &mut World) {
-        let Some((record, ready)) = self.pending.pop_front() else { return };
+    fn restore_one(&mut self, world: &mut World, step: DraftStep) {
+        let Some(mut request) = self.pending.pop_front() else { return };
+        let record = &request.record;
         let Some(&adapter) = world.resource::<DraftAdapters>().0.iter().find(|a| a.kind == record.doc.kind) else {
             self.selected.remove(&record.doc);
             self.warn(world, vec!["此版本无法恢复该文档".into()]);
             return;
         };
         let selected = self.selected.contains(&record.doc);
-        if !selected || !(adapter.opened)(world, &record.doc.key) {
-            if selected { self.pending.push_back((record, None)); }
-            if let Some(apply) = ready { IoTaskPool::get().spawn(async move { drop(apply); }).detach(); }
+        let current = match &request.target {
+            // 切走后只剩最初的身份。重新解码前仍须取得读取许可，不能用新绑定替换旧身份。
+            Some(_) if request.ready.is_none() && (adapter.bind)(world, &record.doc.key).is_none() => None,
+            Some(target) => target(world, &record.doc.key),
+            None => {
+                request.target = (adapter.bind)(world, &record.doc.key);
+                request.target.as_ref().map(|_| true)
+            }
+        };
+        if !selected || current != Some(true) {
+            if let Some(apply) = request.ready.take() { IoTaskPool::get().spawn(async move { drop(apply); }).detach(); }
+            if selected && current.is_none() {
+                self.pending.push_back(request);
+            } else if selected {
+                self.selected.remove(&record.doc);
+                let changed = world.resource::<EditorLocale>().text("recovery.session_changed").to_owned();
+                self.warn(world, vec![changed]);
+            }
             return;
         }
-        let Some(mut apply) = ready else {
+        let Some(mut apply) = request.ready.take() else {
             let store = self.store.clone().unwrap();
             self.job = Some(IoTaskPool::get().spawn(async move {
-                let result = store.load(&record).and_then(|payload| (adapter.prepare)(&record.doc.key, payload));
-                Work::Prepared(record, result)
+                let record = &request.record;
+                let result = store.load(record).and_then(|payload| (adapter.prepare)(&record.doc.key, payload));
+                // 解码可能很久，回包也未必立刻取走。首次就绪和忙态解除共用一次后台复核。
+                Work::Prepared(request, result, DraftStep::Probe)
             }));
             return;
         };
-        let result = apply(world);
-        if matches!(result, Ok(false)) {
-            self.pending.push_back((record, Some(apply)));
-            return;
-        }
-        self.selected.remove(&record.doc);
-        if let Err(error) = result {
-            self.warn(world, vec![error]);
-        } else {
-            #[cfg(feature = "validation")]
-            self.adopted.push(record.doc.clone());
-            self.owned.insert(record.doc.clone(), (record, None));
-            let status = world.resource::<EditorLocale>().text("recovery.applied").to_owned();
-            world.write_message(crate::standalone::SavedPlayFeedback(status));
+        match apply(world, step) {
+            Ok(DraftProgress::Busy) => {
+                request.ready = Some(apply);
+                self.pending.push_back(request);
+                return;
+            }
+            Ok(DraftProgress::Ready) => {
+                // 等待期间原件或副本都可能被换掉。只在恢复就绪时复用原单飞读盘，不逐帧读文件或重新解码模型。
+                let store = self.store.clone().unwrap();
+                self.job = Some(IoTaskPool::get().spawn(async move {
+                    let checked = store.load(&request.record).map(|_| apply);
+                    Work::Prepared(request, checked, DraftStep::Adopt)
+                }));
+                return;
+            }
+            Ok(DraftProgress::Adopted(revision)) => {
+                self.selected.remove(&record.doc);
+                #[cfg(feature = "validation")]
+                self.adopted.push(record.doc.clone());
+                self.owned.insert(record.doc.clone(), (request.record, revision));
+                let status = world.resource::<EditorLocale>().text("recovery.applied").to_owned();
+                world.write_message(crate::standalone::SavedPlayFeedback(status));
+            }
+            Err(error) => {
+                self.selected.remove(&record.doc);
+                self.warn(world, vec![error]);
+            }
         }
         IoTaskPool::get().spawn(async move { drop(apply); }).detach();
     }
@@ -237,7 +285,7 @@ impl Session {
                 let prior = owned.get(&doc).map(|(r, _)| r);
                 if let Some(encode) = change.encode {
                     match encode().and_then(|payload| store.save(doc.clone(), payload, prior)) {
-                        Ok(record) => { owned.insert(doc, (record, Some(change.revision))); }
+                        Ok(record) => { owned.insert(doc, (record, change.revision)); }
                         Err(error) => errors.push(format!("{} · {error}", doc.key)),
                     }
                 } else if let Some(record) = prior {

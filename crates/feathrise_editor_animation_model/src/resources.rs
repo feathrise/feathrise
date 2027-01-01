@@ -946,6 +946,9 @@ impl AnimationSessions {
         if let Some(path) = self.borrowed.take() { self.reclassify(&path); }
     }
 
+    /// 插入脏会话时已同步建好同路径索引，确认接管不能消费其他文档的采集预算。
+    pub(crate) fn recovery_revision(&self, path: &Path) -> u64 { self.recovery[path] }
+
     pub fn get_mut(&mut self, path: &Path) -> Option<&mut Session> {
         if self.borrowed.as_deref() != Some(path) {
             self.settle();
@@ -1263,7 +1266,7 @@ impl AnimationEditorState {
                 continue;
             }
             let session = self.sessions.get(&path).filter(|session| session.dirty());
-            visit(&path, session, self.sessions.recovery[&path]);
+            visit(&path, session, self.sessions.recovery_revision(&path));
             if session.is_some() {
                 self.sessions.recovery_queue.push_back(path);
             } else {

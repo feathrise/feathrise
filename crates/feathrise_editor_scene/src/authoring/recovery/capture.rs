@@ -40,6 +40,13 @@ impl Frozen {
     }
 }
 
+enum Snapshot {
+    Pending,
+    // 本次接管的副本已经落盘。只保留身份，未编辑时不再分帧复制全部摆放。
+    Adopted,
+    Ready(Result<Arc<Frozen>, String>),
+}
+
 struct Capture {
     revision: u64,
     document: PlacementDeletionIdentity,
@@ -49,7 +56,7 @@ struct Capture {
     history: Arc<()>,
     checked: usize,
     records: PlacementSaveCapture,
-    ready: Option<Result<Arc<Frozen>, String>>,
+    snapshot: Snapshot,
 }
 
 fn version(session: &EditorAuthoringSession) -> (u64, u64, u64, u64) {
@@ -59,9 +66,18 @@ fn version(session: &EditorAuthoringSession) -> (u64, u64, u64, u64) {
 
 impl Capture {
     fn matches(&self, session: &EditorAuthoringSession, draft: &EditorSceneDraft) -> bool {
+        // 接管时撤销、重做均为空。切签拆分全局历史会重建空栈，不改变原稿；
+        // 一旦有命令或发生冷载换代，仍须重新采集。未完成的快照始终严格比较历史身份。
+        let same_history = Arc::ptr_eq(&self.history, session.undo.revision())
+            || matches!(self.snapshot, Snapshot::Adopted) && session.undo.is_empty()
+                && session.redo.is_empty() && !session.undo.saved_start();
         self.author == version(session) && self.document.matches(&session.placement_deletions)
-            && self.glbs == draft.source_glb_edits.identity() && Arc::ptr_eq(&self.history, session.undo.revision())
+            && self.glbs == draft.source_glb_edits.identity() && same_history
             && self.sources == Sources::current(draft)
+    }
+
+    fn complete_for(&self, session: &EditorAuthoringSession, draft: &EditorSceneDraft) -> bool {
+        matches!(self.snapshot, Snapshot::Adopted | Snapshot::Ready(Ok(_))) && self.matches(session, draft)
     }
 
     fn step(&mut self, session: &EditorAuthoringSession, draft: &EditorSceneDraft) {
@@ -75,13 +91,13 @@ impl Capture {
             || !draft.water_catalog_registration_required && !draft.water_dirty_layers.is_empty()
             || session.undo.entries()[self.checked..end].iter().any(|entry| !supported(entry))
         {
-            self.ready = Some(Err(OTHER_EDITS.into()));
+            self.snapshot = Snapshot::Ready(Err(OTHER_EDITS.into()));
             return;
         }
         self.checked = end;
         if end < session.undo.len() || self.records.step_records(session).is_none() { return; }
         let (placements, _) = self.records.take(&draft.placements);
-        self.ready = Some(Ok(Arc::new(Frozen {
+        self.snapshot = Snapshot::Ready(Ok(Arc::new(Frozen {
             placements, folders: draft.object_folders.clone(),
             environment: draft.environment_dirty.then(|| draft.manifest.environment.clone()),
         })));
@@ -109,6 +125,40 @@ pub(crate) struct Captures {
     pub(in crate::authoring) saved: BTreeSet<SceneId>,
 }
 
+impl Captures {
+    fn begin(&mut self, session: &EditorAuthoringSession, draft: &EditorSceneDraft, snapshot: Snapshot) -> Capture {
+        self.serial = self.serial.wrapping_add(1);
+        Capture {
+            revision: self.serial, document: session.placement_deletions.identity(),
+            author: version(session), glbs: draft.source_glb_edits.identity(), sources: Sources::current(draft),
+            history: session.undo.revision().clone(), checked: 0, records: default(), snapshot,
+        }
+    }
+}
+
+/// 在同一次独占采用内记下完整身份。场景视图可能仍在更新，不能等下一次可采时才认领。
+pub(super) fn adopted(world: &mut World) -> u64 {
+    world.init_resource::<Captures>();
+    world.resource_scope(|world, mut state: Mut<Captures>| {
+        let session = world.resource::<EditorAuthoringSession>();
+        let draft = session.draft.as_ref().expect("已接管场景");
+        let capture = state.begin(session, draft, Snapshot::Adopted);
+        let revision = capture.revision;
+        if let Some(old) = state.scenes.insert(draft.scene_id.clone(), capture) {
+            world.get_resource_or_init::<AuthoringRetirement>().push(old);
+        }
+        revision
+    })
+}
+
+#[cfg(feature = "validation")]
+pub(crate) fn current_capture(world: &World) -> Option<u64> {
+    let session = world.get_resource::<EditorAuthoringSession>()?;
+    let draft = session.draft.as_ref()?;
+    let capture = world.get_resource::<Captures>()?.scenes.get(&draft.scene_id)?;
+    capture.complete_for(session, draft).then_some(capture.revision)
+}
+
 /// 公共层周期性取证，尚未完成的场景不报为干净。同一修订重试只复制快照句柄。
 pub(super) fn collect(world: &mut World, out: &mut Vec<DraftCapture>) {
     // 历史交接会临时移出停放文档或它的撤销栈。此刻既不能判断已关签，也不能产生半份快照。
@@ -131,6 +181,10 @@ pub(super) fn collect(world: &mut World, out: &mut Vec<DraftCapture>) {
             let Some(dirty) = dirty.filter(|_| !busy(session)) else {
                 // 同图尚在但忙，等可读取当前状态或确实关签后再判断旧回执。
                 if receipt { state.saved.insert(id.clone()); }
+                // 忙态不发布。保留同一版本的完整快照，避免恢复可读后再次编码整份场景。
+                if previous.get(id).is_some_and(|old| old.complete_for(session, draft)) {
+                    state.scenes.insert(id.clone(), previous.remove(id).unwrap());
+                }
                 continue;
             };
             let key = id.as_str().to_owned();
@@ -141,22 +195,22 @@ pub(super) fn collect(world: &mut World, out: &mut Vec<DraftCapture>) {
             let mut capture = if previous.get(id).is_some_and(|old| old.matches(session, draft)) {
                 previous.remove(id).unwrap()
             } else {
-                state.serial = state.serial.wrapping_add(1);
-                Capture {
-                    revision: state.serial, document: session.placement_deletions.identity(),
-                    author: version(session), glbs: draft.source_glb_edits.identity(), sources: Sources::current(draft),
-                    history: session.undo.revision().clone(), checked: 0, records: default(), ready: None,
-                }
+                state.begin(session, draft, Snapshot::Pending)
             };
-            if !stepped && capture.ready.is_none() {
+            if !stepped && matches!(capture.snapshot, Snapshot::Pending) {
                 capture.step(session, draft);
                 stepped = true;
             }
-            if let Some(result) = capture.ready.clone() {
-                let sources = capture.sources.clone();
-                out.push(DraftCapture { key, revision: capture.revision,
-                    encode: Some(Box::new(move || result?.encode(&sources))) });
-            } else { state.waiting.push_back(id.clone()); }
+            match &capture.snapshot {
+                Snapshot::Ready(result) => {
+                    let result = result.clone();
+                    let sources = capture.sources.clone();
+                    out.push(DraftCapture { key, revision: capture.revision,
+                        encode: Some(Box::new(move || result?.encode(&sources))) });
+                }
+                Snapshot::Pending => state.waiting.push_back(id.clone()),
+                Snapshot::Adopted => {}
+            }
             state.scenes.insert(id.clone(), capture);
         }
         out.extend(saved.into_iter().map(|id| DraftCapture {
@@ -174,6 +228,7 @@ pub(crate) fn advance(state: Option<ResMut<Captures>>, active: Option<Res<Editor
     let session = active.as_deref().filter(|s| s.draft.as_ref().is_some_and(|d| d.scene_id == id))
         .or_else(|| docs.as_ref()?.parked.get(&id).map(|doc| &doc.session));
     let Some(capture) = state.scenes.get_mut(&id) else { return; };
+    if !matches!(capture.snapshot, Snapshot::Pending) { return; }
     let Some((session, draft)) = session.and_then(|s| Some((s, s.draft.as_ref()?)))
         .filter(|(s, d)| !busy(s) && d.scene_id == id && capture.matches(s, d))
     else {
@@ -181,5 +236,5 @@ pub(crate) fn advance(state: Option<ResMut<Captures>>, active: Option<Res<Editor
         return;
     };
     capture.step(session, draft);
-    if capture.ready.is_none() { state.waiting.push_back(id); }
+    if matches!(capture.snapshot, Snapshot::Pending) { state.waiting.push_back(id); }
 }
