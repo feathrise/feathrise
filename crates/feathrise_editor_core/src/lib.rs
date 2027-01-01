@@ -6,6 +6,7 @@ pub mod workspace_tabs;
 pub mod brush; // 地表、植被与水域的笔刷边界共用同一判定。
 pub mod preset_catalog;
 pub mod save_report; // 文档、场景与工程队列共用只读文件记录，保留原会话与目标。
+pub mod recovery; // 恢复只采用用户确认的草稿，不代替正式保存。
 pub mod retirement; // 作者快照和候选资产统一交给同一个后台析构槽。
 pub mod viewport; // 场景与 GLB 使用同一套三维视口状态和相机数学。
 

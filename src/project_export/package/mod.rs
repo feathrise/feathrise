@@ -92,6 +92,7 @@ fn export_selected_bundle(
         let _ = progress.try_send("正在校验导出文件与已保存来源".into());
         manifest::verify(&stage.path, project, control, true)?;
         plan.verify_sources(project, bundle, target, control)?;
+        project.check_scene_save()?;
         control.check()?;
         let _ = progress.try_send("正在发布完整导出目录".into());
         let warning = stage.publish(&destination, previous.as_ref(), project, control)?;

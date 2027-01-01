@@ -39,6 +39,26 @@ pub fn capture_edits(
     }
 }
 
+pub(super) fn input_busy(text: &EditableText) -> bool {
+    text.is_composing() || text.pending_paste.is_some() || !text.pending_edits.is_empty()
+}
+
+/// 外改自动刷新和恢复都在原标签换代，淘汰旧原生输入和派生任务，不把换代算成可撤销编辑。
+pub(super) fn replace_loaded(
+    state: &mut DocumentState, index: usize, disk: DiskIdentity, contents: SourceContents,
+) -> &mut Document {
+    state.load_ticket = state.load_ticket.max(state.documents.iter().map(|doc| doc.generation).max().unwrap_or(0)).wrapping_add(1);
+    // IO 核对期间可能又选择了待加载文件，更新其票据保留最新显式加载意图。
+    if let Some(request) = &mut state.pending_load {
+        request.ticket = state.load_ticket;
+    }
+    let doc = &mut state.documents[index];
+    let scroll = doc.preview_scroll;
+    *doc = Document::from_loaded(doc.path.clone(), state.load_ticket, disk, contents, doc.mode);
+    doc.preview_scroll = scroll;
+    doc
+}
+
 /// 状态层在受理保存时已经冻结快照并占用唯一 IO 槽。启动时原位接管，绝不重新读取当前标签。
 fn poll_io(state: &mut DocumentState) -> Option<IoResult> {
     if let Some(IoSlot::Running(task)) = &mut state.io {
@@ -127,8 +147,7 @@ pub fn drive_tasks(
     }
     // 先采用已完成核对，再启动新加载；刷新代次不能使本帧刚启动的加载票据失效。
     if state.external.ready.is_some() || (state.external.available && state.external.requested && state.io.is_none()) {
-        let busy = sources.iter().any(|text| text.is_composing()
-            || text.pending_paste.is_some() || !text.pending_edits.is_empty());
+        let busy = sources.iter().any(input_busy);
         super::external::drive(&mut state, busy);
     }
     if state.io.is_none() {

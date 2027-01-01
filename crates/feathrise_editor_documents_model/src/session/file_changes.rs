@@ -9,6 +9,11 @@ use std::path::{Path, PathBuf};
 pub const FILE_CHANGE_PENDING: &str = "正在整理此文件，收到文件任务回执后可编辑";
 
 impl DocumentState {
+    /// 回执采用前原磁盘基线仍在变化。保存全部的非首项同样占用各自路径。
+    pub fn is_saving(&self, path: &str) -> bool {
+        self.saving.as_deref() == Some(path) || self.saving_batch.iter().any(|key| key.path == path)
+    }
+
     pub fn protects_file_changes(&self, sources: &FileSources) -> bool {
         self.protected_file_path(sources).is_some()
     }
@@ -16,8 +21,7 @@ impl DocumentState {
     /// 保存前删除检查沿用文件服务的同一判断，直接返回被保护的磁盘路径。
     pub fn protected_file_path(&self, sources: &FileSources) -> Option<&Path> {
         self.documents.iter().find(|doc| {
-            (doc.dirty() || self.has_pending_form(doc) || self.saving.as_deref() == Some(&doc.path)
-                || self.saving_batch.iter().any(|key| key.path == doc.path) || self.json.edits_path(&doc.path))
+            (doc.dirty() || self.has_pending_form(doc) || self.is_saving(&doc.path) || self.json.edits_path(&doc.path))
                 && sources.overlaps(&doc.disk.path)
         }).map(|doc| doc.disk.path.as_path())
     }

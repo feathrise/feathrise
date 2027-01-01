@@ -17,6 +17,16 @@ pub use components::{EditorScrollArea, EditorScrollbarPress};
 pub use text::EditorTextScrollArea;
 use components::{ScrollAreaTracks, Track};
 
+impl EditorScrollArea {
+    /// 关闭确认和恢复选择共用同一行高与像素滚动，模态层由宿主负责输入归属。
+    pub fn dialog_wheel(cursor: &RelativeCursorPosition, scroll: &mut ScrollPosition, wheel: &bevy::input::mouse::MouseWheel) {
+        if cursor.cursor_over() {
+            let scale = if wheel.unit == bevy::input::mouse::MouseScrollUnit::Line { 24. } else { 1. };
+            scroll.y = (scroll.y - wheel.y * scale).max(0.);
+        }
+    }
+}
+
 const RADIUS: f32 = 3.0;
 const TRACK: Color = Color::srgb(0.118, 0.118, 0.118);
 const NORMAL: Color = Color::srgb(0.27, 0.27, 0.27);

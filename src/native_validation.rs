@@ -484,7 +484,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         "schema":4,"scope":scope,"passed":passed,
         "resident_mode_comparison_included":!save_list && safety.is_none() && !water_preset && !layer_preset && !model_preset && !grass_preset && !animation_workspaces && !animation_edit && !scene_tree_startup && !mesh_roundtrip && !export_lifecycle,
         "excluded_scope":if save_list { "resident viewport comparison, saved play, independent game, packaged export, save-and-quit completion, physical input" }
-            else if safety.is_some() { "power loss, backup restoration, resident preview, physical input" }
+            else if safety.is_some() { "power loss, cross-machine recovery, resident preview, physical input" }
             else if water_preset || layer_preset || model_preset || grass_preset || glb_tree_pose || scene_clip || wall_line || motion_triggers { "independent game, packaged export, physical input" }
             else if shared_timeline { "role animation authoring, independent game, packaged export, physical keyboard and mouse, private RPG project" }
             else if animation_workspaces { "packaged export, physical keyboard and mouse, private RPG project" }

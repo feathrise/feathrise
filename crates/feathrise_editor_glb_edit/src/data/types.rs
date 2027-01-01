@@ -26,6 +26,8 @@ pub struct AnimationDocument {
     pub(super) joint_limits: BTreeMap<usize, Option<super::JointLimit>>,
     /// 结构草稿会生成新的 JSON/BIN；冲突核验始终沿用上次读取或实际保存的磁盘字节。
     pub(super) structure_disk: Option<Arc<[u8]>>,
+    /// 后台读取时一次冻结原件与外链版本，恢复采用帧只比较摘要，不遍历模型。
+    pub(super) disk_identity: Option<(String, String)>,
     pub(super) source: Arc<Source>,
 }
 

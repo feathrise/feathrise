@@ -280,6 +280,10 @@ pub(crate) fn start_draft_load(
         object_folders: Default::default(),
         motion: Default::default(),
         placement_glb_hash: None,
+        placement_json_hash: None,
+        manifest_hash: None,
+        recovered_placements: false,
+        pruned_unrecoverable: false,
         scene_index_name: entry.placements_glb.then(|| entry.display_name.clone()),
         source_glb_edits: Default::default(),
         glb_deletions: Default::default(),
@@ -338,6 +342,8 @@ pub(crate) fn start_draft_load(
             draft.object_folders = files.folders;
             draft.motion = files.motion;
             draft.placement_glb_hash = files.placement_glb_hash;
+            draft.placement_json_hash = files.placement_json_hash;
+            draft.manifest_hash = files.manifest_hash;
             draft.source_glb_edits = files.source_glb_edits;
             draft.boundaries = files.boundaries;
             draft.puddle_mask = files.puddle_mask;

@@ -6,9 +6,7 @@ use std::path::PathBuf;
 const PID: u32 = 712;
 const NONCE: &str = "abcdef1234567890abcdef1234567890";
 const ASSETS: &str = r"\\?\D:\work\独立工程 A\assets";
-const FILES: [&str; 4] = [
-    "scenes/M1-SAMPLE/scene.scene_manifest.json", SAMPLE_SCENE_GLB, SOURCES[0], SOURCES[1],
-];
+use super::TARGETS as FILES;
 
 struct Evidence {
     mode: &'static str,
@@ -20,7 +18,7 @@ struct Evidence {
 
 fn rejection(code: i32, cleanup: Option<i32>) -> String {
     let os = std::io::Error::from_raw_os_error;
-    let stem = format!(r"{ASSETS}\scene\.safety-b.glb.scene-save-{PID}-9-3");
+    let stem = format!(r"{ASSETS}\scene\.safety-b.glb.scene-save-{PID}-9-5");
     let rollback = match cleanup {
         None => "已恢复保存前全部场景文件".to_owned(),
         Some(n) => format!("场景保存回滚不完整：清理未发布备份{stem}.backup失败：{}", os(n)),
@@ -36,24 +34,28 @@ impl Evidence {
         let mut receipt = json!({"mode":mode, "pid":PID, "nonce":NONCE, "first_verified":mode != "stage-error"});
         let mut batch = json!({"mode":mode,"pid":PID,"nonce":NONCE,"targets":FILES});
         for (index, name) in FILES.into_iter().enumerate() {
-            let old = bytes_hash(name.as_bytes());
+            let original = index != 2;
+            let old = if original { bytes_hash(name.as_bytes()) } else { "missing".into() };
+            let identity = original.then_some((351u64, [index as u8 + 1; 16]));
             let new = bytes_hash(format!("edited-{name}").as_bytes());
-            before.insert(name.into(), old.clone());
+            if original { before.insert(name.into(), old.clone()); }
             let published = mode == "control" || mode == "interrupt" && index == 0;
-            after.insert(name.into(), if published { new.clone() } else { old.clone() });
+            if published { after.insert(name.into(), new.clone()); }
+            else if original { after.insert(name.into(), old.clone()); }
             if mode == "stage-error" { continue; }
             let (dir, file) = name.rsplit_once('/').unwrap();
             let stage = format!("{dir}/.{file}.scene-save-{PID}-9-{index}.stage");
             let backup = stage.replace(".stage", ".backup");
             if mode == "interrupt" {
                 if index > 0 { after.insert(stage.clone().into(), new.clone()); }
-                if index < 2 { after.insert(backup.clone().into(), old.clone()); }
+                if original { after.insert(backup.clone().into(), old.clone()); }
             }
             entries.push(json!({"path":name,"old":old,"new":new,"stage":stage,
-                "backup":backup,"backup_predicted":index > 0}));
+                "backup":backup,"backup_digest":old,"old_identity":identity}));
         }
         batch["entries"] = json!(entries);
         if mode == "interrupt" {
+            after.insert(JOURNAL.into(), bytes_hash(b"manifest"));
             receipt["first"] = json!(FILES[0]);
             receipt["second"] = json!(FILES[1]);
             receipt["first_changed"] = json!(true);
@@ -64,10 +66,10 @@ impl Evidence {
             receipt["error"] = Value::Null;
             if mode == "stage-error" {
                 batch["stage_error"] = json!(SOURCES[1]);
-                receipt["error"] = json!("V2 stage-error：scene/safety-b.glb");
+                receipt["error"] = json!("V2 stage-error：scene/safety-b.glb 已写出 546 字节后模拟失败");
             } else if mode == "replace-error" {
                 receipt["error"] = json!(rejection(32, None));
-                receipt["rollback_targets"] = json!(&FILES[..3]);
+                receipt["rollback_targets"] = json!(&FILES[..5]);
             }
         }
         Self { mode, before, after, batch, receipt }
@@ -95,6 +97,10 @@ fn control_checks_candidate_ownership_and_the_whole_asset_tree() {
     let mut proof = Evidence::new("control");
     proof.batch["targets"][1] = json!(FILES[2]);
     assert!(proof.check().is_err());
+    let mut proof = Evidence::new("control");
+    proof.batch["targets"].as_array_mut().unwrap().pop();
+    proof.batch["entries"].as_array_mut().unwrap().pop();
+    assert!(proof.check().is_err());
 }
 
 #[test]
@@ -106,30 +112,20 @@ fn stage_failure_has_no_candidate_proof_or_stray_files() {
 }
 
 #[test]
-fn replacement_failure_requires_the_exact_published_prefix_and_retained_copy() {
+fn replacement_failure_requires_the_exact_published_prefix_and_complete_cleanup() {
     let mut proof = Evidence::new("replace-error");
     assert_eq!(proof.check().unwrap()["rollback_complete"], true);
     proof.receipt["rollback_targets"] = json!(&FILES[..2]);
     assert!(proof.check().is_err());
     let mut proof = Evidence::new("replace-error");
-    let backup = proof.copy(3, "backup");
-    proof.after.insert(backup.clone(), proof.before[Path::new(FILES[3])].clone());
+    let backup = proof.copy(5, "backup");
+    proof.after.insert(backup.clone(), proof.before[Path::new(FILES[5])].clone());
+    assert!(proof.check().is_err());
+    proof.after.remove(&backup);
+    proof.receipt["error"] = json!(rejection(32, Some(5)));
     assert!(proof.check().is_err());
     proof.receipt["rollback_complete"] = json!(false);
-    for error in [
-        rejection(2, Some(32)), rejection(32, Some(2)),
-        rejection(32, Some(5)).replace("-9-3.backup", "-8-3.backup"),
-        format!("{}；无法恢复其他目标", rejection(32, Some(5))),
-    ] {
-        proof.receipt["error"] = json!(error);
-        assert!(proof.check().is_err());
-    }
-    proof.receipt["error"] = json!(rejection(32, Some(5)));
-    let report = proof.check().unwrap();
-    assert_eq!(report["refusal"], json!({"replace_os_error":32,"cleanup_os_error":5}));
-    assert_eq!(report["retained_backup"], proof.batch["entries"][3]["backup"]);
-    assert_eq!(report["rollback_complete"], false);
-    proof.after.insert(backup, bytes_hash(b"foreign"));
+    proof.receipt["error"] = json!(rejection(32, None));
     assert!(proof.check().is_err());
 }
 
@@ -144,7 +140,7 @@ fn only_the_real_b_stage_and_windows_sharing_error_can_prove_replacement_refusal
     for invalid in [
         rejection(2, None), error.replace("独立工程 A", "独立工程 B"),
         error.replace("safety-b.glb失败", "safety-a.glb失败"),
-        error.replace("-9-3.stage", "-8-3.stage"), error.replace("原子替换", "回滚失败：原子替换"),
+        error.replace("-9-5.stage", "-8-5.stage"), error.replace("原子替换", "回滚失败：原子替换"),
         error.replace(&std::io::Error::from_raw_os_error(32).to_string(), "未找到暂存"),
     ] {
         proof.receipt["error"] = json!(invalid);
@@ -158,35 +154,44 @@ fn retained_files_with_equal_bytes_can_be_hard_links_or_distinct_files() {
     let path = std::env::temp_dir().join(format!("v2-files-{}", bevy::asset::uuid::Uuid::new_v4()));
     fs::create_dir(&path).unwrap();
     let path = path.canonicalize().unwrap();
-    let hash = bytes_hash(b"original");
+    let hash = json!(bytes_hash(b"original"));
     let target = path.join("target");
     fs::write(&target, b"original").unwrap();
     fs::hard_link(&target, path.join("link")).unwrap();
     fs::copy(&target, path.join("copy")).unwrap();
-    let mut row = json!({"path":"target", "actual":hash, "backup":"link", "stage":"copy"});
-    for (key, same) in [("backup", true), ("stage", false)] {
-        let relation = residue_identity(&path, &row, key, &hash).unwrap();
-        assert_eq!(relation["same_file_as_target"], same, "{relation}");
+    let archive = path.join(ARCHIVE);
+    let check = |name| interrupt::preserve(&path, &archive, name, &hash).unwrap().unwrap();
+    let original = check("target");
+    assert_eq!(original, check("link"));
+    assert_ne!(original, check("copy"));
+    assert!(interrupt::preserve(&path, &archive, "target", &json!(bytes_hash(b"changed"))).is_err());
+    for name in ["link", "copy", "target"] {
+        fs::remove_file(archive.join(name)).unwrap();
+        fs::remove_file(path.join(name)).unwrap();
     }
-    assert!(residue_identity(&path, &row, "stage", &bytes_hash(b"changed")).is_err());
-    row["actual"] = Value::Null;
-    assert!(residue_identity(&path, &row, "stage", &hash).unwrap()["same_file_as_target"].is_null());
-    for name in ["link", "copy", "target"] { fs::remove_file(path.join(name)).unwrap(); }
+    fs::remove_dir(archive).unwrap();
     fs::remove_dir(path).unwrap();
 }
 
 #[test]
-fn interrupt_requires_one_real_change_both_backups_and_all_remaining_stages() {
+fn interrupt_requires_one_real_change_all_backups_remaining_stages_and_journal() {
     let mut proof = Evidence::new("interrupt");
     let files = proof.check().unwrap();
     assert_eq!(files["files"][0]["state"], "new");
     assert_eq!(files["files"][1]["state"], "old");
-    let second = proof.copy(1, "backup");
-    proof.after.remove(&second);
+    assert_eq!(files["files"][2]["state"], "absent");
+    proof.after.remove(Path::new(JOURNAL));
     assert!(proof.check().is_err());
     let mut proof = Evidence::new("interrupt");
-    let last = proof.copy(3, "stage");
+    let last = proof.copy(6, "backup");
     proof.after.remove(&last);
+    assert!(proof.check().is_err());
+    let mut proof = Evidence::new("interrupt");
+    let stage = proof.copy(2, "stage");
+    proof.after.remove(&stage);
+    assert!(proof.check().is_err());
+    let mut proof = Evidence::new("interrupt");
+    proof.batch["entries"][6]["backup_digest"] = json!("missing");
     assert!(proof.check().is_err());
     let mut proof = Evidence::new("interrupt");
     proof.after.insert(FILES[0].into(), proof.before[Path::new(FILES[0])].clone());

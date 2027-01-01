@@ -26,6 +26,14 @@ pub struct Project {
 }
 
 impl Project {
+    /// 构建或导出只核验，不能在另一条工作线程代替工程作者执行恢复。
+    pub(crate) fn check_scene_save(&self) -> Result<(), String> {
+        for root in &self.context.asset_roots {
+            feathrise_editor_scene::ensure_no_pending_writes(root)?;
+        }
+        Ok(())
+    }
+
     /// 工程资料可以在当前会话内重新保存；工作目录、构建及资产路由必须保持同一身份。
     pub(crate) fn same_session(&self, other: &Self) -> bool {
         let first = &self.context;

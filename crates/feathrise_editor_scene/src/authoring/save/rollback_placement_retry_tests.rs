@@ -286,7 +286,8 @@ impl RetryFixture {
             adopted_placements: None,
             placements_changed: false, surface_definition_changed: false, surface_weights_changed: false,
             active_terrain_surface_changes: None, surface_source_identity: None,
-            placement_glb_hash: None, global_environment_saved: false,
+            placement_glb_hash: None, placement_json_hash: None, global_environment_saved: false,
+            manifest_hash: String::new(),
         }
     }
 

@@ -116,7 +116,7 @@ impl Run<'_> {
                 .env("FEATHRISE_VALIDATION_GLOBAL_PLUGINS", previous.join("isolated-global-plugins"));
         } else {
             // 只预置本轮首窗的语言。重开必须从同一份个人偏好读取，不能再次写入掩盖变化。
-            write(&output.join("isolated-preferences.author.json"), &layout::preferences(self.mode))?;
+            write(&output.join("isolated-preferences.author.json"), &layout::preferences(layout::case(self.mode, self.batch_lod)))?;
             if !is_v1(self.mode) {
                 command.env("FEATHRISE_V2_SAVE_TICKET", output.join("v2-ticket.json"))
                     .env("FEATHRISE_V2_SAVE_NONCE", &nonce);
@@ -149,6 +149,15 @@ impl Run<'_> {
         }
         if state["layout"]["physical"] != json!([image["width"], image["height"]]) {
             return Err("作者截图与实际窗口尺寸不符".into());
+        }
+        if let Some(recovery) = state.get("recovery_prompt") {
+            let prompt = read_author_screenshot(&output.join("recovery.png"))?;
+            if recovery["layout"]["physical"] != json!([prompt["width"], prompt["height"]]) {
+                return Err("恢复提示截图与窗口尺寸不符".into());
+            }
+            steps.push(json!({"stage":"recovery_prompt","state":recovery,"image":prompt}));
+        } else if reopen && (is_v1(self.mode) || self.mode == "interrupt") {
+            return Err("重开缺少实际恢复选择与截图".into());
         }
         steps.push(json!({"stage":"editor_observation","observation":state,"image":image}));
         if !reopen && expected == 0 {
@@ -200,9 +209,12 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
         } else if output.join("live.json").exists() || output.join("game").exists() {
             return Err("仅中断作者进程时出现了游戏验收记录".into());
         }
-        verify::external_change(&project, &before)?;
-        disk.insert(PathBuf::from(TEXT), digest(EXTERNAL.as_bytes()));
-        if snapshot(&project)? != disk { return Err("外部写入影响了文本以外的资产".into()); }
+        // 一组核实完整恢复，一组在重开前人为外改文本，确认只跳过冲突项。
+        if mode == "game-exit" {
+            verify::external_change(&project, &before)?;
+            disk.insert(PathBuf::from(TEXT), digest(EXTERNAL.as_bytes()));
+            if snapshot(&project)? != disk { return Err("外部写入影响了文本以外的资产".into()); }
+        }
     } else {
         let launch = &first["launch"];
         let details = audit::audit(&output, mode, launch["pid"].as_u64().ok_or("缺少进程号")? as u32,
@@ -212,8 +224,10 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
     let second = run.editor(true, steps)?;
     let final_disk = snapshot(&project)?;
     write(&work.join("after-reopen.json"), &json!(final_disk))?;
-    if first["launch"]["pid"] == second["launch"]["pid"] || final_disk != disk {
-        return Err("未取得独立进程，或重开改变了资产与遗留物".into());
+    // 只在未提交的联合批次期待恢复旧版。其余工况（包括文本外改）重开不能改动实盘。
+    let expected = if mode == "interrupt" { &before } else { &disk };
+    if first["launch"]["pid"] == second["launch"]["pid"] || &final_disk != expected {
+        return Err("未取得独立进程，或重开后的完整资产清单与预期不符".into());
     }
     let review = if is_v1(mode) { verify::drafts(&first, &second, mode, &before)? }
         else { verify::batch(&project, &first, &second, mode)? };

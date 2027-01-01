@@ -4,7 +4,7 @@ use feathrise_editor_assets::files::{
 };
 use feathrise_editor_scene_model::io::save::{DraftSaveError, SaveBatch};
 use feathrise_scene_content::{SceneManifestAsset, ScenePlacementsAsset};
-use feathrise_scene_save::authoring_transaction::commit_prepared_writes_checked;
+use feathrise_scene_save::authoring_transaction::commit_recoverable_writes_checked;
 use std::path::Path;
 
 #[cfg(feature = "validation")]
@@ -78,7 +78,7 @@ pub(super) fn commit(batch: SaveBatch<'_, '_>) -> Result<(), DraftSaveError> {
     let mut conflict = None;
     #[cfg(feature = "validation")]
     let mut probe = validation::Probe::arm(root, &mut writes, deletions.is_empty())?;
-    let result = commit_prepared_writes_checked(writes, |_index, path| {
+    let result = commit_recoverable_writes_checked(root, writes, |_index, path| {
         check_source(path).inspect_err(|_| conflict = Some(path.to_owned()))?;
         #[cfg(feature = "validation")]
         if let Some(probe) = &mut probe && probe.before_replace(_index, path)? {

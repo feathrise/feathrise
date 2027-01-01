@@ -5,7 +5,7 @@ use feathrise_editor_domain_api::project_save::{ProjectSaveReport, SavePlan, Sav
 use feathrise_editor_scene::standalone::{SAVE_FILES_PER_PAGE, save_file_page};
 use super::{components::*, resources::*};
 use bevy::{
-    input::mouse::{MouseScrollUnit, MouseWheel},
+    input::mouse::MouseWheel,
     input_focus::InputFocus,
     prelude::*,
     ui::{FocusPolicy, InteractionDisabled, RelativeCursorPosition},
@@ -153,15 +153,7 @@ pub(super) fn handle(
     }
     for wheel in wheels.read() {
         for (cursor, mut scroll) in &mut scrolls {
-            if cursor.cursor_over() {
-                let delta = wheel.y
-                    * if wheel.unit == MouseScrollUnit::Line {
-                        24.
-                    } else {
-                        1.
-                    };
-                scroll.y = (scroll.y - delta).max(0.);
-            }
+            feathrise_editor_ui::EditorScrollArea::dialog_wheel(cursor, &mut scroll, wheel);
         }
     }
 }

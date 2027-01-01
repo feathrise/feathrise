@@ -27,11 +27,8 @@ impl ExternalInput {
 }
 
 pub fn frozen_resource<'a>(entries: &'a [FrozenExternal], uri: &str) -> Result<(&'a [u8], &'a Path), String> {
-    entries
-        .iter()
-        .find(|entry| entry.uri == uri)
-        .map(|entry| (entry.bytes.as_ref(), entry.path.as_path()))
-        .ok_or_else(|| format!("资源尚未冻结：{uri}"))
+    let entry = FrozenExternal::find(entries, uri)?;
+    Ok((&entry.bytes, entry.path()))
 }
 
 pub fn snapshot_digest(entries: &[FrozenExternal]) -> String {
@@ -46,8 +43,12 @@ pub fn snapshot_digest(entries: &[FrozenExternal]) -> String {
             digest.update(part);
         }
     }
+    digest_hex(&digest.finalize())
+}
+
+fn digest_hex(bytes: &[u8]) -> String {
     let mut hex = String::with_capacity(64);
-    for byte in digest.finalize() {
+    for byte in bytes {
         use std::fmt::Write;
         write!(&mut hex, "{byte:02x}").expect("写入字符串不会失败");
     }
@@ -64,11 +65,8 @@ impl<'a> ExternalCapture<'a> {
             return Ok(entry.bytes.clone());
         }
         let entry = if let Some(inherited) = self.inherited {
-            inherited
-                .iter()
-                .find(|entry| entry.uri == uri)
-                .cloned()
-                .ok_or_else(|| format!("草稿引用了尚未冻结的外部资源：{uri}"))?
+            FrozenExternal::find(inherited, uri)
+                .map_err(|_| format!("草稿引用了尚未冻结的外部资源：{uri}"))?.clone()
         } else {
             let entry = ExternalInput::read(self.source, uri)?.freeze();
             // 读取完成后重查路径和摘要，防止加载时取得跨文件替换的混合版本。
@@ -88,6 +86,13 @@ impl<'a> ExternalCapture<'a> {
 }
 
 impl FrozenExternal {
+    pub fn find<'a>(entries: &'a [Self], uri: &str) -> Result<&'a Self, String> {
+        entries.iter().find(|entry| entry.uri == uri).ok_or_else(|| format!("资源尚未冻结：{uri}"))
+    }
+
+    /// 恢复来源沿用冻结时的摘要。再次访问磁盘时仍须重新检查内容。
+    pub fn digest_hex(&self) -> String { digest_hex(&self.digest) }
+
     pub fn path(&self) -> &Path {
         &self.path
     }

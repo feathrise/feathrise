@@ -84,7 +84,7 @@ impl DirectMeshPreview {
     /// 只替换构建器的读取路径，场景对象、保存路径和实例所有权不使用临时 URI。
     fn prepare_surface(&mut self, session: &EditorAuthoringSession, documents: Option<&SceneDocuments>,
         server: &AssetServer, registry: Option<&EmbeddedAssetRegistry>) -> Result<bool, String> {
-        let Some(record) = &mut self.record else {
+        let Some(record) = &self.record else {
             return self.loading.as_ref().map_or(Ok(true), |asset| asset.file_ready(server));
         };
         if self.source.is_none() {
@@ -104,8 +104,8 @@ impl DirectMeshPreview {
         let Some(ready) = self.source.as_mut().and_then(check_ready) else { return Ok(false); };
         self.source = None;
         let asset = self.loading.insert(MeshCandidateAsset::register(registry.ok_or("缺少内嵌资源目录")?, server, ready?));
-        record.asset_path = asset.gltf().unwrap().path().expect("候选已登记").without_label().to_string();
-        self.builder = SceneDirectMeshBuilder::for_record(record).ok_or("网格图元已失效")?;
+        self.builder = SceneDirectMeshBuilder::for_asset(record, asset.gltf().ok_or("网格候选未登记")?)
+            .ok_or("网格图元已失效")?;
         self.record = None;
         asset.file_ready(server)
     }

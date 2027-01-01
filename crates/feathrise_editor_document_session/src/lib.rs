@@ -16,6 +16,7 @@ mod layout;
 mod minimap;
 mod native;
 mod navigation;
+mod recovery;
 mod render;
 mod scroll;
 mod session;
@@ -29,6 +30,7 @@ impl Plugin for DocumentSessionPlugin {
         json::install(app);
         navigation::install(app);
         syntax::install(app);
+        feathrise_editor_core::recovery::register(app, recovery::ADAPTER);
         app.init_resource::<feathrise_editor_documents_model::session::DocumentAccess>()
             .init_resource::<resources::DocumentState>()
             .init_resource::<resources::DocumentInputs>()

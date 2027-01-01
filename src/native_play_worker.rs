@@ -246,6 +246,7 @@ fn prepare_build(
     control.check()?;
     let current = project.refresh_for_session()?;
     let project = &current;
+    project.check_scene_save()?;
     let identity = crate::project_identity::identity(project)?;
     verify_game_contract(&project, control)?;
     if let Some(id) = scene_id {
@@ -427,6 +428,7 @@ impl PreparedGame {
     /// DLL来源取本次Cargo回执、实际profile与当前rustc sysroot，不搜索其他项目缓存。
     pub(crate) fn embedded_command(&self, project: &Project, control: &BuildControl) -> Result<Command, String> {
         if !self.matches_project(project, self.profile) { return Err("运行版本不属于当前工程".into()); }
+        project.check_scene_save()?; // 已构建版本也可能在准备完成后遇到保存中断。
         if let Some(bundle) = &self.bundle { crate::build_artifacts::verify(bundle, control)?; }
         let profile = self.executable.parent().ok_or("工程产物缺少profile目录")?;
         let mut paths = self.linked_paths.clone();

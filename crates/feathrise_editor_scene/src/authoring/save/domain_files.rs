@@ -18,6 +18,7 @@ pub(super) struct DraftSourceSaveGuard {
     water: Option<(PathBuf, String)>,      // 首次Clipmap补登记同样保护既有或打开后新建的水域JSON。
     catalog: Option<(PathBuf, String)>,    // 首次登记防止覆盖外部目录编辑。
     manifest: Option<(PathBuf, String)>,
+    recovered_json: Option<(PathBuf, String)>,
     pub(super) name_source: Option<Vec<u8>>,
 }
 
@@ -44,6 +45,13 @@ impl DraftSourceSaveGuard {
 
     pub(super) fn prepare(root: &Path, draft: &EditorSceneDraft) -> Result<Self, DraftSaveError> {
         let mut guard = Self::default(); // 各可选内容域共享同一个正式替换前守卫。
+        if draft.recovered_placements && draft.placement_glb_hash.is_none() {
+            // 旧 JSON 没有主 GLB 的替换门。仅恢复草稿沿用本次打开的基线，在预检和正式替换前都核对。
+            let path = crate::authoring::files::safe_asset_path(root, &draft.placements_path())?;
+            let expected = draft.placement_json_hash.as_ref().ok_or("恢复的摆放缺少源文件摘要")?;
+            verify(&path, expected)?;
+            guard.recovered_json = Some((path, expected.clone()));
+        }
         if let Some(index) = &draft.scene_index_name {
             use crate::authoring::files::safe_asset_path;
             let catalog_path = safe_asset_path(root, SCENE_CATALOG_ASSET_PATH)?;
@@ -74,6 +82,18 @@ impl DraftSourceSaveGuard {
             guard.catalog = Some((catalog_path, bytes_hash(&catalog_bytes)));
             guard.manifest = Some((manifest_path, bytes_hash(&bytes)));
             if draft.scene_name_pending() { guard.name_source = Some(bytes); }
+        }
+        if draft.recovered_placements {
+            // 场景环境与摆放同批恢复。GLB 场景复用上面的清单原字节，旧 JSON 在此补入同一替换门。
+            let expected = draft.manifest_hash.as_ref().ok_or("恢复的场景缺少清单摘要")?;
+            if let Some((path, current)) = &guard.manifest {
+                compare_content_hash(expected, current).map_err(|e| DraftSaveError::from(e).with_conflict(path))?;
+            } else {
+                let path = crate::authoring::files::safe_asset_path(root,
+                    &format!("{}/{}", draft.folder.trim_end_matches('/'), SCENE_MANIFEST_FILE_NAME))?;
+                verify(&path, expected)?;
+                guard.manifest = Some((path, expected.clone()));
+            }
         }
         let root_water = crate::authoring::terrain_documents::root_water::source(draft);
         let root_vegetation_hash = crate::authoring::terrain_documents::root_vegetation::source(draft)
@@ -127,6 +147,9 @@ impl DraftSourceSaveGuard {
     }
 
     fn check_sources(&self, path: &Path) -> Result<(), DraftSaveError> {
+        if let Some((target, expected)) = &self.recovered_json && path == target {
+            verify(target, expected)?;
+        }
         if let Some((target, expected)) = &self.manifest && path == target {
             verify(target, expected)?;
         }

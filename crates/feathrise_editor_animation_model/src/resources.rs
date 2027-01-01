@@ -7,7 +7,7 @@ use super::{
 };
 use bevy::{prelude::*, tasks::Task, world_serialization::WorldAsset};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -876,6 +876,9 @@ pub struct AnimationSessions {
     // &mut 借用独占整张表。换键前结算上一键，读索引时叠加最后一键的即时状态。
     borrowed: Option<PathBuf>,
     drafts: BTreeMap<PathBuf, IndexedDraft>,
+    // 草稿或清理通知按路径去重，只记版本。正式保存后立即淘汰会话也不能吞掉清理通知。
+    recovery: BTreeMap<PathBuf, u64>,
+    recovery_queue: VecDeque<PathBuf>,
     #[cfg(windows)]
     source_aliases: BTreeMap<String, std::collections::BTreeSet<PathBuf>>,
     revision: u64,
@@ -934,6 +937,9 @@ impl AnimationSessions {
             None => return,
         }
         self.revision = next_animation_revision();
+        if self.recovery.insert(path.to_owned(), self.revision).is_none() {
+            self.recovery_queue.push_back(path.to_owned());
+        }
     }
 
     fn settle(&mut self) {
@@ -1045,6 +1051,8 @@ impl AnimationSessions {
 }
 
 
+pub(crate) const SESSION_SCAN_BUDGET: usize = 16;
+
 /// 关闭或文件预检从下一个路径继续。已扫描前段新增草稿时重新核对整次意图。
 #[derive(Default)]
 pub struct AnimationDraftScan {
@@ -1060,7 +1068,7 @@ impl AnimationDraftScan {
             self.revision = Some(revision);
             self.after = None;
         }
-        for _ in 0..16 {
+        for _ in 0..SESSION_SCAN_BUDGET {
             let Some((path, _)) = sessions.next_draft(self.after.as_deref()) else { return Some(false); };
             if matches(path) { return Some(true); }
             self.after = Some(path.to_owned());
@@ -1241,6 +1249,29 @@ impl Default for AnimationEditorState {
 }
 
 impl AnimationEditorState {
+    /// 与关闭盘点共用单次预算。仍脏的文件轮转供公共层重试，已有版本不会重复编码。
+    pub(crate) fn collect_recovery(&mut self, host: &super::host::AnimationHost,
+        mut visit: impl FnMut(&Path, Option<&Session>, u64)) {
+        self.sessions.settle();
+        for _ in 0..self.sessions.recovery_queue.len().min(SESSION_SCAN_BUDGET) {
+            let path = self.sessions.recovery_queue.pop_front().expect("本轮只消费已有路径");
+            // 在途保存、外部写入、未确认手势既不能替换上一份完整副本，也不能提前清掉它。
+            if host.reserves_file(&path) || self.source_write_reserved(&path)
+                || self.requested_save_source() == Some(path.as_path()) || self.has_source_work(|p| p == path)
+            {
+                self.sessions.recovery_queue.push_back(path);
+                continue;
+            }
+            let session = self.sessions.get(&path).filter(|session| session.dirty());
+            visit(&path, session, self.sessions.recovery[&path]);
+            if session.is_some() {
+                self.sessions.recovery_queue.push_back(path);
+            } else {
+                self.sessions.recovery.remove(&path);
+            }
+        }
+    }
+
     pub fn begin_document_save(&mut self, version: AnimationDocumentVersion, mut file: SaveFile) {
         self.save_request_id = next_animation_revision();
         file.document.ticket = self.save_request_id;

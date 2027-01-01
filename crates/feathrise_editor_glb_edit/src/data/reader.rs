@@ -99,7 +99,12 @@ impl AnimationDocument {
             .canonicalize()
             .map_err(|error| format!("无法打开动画文件：{error}"))?;
         let bytes = std::fs::read(&path).map_err(|error| format!("读取动画文件失败：{error}"))?;
-        Self::from_bytes(&path, bytes)
+        let mut document = Self::from_bytes(&path, bytes)?;
+        document.disk_identity = Some((
+            feathrise_scene_content::authoring_io::bytes_hash(document.disk_bytes()),
+            feathrise_editor_glb_save::snapshot_digest(&document.source.external),
+        ));
+        Ok(document)
     }
 
     pub(super) fn from_bytes(path: &Path, bytes: Vec<u8>) -> Result<Self, String> {
@@ -253,6 +258,7 @@ impl AnimationDocument {
             materials: Default::default(),
             joint_limits: Default::default(),
             structure_disk: None,
+            disk_identity: None,
             source: Arc::new(Source {
                 path: path.to_owned(),
                 bytes,

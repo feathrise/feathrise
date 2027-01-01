@@ -206,6 +206,7 @@ impl AnimationDocument {
     /// 历史恢复前后文档时保留现在的磁盘身份，允许在一次成功保存之后继续撤销。
     pub fn follow_structure_disk(&mut self, current: &Self) {
         let disk = current.disk_bytes();
+        self.disk_identity.clone_from(&current.disk_identity);
         self.structure_disk = (self.has_deferred_geometry() || !Arc::ptr_eq(&self.source.bytes, disk))
             .then(|| disk.clone());
     }

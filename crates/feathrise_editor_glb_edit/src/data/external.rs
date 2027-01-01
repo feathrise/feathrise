@@ -162,6 +162,43 @@ impl super::GlbStructure {
 }
 
 impl AnimationDocument {
+    /// 后台从原版及冻结外链生成恢复清单。不能从当前磁盘取摘要，否则会把外改误认成草稿的基线。
+    pub fn recovery_sources(&self) -> Result<Vec<(PathBuf, Option<String>)>, String> {
+        let (primary, external) = self.disk_identity.as_ref().ok_or("GLB 缺少原件版本")?;
+        if self.read_only || !self.source.external_complete || *external != snapshot_digest(&self.source.external) {
+            return Err("GLB 来源不完整或外链版本已变化".into());
+        }
+        let mut sources = vec![(self.source.path.clone(), Some(primary.clone()))];
+        if self.has_external_files() {
+            let mut seen = BTreeSet::new();
+            for uri in external_uris(self.disk_bytes())? {
+                let entry = FrozenExternal::find(&self.source.external, &uri)?;
+                if seen.insert(entry.path()) {
+                    sources.push((entry.path().to_owned(), Some(entry.digest_hex())));
+                }
+            }
+        }
+        Ok(sources)
+    }
+
+    /// 只允许候选引用原件已冻结的外链。草稿可完整重读，但下次保存仍须核对恢复前的磁盘原件。
+    pub fn recovery_draft(&self, bytes: Vec<u8>) -> Result<Self, String> {
+        let mut draft = self.from_frozen_bytes(bytes)?;
+        if draft.read_only || !draft.source.external_complete
+            || self.disk_identity.as_ref().is_none_or(|(_, external)| *external != snapshot_digest(&draft.source.external))
+        {
+            return Err("GLB 草稿与原件外链不符或不可写".into());
+        }
+        draft.follow_structure_disk(self);
+        Ok(draft)
+    }
+
+    /// 用于核对后台解码后才打开的文件，不扫描字节，也不接受两份未知版本。
+    pub fn same_disk_version(&self, other: &Self) -> bool {
+        self.source.path == other.source.path && self.disk_identity.is_some()
+            && self.disk_identity == other.disk_identity
+    }
+
     /// 预览监听只按已冻结的工程文件身份认领外链变更，不在帧内重读或遍历所有 URI。
     pub fn references_external(&self, path: &Path) -> bool {
         self.source.external.binary_search_by(|entry| entry.path().cmp(path)).is_ok()

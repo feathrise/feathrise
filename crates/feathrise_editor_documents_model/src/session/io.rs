@@ -143,7 +143,20 @@ fn load_document(root: &Path, relative: &str, asset: bool) -> Result<(DiskIdenti
         && root.join(rule_name).canonicalize().is_ok_and(|target| target == path));
     let bytes = read_bytes(&path)?;
     let bom = bytes.starts_with(b"\xef\xbb\xbf");
-    let text = std::str::from_utf8(if bom { &bytes[3..] } else { &bytes })
+    let (source, crlf) = decode_body(if bom { &bytes[3..] } else { &bytes }, feathrise_cinematic::is_cinematic_path(&path))?;
+    let disk = DiskIdentity {
+        path,
+        project_rules,
+        digest: Sha256::digest(&bytes).into(),
+        bom,
+        crlf,
+    };
+    Ok((disk, source))
+}
+
+/// 正常载入与恢复都在后台把不含文件头的正文拆成原始页与 LF 输入。恢复仍用原件的 BOM 和换行偏好。
+pub fn decode_body(bytes: &[u8], cinematic: bool) -> Result<(SourceContents, bool), String> {
+    let text = std::str::from_utf8(bytes)
         .map_err(|_| "文档不是UTF-8编码，请先在外部编辑器转换编码".to_owned())?;
     if text.contains('\0') {
         return Err("文件包含二进制字符，不能作为文本编辑".into());
@@ -164,25 +177,12 @@ fn load_document(root: &Path, relative: &str, asset: bool) -> Result<(DiskIdenti
         text.replace("\r\n", "\n").into()
     };
     // 四轨通过后台一次产生完整不可变字节串。单块使大演出在主线程登记历史时只克隆一份 Arc。
-    let pages = if feathrise_cinematic::is_cinematic_path(&path) {
+    let pages = if cinematic {
         vec![if crlf_count == 0 { normalized.clone() } else { Arc::from(text) }]
     } else {
         source_pages(text)
     };
-    let disk = DiskIdentity {
-        path,
-        project_rules,
-        digest: Sha256::digest(&bytes).into(),
-        bom,
-        crlf,
-    };
-    Ok((
-        disk,
-        SourceContents {
-            pages,
-            text: normalized,
-        },
-    ))
+    Ok((SourceContents { pages, text: normalized }, crlf))
 }
 
 pub fn load_source(roots: &super::source::SourceRoots, key: &str) -> Result<(DiskIdentity, SourceContents), String> {

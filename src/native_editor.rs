@@ -64,6 +64,12 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf, mode: crate
         .first()
         .ok_or("工程未登记默认资产目录")?
         .clone();
+    // 只有持有工程写租约的作者进程可以恢复。遇到外改、缺件或异机凭证，禁止加载混版。
+    for other in project.context.asset_roots.iter().skip(1) {
+        feathrise_editor_scene::ensure_no_pending_writes(other)?;
+    }
+    let recovered = feathrise_editor_scene::recover_interrupted_writes(&asset_root)
+        .map_err(|error| format!("上次联合保存未能安全收尾，已保留现场，未打开工程：{error}"))?;
     bind_editor_project_paths(EditorProjectPaths::new(&project.root, &asset_root)?)?;
     // 在工程资产切换 cwd 前读取本次启动的偏好，独立作者直启也从启动目录定位。
     let (preferences, preferences_error) = crate::workspace::preferences(mode)?;
@@ -148,6 +154,7 @@ pub(crate) fn run(project: crate::project::Project, target: PathBuf, mode: crate
     .add_plugins(feathrise_runtime::app::scene_loading::ProjectSceneAssetsPlugin)
     .add_plugins(crate::branding::EditorBrandingPlugin);
     install_authoring(&mut app);
+    feathrise_editor_scene::recovery::install(&mut app, &project.id, recovered);
     app.add_plugins(crate::project_log::ProjectLogPlugin::new(&project))
     .add_plugins(crate::native_project_close::NativeProjectClosePlugin)
     .add_plugins(crate::native_project_menu::NativeProjectMenuPlugin::new(
@@ -268,5 +275,7 @@ pub(crate) fn preferences_ready_to_exit(world: &mut World, retry: bool) -> Resul
     let author = preferences::ready_to_exit(world, retry)?;
     let viewport = crate::viewport_mode::ready_to_exit(world, retry)?;
     let movie = crate::cinematic_movie::ready_to_exit(world);
-    Ok(code && export && previews && author && viewport && movie)
+    // 进入这里前，原关闭流程已经核过保存结果或用户明确的“不保存”选择。
+    Ok(code && export && previews && author && viewport && movie
+        && feathrise_editor_scene::recovery::ready_to_exit(world))
 }

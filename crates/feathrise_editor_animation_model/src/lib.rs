@@ -10,6 +10,7 @@ pub mod media;
 pub mod motion;
 pub mod mounted;
 pub mod preview;
+pub mod recovery;
 pub mod request;
 pub mod resources;
 pub mod retarget;

@@ -4,9 +4,17 @@ use feathrise_editor_core::{EditorLocalePreference as Preference, EditorSettings
 use feathrise_editor_ui::localization::EditorLocale;
 use serde_json::{Value, json};
 
+pub(super) fn case(mode: &str, batch_lod: bool) -> &str {
+    match (mode, batch_lod) {
+        ("game-exit", true) => "lod-game-exit",
+        ("editor-exit", true) => "lod-editor-exit",
+        _ => mode,
+    }
+}
+
 fn preference(mode: &str) -> Preference {
     match mode {
-        "stage-error" | "interrupt" => Preference::English,
+        "stage-error" | "interrupt" | "lod-game-exit" | "lod-editor-exit" => Preference::English,
         _ => Preference::Chinese,
     }
 }
@@ -17,7 +25,7 @@ pub(super) fn preferences(mode: &str) -> Value {
 
 fn size(mode: &str, window: &Window) -> UVec2 {
     // 沿用作者初始宽窗与语言专项的窄窗。按系统 DPI 取整，避免半个物理像素导致反复调整。
-    let width = if matches!(mode, "replace-error" | "interrupt") { 900. } else { 1270. };
+    let width = if matches!(mode, "replace-error" | "interrupt" | "editor-exit" | "lod-editor-exit") { 900. } else { 1270. };
     (Vec2::new(width, 720.) * window.scale_factor()).round().as_uvec2()
 }
 
@@ -48,7 +56,8 @@ fn save_windows_use_explicit_locales_and_reject_stale_layouts() {
     for (mode, locale, width) in [
         ("control", "zh-CN", 2223), ("stage-error", "en-US", 2223),
         ("replace-error", "zh-CN", 1575), ("interrupt", "en-US", 1575),
-        ("game-exit", "zh-CN", 2223), ("editor-exit", "zh-CN", 2223),
+        ("game-exit", "zh-CN", 2223), ("editor-exit", "zh-CN", 1575),
+        ("lod-game-exit", "en-US", 2223), ("lod-editor-exit", "en-US", 1575),
     ] {
         let saved: feathrise_editor_core::EditorSettingsData =
             serde_json::from_value(preferences(mode)["editor"].clone()).unwrap();

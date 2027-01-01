@@ -67,6 +67,13 @@ pub struct EditorSceneDraft {
     pub(crate) glb_deletions: super::source_glbs::deletion::GlbDeletions,
     /// 存在摘要时，摆放直接写回场景 GLB；摘要来自实际打开的字节。
     pub(crate) placement_glb_hash: Option<String>,
+    /// 旧 JSON 与 GLB 分开记账，不能用 JSON 摘要改变原保存格式。
+    pub(crate) placement_json_hash: Option<String>,
+    pub(crate) manifest_hash: Option<String>, // 场景环境和摆放约束来自哪一份清单。
+    /// 恢复不回放历史。即使撤销栈为空，正常保存前仍须保护恢复的摆放。
+    pub(crate) recovered_placements: bool,
+    /// 撤销预算淘汰了尚未落盘且不能随摆放恢复的命令。清栈、换签都不能消除这份责任。
+    pub(crate) pruned_unrecoverable: bool,
     /// 主 GLB 打开时目录和清单共同的索引名。草稿显示名可以已采用文件中的新名称。
     pub(crate) scene_index_name: Option<String>,
     pub(crate) portals: ScenePortalsAsset,
@@ -280,6 +287,10 @@ impl EditorAuthoringSession {
 
     pub(crate) fn record_successful_save(&mut self, editor: &crate::resources::SceneEditorState) {
         self.successful_save_sequence = self.successful_save_sequence.wrapping_add(1);
+        if !editor.dirty && let Some(draft) = self.draft.as_mut() {
+            draft.recovered_placements = false;
+            draft.pruned_unrecoverable = false;
+        }
         self.confirm_history_start(editor);
     }
 
@@ -325,8 +336,14 @@ impl EditorAuthoringSession {
         self.undo.push(command);
         let count = (self.history_engine().prune)(self.undo.len(), &|i, cost| super::commands::charge(&self.undo[i], cost));
         if count != 0 {
-            let prefix = self.undo.drain_prefix(count);
-            if let Some(retired) = retired { retired.extend(prefix); }
+            // 随原前缀一起退役，不再遍历整栈。后续撤销已无法触及这段未保存的修改。
+            let mut retired = retired;
+            for command in self.undo.drain_prefix(count) {
+                if let Some(draft) = self.draft.as_mut() {
+                    draft.pruned_unrecoverable |= !super::recovery::supported(&command);
+                }
+                if let Some(queue) = &mut retired { queue.push(command); }
+            }
         }
         self.adjust_history_scope_after_append(previous_len);
     }
@@ -367,6 +384,7 @@ impl EditorAuthoringSession {
             && !self.sparse_terrain_dirty
             && self.draft.as_ref().is_some_and(|draft| {
                 &draft.scene_id == scene_id
+                    && !draft.recovered_placements && !draft.pruned_unrecoverable
                     && !draft.domain_dirty()
                     && !draft.stored_terrain_edits()
                     && !draft.terrain_dirty
@@ -437,7 +455,8 @@ impl EditorAuthoringSession {
     /// 文档暂停只读取固定脏位；完整历史是否含场景命令在后台交接中判定。
     pub(crate) fn has_scene_data_changes(&self) -> bool {
         let draft_dirty = self.draft.as_ref().is_some_and(|draft| {
-            draft.scene_name_pending() || draft.motion.dirty || draft.domain_dirty() || draft.stored_terrain_changes()
+            draft.recovered_placements || draft.pruned_unrecoverable || draft.scene_name_pending()
+                || draft.motion.dirty || draft.domain_dirty() || draft.stored_terrain_changes()
                 || draft.terrain_dirty
                 || draft.surface_dirty
                 || draft.puddles_dirty // 积水编辑同样进入统一关闭与切换场景保存门。
@@ -456,7 +475,8 @@ impl EditorAuthoringSession {
     /// 稀疏高度已经独立落盘后，判断是否还需要继续旧的联合场景保存事务。
     pub(crate) fn has_non_sparse_scene_changes(&self) -> bool {
         let draft_dirty = self.draft.as_ref().is_some_and(|draft| {
-            draft.scene_name_pending() || draft.motion.dirty || draft.domain_dirty() || draft.stored_terrain_changes()
+            draft.recovered_placements || draft.pruned_unrecoverable || draft.scene_name_pending()
+                || draft.motion.dirty || draft.domain_dirty() || draft.stored_terrain_changes()
                 || draft.terrain_dirty
                 || draft.surface_dirty
                 || draft.puddles_dirty

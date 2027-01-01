@@ -161,6 +161,8 @@ pub struct DraftSaveSuccess {
     pub placements_snapshot: ScenePlacementsAsset, // 与本批落盘同源，主线程接收所有权。
     pub adopted_placements: Option<ScenePlacementsAsset>, // 主场景原生网格换索引时同步作者草稿。
     pub placement_glb_hash: Option<(String, crate::source_glbs::MainPlacementBasis)>,
+    pub placement_json_hash: Option<String>, // 本批真实写入的旧 JSON，新一轮恢复以此为基线。
+    pub manifest_hash: String,
     pub surface_definition_changed: bool, // 地表JSON进入本批时才允许发布正式定义资产。
     pub surface_weights_changed: bool,    // RGBA作者源与KTX2实际进入本批时才允许重载权重纹理。
     pub active_terrain_surface_changes: Option<(bool, bool)>, // 当前独立画布的定义/像素真实写入回执，不能用空容器的false代替。

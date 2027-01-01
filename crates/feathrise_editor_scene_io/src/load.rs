@@ -30,6 +30,9 @@ pub(super) async fn load_scene(request: SceneLoadRequest<'_>) -> Result<LoadedSc
         surface,
     } = request;
     let mut loaded = LoadedScene::default();
+    // AssetServer 可能仍持有旧清单。只有实际采用的清单和原件内容一致时才承认恢复基线。
+    // 未取得基线不改变普通打开行为，恢复适配器会明确报告无法安全留稿。
+    loaded.manifest_hash = manifest_baseline(root, folder, manifest);
     let path = safe_asset_path(root, &placement_path)?;
     if placement_glb {
         let MainSceneGlb {
@@ -61,6 +64,8 @@ pub(super) async fn load_scene(request: SceneLoadRequest<'_>) -> Result<LoadedSc
                     return Err("摆放文件属于另一场景".into());
                 }
                 loaded.folders = Arc::new(placement_folders::read_json(&bytes)?);
+                // 原件可能在加载后被外部改写，恢复的基线必须来自本次解码的同一份字节。
+                loaded.placement_json_hash = Some(feathrise_scene_content::authoring_io::bytes_hash(&bytes));
                 loaded.placements = Some(placements);
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -120,4 +125,13 @@ pub(super) async fn load_scene(request: SceneLoadRequest<'_>) -> Result<LoadedSc
         )?));
     }
     Ok(loaded)
+}
+
+fn manifest_baseline(root: &std::path::Path, folder: &str, manifest: &feathrise_scene_content::SceneManifestAsset)
+    -> Option<String> {
+    use feathrise_scene_content::{SCENE_MANIFEST_FILE_NAME, authoring_io::{bytes_hash, content_hash, parse_json_bytes}};
+    let path = safe_asset_path(root, &format!("{}/{SCENE_MANIFEST_FILE_NAME}", folder.trim_end_matches('/'))).ok()?;
+    let bytes = std::fs::read(path).ok()?;
+    let disk = parse_json_bytes::<feathrise_scene_content::SceneManifestAsset>(&bytes).ok()?;
+    (content_hash(&disk).ok()? == content_hash(manifest).ok()?).then(|| bytes_hash(&bytes))
 }

@@ -69,26 +69,8 @@ pub fn adopt(state: &mut DocumentState, reply: CheckReply) {
             }
             Ok((disk, contents)) if !state.documents[index].dirty()
                 && !state.has_pending_form(&state.documents[index]) => {
-                state.load_ticket = state.load_ticket.max(state.documents.iter().map(|doc| doc.generation).max().unwrap_or(0)).wrapping_add(1);
-                // IO核对期间可能又选择了待加载文件；更新其票据保留最新显式加载意图。
-                if let Some(request) = &mut state.pending_load {
-                    request.ticket = state.load_ticket;
-                }
-                let doc = &mut state.documents[index];
-                doc.generation = state.load_ticket;
-                doc.disk = disk;
-                doc.pages = contents.pages;
-                doc.source = contents.text;
-                doc.revision = 0;
-                doc.saved_revision = 0;
-                doc.history = default();
-                doc.preview = std::sync::Arc::new(Vec::new());
-                doc.preview_revision = None;
-                doc.preview_clipped = false;
-                doc.confirm_reload = false;
-                doc.external = default();
+                let doc = super::session::replace_loaded(state, index, disk, contents);
                 doc.status = "已自动更新外部修改 · 当前文件没有未保存草稿".into();
-                // 模式与预览视区继续保留；新 SourceKey 使旧原生输入与后台派生结果失效。
             }
             result => {
                 let (identity, status) = match result {

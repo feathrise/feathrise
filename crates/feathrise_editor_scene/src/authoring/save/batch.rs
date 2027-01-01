@@ -87,6 +87,7 @@ struct PreparedDraftWrites<'a> {
     placements_changed: bool,        // false时批次中完全没有placements目标。
     adopted_placements: Option<ScenePlacementsAsset>, // 与场景 GLB 候选同源的摆放身份。
     placement_glb_hash: Option<String>,
+    placement_json_hash: Option<String>,
     surface_definition_changed: bool, // false时批次中完全没有地表JSON目标。
     surface_weights_changed: bool,   // false时批次中完全没有RGBA作者源和权重KTX2目标。
     water_changed: bool, // 后台比较小型水JSON；正文排版和其他作者域变化不要求无关水画布重建。
@@ -143,11 +144,13 @@ pub(super) async fn save_draft_with_volumes(
             .map(|relative| relative.to_string_lossy().replace('\\', "/"))));
         prepared.writes.extend(object_writes.writes);
     }
-    if let Some(bytes) = manifest_bytes {
+    let manifest_hash = if let Some(bytes) = manifest_bytes {
+        let hash = feathrise_scene_content::authoring_io::bytes_hash(&bytes);
         let path = root.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME);
         prepared.writes.retain(|write| write.path != path);
         prepared.writes.push(PreparedWrite::new(path, bytes)); // CPU编码后的独占清单最后发布，不把借用延伸到成功结果。
-    }
+        hash
+    } else { feathrise_scene_content::authoring_io::pretty_json_hash(&draft.manifest)? };
     let generated = volumes.prepare_verified(&root, draft, &verified_volumes)?;
     prepared.writes.splice(0..0, generated); // 生成GLB先于引用它的placement JSON提交，回滚仍覆盖同一批。
     // 多源拖动、安全重命名和节点变换同场景一起暂存，任何一份过期都拒绝这批保存。
@@ -197,6 +200,7 @@ pub(super) async fn save_draft_with_volumes(
     let motion = prepared.motion.take();
     let motion_written = prepared.writes_motion;
     let placement_glb_hash = prepared.placement_glb_hash.take().zip(placement_basis);
+    let placement_json_hash = prepared.placement_json_hash.take();
     let adopted_placements = prepared.adopted_placements.take();
     let (placements_changed, surface_definition_changed, surface_weights_changed, water_changed) = (
         prepared.placements_changed, prepared.surface_definition_changed,
@@ -217,6 +221,8 @@ pub(super) async fn save_draft_with_volumes(
         placements_snapshot: adopted_placements.as_ref().cloned().unwrap_or_else(|| std::mem::take(&mut draft.placements)),
         adopted_placements,
         placement_glb_hash,
+        placement_json_hash,
+        manifest_hash,
         surface_definition_changed, // 只发布本批真正替换的地表JSON。
         surface_weights_changed, // 只重载本批真正替换的权重纹理。
         active_terrain_surface_changes,
@@ -287,11 +293,15 @@ fn prepare_draft_writes<'a>(
         folder.join(SCENE_MANIFEST_FILE_NAME),
         &draft.manifest,
     )); }
-    let (placements_changed, placement_glb_hash, motion, adopted_placements) = if canvas_only {
+    let (placements_changed, placement_hash, motion, adopted_placements) = if canvas_only {
         (false, None, None, None) // 对象投影没有独立摆放文档。
     } else {
         prepare_placements_write(root, draft, &mut writes, deleted)?
     };
+    // 两种格式只会写入其中一个。旧 JSON 不得进入 GLB 绑定、动画或换源路径。
+    let (placement_glb_hash, placement_json_hash) = if draft.placement_glb_hash.is_some() {
+        (placement_hash, None)
+    } else { (None, placement_hash) };
     let writes_motion = motion.is_some() && placement_glb_hash.is_some();
     if !canvas_only { writes.push(PreparedWrite::json(
         folder.join(SCENE_PORTALS_FILE_NAME),
@@ -325,6 +335,7 @@ fn prepare_draft_writes<'a>(
         placements_changed,         // 主线程据此决定是否建立正式placement交接门。
         adopted_placements,
         placement_glb_hash,
+        placement_json_hash,
         surface_definition_changed, // 主线程据此决定是否发布唯一正式地表定义句柄。
         surface_weights_changed,    // 主线程据此决定是否显式重载权重KTX2。
         water_changed,
@@ -479,14 +490,19 @@ fn prepare_placements_write<'a>(
     let Some(expected) = &draft.placement_glb_hash else {
         let previous = std::fs::read(&path).ok();
         let (placements_changed, folders_changed) = json_changes(previous.as_deref(), draft);
-        if placements_changed && !folders_changed && draft.object_folders.is_empty() {
+        let hash = if placements_changed && !folders_changed && draft.object_folders.is_empty() {
+            // 与 PreparedWrite::json 同一流式格式（含末尾换行），不重读可能已被外部替换的文件。
+            let hash = feathrise_scene_content::authoring_io::pretty_json_hash(&draft.placements)?;
             writes.push(PreparedWrite::json(path, &draft.placements));
+            Some(hash)
         } else if placements_changed || folders_changed {
             let json = super::super::placement_folders::write_json(&draft.placements, &draft.object_folders)?;
             let bytes = serde_json::to_vec_pretty(&json).map_err(|error| error.to_string())?;
+            let hash = feathrise_scene_content::authoring_io::bytes_hash(&bytes);
             writes.push(PreparedWrite::new(path, bytes));
-        }
-        return Ok((placements_changed, None, None, None));
+            Some(hash)
+        } else { None };
+        return Ok((placements_changed, hash, None, None));
     };
     let previous = std::fs::read(&path).map_err(|error| {
         let failure = DraftSaveError::from(format!("读取场景 GLB {} 失败：{error}", path.display()));

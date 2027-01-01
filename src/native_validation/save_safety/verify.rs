@@ -86,11 +86,30 @@ fn batch_lod(first: &Value, second: &Value, before: &Hashes) -> Result<(), Strin
         || ["revision", "undo_len", "redo_len"].iter().any(|&key| s["recovery"][key] != s[key]))
         || pending["recovery"]["author"]["placements"] != json!(expected)
         || !pending["recovery"]["undo_tail"]["kind"].is_string()
-        || second["initial_scene"]["placements"] != *baseline
-        || loaded["recovery"]["author"]["placements"] != *baseline {
-        return Err("多选草稿或重开后的完整摆放与原场景 GLB 不符".into());
+        || loaded["recovery"]["author"]["placements"] != json!(expected) {
+        return Err("多选草稿或恢复后的完整摆放没有仅修改两个可写宝箱的显示 LOD".into());
     }
     Ok(())
+}
+
+/// 原件未改时必须采用草稿；文本有外改时则必须是原加载器读到的外部版本。两者都从空历史起步。
+fn recovered(pending: &Value, loaded: &Value, recover_text: bool) -> bool {
+    let scene = &loaded["scene"];
+    let glb = &loaded["glb"];
+    let text = &loaded["text"];
+    loaded["adopted"] == json!({"scene":true, "glb":true, "text":recover_text})
+        && scene["dirty"] == true && scene["load_migration"] == false && scene["undo_len"] == 0
+        && scene["placements"] == pending["scene"]["placements"]
+        && scene["recovery"]["author"]["placements"] == pending["scene"]["recovery"]["author"]["placements"]
+        && glb["history_len"] == 0 && glb["cursor"] == 0 && glb["dirty"] == true
+        && glb.get("saved_cursor") == Some(&Value::Null)
+        && ["clips", "channels", "material_rows", "tracks"].iter().all(|&key| glb[key] == pending["glb"][key])
+        && text["can_undo"] == false && text["can_redo"] == false
+        && if recover_text {
+            text_matches(text, &format!("{INITIAL}关闭前未保存的修改\n"), INITIAL, true)
+        } else {
+            text_matches(text, EXTERNAL, EXTERNAL, false)
+        }
 }
 
 pub(super) fn drafts(first: &Value, second: &Value, mode: &str, before: &Hashes) -> Result<Value, String> {
@@ -101,9 +120,17 @@ pub(super) fn drafts(first: &Value, second: &Value, mode: &str, before: &Hashes)
     let path = pending["scene"]["path"].as_str().ok_or("场景草稿没有文件身份")?;
     let original = before.get(Path::new(MODEL)).ok_or("缺少原独立 GLB")?;
     let batch = first["launch"]["batch_lod"].as_bool().ok_or("缺少场景编辑类型")?;
+    let recover_text = mode == "editor-exit";
     if second["launch"]["batch_lod"] != batch || first["launch"]["reopen"] != false || second["launch"]["reopen"] != true
         || first["launch"]["mode"] != mode || second["launch"]["mode"] != mode {
         return Err("首次编辑和重开没有使用同一工况".into());
+    }
+    // 恢复和首次取景都是异步的。按取景当帧的采用记录核对完整摆放，不能把恢复结果当作磁盘基线。
+    let edited = &pending["scene"]["recovery"]["author"]["placements"];
+    let framed = second["initial_scene_adopted"].as_bool().ok_or("重开取景缺少场景采用状态")?;
+    let expected = if framed { edited } else { &first["initial_scene"]["placements"] };
+    if !edited.is_array() || &second["initial_scene"]["placements"] != expected {
+        return Err("重开取景的场景与该帧采用状态不符".into());
     }
     if batch {
         batch_lod(first, second, before)?;
@@ -120,29 +147,26 @@ pub(super) fn drafts(first: &Value, second: &Value, mode: &str, before: &Hashes)
             || v["scene"]["same_session"] != true || v["scene"]["save_advanced"] != false
             || v["scene"]["redo_len"] != 0 || v["glb"]["path"] != MODEL
             || v["glb"]["same_document"] != true || v["glb"]["source_changed"] != false
-            || v["glb"]["saved_cursor"] != 0 || v["glb"]["disk_sha256"] != original.as_str())
-        || pending["glb"]["cursor"] != 1 || pending["glb"]["history_len"] != 1
+            || v["glb"]["disk_sha256"] != original.as_str())
+        || pending["adopted"] != json!({"scene":false,"glb":false,"text":false})
+        || pending["glb"]["saved_cursor"] != 0 || pending["glb"]["cursor"] != 1 || pending["glb"]["history_len"] != 1
         || pending["text"]["can_undo"] != true || pending["text"]["can_redo"] != true
         || pending["scene"]["dirty"] != true || pending["scene"]["undo_len"] != 1
         || pending["glb"]["dirty"] != true || pending["glb"]["channels"] != json!([1,3])
         || pending["glb"]["material_rows"] != json!([2,2])
-        || pending["glb"]["clips"].as_array().map(Vec::len) != Some(2)
+        || pending["glb"]["clips"].as_array().map(Vec::len) != Some(2) || pending["glb"]["clips"][0] != "中性平移动画"
+        || pending["glb"]["tracks"].as_array().map(Vec::len) != Some(2)
         || !text_matches(&pending["text"], &format!("{INITIAL}关闭前未保存的修改\n"), INITIAL, true) {
         return Err(format!("未确认共同起点及三份真实草稿：{pending}"));
     }
-    if loaded["scene"]["placements"] != json!(placements) || loaded["scene"]["undo_len"] != 0
-        || (loaded["scene"]["dirty"] != false && loaded["scene"]["load_migration"] != true)
-        || loaded["text"]["can_undo"] != false || loaded["text"]["can_redo"] != false
-        || loaded["glb"]["history_len"] != 0 || loaded["glb"]["cursor"] != 0
-        || loaded["glb"]["material_rows"] != json!([2]) || loaded["glb"]["dirty"] != false
-        || loaded["glb"]["clips"] != json!(["中性平移动画"]) || loaded["glb"]["channels"] != json!([1])
-        || !text_matches(&loaded["text"], EXTERNAL, EXTERNAL, false) {
-        return Err(format!("重开未读到原摆放、原 GLB 或外部文本，保留现场核查：{loaded}"));
+    if !recovered(pending, loaded, recover_text) {
+        return Err(format!("重开恢复的场景、动画、文本或初始历史不符，保留现场核查：{loaded}"));
     }
     Ok(json!({"scene_source":path,"scene_sha256":before[Path::new(path)],"glb_sha256":original,
-        "external_text_sha256":digest(EXTERNAL.as_bytes()),"retained_in_live_editor":mode == "game-exit",
-        "reopened":{"scene":"saved","glb":"saved","text":"external"},
-        "scope":"observed reopened content only, no manual recovery attempted"}))
+        "external_text_sha256":(!recover_text).then(|| digest(EXTERNAL.as_bytes())),
+        "retained_in_live_editor":mode == "game-exit", "adopted":loaded["adopted"],
+        "reopened":{"scene":"draft","glb":"draft","text":if recover_text { "draft" } else { "external" }},
+        "scope":"restored unsaved drafts without undo history, no source writes on reopen"}))
 }
 
 fn read_bytes(assets: &Path, path: &str) -> Result<Vec<u8>, String> {
@@ -208,7 +232,7 @@ fn check_files(mode: &str, assets: &Path, first: &Value, batch: &Value, result: 
     for (index, target) in targets.iter().enumerate() {
         let path = safe_asset_path(assets, target.as_str().ok_or("SDK 批次路径非文本")?)?;
         let row = files.remove(&key(&path)).ok_or_else(|| format!("作者清单漏列 {target}"))?;
-        // Windows 可能残留未发布的硬链接备份。正式目标的回滚状态与残件身份由原 audit 分别核账。
+        // 回滚前缀由实际替换次序决定。备份独立性和正式件归属由 audit 从磁盘单独核对。
         let state = if failure.is_none() { "Written" } else if index == fault { "Failed" }
             else if mode == "replace-error" && index < fault { "RolledBack" } else { "Skipped" };
         let detail = if state == "Failed" { failure.as_deref() } else { None };
@@ -220,22 +244,36 @@ fn check_files(mode: &str, assets: &Path, first: &Value, batch: &Value, result: 
     Ok(())
 }
 
+/// 强退时只有主 GLB 对应待保存的摆放。正常重开及恢复后，三类语义必须同属一个版本。
+pub(super) fn read_batch(
+    assets: &Path, placements: &Value, environment: &Value, nodes: [&str; 2],
+) -> Result<Value, String> {
+    let main = fixture::SAMPLE_SCENE_GLB;
+    let manifest = read_bytes(assets, super::super::CLOSE_SCENE_MANIFEST_PATH)?;
+    let header: SceneManifestAsset = serde_json::from_slice(&manifest).map_err(|e| e.to_string())?;
+    let yaw = header.environment.skybox_yaw_degrees;
+    let scene = read_scene_placements(&read_bytes(assets, main)?, main)?;
+    let positions: Vec<_> = scene.placements.iter().map(|p| (&p.id, p.translation)).collect();
+    if environment["yaw"] != yaw || placements["placements"] != json!(positions) {
+        return Err(format!("主清单或摆放与预期版本不符：{} {yaw} {positions:?}", assets.display()));
+    }
+    for (i, path) in joint::SOURCES.iter().enumerate() {
+        let name = source_name(&read_bytes(assets, path)?)?;
+        if name != nodes[i] || !scene.placements.iter().any(|p| p.asset_path == *path) {
+            return Err(format!("源节点名或主场景引用不符：{path} {name}"));
+        }
+    }
+    Ok(json!({"yaw":yaw,"placements":positions,"loaded_nodes":nodes}))
+}
+
 pub(super) fn batch(project: &project::Project, first: &Value, second: &Value, mode: &str) -> Result<Value, String> {
     let assets = project.root.join("assets");
+    feathrise_scene_content::authoring_transaction::ensure_no_pending_writes(&assets)?;
     let output = project.root.parent().unwrap().join("editor-1");
     let initial = &first["before"];
     let desired = &first["current"];
     let loaded = &second["current"];
-    let manifest = super::super::CLOSE_SCENE_MANIFEST_PATH;
-    let main = fixture::SAMPLE_SCENE_GLB;
     let record = read(&output.join("v2-batch.json"))?;
-    let published = |path: &str| mode == "control" || mode == "interrupt" && record["targets"][0] == path;
-    let chosen = |path: &str| if published(path) { desired } else { initial };
-    let header: SceneManifestAsset = serde_json::from_slice(&read_bytes(&assets, manifest)?).map_err(|e| e.to_string())?;
-    let yaw = header.environment.skybox_yaw_degrees;
-    let scene = read_scene_placements(&read_bytes(&assets, main)?, main)?;
-    let positions: Vec<_> = scene.placements.iter().map(|p| (&p.id, p.translation)).collect();
-    let mut names = Vec::new();
     for (i, path) in joint::SOURCES.iter().enumerate() {
         // 暂存报错时尚未生成整批条目。进入发布阶段的源必须与首窗实际待写的两版字节一致。
         if mode != "stage-error" && !record["entries"].as_array().is_some_and(|entries|
@@ -243,17 +281,15 @@ pub(super) fn batch(project: &project::Project, first: &Value, second: &Value, m
         {
             return Err(format!("源草稿与发布条目不一致：{path}"));
         }
-        let name = source_name(&read_bytes(&assets, path)?)?;
-        let expected = if published(path) { joint::EDITED[i] } else { joint::ORIGINAL[i] };
-        if name != expected || !scene.placements.iter().any(|p| p.asset_path == *path) {
-            return Err(format!("源节点名或主场景引用不符：{path} {name}"));
-        }
-        names.push(name);
     }
+    let (expected, nodes) = if mode == "control" { (desired, joint::EDITED) } else { (initial, joint::ORIGINAL) };
+    let mut review = read_batch(&assets, expected, expected, nodes)?;
     if initial["yaw"] == desired["yaw"] || initial["placements"] == desired["placements"]
         || loaded["undo"] != 0 || loaded["sources"] != json!([null, null])
-        || chosen(manifest)["yaw"] != yaw || chosen(main)["placements"] != json!(positions)
-        || loaded["yaw"] != yaw || loaded["placements"] != json!(positions) || loaded["loaded_names"] != json!(names) {
+        || loaded["sequence"] != 0 || loaded["save_ticket"] != 0
+        || loaded["dirty"] != (mode != "control" && initial["dirty"] == true)
+        || loaded["yaw"] != review["yaw"] || loaded["placements"] != review["placements"]
+        || loaded["loaded_names"] != review["loaded_nodes"] {
         return Err(format!("主清单、摆放和源 GLB 的实读与替换边界不符：{loaded}"));
     }
     let path = output.join("editor-save.json");
@@ -266,8 +302,11 @@ pub(super) fn batch(project: &project::Project, first: &Value, second: &Value, m
         check_files(mode, &assets, first, &record, &read(&output.join("v2-result.json"))?, &receipt)?;
         receipt
     };
-    Ok(json!({"yaw":yaw,"placements":positions,"loaded_nodes":names,"editor_save":receipt,
-        "interrupted":mode=="interrupt","power_loss_tested":false}))
+    review["editor_save"] = receipt;
+    review["interrupted"] = json!(mode == "interrupt");
+    review["recovered_original_batch"] = json!(mode == "interrupt");
+    review["power_loss_tested"] = json!(false);
+    Ok(review)
 }
 
 #[cfg(test)]
@@ -324,6 +363,38 @@ mod tests {
         assert!(check("control", &receipt).is_err());
         receipt["files"].as_array_mut().unwrap().truncate(3);
         assert!(check("control", &receipt).is_err());
+    }
+
+    #[test]
+    fn recovered_drafts_require_actual_content_empty_history_and_the_right_text_owner() {
+        let mut loaded = json!({
+            "adopted":{"scene":true,"glb":true,"text":true},
+            "scene":{"dirty":true,"load_migration":false,"undo_len":0,"placements":[{"id":"box"}],
+                "recovery":{"author":{"placements":[{"id":"box","locked":true}]}}},
+            "glb":{"dirty":true,"history_len":0,"cursor":0,"saved_cursor":null,
+                "clips":["a","b"],"channels":[1,3],"material_rows":[2,2],"tracks":[[],[{"keys":[1,2]}]]},
+            "text":{"path":TEXT,"source":format!("{INITIAL}关闭前未保存的修改\n"),"dirty":true,
+                "disk_digest":Sha256::digest(INITIAL.as_bytes()).as_slice(),"can_undo":false,"can_redo":false}
+        });
+        let pending = loaded.clone();
+        assert!(recovered(&pending, &loaded, true));
+        for (path, wrong) in [
+            ("/adopted/scene", json!(false)), ("/adopted/glb", json!(false)), ("/adopted/text", json!(false)),
+            ("/scene/dirty", json!(false)), ("/scene/load_migration", json!(true)), ("/scene/undo_len", json!(1)),
+            ("/scene/recovery/author/placements/0/locked", json!(false)), ("/glb/tracks/1/0/keys/1", json!(9)),
+            ("/glb/saved_cursor", json!(0)), ("/glb/history_len", json!(1)), ("/text/can_redo", json!(true)),
+        ] {
+            let mut invalid = loaded.clone();
+            *invalid.pointer_mut(path).unwrap() = wrong;
+            assert!(!recovered(&pending, &invalid, true), "{path}");
+        }
+        loaded["text"]["source"] = json!(EXTERNAL);
+        loaded["text"]["dirty"] = json!(false);
+        loaded["text"]["disk_digest"] = json!(Sha256::digest(EXTERNAL.as_bytes()).as_slice());
+        assert!(!recovered(&pending, &loaded, false));
+        loaded["adopted"]["text"] = json!(false);
+        assert!(recovered(&pending, &loaded, false));
+        assert!(!recovered(&pending, &loaded, true));
     }
 
     #[test]

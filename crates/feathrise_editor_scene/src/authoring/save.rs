@@ -96,6 +96,7 @@ pub(crate) struct SaveEnvironmentPublish<'w> {
 #[derive(SystemParam)]
 pub(crate) struct GlbSavePublish<'w> {
     report: Option<ResMut<'w, SceneSaveReport>>,
+    recovery: Option<ResMut<'w, super::recovery::Captures>>,
     scenes: Option<Res<'w, crate::ui::scene_documents::SceneDocuments>>,
     scene_writes: Option<ResMut<'w, Messages<SceneGlbWritten>>>,
     mesh: Option<ResMut<'w, super::mesh_edit::MeshEditState>>,
@@ -283,6 +284,10 @@ pub(crate) fn poll_draft_save(
                 if let Some(hash) = placement_glb_hash {
                     draft.placement_glb_hash = Some(hash); // 只采用本次事务确认落盘的精确版本。
                 }
+                if let Some(hash) = success.placement_json_hash {
+                    draft.placement_json_hash = Some(hash);
+                }
+                draft.manifest_hash = Some(success.manifest_hash);
                 if !source_glb_reload_paths.is_empty() || placement_glb_saved {
                     // 保存清空历史后，以落盘版本重新授权同一个主场景来源。
                     let next = draft.placement_glb_hash.as_ref().map_or_else(Default::default, |hash|
@@ -656,6 +661,9 @@ pub(crate) fn poll_draft_save(
                 return;
             }
             session.record_successful_save(&editor); // 文件事务及交接建门成功，切换场景续接才有正式回执。
+            if let Some(recovery) = glb.recovery.as_deref_mut() {
+                recovery.saved.insert(scene_id.clone());
+            }
             if let Some(report) = glb.report.as_deref_mut() {
                 report.finish(ticket, true, (water_handoff_started || placement_handoff_started).then_some(&scene_id));
             }

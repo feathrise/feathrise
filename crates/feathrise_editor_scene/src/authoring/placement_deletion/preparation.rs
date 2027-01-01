@@ -13,6 +13,13 @@ impl Default for PlacementDeletionIntents {
 }
 
 impl PlacementDeletionIntents {
+    /// 恢复没有旧会话的票据。后台按原件缺失的稳定 ID 创建新表，迟到正式根仍服从原删除门。
+    pub(in crate::authoring) fn recovered<'a>(removed: impl Iterator<Item = &'a str>) -> Self {
+        let mut intents = Self::default();
+        intents.ids = intents.source().prepare(removed, std::iter::empty()).ids;
+        intents
+    }
+
     pub(crate) fn revision(&self) -> u64 { self.revision }
     #[cfg(test)]
     pub(crate) fn len(&self) -> usize { self.ids.len() }

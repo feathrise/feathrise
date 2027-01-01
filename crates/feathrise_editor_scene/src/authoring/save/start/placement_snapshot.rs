@@ -78,8 +78,8 @@ impl PlacementSaveCapture {
         previews.next().is_none()
     }
 
-    /// 清单只核对摆放数据，不采集、不分配实体交接信息。剩余帧预算仍由正式保存交给预览。
-    pub(in crate::authoring::save) fn step_records(&mut self, session: &EditorAuthoringSession) -> Option<usize> {
+    /// 清单与恢复只需要摆放数据，不采集实体交接信息。剩余帧预算仍由正式保存交给预览。
+    pub(in crate::authoring) fn step_records(&mut self, session: &EditorAuthoringSession) -> Option<usize> {
         let draft = session.draft.as_ref()?;
         let source = &draft.placements.placements;
         if self.identity.is_none() {

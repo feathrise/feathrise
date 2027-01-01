@@ -1,7 +1,7 @@
 //! 用同一个 SDK 事务验证 V2 取证边界。单测只检查中断信号，实际进程退出由专属宿主验收。
 use super::*;
 use feathrise_editor_glb_edit::data::tests::TemporaryDirectory;
-use feathrise_scene_save::authoring_transaction::commit_prepared_writes_checked;
+use feathrise_scene_save::authoring_transaction::{commit_recoverable_writes_checked, ensure_no_pending_writes};
 
 const NONCE: &str = "1234567890abcdef1234567890abcdef";
 const MANIFEST: &str = "scenes/M1-SAMPLE/scene.scene_manifest.json";
@@ -74,7 +74,7 @@ impl Fixture {
     fn run(&self, mutate: impl Fn(&Self, usize)) -> Result<(), DraftSaveError> {
         let mut writes = self.writes();
         let mut probe = self.prepare(&mut writes)?;
-        let result = commit_prepared_writes_checked(writes, |index, path| {
+        let result = commit_recoverable_writes_checked(&self.root, writes, |index, path| {
             mutate(self, index);
             if probe.before_replace(index, path)? {
                 assert_eq!(index, 2);
@@ -93,6 +93,7 @@ impl Fixture {
     }
 
     fn check_old(&self) {
+        ensure_no_pending_writes(&self.root).unwrap();
         for name in TARGETS {
             let expected = if name == EXTRA { "missing".to_owned() } else { bytes_hash(b"old") };
             assert_eq!(file_hash(&self.root.join(name)).unwrap(), expected);
@@ -106,9 +107,11 @@ fn control_observes_every_stage_and_preserves_the_real_order() {
     files.run(|_, _| {}).unwrap();
     let batch = files.read(BATCH);
     assert_eq!(batch["targets"], json!(TARGETS));
+    ensure_no_pending_writes(&files.root).unwrap();
     for (position, name) in TARGETS.iter().enumerate() {
         let entry = &batch["entries"][position];
         assert_eq!(entry["path"], *name);
+        assert_eq!(entry["backup_digest"], entry["old"]);
         assert_eq!(entry["new"], file_hash(&files.root.join(name)).unwrap());
         for key in ["stage", "backup"] {
             assert!(!files.root.join(entry[key].as_str().unwrap()).exists());

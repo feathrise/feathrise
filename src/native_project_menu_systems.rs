@@ -44,9 +44,15 @@ pub(super) fn handle(
         Option<ResMut<crate::native_plugins::management::PluginManagerState>>,
         Option<Res<crate::project_export::ui::ExportOverlayState>>,
         Option<Res<crate::workspace_ui::AboutState>>,
+        Option<ResMut<feathrise_editor_scene::recovery::RecoveryPrompt>>,
     ),
 ) {
-    let (logs, profiles, chrome, mut plugins, export, about) = overlays;
+    let (logs, profiles, chrome, mut plugins, export, about, recovery) = overlays;
+    let recovering = recovery.as_ref().is_some_and(|prompt| prompt.captures_input());
+    if recovering && let Some(mut prompt) = recovery {
+        prompt.bypass_change_detection().set_covered(project_close.captures_input());
+        if keys.just_pressed(KeyCode::Escape) { prompt.cancel(); }
+    }
     let was_open = state.open;
     if state.pending_close
         && (mouse.get_just_pressed().next().is_some() || keys.get_just_pressed().next().is_some())
@@ -56,12 +62,12 @@ pub(super) fn handle(
     let action = buttons
         .iter()
         .find_map(|(action, click)| click.is_clicked().then_some(*action))
-        .filter(|_| !project_close.captures_input()
+        .filter(|_| !recovering && !project_close.captures_input()
             && !plugins.as_ref().is_some_and(|plugins| plugins.captures_input())
             && !export.as_ref().is_some_and(|export| export.captures_input())
             && !about.as_ref().is_some_and(|about| about.captures_input()));
-    let mut captured = was_open || project_close.captures_input();
-    if project_close.captures_input() {
+    let mut captured = recovering || was_open || project_close.captures_input();
+    if recovering || project_close.captures_input() {
         state.open = false;
         state.pending_close = false;
     }

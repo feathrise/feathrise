@@ -92,6 +92,7 @@ impl Plan {
     }
 
     fn add_project_files(&mut self, project: &Project, control: &BuildControl) -> Result<(), String> {
+        project.check_scene_save()?;
         // 随包保留实际运行端识别的清单文件名，新旧工程各自沿用原文件。
         let descriptor = crate::project::descriptor_name(&project.root)?;
         self.add_file(project.root.join(descriptor), descriptor.into(), control)?;
@@ -113,6 +114,11 @@ impl Plan {
             let relative = root.strip_prefix(&project.root).map_err(|_| "资产根不属于工程")?;
             paths::relative(relative)?;
             let tree = tree(root, control)?;
+            // 无凭据的旧临时文件同样不能随工程分发，也不能推测其归属后自动删除。
+            if let Some(entry) = tree.directories.iter().chain(&tree.files).find(|path|
+                path.file_name().and_then(|v| v.to_str()).is_some_and(feathrise_editor_scene::is_save_artifact)) {
+                return Err(format!("资产目录仍有联合保存的遗留项，请先核对再导出：{}", root.join(entry).display()));
+            }
             self.add_directory(relative.to_owned())?;
             for directory in tree.directories { self.add_directory(relative.join(directory))?; }
             for file in tree.files { self.add_file(root.join(&file), relative.join(file), control)?; }

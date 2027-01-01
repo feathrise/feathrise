@@ -43,6 +43,7 @@ mod ktx2; // Rust直接生成地表、密度和高度单元的未压缩KTX2派�
 mod live_density; // 活动Blade层局部写入正式Image，复用现有GPU四级窗口即时显示。
 mod live_water_dynamic; // Clipmap完整水网以同修订定义、R8和GPU图片发布给静水环带与Ribbon后端。
 mod load; // 当前场景JSON、动态terrain.glb与兼容高度资产的有界后台加载。
+pub(crate) mod recovery; // 异常退出后的场景摆放草稿，仍由原作者会话显式保存。
 pub(crate) mod puddles; // 独立积水层后台笔刷、完整预览与同事务保存。
 pub(crate) use puddles::{PuddleAuthoringState, apply_puddle_brush, sync_puddle_preview}; // 插件统一编排积水生命周期。
 mod paint;

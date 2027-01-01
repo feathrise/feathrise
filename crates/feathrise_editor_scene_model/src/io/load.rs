@@ -38,6 +38,8 @@ pub struct LoadedScene {
     pub folders: Arc<PlacementFolders>,
     pub motion: SceneMotionDocument,
     pub placement_glb_hash: Option<String>,
+    pub placement_json_hash: Option<String>,
+    pub manifest_hash: Option<String>,
     pub source_glb_edits: SourceGlbEdits,
     pub boundaries: Option<SceneBoundariesAsset>,
     pub heights: Option<Arc<Vec<u16>>>,

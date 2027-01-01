@@ -7,6 +7,8 @@
 #[cfg(test)]
 #[path = "../../feathrise_editor_ui/tests/support/render.rs"]
 mod gpu;
+pub mod recovery;
+pub use feathrise_scene_save::authoring_transaction::{ensure_no_pending_writes, is_save_artifact, recover_interrupted_writes};
 
 mod asset_catalog; // 有界后台扫描assets目录，不在帧关键路径同步遍历磁盘。
 mod authoring; // 新建场景、原子文件写入与Rust白模GLB构建。

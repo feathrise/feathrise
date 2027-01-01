@@ -122,10 +122,12 @@ fn verify(root: &Path, output: &Path, nonce: &str) -> Result<Ticket, String> {
 struct Entry {
     path: String,
     old: String,
+    #[cfg(windows)]
+    old_identity: Option<(u64, [u8; 16])>,
     new: String,
     stage: String,
     backup: String,
-    backup_predicted: bool,
+    backup_digest: String,
 }
 
 pub(super) struct Probe {
@@ -238,7 +240,7 @@ impl Probe {
             self.write(BATCH, json!({"targets":self.targets, "entries":entries}))?;
             self.first = entries.into_iter().next();
             if self.ticket.mode == Mode::ReplaceError {
-                // 早于第二份源文件备份持有禁止共享删除的读者。版本检查照常执行，真实替换由系统拒绝。
+                // 整批已做独立备份。只锁住第二份源的正式文件，版本检查照常执行，真实替换由系统拒绝。
                 #[cfg(windows)]
                 {
                     use std::os::windows::fs::OpenOptionsExt;
@@ -312,12 +314,25 @@ fn snapshot(root: &Path, first: &Path, targets: &[String]) -> Result<Vec<Entry>,
         }
         let old = file_hash(&root.join(path))?;
         let new = file_hash(&staged)?;
-        if index == 0 && file_hash(&root.join(&backup))? != old {
-            return Err("V2 首项备份与原件不符".into());
+        // 首项发布前必须实读每份备份。原本缺席的新增件也不能凭空多出旧版。
+        let copy = root.join(&backup);
+        let backup_digest = file_hash(&copy)?;
+        if backup_digest != old || old != "missing" && canonical(&copy)? != copy {
+            return Err(format!("V2 发布前备份与原件不符：{path}"));
         }
         if new == "missing" || (path == SCENE || SOURCES.contains(&path.as_str())) && new == old {
             return Err(format!("V2 缺少实际写入的候选版本：{path}"));
         }
-        Ok(Entry { path: path.clone(), old, new, stage, backup, backup_predicted: index != 0 })
+        // 首件被换出后旧文件号不再可读，首个替换回调就固定原身份供父进程核对。
+        #[cfg(windows)]
+        let old_identity = if old == "missing" { None } else {
+            let target = root.join(path);
+            let key = feathrise_editor_assets::files::identity::file_key(&File::open(&target).map_err(message)?, &target)?;
+            Some((key.volume, key.id))
+        };
+        Ok(Entry { path: path.clone(), old, new, stage, backup, backup_digest,
+            #[cfg(windows)]
+            old_identity,
+        })
     }).collect()
 }

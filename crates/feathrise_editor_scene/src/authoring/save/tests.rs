@@ -1399,7 +1399,8 @@ fn completed_save_app(
         adopted_placements: None,
         placements_changed, surface_definition_changed: false, surface_weights_changed: false,
         active_terrain_surface_changes: None, surface_source_identity: None,
-        placement_glb_hash: None, global_environment_saved: global,
+        placement_glb_hash: None, placement_json_hash: None, global_environment_saved: global,
+        manifest_hash: String::new(),
     };
     // 与原夹具一样只隔离磁盘后端，回执必须经过真实任务、轮询及正式交接门。
     let mut report = SceneSaveReport::default();
@@ -1640,6 +1641,22 @@ fn placement_save_gate_failure_keeps_retry_preview_and_never_queues_cleanup() {
         assert_eq!(app.world().get::<ChildOf>(child).map(ChildOf::parent), Some(root));
         assert_eq!(app.world().resource::<EditorAuthoringSession>().placement_previews.get("save-gate-preview"), Some(&root));
     }
+}
+
+#[test]
+fn recovery_reports_completed_save_even_if_scene_closed_before_next_sample() {
+    use crate::authoring::recovery::{Captures, adapter};
+    let (mut app, scene, _, _) = completed_placement_save_app(false, false, true);
+    app.init_resource::<Captures>();
+    consume_completed_placement_save(&mut app);
+    app.world_mut().resource_mut::<EditorAuthoringSession>().take_session();
+    let mut docs = Vec::new();
+    (adapter().collect)(app.world_mut(), &mut docs);
+    assert_eq!(docs.len(), 1);
+    assert_eq!(docs[0].key, scene.as_str());
+    assert!(docs[0].encode.is_none());
+    (adapter().collect)(app.world_mut(), &mut docs);
+    assert_eq!(docs.len(), 1);
 }
 
 #[test]
