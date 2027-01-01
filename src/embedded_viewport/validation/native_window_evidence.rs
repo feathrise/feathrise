@@ -56,7 +56,9 @@ fn real_focus(hwnd: HWND) -> bool {
     if thread == 0 || unsafe { GetForegroundWindow() } != hwnd { return false; }
     let mut info: GUITHREADINFO = unsafe { std::mem::zeroed() };
     info.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
-    unsafe { GetGUIThreadInfo(thread, &mut info) != 0 && info.hwndActive == hwnd && info.hwndFocus == hwnd }
+    // WindowFromPoint 只说明光标下方的窗口。异窗正在捕获鼠标时，按下仍可能发给它。
+    unsafe { GetGUIThreadInfo(thread, &mut info) != 0 && info.hwndActive == hwnd && info.hwndFocus == hwnd
+        && (info.hwndCapture.is_null() || info.hwndCapture == hwnd) }
 }
 
 /// 后台只读实际原生状态；不能用宿主冻结的Editing几何或focused代替Playing窗口的自身事实。

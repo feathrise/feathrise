@@ -39,8 +39,12 @@ pub(super) fn install(app: &mut App, project: &crate::project::Project, target: 
             .take(16 * 1024 + 1).read_to_end(&mut bytes).map_err(|error| error.to_string())?;
         if bytes.len() > 16 * 1024 { return Err("代码迭代验收owner超过固定预算".into()); }
         let owner: Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
-        // 仅当前独占工程可以使用事先登记的第二进程报告，重开阶段只核对菜单。
-        let reopening = auto_compile::selected() && owner["auto_compile_reopen_report"] == json!(report);
+        // 第二进程只读同一工程。两个专项分别绑定各自预登记的报告，不能借另一个入口重开。
+        let reopening = if auto_compile::selected() {
+            owner["auto_compile_reopen_report"] == json!(report)
+        } else {
+            owner["source_reopen_report"] == json!(report)
+        };
         if owner["schema"] != 1 || owner["purpose"] != PURPOSE
             || owner["project_id"] != project.id || owner["project_root"] != json!(project.root)
             || (!reopening && owner["report"] != json!(report))

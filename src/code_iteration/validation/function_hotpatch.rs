@@ -13,7 +13,7 @@ const CONTROLLER: &str = "src/controller.rs";
 const NOTE: &str = "src/author_notes.rs";
 const ONE: &str = "fn live_step() -> f32 { 1.0 }";
 const TWO: &str = "fn live_step() -> f32 { 2.0 }";
-const THREE: &str = "fn live_step() -> f32 { 3.0 }";
+pub(super) const THREE: &str = "fn live_step() -> f32 { 3.0 }";
 // 保持首期数字表达式形状，交由真实 Rust 类型检查报 E0308；错误恢复本身也须走同一薄编译工具链。
 const BAD: &str = "fn live_step() -> f32 { 1_u32 }";
 const SOURCE: &str = "actual-function-hotpatch-World-Entity-Resource-Local-Time-and-material";
@@ -130,12 +130,19 @@ fn advance(world: &mut World, plan: &mut Plan, check: &mut Check) -> Result<(), 
             let state = world.resource::<CodeIterationState>();
             if state.phase != CodeIterationPhase::Failed || world.resource::<EmbeddedStatus>().frames <= plan.old_frame { return Ok(()); }
             let Some((index, location)) = state.diagnostics.iter().enumerate().find_map(|(index, diagnostic)| {
+                if diagnostic.level != crate::compiler_diagnostics::DiagnosticLevel::Error
+                    || diagnostic.code.as_deref() != Some("E0308") { return None; }
                 diagnostic.location.as_ref().filter(|location| location.path == PathBuf::from(CONTROLLER)).map(|location| (index, json!(location)))
             }) else { return Err("真实函数体编译错误缺少可定位源码诊断".into()); };
             plan.invalid_generation = state.generation;
             plan.diagnostic_index = Some(index); plan.diagnostic_location = Some(location);
-            check.error_evidence = Some(json!({"diagnostics":state.diagnostics.as_ref(),"generation":state.generation,
-                "old_pid":plan.old_pid,"old_world":plan.old_world,"frames_continued":world.resource::<EmbeddedStatus>().frames}));
+            if check.error_evidence.is_none() {
+                let Some(sample) = evidence::resample(world, plan, 1.)? else { return Ok(()); };
+                check.error_evidence = Some(json!({"diagnostics":state.diagnostics.as_ref(),"generation":state.generation,
+                    "old_pid":plan.old_pid,"old_world":plan.old_world,"frames_continued":world.resource::<EmbeddedStatus>().frames,
+                    "still_running":sample}));
+                driver::record(world, plan, "function_hotpatch_failed_old_behavior_confirmed", None)?;
+            }
             if driver::pulse_code(world, plan, false)? { check.advance(Step::Diagnostics); }
         }
         Step::Diagnostics => {
@@ -161,15 +168,16 @@ fn advance(world: &mut World, plan: &mut Plan, check: &mut Check) -> Result<(), 
         Step::Candidate => {
             let state = world.resource::<CodeIterationState>();
             // 原监听有去抖；修复保存后的首帧仍可能显示上一代真实错误，不能把它误判为新构建失败。
-            if state.phase == CodeIterationPhase::Failed && state.generation > plan.invalid_generation {
+            let previous = plan.invalid_generation.max(plan.apply_generation);
+            if state.phase == CodeIterationPhase::Failed && state.generation > previous {
                 return Err(format!("函数体候选编译失败：{}", state.status));
             }
-            if state.phase != CodeIterationPhase::Ready || state.generation <= plan.invalid_generation
+            if state.phase != CodeIterationPhase::Ready || state.generation <= previous
                 || state.pending.as_ref().is_none_or(|version| version.identity.generation != state.generation) { return Ok(()); }
             if !matches!(&state.pending.as_ref().unwrap().artifact, crate::code_iteration::backend::PreparedArtifact::Patch(_)) {
                 return Err("登记的纯标量函数体修改被构建为重启版本，不能计原地补丁通过".into());
             }
-            plan.apply_generation = state.generation; plan.apply_accepted = false;
+            plan.apply_generation = state.generation; plan.apply_accepted = false; plan.apply_request_generation = None;
             driver::record(world, plan, &format!("function_hotpatch_step_{}_candidate_ready_old_instance_retained", check.next), None)?;
             driver::open_source(world, plan, NOTE); check.advance(Step::ReturnNote);
         }
@@ -215,6 +223,8 @@ fn advance(world: &mut World, plan: &mut Plan, check: &mut Check) -> Result<(), 
             if state.phase != CodeIterationPhase::Applied || state.applied.as_ref().is_none_or(|identity| identity.generation != plan.apply_generation) { return Ok(()); }
             let status = world.resource::<EmbeddedStatus>();
             if status.playing || status.patch_epoch != check.epoch + 1 { return Err("补丁回执未保持Editing模式或真实采用代次未递增一次".into()); }
+            if plan.apply_request_generation != Some(plan.apply_generation) { return Err("补丁缺少当前代次的原应用按钮请求".into()); }
+            driver::record(world, plan, &format!("function_hotpatch_step_{}_applied", check.next), None)?;
             check.epoch += 1; check.advance(Step::Applied);
         }
         Step::Applied if scene_ready(world) => {
@@ -244,11 +254,15 @@ fn advance(world: &mut World, plan: &mut Plan, check: &mut Check) -> Result<(), 
             if check.epoch != 2 || check.error_evidence.is_none() { return Err("正式函数体专项缺少两次实际补丁或编译错误恢复".into()); }
             plan.function_hotpatch_evidence = Some(json!({"source":SOURCE,"scope":"Editing explicit patch then original preview resume",
                 "pid":plan.old_pid,"world_id":plan.old_world,"actual_patch_epochs":check.epoch,
-                "runtime_samples":check.samples,"compile_error_recovery":check.error_evidence,
+                "runtime_samples":check.samples,"compile_error_recovery":check.error_evidence,"last_applied_generation":plan.apply_generation,
                 "state_contract":"same actual World/Entity/Resource/Local/Startup/position/Time; original preview resumes new scalar behavior",
                 "not_claimed":["applying directly during Playing","arbitrary Rust body or layout changes","DLL unloading","all rendering feature combinations"]}));
             driver::record(world, plan, "function_hotpatch_two_patches_full_author_and_runtime_state_preserved", None)?;
-            driver::write_report(world, plan);
+            plan.apply_request_generation = None;
+            plan.apply_accepted = false;
+            // 保持同一作者工程与运行实例，交回原保存、完整应用与重启核验分支。
+            driver::open_source(world, plan, CONTROLLER);
+            plan.advance(Phase::ControllerOpen);
         }
         _ => (),
     }
@@ -329,12 +343,15 @@ mod tests {
 
 fn capture(world: &mut World, plan: &mut Plan, check: &mut Check, playing: bool, step: f64, ticks: u64) -> Result<Option<Value>, String> {
     let status = world.resource::<EmbeddedStatus>();
-    if status.playing != playing || status.patch_epoch != check.epoch { return Ok(None); }
-    if let Some(proof) = &check.captured { return Ok(Some(proof.clone())); }
+    if status.playing != playing || status.patch_epoch != check.epoch || !evidence::current_snapshot(world) { return Ok(None); }
+    if let Some(proof) = &check.captured {
+        if evidence::current_gpu(&proof["game"], status) { return Ok(Some(proof.clone())); }
+        check.captured = None;
+    }
     if let Some(task) = check.task.as_mut() {
         if let Some(result) = check_ready(task) {
             check.task = None; check.retry = Instant::now() + Duration::from_millis(150);
-            let proof = result?;
+            let proof = result?.filter(|proof| evidence::current_gpu(&proof["game"], status));
             check.captured = proof.clone();
             return Ok(proof);
         }
@@ -344,7 +361,7 @@ fn capture(world: &mut World, plan: &mut Plan, check: &mut Check, playing: bool,
     let session = (status.pid, status.world_id, status.applied_revision, check.epoch);
     let geometry = world.resource::<crate::viewport_mode::ViewportGeometry>().clone();
     let author = serde_json::to_value(author::probe(world)?).map_err(|error| error.to_string())?;
-    let directory = plan.directory.clone(); let minimum_frame = check.minimum_frame;
+    let directory = plan.directory.clone(); let minimum_frame = check.minimum_frame.saturating_add(1);
     check.task = Some(IoTaskPool::get().spawn(async move {
         read(&directory, session, playing, minimum_frame, ticks, step, &author, &geometry)
     }));

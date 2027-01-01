@@ -127,6 +127,30 @@ fn wrong_project_result_never_changes_the_current_editor_state() {
 }
 
 #[test]
+fn superseded_success_and_old_button_cannot_select_the_replacement() {
+    let mut state = CodeIterationState::new(&project());
+    state.applied = Some(identity(3));
+    let finished = |generation| Event::Finished { identity: identity(generation), diagnostics: vec![],
+        result: Ok(Arc::new(super::PreparedVersion { identity: identity(generation),
+            artifact: super::PreparedArtifact::Restart(Arc::new(crate::native_play::prepared_for_test(&project(), default_profile()))) })) };
+    adopt_event(&mut state, finished(4), true);
+    adopt_event(&mut state, Event::Waiting { generation: 5, backend_revision: 0 }, true);
+    assert!(state.pending.is_none());
+    adopt_event(&mut state, finished(5), true);
+    adopt_event(&mut state, finished(4), false);
+    // 先前按钮的释放迟到，必须停在原入口的代次门，不能替用户应用后来的成功产物。
+    let mut app = App::new();
+    app.insert_resource(state).add_message::<super::RequestApplyCode>();
+    app.world_mut().write_message(super::RequestApplyCode { generation: 4 });
+    app.world_mut().run_system_once(super::systems::apply).unwrap();
+    let state = app.world().resource::<CodeIterationState>();
+    assert_eq!(state.pending.as_ref().unwrap().identity, identity(5));
+    assert_eq!(state.applied, Some(identity(3)));
+    assert_eq!(state.phase, Phase::Ready);
+    assert!(state.applying.is_none());
+}
+
+#[test]
 fn compiler_failure_keeps_the_last_actually_applied_identity() {
     let mut state = CodeIterationState::new(&project());
     state.applied = Some(identity(2));

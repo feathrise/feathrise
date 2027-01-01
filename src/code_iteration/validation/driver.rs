@@ -10,10 +10,46 @@ use serde_json::{Value, json};
 use std::{io::Write, path::PathBuf, time::Duration};
 
 const CONTROLLER: &str = "src/controller.rs";
-const NOTE: &str = "src/author_notes.rs";
+pub(super) const NOTE: &str = "src/author_notes.rs";
 const SPEED_12: &str = "const CODE_ITERATION_WALK_SPEED: f32 = 12.0;";
 const SPEED_BAD: &str = "const CODE_ITERATION_WALK_SPEED: f32 = code_iteration_invalid_number;";
 const SPEED_36: &str = "const CODE_ITERATION_WALK_SPEED: f32 = 36.0;";
+const SUPERSEDED: &str = "fn live_step() -> f32 { 4.0 }";
+const RESTART_SPEED: &str = "const INITIAL_LIVE_PROBE: LiveProbeEntity = LiveProbeEntity { position: 0.0, walk_speed: 36.0 };\nconst CODE_ITERATION_WALK_SPEED: f32 = INITIAL_LIVE_PROBE.walk_speed;";
+
+/// 用新组件的真实字段给相机赋值。保留热更新合同，不能靠关掉 DX 或换工程制造重启。
+fn structural_source(mut source: String) -> Result<String, String> {
+    for (before, after) in [
+        (SUPERSEDED, super::function_hotpatch::THREE),
+        ("struct LiveProbeEntity { position: f64 }", "struct LiveProbeEntity { position: f64, walk_speed: f32 }"),
+        ("LiveProbeEntity { position: 0.0 }", "INITIAL_LIVE_PROBE"),
+        (SPEED_12, RESTART_SPEED),
+    ] {
+        source = super::fixture::replace_once(source, before, after)?;
+    }
+    Ok(source)
+}
+
+pub(super) fn restart_saved(source: &str, hotpatch: bool) -> bool {
+    source.contains(if hotpatch { RESTART_SPEED } else { SPEED_36 }) && !source.contains(SUPERSEDED)
+}
+
+#[test]
+fn same_contract_only_erases_registered_body_and_keeps_the_component_change() {
+    use crate::code_iteration::hotpatch::compatibility::{Contract, shape};
+    let contract = Contract::parse("[package.metadata.feathrise.hotpatch]\nenabled=true\nfunctions=['src/controller.rs::live_step']").unwrap().unwrap();
+    let source = format!("{SPEED_12}\n{}", super::function_hotpatch::PROBE_SOURCE);
+    let digest = |text: &str| shape(&contract, CONTROLLER, text).unwrap().digest;
+    let pending = source.replace("fn live_step() -> f32 { 1.0 }", SUPERSEDED);
+    assert_eq!(digest(&source), digest(&pending));
+    let restart = structural_source(pending).unwrap();
+    assert!(restart_saved(&restart, true));
+    assert_ne!(digest(&source), digest(&restart));
+    let mixed = restart.replacen('\n', "\r\n", 1);
+    let (decoded, _) = feathrise_editor_documents_model::session::io::decode_body(mixed.as_bytes(), false).unwrap();
+    assert_eq!(decoded.text.as_ref(), restart);
+    assert!(restart_saved(&decoded.text, true));
+}
 
 pub(super) fn drive(world: &mut World) {
     world.resource_scope(|world, mut plan: Mut<Plan>| {
@@ -83,15 +119,51 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
     }
     match plan.phase {
         Phase::Open if plan.frames >= 30 => {
-            world.write_message(RequestViewportMode(ViewportMode::SavedWorld));
+            // 重开可能恢复了上次的工程 3D。先等模式切回，再开场景，避免切图门吞掉同帧请求。
+            if world.resource::<ViewportModeState>().selected != ViewportMode::SavedWorld {
+                if plan.frames == 30 || plan.source_wait.elapsed() >= Duration::from_secs(2) {
+                    world.write_message(RequestViewportMode(ViewportMode::SavedWorld));
+                    plan.source_wait = std::time::Instant::now();
+                }
+                return Ok(());
+            }
             standalone::request_open_scene(world, "M1-SAMPLE")?;
             plan.advance(Phase::Local);
         }
         Phase::Local if standalone::preview_ready_for(world, "M1-SAMPLE")
             && world.resource::<ViewportModeState>().selected == ViewportMode::SavedWorld => {
-            plan.initial = Some(json!(author::probe(world)?));
+            let probe = author::probe(world)?;
+            let mut initial = json!(probe);
+            if plan.function_hotpatch || plan.reopening {
+                // 同 F1、T5，只有本次加载修订且没有真实编辑的迁移才可带脏位，不能预存或清脏。
+                let migration = author::live::unedited_load_migration(world);
+                if probe.undo_len != 0 || probe.redo_len != 0 || probe.save_sequence != 0 || probe.dirty != migration {
+                    return Err(format!("自有样例并非未编辑的初始状态：{probe:?}，纯加载迁移 {migration}"));
+                }
+                initial["unedited_load_migration"] = json!(migration);
+            }
+            plan.initial = Some(initial);
+            if plan.reopening {
+                open_source(world, plan, CONTROLLER);
+                plan.advance(Phase::ReopenSource);
+                return Ok(());
+            }
             world.write_message(RequestViewportMode(ViewportMode::EmbeddedWorld));
             plan.advance(Phase::Embedded);
+        }
+        Phase::ReopenSource | Phase::ReopenNote => {
+            let Some(probe) = standalone::source_location_probe(world) else { return Ok(()); };
+            let controller = plan.phase == Phase::ReopenSource;
+            if probe["path"] != if controller { CONTROLLER } else { NOTE } { return Ok(()); }
+            if probe["dirty"] != false || !probe["source"].is_string() { return Err("重开的文档未读到干净的正式正文".into()); }
+            if controller {
+                record(world, plan, "reopen_saved_controller", None)?;
+                open_source(world, plan, NOTE);
+                plan.advance(Phase::ReopenNote);
+            } else {
+                record(world, plan, "reopen_original_note", None)?;
+                write_report(world, plan);
+            }
         }
         Phase::Embedded => {
             // 真实构建／连接已经失败时直接保存其原因；GPU等待不能把终态错误拖成1200秒超时。
@@ -140,6 +212,9 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
                 || probe["source"].as_str() != Some("// 作者文本草稿：未保存草稿\n")
                 || probe["undo_len"].as_u64().unwrap_or(0) == 0 { return Ok(()); }
             plan.note_baseline = Some(probe.clone());
+            if plan.original_author.is_none() {
+                plan.original_author = Some(evidence::original_content(world)?);
+            }
             record(world, plan, "unsaved_text_native_input_and_history_prepared", Some(probe))?;
             if plan.function_hotpatch {
                 super::function_hotpatch::begin(world, plan)?;
@@ -148,6 +223,12 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             } else {
                 open_source(world, plan, CONTROLLER);
                 plan.advance(Phase::ControllerOpen);
+            }
+        }
+        Phase::ControllerOpen if plan.function_hotpatch => {
+            // 两次原地采用后再生成一件合法但不应用的候选，随后仍在同一工程里改变组件布局。
+            if replace_source(world, plan, CONTROLLER, super::function_hotpatch::THREE, SUPERSEDED)? {
+                plan.advance(Phase::FixedBuffer);
             }
         }
         Phase::ControllerOpen => {
@@ -165,6 +246,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             let state = world.resource::<CodeIterationState>();
             if state.phase != CodeIterationPhase::Failed { return Ok(()); }
             let Some((index, location)) = state.diagnostics.iter().enumerate().find_map(|(index, diagnostic)| {
+                if diagnostic.level != crate::compiler_diagnostics::DiagnosticLevel::Error { return None; }
                 diagnostic.location.as_ref().filter(|location| location.path == PathBuf::from(CONTROLLER))
                     .map(|location| (index, json!(location)))
             }) else { return Err("真实编译错误缺少controller.rs源码位置".into()); };
@@ -175,7 +257,8 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             plan.diagnostic_index = Some(index);
             plan.diagnostic_location = Some(location);
             if world.resource::<EmbeddedStatus>().frames <= plan.old_frame { return Ok(()); }
-            let diagnostics = json!({"diagnostics":state.diagnostics.as_ref()});
+            let Some(sample) = evidence::resample(world, plan, 12.)? else { return Ok(()); };
+            let diagnostics = json!({"diagnostics":state.diagnostics.as_ref(),"still_running":sample});
             record(world, plan, "compile_error_preserved_old_pid_world_and_frames", Some(diagnostics))?;
             if pulse_code(world, plan, false)? { plan.advance(Phase::Diagnostics); }
         }
@@ -199,16 +282,51 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
         }
         Phase::SaveFixed if source_equals(world, plan, CONTROLLER, false) => {
             plan.old_frame = world.resource::<EmbeddedStatus>().frames;
-            record(world, plan, "speed_36_saved_through_original_button", None)?;
+            let saving_patch = plan.function_hotpatch && plan.superseded.is_none();
+            record(world, plan, if saving_patch { "unapplied_patch_saved" } else { "speed_36_saved_through_original_button" }, None)?;
             plan.advance(Phase::CandidateReady);
         }
         Phase::CandidateReady => {
             let state = world.resource::<CodeIterationState>();
-            if state.phase != CodeIterationPhase::Ready || state.generation <= plan.invalid_generation
-                || state.pending.as_ref().is_none_or(|version| version.identity.generation != state.generation)
-                || world.resource::<EmbeddedStatus>().frames <= plan.old_frame { return Ok(()); }
-            plan.apply_generation = state.generation;
+            let previous = plan.superseded.as_ref().map_or(plan.invalid_generation.max(plan.apply_generation), |old| old.generation);
+            if state.generation <= previous { return Ok(()); }
+            if state.phase == CodeIterationPhase::Failed { return Err(format!("新一轮代码编译失败：{}", state.status)); }
+            let Some(version) = state.pending.as_ref().filter(|version| state.phase == CodeIterationPhase::Ready
+                && version.identity.generation == state.generation).cloned() else { return Ok(()); };
+            if world.resource::<EmbeddedStatus>().frames <= plan.old_frame { return Ok(()); }
+            if plan.function_hotpatch && plan.superseded.is_none() {
+                let super::super::PreparedArtifact::Patch(patch) = &version.artifact else {
+                    return Err("待撤下的合法函数候选没有产生真实补丁".into());
+                };
+                let Some(button) = code_button(world, Some(version.identity.generation)) else { return Ok(()); };
+                let source = plan.source_target.clone().ok_or("缺少未应用补丁的源码")?;
+                let changed = structural_source(source.clone())?;
+                record(world, plan, "ready_patch_left_unapplied", Some(json!({"button":apply_button_probe(world, button),
+                    "patch_sha256":patch.sha256,"source_generation":patch.source_generation})))?;
+                if !replace_source(world, plan, CONTROLLER, &source, &changed)? { return Ok(()); }
+                plan.superseded = Some(version.identity.clone());
+                plan.advance(Phase::FixedBuffer);
+                return Ok(());
+            }
+            if !matches!(version.artifact, super::super::PreparedArtifact::Restart(_)) {
+                return Err("结构变更没有进入完整重启分支".into());
+            }
+            // 后续运行复采跨过多个样本，候选就绪时刻不能把这段验收等待计入编译。
             record(world, plan, "fixed_code_complete_build_ready_old_game_retained", None)?;
+            if let Some(old) = plan.superseded.clone() {
+                let runtime = world.non_send::<super::super::resources::CodeIterationRuntime>();
+                if runtime.backend.as_ref().is_none_or(|backend| backend.is_current(&old))
+                    || old.source_sha256 == version.identity.source_sha256
+                    || code_button(world, Some(old.generation)).is_some() {
+                    return Err("旧补丁仍有采用资格或没有真实源码换代".into());
+                }
+                let Some(sample) = evidence::resample(world, plan, 3.)? else { return Ok(()); };
+                record(world, plan, "superseded_patch_revoked", Some(json!({"generation":old.generation,"still_running":sample,
+                    "source_sha256":old.source_sha256,"replacement":version.identity.generation})))?;
+            }
+            plan.apply_generation = version.identity.generation;
+            plan.apply_accepted = false;
+            plan.apply_request_generation = None;
             open_source(world, plan, NOTE);
             plan.advance(Phase::ReturnNote);
         }
@@ -241,6 +359,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             if !evidence::screenshot(world, plan, "before-apply-editor.png")? { return Ok(()); }
             evidence::preserved(world, plan.baseline.as_ref().unwrap())?;
             if pulse_code(world, plan, true)? {
+                plan.restart_from = world.resource::<EmbeddedStatus>().starts;
                 record(world, plan, "explicit_apply_original_button_pulsed_with_full_author_baseline", Some(proof))?;
                 plan.advance(Phase::Applying);
             }
@@ -261,11 +380,25 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             let state = world.resource::<CodeIterationState>();
             if state.phase != CodeIterationPhase::Applied || state.applied.as_ref().is_none_or(|identity| identity.generation != plan.apply_generation) { return Ok(()); }
             let status = world.resource::<EmbeddedStatus>();
+            // SDK 的 world_id 包含进程与启动会话。新进程内部的裸 Bevy WorldId 则可以重号。
             if !status.ready || status.playing || status.pid == plan.old_pid || status.world_id == plan.old_world
+                || status.starts != plan.restart_from + 1
                 || status.pid == 0 || status.world_id == 0 || !evidence::current_snapshot(world) { return Ok(()); }
+            if plan.apply_request_generation != Some(plan.apply_generation) || status.patch_epoch != 0 {
+                return Err("完整重启缺少本代按钮请求或沿用了旧补丁代次".into());
+            }
+            plan.restarted = Some((status.pid, status.world_id, status.starts));
+            record(world, plan, "restart_applied_current_scene_in_new_world", None)?;
             plan.advance(Phase::AfterCapture);
         }
         Phase::AfterCapture => {
+            let status = world.resource::<EmbeddedStatus>();
+            let code = world.resource::<CodeIterationState>();
+            if !status.active || !status.ready || status.playing || status.error.is_some() || status.patch_epoch != 0
+                || plan.restarted != Some((status.pid, status.world_id, status.starts))
+                || code.applied.as_ref().map(|id| id.generation) != Some(plan.apply_generation) {
+                return Err("取证期间重启回执对应的实际运行实例或代码代次已改变".into());
+            }
             if plan.changed.elapsed() < Duration::from_millis(400) { return Ok(()); }
             evidence::preserved(world, plan.baseline.as_ref().unwrap())?;
             let Some(proof) = evidence::capture(world, plan, 36.)? else { return Ok(()); };
@@ -310,6 +443,13 @@ fn same_old(world: &World, plan: &Plan) -> Result<(), String> {
     if !game.active || !game.ready || game.pid != plan.old_pid || game.world_id != plan.old_world || game.error.is_some() {
         return Err(format!("显式应用前原工程实例被中断或替换：{game:?}"));
     }
+    if let Some(patch) = &plan.function_hotpatch_evidence {
+        let code = world.resource::<CodeIterationState>();
+        if game.patch_epoch != 2 || code.applying.is_some() || plan.apply_request_generation.is_some()
+            || code.applied.as_ref().map(|id| id.generation) != patch["last_applied_generation"].as_u64() {
+            return Err("结构重启前已生效版本被未应用的候选替换".into());
+        }
+    }
     Ok(())
 }
 
@@ -326,18 +466,23 @@ pub(super) fn pulse(world: &mut World, plan: &mut Plan, button: Entity) {
 
 pub(super) fn pulse_source(world: &mut World, plan: &mut Plan, path: &str, action: SourceLocationAction) -> Result<bool, String> {
     let Some(button) = standalone::source_location_action_entity(world, path, action) else { return Ok(false); };
+    if matches!(action, SourceLocationAction::Save) { plan.save_ms = plan.started.elapsed().as_secs_f64() * 1000.; }
     pulse(world, plan, button);
     Ok(true)
 }
 
-pub(super) fn pulse_code(world: &mut World, plan: &mut Plan, apply: bool) -> Result<bool, String> {
-    let button = world.query::<(Entity, &CodeIterationAction, &ApplyVersion, &Node, &ComputedNode, &InheritedVisibility)>()
+fn code_button(world: &mut World, generation: Option<u64>) -> Option<Entity> {
+    world.query::<(Entity, &CodeIterationAction, &ApplyVersion, &Node, &ComputedNode, &InheritedVisibility)>()
         .iter(world).find_map(|(entity, action, version, node, computed, visible)| {
-            let matches = if apply { matches!(action, CodeIterationAction::Apply) && version.0 == Some(plan.apply_generation) }
+            let matches = if generation.is_some() { matches!(action, CodeIterationAction::Apply) && version.0 == generation }
                 else { matches!(action, CodeIterationAction::Diagnostics) };
             (matches && node.display != Display::None && !computed.is_empty() && visible.get()).then_some(entity)
-        });
-    let Some(button) = button else { return Ok(false); };
+        })
+}
+
+pub(super) fn pulse_code(world: &mut World, plan: &mut Plan, apply: bool) -> Result<bool, String> {
+    let Some(button) = code_button(world, apply.then_some(plan.apply_generation)) else { return Ok(false); };
+    if apply { plan.apply_ms = plan.started.elapsed().as_secs_f64() * 1000.; }
     pulse(world, plan, button);
     Ok(true)
 }
@@ -360,6 +505,9 @@ pub(super) fn replace_source(world: &mut World, plan: &mut Plan, path: &str, fro
     let mut input = world.get_mut::<EditableText>(entity).ok_or("原源码输入刚刚失效")?;
     input.queue_edit(TextEdit::SelectAll);
     input.queue_edit(TextEdit::Insert(replacement.clone().into()));
+    plan.edit_ms = plan.started.elapsed().as_secs_f64() * 1000.;
+    plan.save_ms = 0.;
+    plan.apply_ms = 0.;
     plan.source_target = Some(replacement);
     Ok(true)
 }
@@ -396,12 +544,41 @@ pub(super) fn source_wait(world: &mut World, plan: &mut Plan) {
 pub(super) fn record(world: &mut World, plan: &mut Plan, stage: &str, proof: Option<Value>) -> Result<(), String> {
     if plan.steps.last().is_some_and(|step| step["stage"] == stage) { return Ok(()); }
     if plan.steps.len() >= if plan.function_hotpatch { 48 } else { 24 } { return Err("本轮代码迭代阶段证据超过固定预算".into()); }
+    let elapsed_ms = plan.started.elapsed().as_secs_f64() * 1000.;
     let game = world.resource::<EmbeddedStatus>();
-    let game = json!({"pid":game.pid,"world_id":game.world_id,"ready":game.ready,"playing":game.playing,
-        "revision":game.applied_revision,"frames":game.frames,"ticks":game.ticks});
+    let context = crate::embedded_viewport::patch_context(world);
+    let game = json!({"pid":game.pid,"world_id":game.world_id,"ready":game.ready,"playing":game.playing,"patch_epoch":game.patch_epoch,
+        "patch_session":context.as_ref().map(|ctx|ctx.target.session),
+        "revision":game.applied_revision,"frames":game.frames,"ticks":game.ticks,"starts":game.starts});
     let code = world.resource::<CodeIterationState>();
-    let code = json!({"phase":format!("{:?}",code.phase),"generation":code.generation,"status":code.status});
-    plan.steps.push(json!({"stage":stage,"elapsed_ms":plan.started.elapsed().as_secs_f64()*1000.,
+    if let Some(version) = &code.pending
+        && let super::super::PreparedArtifact::Patch(patch) = &version.artifact
+        && (patch.source_generation != version.identity.generation
+            || context.as_ref().is_none_or(|ctx| ctx.target != patch.target))
+    {
+        return Err("真实补丁候选不属于当前源码代次或当前运行会话".into());
+    }
+    let code = json!({"phase":format!("{:?}",code.phase),"generation":code.generation,"status":code.status,
+        "applied_generation":code.applied.as_ref().map(|id|id.generation),
+        "candidate":code.pending.as_ref().map(|v|json!({"generation":v.identity.generation,"source_sha256":v.identity.source_sha256,
+            "kind":match v.artifact { super::super::PreparedArtifact::Patch(_) => "Patch", super::super::PreparedArtifact::Restart(_) => "Restart" }}))});
+    // 源码、诊断浮窗和布局可变；永久作者内容以第一次写入错误源码前的现场为准。
+    let mut content = None;
+    if let Some(original) = &plan.original_author
+        && game["playing"] == false && !close_cancel::handles(plan.phase)
+    {
+        let actual = evidence::original_content(world)?;
+        if &actual != original {
+            return Err(format!("代码迭代改变了原作者内容 {stage}：原始={original} 当前={actual}"));
+        }
+        content = Some(actual);
+    }
+    // 同一宿主单调时钟。候选就绪、明确点击、业务采用、实际行为和 GPU 各留自己的终点。
+    let since = |start: f64| (start > 0.).then_some(elapsed_ms - start);
+    plan.steps.push(json!({"stage":stage,"elapsed_ms":elapsed_ms,
+        "since_edit_ms":since(plan.edit_ms),"since_save_ms":since(plan.save_ms),"since_apply_click_ms":since(plan.apply_ms),
+        "requested_generation":plan.apply_request_generation,
+        "edit_ms":plan.edit_ms,"save_ms":plan.save_ms,"author_content":content,
         "game":game,"code":code,"author":author::probe(world)?,"source":standalone::source_location_probe(world),"proof":proof}));
     println!("FEATHRISE_CODE_ITERATION_VALIDATION_STEP {stage}");
     Ok(())
@@ -428,20 +605,23 @@ pub(super) fn write_report(world: &mut World, plan: &mut Plan) {
             "parent_hwnd":geometry.parent_hwnd,"parent_pid":geometry.parent_pid,"rect":geometry.rect})),
         "window_focused":world.query_filtered::<&Window, With<bevy::window::PrimaryWindow>>()
             .single(world).ok().map(|window|window.focused)});
-    let report = json!({"schema":1,"scope":if plan.auto_compile.is_some() {"owned-auto-compile-toggle-real-window"} else if plan.function_hotpatch {"owned-function-hotpatch-formal-preview-real-window"} else {"owned-code-iteration-first-stage-real-window"},
+    let source_reopen = plan.reopening && plan.auto_compile.is_none();
+    let report = json!({"schema":1,"scope":if source_reopen {"owned-code-iteration-reopen"} else if plan.auto_compile.is_some() {"owned-auto-compile-toggle-real-window"} else if plan.function_hotpatch {"owned-function-hotpatch-formal-preview-real-window"} else {"owned-code-iteration-first-stage-real-window"},
+        "initial":plan.initial,
         "passed":plan.error.is_none(),"owner_checked":true,"host_pid":std::process::id(),
         "project_id":plan.project.id,"project_root":plan.project.root,"target":plan.target,
-        "steps":plan.steps,"baseline":plan.baseline,"error":plan.error,"final_observation":observation,
+        "steps":plan.steps,"baseline":plan.baseline,"original_author":plan.original_author,"error":plan.error,"final_observation":observation,
         "apply_request_generation":plan.apply_request_generation,"apply_accepted":plan.apply_accepted,
         "apply_button_after_original_update":plan.apply_button_evidence,
         "close_cancel_selected":close_cancel::selected(world),
         "close_cancel":plan.close_cancel_evidence.clone().or_else(|| close_cancel::progress(world)),
         "function_hotpatch_selected":plan.function_hotpatch,"function_hotpatch":plan.function_hotpatch_evidence,
         "auto_compile":plan.auto_compile.as_ref().map(|check| check.report()),
-        "actual_runtime_proof":if plan.auto_compile.is_some() {"real build dropdown GPU PNG and native source watcher"} else if plan.function_hotpatch {"same actual World/Entity/Resource/Local/Time/material + SDK epoch and independent GPU PNG"} else {"fixture system reads real PrimarySceneView FreeCamera component + EmbeddedProjectState identities"},
+        "actual_runtime_proof":if source_reopen {"fresh editor, saved scene and original source documents"} else if plan.auto_compile.is_some() {"real build dropdown GPU PNG and native source watcher"} else if plan.function_hotpatch {"same actual World/Entity/Resource/Local/Time/material + SDK epoch and independent GPU PNG"} else {"fixture system reads real PrimarySceneView FreeCamera component + EmbeddedProjectState identities"},
         "source_save":match &plan.auto_compile {
             Some(check) if check.reopening => "none during reopening",
             Some(_) => "external save of owned fixture source -> Backend watcher",
+            None if source_reopen => "none during reopening",
             None => "original EditableText queue -> document history -> original Save button -> real disk save -> Backend watcher",
         },
         "source_navigation":standalone::source_location_navigation_probe(world),

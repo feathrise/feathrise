@@ -11,7 +11,13 @@ use windows_sys::Win32::{Foundation::{HWND, POINT, RECT}, Graphics::Gdi::{Client
         SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, WindowFromPoint}}};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Stage { Moved, Pressed, Released }
+enum Stage { Approaching([i32; 2]), Moved, Pressed, Released }
+
+/// Winit 过滤同坐标移动，交接期的移动又可能被丢弃。Bevy 只用 Move 更新拾取位置，
+/// 因此跨帧经过另一个按钮内点再回中心。3px 让两个 ±1px 的落点不相交，另留半像素取整。
+fn approach([x, y]: [i32; 2], width: f64) -> Option<[i32; 2]> {
+    (width > 2. * (3. + 1. + 0.5) && x > 4).then(|| [x - 3, y])
+}
 
 /// 只有本对象成功发出的按下才由Drop兜底松开；不释放验收开始前用户已按住的鼠标。
 pub(crate) struct NativeMouseClick {
@@ -20,12 +26,33 @@ pub(crate) struct NativeMouseClick {
 }
 
 impl NativeMouseClick {
-    pub(super) fn start(proof: &Value, pid: u32, point: [i32; 2]) -> Result<Self, String> {
+    pub(super) fn start(proof: &Value, pid: u32, point: [i32; 2], width: f64) -> Result<Self, String> {
         let hwnd = proof["hwnd"].as_u64().ok_or("原生HUD缺少本轮HWND")?;
         let handle = usize::try_from(hwnd).map_err(|_| "原生HUD句柄越界")? as HWND;
         if !native_window::focus_ready(proof, pid) || left_pressed() {
             return Err("原生HUD移动前失去自有窗口焦点，或鼠标左键已被外部按住".into());
         }
+        let mut cursor = POINT::default();
+        if unsafe { GetCursorPos(&mut cursor) } == 0 || unsafe { ScreenToClient(handle, &mut cursor) } == 0 {
+            return Err("原生HUD移动前无法核对实际光标位置".into());
+        }
+        let mut click = Self { proof: proof.clone(), pid, hwnd, point, screen: [0; 2],
+            size: [proof["width"].as_i64().ok_or("原生HUD宽度缺失")? as i32,
+                proof["height"].as_i64().ok_or("原生HUD高度缺失")? as i32],
+            stage: Stage::Moved, changed: Instant::now(), started: Instant::now() };
+        if let Some(inner) = approach(point, width) {
+            click.move_to(inner)?;
+            click.stage = Stage::Approaching(point);
+            click.record(if [cursor.x, cursor.y] == point { "approach_from_center" } else { "approach_submitted" });
+        } else {
+            click.move_to(point)?;
+            click.record("move_submitted");
+        }
+        Ok(click)
+    }
+
+    fn move_to(&mut self, point: [i32; 2]) -> Result<(), String> {
+        let handle = self.hwnd as usize as HWND;
         let mut screen = POINT { x: point[0], y: point[1] };
         if unsafe { ClientToScreen(handle, &mut screen) } == 0
             || unsafe { WindowFromPoint(screen) } != handle {
@@ -36,12 +63,10 @@ impl NativeMouseClick {
         let absolute = absolute_point([screen.x, screen.y], origin, extent)
             .ok_or("原生HUD目标不在当前虚拟桌面内")?;
         send_mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, absolute)?;
-        let click = Self { proof: proof.clone(), pid, hwnd, point, screen: [screen.x, screen.y],
-            size: [proof["width"].as_i64().ok_or("原生HUD宽度缺失")? as i32,
-                proof["height"].as_i64().ok_or("原生HUD高度缺失")? as i32],
-            stage: Stage::Moved, changed: Instant::now(), started: Instant::now() };
-        click.record("move_submitted");
-        Ok(click)
+        self.point = point;
+        self.screen = [screen.x, screen.y];
+        self.changed = Instant::now();
+        Ok(())
     }
 
     pub(super) fn advance(&mut self) -> Result<bool, String> {
@@ -50,10 +75,16 @@ impl NativeMouseClick {
             return Err("原生HUD分帧鼠标操作超过3秒；本轮按住状态将立即收口".into());
         }
         if self.changed.elapsed() < Duration::from_millis(100) { return Ok(false); }
-        if self.stage == Stage::Moved {
+        if matches!(self.stage, Stage::Approaching(_) | Stage::Moved) {
             let observed = self.read_position();
             if !press_allowed(self.hwnd, self.pid, self.point, self.screen, self.size, &observed) {
                 return Err(format!("原生HUD按下前焦点、窗口尺寸、归属或真实鼠标落点已变化：{observed:?}"));
+            }
+            if let Stage::Approaching(center) = self.stage {
+                self.move_to(center)?;
+                self.stage = Stage::Moved;
+                self.record("move_submitted");
+                return Ok(false);
             }
             send_mouse(MOUSEEVENTF_LEFTDOWN, [0, 0])?;
             self.stage = Stage::Pressed;
@@ -141,6 +172,38 @@ fn send_mouse(flags: u32, point: [i32; 2]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_press_at_the_old_center_cannot_replace_a_move_after_input_handoff() {
+        use bevy::{camera::RenderTarget, picking::pointer::{Location, PointerAction, PointerButton,
+            PointerId, PointerInput, PointerLocation, PointerMap}, prelude::*, window::WindowRef};
+
+        let mut app = App::new();
+        app.init_resource::<PointerMap>().add_message::<PointerInput>().add_systems(Update, PointerInput::receive);
+        let pointer = app.world_mut().spawn(PointerId::Mouse).id();
+        let window = app.world_mut().spawn(Window::default()).id();
+        let event = |[x, y]: [i32; 2], action| PointerInput::new(PointerId::Mouse, Location {
+            target: RenderTarget::Window(WindowRef::Entity(window)).normalize(None).unwrap(),
+            position: Vec2::new(x as f32, y as f32),
+        }, action);
+        let center = [844, 44];
+        // 交接清空移动后，同位置点击有按下事件，实际拾取位置仍可能为空。
+        app.world_mut().write_message(event(center, PointerAction::Press(PointerButton::Primary)));
+        app.update();
+        assert!(app.world().get::<PointerLocation>(pointer).unwrap().location().is_none());
+        app.world_mut().write_message(event(center, PointerAction::Release(PointerButton::Primary)));
+        let inner = approach(center, 65.).unwrap();
+        assert_eq!(inner, [841, 44]);
+        for point in [inner, center] {
+            let moved = event(point, PointerAction::Move { delta: Vec2::ZERO });
+            let expected = moved.location.clone();
+            app.world_mut().write_message(moved);
+            app.update();
+            assert_eq!(app.world().get::<PointerLocation>(pointer).unwrap().location(), Some(&expected));
+        }
+        assert_eq!(approach(center, 9.), None, "含舍入误差后不得跨出窄按钮");
+        assert_eq!(approach([4, 44], 65.), None, "必须留在已核验客户区内");
+    }
 
     #[test]
     fn actual_point_requires_current_focus_dimensions_window_and_an_unheld_button() {

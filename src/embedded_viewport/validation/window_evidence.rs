@@ -331,8 +331,9 @@ pub(super) fn request_game_toolbar_button(proof: &Value, pid: u32, label: &str) 
             || size.iter().any(|value| value.as_f64().is_none_or(|value| !value.is_finite() || value < 4.))) {
             return Err("原生HUD按钮缺少足够的实际物理尺寸，拒绝系统鼠标点击".into());
         }
+        let width = button["physical_size"][0].as_f64().ok_or("原生HUD按钮缺少物理宽度")?;
         return Ok(super::resources::GameMouseRelease { hwnd:handle as u64, pid, point:[x,y],
-            pressed:std::time::Instant::now(), native:Some(NativeMouseClick::start(proof, pid, [x,y])?) });
+            pressed:std::time::Instant::now(), native:Some(NativeMouseClick::start(proof, pid, [x,y], width)?) });
     }
     let point = (x as u32 | ((y as u32) << 16)) as isize;
     if unsafe { PostMessageW(hwnd, WM_MOUSEMOVE, 0, point) } == 0

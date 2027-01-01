@@ -11,25 +11,35 @@ const CONTROLLER_PROBE: &str = r#"
 fn code_iteration_runtime_probe(
     cameras: Query<(Entity, &FreeCamera), With<PrimarySceneView>>,
     state: Option<Res<EmbeddedProjectState>>,
-    mut previous: Local<Option<(u64, u64, u64)>>,
+    time: Res<Time<bevy::time::Real>>,
+    mut previous: Local<Option<(u64, u64, u64, u128)>>,
+    mut writer: Local<Option<bevy::tasks::Task<std::io::Result<()>>>>,
 ) {
+    if let Some(task) = writer.as_mut() {
+        let Some(result) = bevy::tasks::futures::check_ready(task) else { return; };
+        *writer = None;
+        if let Err(error) = result { eprintln!("相机组件取证失败：{error}"); *previous = None; }
+    }
     let (Ok((entity, controls)), Some(state)) = (cameras.single(), state) else { return; };
-    let key = (state.world_id, state.revision, entity.to_bits());
+    if !state.editing() || state.transitioning { return; }
+    // 失败和撤回不改变 SDK 截图身份。编辑态按单调时钟限频取实际行为，单槽发布，禁止积压。
+    let sample_ms = time.elapsed().as_millis();
+    let key = (state.world_id, state.revision, entity.to_bits(), sample_ms / 500);
     if *previous == Some(key) { return; }
+    let changed = previous.is_none_or(|old| (old.0,old.1,old.2) != (key.0,key.1,key.2));
     *previous = Some(key);
     let pid = std::process::id();
-    let proof = format!("{{\"source\":\"actual-primary-scene-FreeCamera-component\",\"pid\":{},\"world_id\":{},\"revision\":{},\"entity\":{},\"walk_speed\":{},\"run_speed\":{}}}",
-        pid, state.world_id, state.revision, entity.to_bits(), controls.walk_speed, controls.run_speed);
-    println!("FEATHRISE_CODE_ITERATION_CAMERA {proof}");
+    let behavior = controls.walk_speed;
+    let proof = format!("{{\"source\":\"actual-primary-scene-FreeCamera-component\",\"pid\":{},\"world_id\":{},\"revision\":{},\"entity\":{},\"walk_speed\":{},\"run_speed\":{},\"sample_ms\":{},\"behavior\":{}}}",
+        pid, state.world_id, state.revision, entity.to_bits(), controls.walk_speed, controls.run_speed, sample_ms, behavior);
+    if changed { println!("FEATHRISE_CODE_ITERATION_CAMERA {proof}"); }
     let Some(directory) = std::env::var_os("FEATHRISE_CODE_ITERATION_RUNTIME_DIR") else { return; };
     let path = std::path::PathBuf::from(directory).join(format!("{}-{}-{}.json", pid, state.world_id, state.revision));
-    std::thread::spawn(move || {
-        use std::io::Write;
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
-            Ok(mut file) => { if let Err(error) = file.write_all(proof.as_bytes()) { eprintln!("相机组件取证失败：{error}"); } }
-            Err(error) => eprintln!("相机组件取证不能独占创建：{error}"),
-        }
-    });
+    *writer = Some(bevy::tasks::IoTaskPool::get().spawn(async move {
+        let pending = path.with_extension("pending.json");
+        std::fs::write(&pending, proof.as_bytes())?;
+        std::fs::rename(pending, path)
+    }));
 }
 "#;
 
@@ -38,7 +48,7 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<(), String> {
         .and_then(|mut file| file.write_all(bytes)).map_err(|error| format!("本轮证据不能独占写入{}：{error}", path.display()))
 }
 
-fn replace_once(source: String, before: &str, after: &str) -> Result<String, String> {
+pub(super) fn replace_once(source: String, before: &str, after: &str) -> Result<String, String> {
     if source.matches(before).count() != 1 { return Err(format!("正式模板取证锚点不是唯一：{before}")); }
     Ok(source.replacen(before, after, 1))
 }
@@ -87,6 +97,8 @@ fn configure_function_probe(root: &Path, enabled: bool) -> Result<(), String> {
         }
         let controller = root.join("src/controller.rs");
         let source = fs::read_to_string(&controller).map_err(|error| error.to_string())?;
+        let source = replace_once(source, "let behavior = controls.walk_speed;",
+            "let behavior = bevy::app::hotpatch::call(live_step);")?;
         let source = replace_once(source, ".add_systems(Update, code_iteration_runtime_probe.after(initialize_view));",
             ".add_systems(Update, code_iteration_runtime_probe.after(initialize_view))\n            .add_systems(Startup, initialize_live_probe)\n            .add_systems(First, verify_live_probe_world)\n            .add_systems(Update, advance_live_probe.in_set(ProjectGameplay))\n            .add_systems(Update, present_live_probe.after(advance_live_probe).after(initialize_view))\n            .add_systems(Update, report_live_probe.after(present_live_probe));")?;
         fs::write(controller, format!("{source}{}", super::function_hotpatch::PROBE_SOURCE)).map_err(|error| error.to_string())?;
@@ -139,6 +151,7 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         write_new(&root.join(OWNER_FILE), &serde_json::to_vec_pretty(&json!({
             "schema":1,"purpose":PURPOSE,"project_id":project.id,"project_root":root,"report":child_report,
             "auto_compile_reopen_report":check_auto_compile.then_some(&reopened_report),
+            "source_reopen_report":function_hotpatch.then_some(&reopened_report),
             "fixture_source":"formal-empty-template+owned-neutral-author-fixture",
             "source_probe":if check_auto_compile { "owned native save events" } else { "actual FreeCamera component" }
         })).map_err(|error| error.to_string())?)?;
@@ -180,13 +193,29 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
                 false
             }
         } else {
-            let controller = fs::read_to_string(root.join("src/controller.rs")).map_err(|error| error.to_string())?;
+            let controller = fs::read(root.join("src/controller.rs")).map_err(|error| error.to_string())?;
+            // 磁盘可保留模板 CRLF 与探针 LF 的混合格式。按原文档规则比正文，再独立比原字节。
+            let (source, _) = feathrise_editor_documents_model::session::io::decode_body(&controller, false)?;
             let note = fs::read_to_string(root.join("src/author_notes.rs")).map_err(|error| error.to_string())?;
-            child["saved_source_is_36"] = json!(controller.contains("const CODE_ITERATION_WALK_SPEED: f32 = 36.0;"));
-            child["saved_live_step_is_3"] = json!(controller.contains("fn live_step() -> f32 { 3.0 }"));
+            child["saved_source_is_36"] = json!(super::driver::restart_saved(&source.text, function_hotpatch));
+            child["saved_live_step_is_3"] = json!(source.text.contains(super::function_hotpatch::THREE));
             child["unsaved_note_disk_unchanged"] = json!(note == "// 作者文本草稿：基线\n");
-            (if function_hotpatch { child["saved_live_step_is_3"] == true } else { child["saved_source_is_36"] == true })
-                && child["unsaved_note_disk_unchanged"] == true
+            let saved = child["saved_source_is_36"] == true && (!function_hotpatch || child["saved_live_step_is_3"] == true)
+                && child["unsaved_note_disk_unchanged"] == true;
+            if function_hotpatch && saved && child["passed"] == true {
+                // 首个作者进程已正常结束。复用原工程、偏好与重开路径，不把磁盘摘要当作第二进程读取。
+                command.env("FEATHRISE_CODE_ITERATION_REPORT", &reopened_report);
+                let reopened = run_window(&command, &reopened_report, &output.join("reopened-process.log"), 210)?;
+                let checked = verify_reopened(&child, &reopened, &source.text, &note).and_then(|()| {
+                    if fs::read(root.join("src/controller.rs")).map_err(|error| error.to_string())? != controller
+                        || fs::read(root.join("src/author_notes.rs")).map_err(|error| error.to_string())? != note.as_bytes()
+                    { return Err("重开后控制器或笔记原始字节发生变化".into()); }
+                    Ok(())
+                });
+                if let Err(error) = &checked { child["error"] = json!(error); }
+                child["reopened_editor"] = reopened;
+                checked.is_ok()
+            } else { saved }
         };
         let after = embedded::code_iteration_asset_hashes(&root)?;
         child["all_author_asset_bytes_preserved"] = json!(before == after);
@@ -205,6 +234,43 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
         "passed":result.is_ok(),"elapsed_ms":started.elapsed().as_secs_f64()*1000.,"work":work,
         "result":result.as_ref().ok(),"error":result.as_ref().err()})).map_err(|error| error.to_string())?)?;
     result.map(|_| ())
+}
+
+fn verify_reopened(first: &Value, next: &Value, controller: &str, note: &str) -> Result<(), String> {
+    if next["passed"] != true || next["scope"] != "owned-code-iteration-reopen"
+        || next["host_pid"].as_u64().unwrap_or(0) == 0 || next["host_pid"] == first["host_pid"]
+        || next["project_id"] != first["project_id"] || next["project_root"] != first["project_root"]
+    { return Err(format!("未在新作者进程重开同一自有工程：{}", next["error"])); }
+    // 场景身份已由原 M1-SAMPLE 探针核验。连同修订、保存序号、历史、纯迁移和摆放一起比较。
+    if !first["initial"]["unedited_load_migration"].is_boolean() || next["initial"] != first["initial"] {
+        return Err(format!("重开场景与首次载入不一致：{} -> {}", first["initial"], next["initial"]));
+    }
+    for (row, expected) in [(0, controller), (1, note)] {
+        if next["steps"][row]["source"]["source"] != expected {
+            return Err(format!("重开文档正文不符：{}", next["steps"][row]["source"]["path"]));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn reopening_preserves_only_the_same_proven_load_migration_and_saved_text() {
+    let first = json!({"host_pid":3,"project_id":"owned","project_root":"root",
+        "initial":{"revision":1,"dirty":true,"unedited_load_migration":true,"undo_len":0,
+            "redo_len":0,"last_added_id":null,"save_sequence":0,"placements":[{"id":"sample-model"}]}});
+    let next = json!({"passed":true,"scope":"owned-code-iteration-reopen","host_pid":4,
+        "project_id":"owned","project_root":"root","initial":first["initial"],
+        "steps":[{"source":{"source":"saved"}},{"source":{"source":"original"}}]});
+    let check = |v: &Value| verify_reopened(&first, v, "saved", "original");
+    check(&next).unwrap();
+    for (path, value) in [("/host_pid", json!(3)), ("/project_id", json!("other")),
+        ("/initial/dirty", json!(false)), ("/initial/unedited_load_migration", json!(false)),
+        ("/initial/revision", json!(2)), ("/initial/save_sequence", json!(1)), ("/initial/undo_len", json!(1)),
+        ("/initial/placements", json!([])), ("/steps/0/source/source", json!("old")), ("/steps/1/source/source", json!("draft"))] {
+        let mut bad = next.clone();
+        *bad.pointer_mut(path).unwrap() = value;
+        assert!(check(&bad).is_err(), "{path}");
+    }
 }
 
 fn run_window(command: &Command, report: &Path, log: &Path, timeout: u64) -> Result<Value, String> {
