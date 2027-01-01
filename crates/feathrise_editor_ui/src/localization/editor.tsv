@@ -25,6 +25,7 @@ recovery.glb	模型	GLB
 recovery.text	文本	Text
 recovery.applied	已接回草稿，修改尚未保存。	Draft restored. Save to write your changes.
 recovery.warning	草稿恢复提示　{reason}	Draft recovery   {reason}
+recovery.session_changed	文档已重新打开或修改，保留当前内容和恢复副本。	The document was reopened or edited. Your changes and the recovery copy were kept.
 recovery.unsupported	场景含尚不能完整恢复的编辑（地形、水域、植被、传送点、场景动画或源文件），请先手动保存	Save manually. Recovery does not cover all terrain, water, vegetation, portal, scene animation or source file changes.
 recovery.text_status	已恢复文本草稿，尚未保存	Text draft restored. Changes are unsaved.
 animation.content.duplicate_selected	为所选动画创建副本	Duplicate Selected Clips

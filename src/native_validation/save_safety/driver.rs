@@ -12,7 +12,8 @@ use std::time::Instant;
 use feathrise_editor_scene::recovery::validation as drafts;
 
 #[derive(Debug)]
-enum Phase { Catalog, ReadingPrompt, PromptClicked(Option<Entity>), Opening, Framing(Option<Entity>), Editing, Rendering, Capturing, Playing(u64), Saving, RenderingResult, CapturingResult, Done }
+enum Phase { Catalog, ReadingPrompt, PromptClicked(Option<Entity>), Opening, Framing(Option<Entity>), Editing,
+    Measuring(Box<growth::Run>), Rendering, Capturing, Playing(u64), Saving, RenderingResult, CapturingResult, Done }
 
 #[derive(Resource)]
 struct Plan {
@@ -91,11 +92,17 @@ fn drive(world: &mut World) {
 impl Plan {
     fn advance(&mut self, world: &mut World) -> Result<(), String> {
         if matches!(self.phase, Phase::Done) { return Ok(()); }
-        let timeout = if matches!(self.phase, Phase::Playing(_)) { GAME_BUILD } else { WINDOW };
+        let timeout = match self.phase {
+            Phase::Playing(_) => GAME_BUILD,
+            Phase::Measuring(_) => growth::TIMEOUT,
+            _ => WINDOW,
+        };
         if self.started.elapsed() >= timeout {
             return Err(format!("等待实际回执超时，已采集 {}", self.report));
         }
-        let layout_case = layout::case(&self.mode, self.launch["batch_lod"] == true);
+        // 连续操作使用能直接看见撤销、重做的宽窗。普通退出与重开仍验原窄窗。
+        let layout_case = if self.launch["steady"] == true { "steady-editor-exit" }
+            else { layout::case(&self.mode, self.launch["batch_lod"] == true) };
         match self.phase {
             Phase::Catalog => {
                 let ready = scene_format_validation::observe(world)?;
@@ -180,9 +187,22 @@ impl Plan {
                 if is_v1(&self.mode) && !self.reopen {
                     let Some(copies) = drafts::captured(world)? else { return Ok(()) };
                     self.report["draft_copies"] = copies;
+                    if self.launch["steady"] == true {
+                        let Some(run) = growth::Run::start(world, current)? else { return Ok(()) };
+                        self.phase = Phase::Measuring(Box::new(run));
+                        self.started = Instant::now();
+                        return Ok(());
+                    }
                 }
                 self.report["current"] = current;
                 self.report["before"] = self.batch.before.clone();
+                self.phase = Phase::Rendering;
+            }
+            Phase::Measuring(ref mut run) => {
+                if !run.advance(world)? { return Ok(()); }
+                write(&self.output.join("growth.json"), &json!({"launch":self.launch,"windows":run.windows}))?;
+                self.report["current"] = save_drafts::observe(world)?;
+                self.started = Instant::now();
                 self.phase = Phase::Rendering;
             }
             Phase::Rendering | Phase::RenderingResult => {

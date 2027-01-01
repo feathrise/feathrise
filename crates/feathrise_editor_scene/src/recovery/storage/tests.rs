@@ -1,6 +1,8 @@
 //! 真文件验证重开、外改与清理。工程和恢复区都在本次独占目录，不绑定全局工作台或改动用户环境。
 
 use super::*;
+use super::super::Pending;
+use feathrise_editor_core::recovery::{DraftProgress, DraftStep};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 const ORIGINAL: &[u8] = b"\xef\xbb\xbfsource\r\n";
@@ -232,7 +234,7 @@ fn unselected_and_unopened_documents_do_not_decode_or_own_the_old_record() {
     assert!(prompt.take_action().is_none());
     let mut world = World::new();
     world.insert_resource(DraftAdapters(vec![DraftAdapter {
-        kind: "text", opened: |_, _| false, collect: |_, _| {},
+        kind: "text", bind: |_, _| None, collect: |_, _| {},
         prepare: |_, _| panic!("未打开的文件不能提前解码"),
     }]));
     let mut state = Session {
@@ -242,11 +244,11 @@ fn unselected_and_unopened_documents_do_not_decode_or_own_the_old_record() {
         adopted: Vec::new(),
     };
     state.selected.insert(record.doc.clone());
-    state.pending.push_back((record, None));
-    for _ in 0..4 { state.restore_one(&mut world); }
+    state.pending.push_back(Pending::new(record));
+    for _ in 0..4 { state.restore_one(&mut world, DraftStep::Probe); }
     assert!(state.owned.is_empty() && state.job.is_none());
     assert_eq!(state.pending.len(), 1);
-    let old = state.pending[0].0.clone();
+    let old = state.pending[0].record.clone();
     assert_eq!(store.load(&old).unwrap().bytes, b"later");
 
     // 后台回包前用户已经在同一文档输入并切走。停放中的新修订必须可以另存。
@@ -263,4 +265,201 @@ fn unselected_and_unopened_documents_do_not_decode_or_own_the_old_record() {
     assert!(state.selected.is_empty() && state.pending.is_empty() && state.owned.is_empty());
     assert_eq!(state.edits[&doc()].version, 7);
     assert_eq!(store.load(&old).unwrap().bytes, b"later");
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Hold { Decoded, Busy, Reload, FirstInput, ResumeBlocked }
+
+// 使用真实存储、后台读取和主帧队列。分别卡在首次解码后未取走回包、文档忙和同名重开。
+fn delayed_adoption(hold: Hold, change: impl FnOnce(&Path, &Path), accept: bool) {
+    use super::super::{DraftAdapters, EditorLocale, Instant, RecoveryPrompt, Session, tick};
+    use bevy::{prelude::*, tasks::{IoTaskPool, TaskPool}};
+    use feathrise_editor_core::recovery::DraftAdapter;
+    #[derive(Resource, Default)]
+    struct Target {
+        busy: bool, waited: bool, adopted: bool, version: u64, source: PathBuf,
+        away: bool, reserved: bool,
+    }
+
+    IoTaskPool::get_or_init(TaskPool::new);
+    let temp = Fixture::new();
+    let store = temp.reopen();
+    let record = store.save(doc(), temp.payload(b"draft"), None).unwrap();
+    let mut world = World::new();
+    world.init_resource::<EditorLocale>();
+    world.init_resource::<RecoveryPrompt>();
+    world.init_resource::<Messages<crate::standalone::SavedPlayFeedback>>();
+    world.insert_resource(Target { busy: hold == Hold::Busy, source: temp.source(), ..default() });
+    world.insert_resource(DraftAdapters(vec![DraftAdapter {
+        kind: "text",
+        collect: |world, out| {
+            let target = world.resource::<Target>();
+            if !target.adopted { return; }
+            let revision = target.version;
+            let source = target.source.clone();
+            out.push(super::super::DraftCapture {
+                key: doc().key, revision, encode: Some(Box::new(move || Ok(DraftPayload {
+                    bytes: if revision == 7 { b"draft".to_vec() } else { b"first edit".to_vec() },
+                    sources: vec![(source, Some(bytes_hash(ORIGINAL)))],
+                }))),
+            });
+        },
+        bind: |world, _| {
+            let target = world.resource::<Target>();
+            if target.away || target.reserved { return None; }
+            let version = target.version;
+            Some(Box::new(move |world, _| {
+                let target = world.resource::<Target>();
+                (!target.away).then_some(version == target.version)
+            }))
+        },
+        prepare: |_, payload| {
+            assert_eq!(payload.bytes, b"draft");
+            Ok(Box::new(|world, step| {
+                let mut target = world.resource_mut::<Target>();
+                if target.busy {
+                    target.waited = true;
+                    return Ok(DraftProgress::Busy);
+                }
+                if step == DraftStep::Probe { return Ok(DraftProgress::Ready); }
+                target.adopted = true;
+                target.version = 7;
+                Ok(DraftProgress::Adopted(target.version))
+            }))
+        },
+    }]));
+    world.insert_resource(Session {
+        store: Some(store), job: None, owned: default(), pending: [Pending::new(record.clone())].into(),
+        selected: [doc()].into(), edits: default(), next: Instant::now(), last_error: String::new(),
+        exiting: false,
+        #[cfg(feature = "validation")]
+        adopted: Vec::new(),
+    });
+    let started = Instant::now();
+    let until = |world: &mut World, done: fn(&World) -> bool| {
+        while !done(world) {
+            assert!(started.elapsed().as_secs() < 15, "草稿队列未收口");
+            tick(world);
+            std::thread::yield_now();
+        }
+    };
+    tick(&mut world);
+    while !world.resource::<Session>().job.as_ref().unwrap().is_finished() {
+        assert!(started.elapsed().as_secs() < 15);
+        std::thread::yield_now();
+    }
+    if hold == Hold::Busy { until(&mut world, |w| w.resource::<Target>().waited); }
+    if hold == Hold::Reload { world.resource_mut::<Target>().version += 1; }
+    if hold == Hold::ResumeBlocked {
+        // 切走应释放大模型。回到原会话时仍有外部写占用，不能重启解码任务。
+        world.resource_mut::<Target>().away = true;
+        tick(&mut world);
+        assert!(world.resource::<Session>().pending[0].ready.is_none());
+        let mut target = world.resource_mut::<Target>();
+        target.away = false;
+        target.reserved = true;
+        tick(&mut world);
+        assert!(world.resource::<Session>().job.is_none(), "原会话回到前台仍须重新取得读取许可");
+        world.resource_mut::<Target>().reserved = false;
+    }
+    change(&temp.source(), &record.path);
+    let source = fs::read(temp.source()).unwrap();
+    let saved = fs::read(&record.path).unwrap();
+    if hold == Hold::Busy {
+        for _ in 0..8 {
+            tick(&mut world);
+            assert!(world.resource::<Session>().job.is_none(), "忙碌期间不反复读盘");
+        }
+        world.resource_mut::<Target>().busy = false;
+    }
+    // 采用和首次采样处于不同帧，期间不一定有输入。
+    world.resource_mut::<Session>().next = Instant::now() + std::time::Duration::from_secs(30);
+    until(&mut world, |w| w.resource::<Session>().selected.is_empty());
+    let state = world.resource::<Session>();
+    assert_eq!(world.resource::<Target>().adopted, accept);
+    assert_eq!(state.owned.contains_key(&doc()), accept);
+    assert_eq!(state.last_error.is_empty(), accept);
+    assert_eq!(fs::read(temp.source()).unwrap(), source);
+    assert_eq!(fs::read(&record.path).unwrap(), saved);
+    if !accept { return; }
+    let sample = |world: &mut World| {
+        world.resource_mut::<Session>().next = Instant::now();
+        tick(world);
+    };
+    if hold == Hold::FirstInput {
+        world.resource_mut::<Target>().version = 8;
+    }
+    sample(&mut world);
+    let advance = world.resource_mut::<Session>().edits.get_mut(&doc()).map(|edit| {
+        // 走真实保存任务，跳过停笔等待。若只接管未编辑就替换，旧文件号与旧回执都会失效。
+        edit.last -= std::time::Duration::from_secs(3);
+    });
+    if advance.is_some() {
+        sample(&mut world);
+        until(&mut world, |w| w.resource::<Session>().job.is_none());
+    }
+    sample(&mut world);
+    let state = world.resource::<Session>();
+    let disk = temp.reopen();
+    if hold == Hold::FirstInput {
+        assert_eq!(disk.load(&state.owned[&doc()].0).unwrap().bytes, b"first edit");
+    } else {
+        assert_eq!(disk.load(&record).unwrap().bytes, b"draft");
+        assert_eq!(fs::read(&record.path).unwrap(), saved);
+    }
+    assert!(state.edits.is_empty() && state.job.is_none() && state.last_error.is_empty());
+    assert_eq!(fs::read(temp.source()).unwrap(), source);
+}
+
+#[test]
+fn delayed_draft_rechecks_equal_length_source_even_with_restored_mtime() {
+    for hold in [Hold::Decoded, Hold::Busy] {
+        delayed_adoption(hold, change_source, false);
+    }
+    fn change_source(path: &Path, _: &Path) {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+        let stamp = file.metadata().unwrap().modified().unwrap();
+        file.write_all(b"\xef\xbb\xbfchange\r\n").unwrap();
+        file.set_modified(stamp).unwrap();
+        assert_eq!(file.metadata().unwrap().len(), ORIGINAL.len() as u64);
+    }
+}
+
+#[test]
+fn delayed_draft_rechecks_the_selected_file_identity() {
+    delayed_adoption(Hold::Busy, |_, path| {
+        let moved = path.with_extension("kept");
+        fs::rename(path, &moved).unwrap();
+        fs::copy(&moved, path).unwrap();
+    }, false);
+}
+
+#[test]
+fn delayed_draft_rechecks_the_selected_contents_after_decode() {
+    delayed_adoption(Hold::Decoded, |_, path| {
+        let mut bytes = fs::read(path).unwrap();
+        bytes[0] ^= 1;
+        fs::write(path, bytes).unwrap();
+    }, false);
+}
+
+#[test]
+fn delayed_draft_does_not_apply_to_a_reloaded_session() {
+    delayed_adoption(Hold::Reload, |_, _| {}, false);
+}
+
+#[test]
+fn delayed_draft_with_unchanged_source_and_copy_still_applies() {
+    delayed_adoption(Hold::Busy, |_, _| {}, true);
+}
+
+#[test]
+fn delayed_draft_saves_the_first_input_before_collection() {
+    delayed_adoption(Hold::FirstInput, |_, _| {}, true);
+}
+
+#[test]
+fn delayed_draft_waits_for_read_permission_when_returning_to_the_bound_document() {
+    delayed_adoption(Hold::ResumeBlocked, |_, _| {}, true);
 }

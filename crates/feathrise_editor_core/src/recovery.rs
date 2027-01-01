@@ -16,15 +16,25 @@ pub struct DraftCapture {
     pub encode: Option<Box<dyn FnOnce() -> Result<DraftPayload, String> + Send>>,
 }
 
-/// 重开时先在后台还原数据，主帧只向相符的文档采用。返回 false 等待原文档正常打开。
-pub type ApplyDraft = Box<dyn FnMut(&mut World) -> Result<bool, String> + Send + Sync>;
+/// 刚完成来源复核才可采用。若文档正忙，后续帧只探测就绪状态，不能消费候选或改动文档。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum DraftStep { Probe, Adopt }
+
+/// 接管时直接回传该文档此刻的采集修订。下一次采样之前用户可能已经输入，不能届时再认领修订。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DraftProgress { Busy, Ready, Adopted(u64) }
+
+pub type ApplyDraft = Box<dyn FnMut(&mut World, DraftStep) -> Result<DraftProgress, String> + Send + Sync>;
+
+/// 派发前冻结轻量会话身份。切走返回 None，切回原会话为 Some(true)，同路径换代为 Some(false)。
+pub type DraftTarget = Box<dyn Fn(&World, &str) -> Option<bool> + Send + Sync>;
 
 #[derive(Clone, Copy)]
 pub struct DraftAdapter {
     pub kind: &'static str,
     pub collect: fn(&mut World, &mut Vec<DraftCapture>),
     /// 仅探测当前文档身份，未打开时不读取副本正文或创建大模型会话。
-    pub opened: fn(&World, &str) -> bool,
+    pub bind: fn(&World, &str) -> Option<DraftTarget>,
     pub prepare: fn(&str, DraftPayload) -> Result<ApplyDraft, String>,
 }
 

@@ -4,6 +4,8 @@ mod capture;
 mod restore;
 
 pub(crate) use capture::advance;
+#[cfg(feature = "validation")]
+pub(crate) use capture::current_capture;
 pub(super) use capture::{Captures, supported};
 use super::{EditorAuthoringSession, EditorSceneDraft, files::{safe_asset_path, workspace_asset_root}};
 use crate::{
@@ -16,15 +18,24 @@ use feathrise_scene_content::SCENE_MANIFEST_FILE_NAME;
 use std::path::PathBuf;
 
 pub(crate) fn adapter() -> DraftAdapter {
-    DraftAdapter { kind: "scene", collect: capture::collect, opened, prepare: restore::prepare }
+    DraftAdapter { kind: "scene", collect: capture::collect, prepare: restore::prepare, bind: |world, key| {
+        let session = opened(world, key)?;
+        let identity = session.placement_deletions.identity();
+        let revision = session.revision;
+        Some(Box::new(move |world, key| {
+            let current = opened(world, key)?;
+            Some(identity.matches(&current.placement_deletions) && current.revision == revision)
+        }))
+    } }
 }
 
 /// 停放标签不触发磁盘读取。原场景成为当前作者文档后，才值得后台解码并再次检查来源。
-fn opened(world: &World, key: &str) -> bool {
-    let Some(draft) = world.get_resource::<EditorAuthoringSession>().and_then(|s| s.draft.as_ref())
-        else { return false; };
-    draft.scene_id.as_str() == key && world.get_resource::<SceneEditorState>()
-        .is_some_and(|editor| editor.open && editor.selected_scene_id.as_ref() == Some(&draft.scene_id))
+fn opened<'a>(world: &'a World, key: &str) -> Option<&'a EditorAuthoringSession> {
+    let session = world.get_resource::<EditorAuthoringSession>()?;
+    let draft = session.draft.as_ref()?;
+    let editor = world.get_resource::<SceneEditorState>()?;
+    (draft.scene_id.as_str() == key && editor.open && editor.selected_scene_id.as_ref() == Some(&draft.scene_id))
+        .then_some(session)
 }
 
 /// 清单约束场景环境和摆放来源。即使主 GLB 同名同内容，也不能跳过清单或跨工程采用。

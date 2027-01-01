@@ -16,6 +16,32 @@ pub fn captured(world: &World) -> Result<Option<Value>, String> {
     Ok(Some(json!(state.owned.keys().collect::<Vec<_>>())))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct Checkpoint {
+    pub revision: u64,
+    pub captured: u64,
+    pub current: bool,
+    pub glb: u64,
+    pub text: u64,
+}
+
+/// 只读本轮已完成的任务。作者修订与采集序号分属两条时间线，不能把“曾经写过”当成本次已写。
+pub fn checkpoint(world: &World) -> Result<Option<Checkpoint>, String> {
+    let state = world.resource::<Session>();
+    if !state.last_error.is_empty() { return Err(state.last_error.clone()); }
+    if state.job.is_some() { return Ok(None); }
+    let one = |kind: &str| {
+        let mut matches = state.owned.iter().filter(|(doc, _)| doc.kind == kind);
+        let (_, entry) = matches.next().ok_or("连续编辑时缺少完整副本")?;
+        if matches.next().is_some() { return Err("连续编辑时同一类型出现多份草稿"); }
+        Ok(entry)
+    };
+    let &(ref record, revision) = one("scene")?;
+    Ok(Some(Checkpoint { revision, captured: record.captured,
+        current: crate::authoring::recovery::current_capture(world) == Some(revision),
+        glb: one("glb")?.0.captured, text: one("text")?.0.captured }))
+}
+
 pub fn observe(world: &World) -> Option<Value> {
     let view = world.resource::<RecoveryPrompt>();
     view.scanned.then(|| json!({

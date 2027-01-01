@@ -9,7 +9,9 @@ use std::{collections::BTreeMap, fs, path::{Path, PathBuf}, process::Command, ti
 
 mod audit;
 mod driver;
+mod growth;
 mod layout;
+mod retry;
 mod verify;
 pub(crate) use driver::install;
 
@@ -95,18 +97,15 @@ struct Run<'a> {
     work: &'a Path,
     mode: &'a str,
     batch_lod: bool,
+    steady: bool,
 }
 
 impl Run<'_> {
-    fn editor(&self, reopen: bool, steps: &mut Vec<Value>) -> Result<Value, String> {
-        let output = self.work.join(if reopen { "editor-2" } else { "editor-1" });
+    // 恢复失败时，作者在创建窗口前就应拒绝加载。仍需同一份父子身份、进程退出与清退记录。
+    fn launch(&self, name: &str, reopen: bool, expected: u32, steps: &mut Vec<Value>) -> Result<(Value, String), String> {
+        let output = self.work.join(name);
         let mut command = author_window_command(&self.project.root, self.target, &output, true)?;
         let nonce = bevy::asset::uuid::Uuid::new_v4().simple().to_string();
-        let expected = match (reopen, self.mode) {
-            (false, "editor-exit") => EDITOR_EXIT,
-            (false, "interrupt") => BATCH_EXIT,
-            _ => 0,
-        };
         command.env(TOKEN, &nonce).env(MODE, self.mode)
             .env_remove("FEATHRISE_V2_SAVE_TICKET").env_remove("FEATHRISE_V2_SAVE_NONCE");
         if reopen {
@@ -122,11 +121,13 @@ impl Run<'_> {
                     .env("FEATHRISE_V2_SAVE_NONCE", &nonce);
             }
         }
-        let request = json!({"mode":self.mode, "batch_lod":self.batch_lod,
+        let mut request = json!({"mode":self.mode, "batch_lod":self.batch_lod,
             "reopen":reopen,"nonce":nonce, "project_root":self.project.root,
             "project_id":self.project.id, "parent_pid":std::process::id(), "executable":Path::new(command.get_program())});
+        if self.steady && !reopen { request["steady"] = json!(true); }
         write(&output.join("request.json"), &request)?;
-        let timeout = if !reopen && self.mode == "game-exit" { GAME_BUILD + WINDOW * 2 } else { WINDOW * 3 };
+        let timeout = if !reopen && self.mode == "game-exit" { GAME_BUILD + WINDOW * 2 }
+            else if self.steady && !reopen { growth::TIMEOUT + WINDOW * 2 } else { WINDOW * 3 };
         let result = build_process::run(&command, self.control, Some(timeout), tail)?;
         fixture::write_new(&output.join("process.log"), format!("{}\n{}", result.stdout, result.stderr).as_bytes())?;
         let launch = read(&output.join("launch.json"))?;
@@ -137,9 +138,23 @@ impl Run<'_> {
         if result.exit_code != expected || self.control.cleanup_failed() {
             return Err(format!("作者子进程退出 {}，期望 {expected}，见 {}", result.exit_code, output.display()));
         }
+        if expected_launch != launch || launch["pid"].as_u64().is_none_or(|id| id == 0 || id == std::process::id() as u64) {
+            return Err("作者进程与本次启动请求不一致".into());
+        }
+        Ok((launch, result.stderr))
+    }
+
+    fn editor(&self, reopen: bool, steps: &mut Vec<Value>) -> Result<Value, String> {
+        let name = if reopen { "editor-2" } else { "editor-1" };
+        let output = self.work.join(name);
+        let expected = match (reopen, self.mode) {
+            (false, "editor-exit") => EDITOR_EXIT,
+            (false, "interrupt") => BATCH_EXIT,
+            _ => 0,
+        };
+        let (launch, _) = self.launch(name, reopen, expected, steps)?;
         let state = read(&output.join("observed.json"))?;
-        if state["launch"] != launch || expected_launch != launch
-            || launch["pid"].as_u64().is_none_or(|id| id == 0 || id == std::process::id() as u64)
+        if state["launch"] != launch
             || !state["title"].as_str().is_some_and(|title| title.contains(&self.project.name)) {
             return Err("作者窗口、工程与父进程启动记录不一致".into());
         }
@@ -178,9 +193,13 @@ impl Run<'_> {
 pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &BuildControl,
     steps: &mut Vec<Value>, requested: &str) -> Result<(), String> {
     // lod- 只切换场景编辑。子窗及游戏冷构建时限共用原工况，最终报告保留完整名称。
-    let (mode, batch_lod) = match requested.strip_prefix("lod-") {
-        Some(mode) if is_v1(mode) => (mode, true),
-        _ => (requested, false),
+    let (mode, batch_lod) = match requested {
+        "interrupt-retry" => ("interrupt", false),
+        "steady-editor-exit" => ("editor-exit", false),
+        _ => match requested.strip_prefix("lod-") {
+            Some(mode) if is_v1(mode) => (mode, true),
+            _ => (requested, false),
+        },
     };
     if !is_v1(mode) && !matches!(mode, "control" | "stage-error" | "replace-error" | "interrupt") {
         return Err(format!("未定义的中断验收：{mode}"));
@@ -193,12 +212,18 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
     if batch_lod { super::history::prepare_chests(&project.root.join("assets"))?; }
     let before = snapshot(&project)?;
     write(&work.join("before.json"), &json!(before))?;
-    let run = Run { project: &project, target, control, work, mode, batch_lod };
+    let run = Run { project: &project, target, control, work, mode, batch_lod, steady: requested == "steady-editor-exit" };
     let first = run.editor(false, steps)?;
     let mut disk = snapshot(&project)?;
     write(&work.join("after-exit.json"), &json!(disk))?;
     let output = work.join("editor-1");
+    let mut checked = None;
     if is_v1(mode) {
+        if run.steady {
+            let evidence = read(&output.join("growth.json"))?;
+            growth::verify(&evidence, &first)?;
+            steps.push(json!({"stage":"continuous_history","windows":evidence["windows"]}));
+        }
         if disk != before { return Err("三类草稿在未保存退出时改变了源资产".into()); }
         if mode == "game-exit" {
             let live = read(&output.join("live.json"))?;
@@ -220,6 +245,7 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
         let details = audit::audit(&output, mode, launch["pid"].as_u64().ok_or("缺少进程号")? as u32,
             launch["nonce"].as_str().ok_or("缺少本轮身份")?, &before, &disk)?;
         steps.push(json!({"stage":"transaction","audit":details}));
+        if requested == "interrupt-retry" { checked = Some(retry::exercise(&run, &details, &before, &disk, steps)?); }
     }
     let second = run.editor(true, steps)?;
     let final_disk = snapshot(&project)?;
@@ -228,6 +254,12 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
     let expected = if mode == "interrupt" { &before } else { &disk };
     if first["launch"]["pid"] == second["launch"]["pid"] || &final_disk != expected {
         return Err("未取得独立进程，或重开后的完整资产清单与预期不符".into());
+    }
+    if let Some(files) = checked {
+        // 已核阶段只准清理双侧凭据。即使内容相同，替换正式件也会更换文件号。
+        let actual = retry::inventory(&run)?;
+        write(&work.join("editor-2/after.json"), &json!(actual))?;
+        if actual != files { return Err("清理已核凭据时正式件发生变化".into()); }
     }
     let review = if is_v1(mode) { verify::drafts(&first, &second, mode, &before)? }
         else { verify::batch(&project, &first, &second, mode)? };

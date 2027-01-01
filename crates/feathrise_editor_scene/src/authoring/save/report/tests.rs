@@ -345,7 +345,33 @@ fn removed_source_is_a_conflict_and_the_other_source_is_unstarted() {
 #[test]
 fn failed_batch_distinguishes_replaced_conflicting_and_unstarted_rows() {
     let temp = super::super::tests::SaveTransactionTestDirectory::new();
+    assert!(rejected_second(&temp.path, || {}).rollback_complete());
+}
+
+#[cfg(windows)]
+#[test]
+fn recovery_report_distinguishes_old_files_from_a_blocked_stage() {
+    use feathrise_scene_save::authoring_transaction::{ensure_no_pending_writes, recover_interrupted_writes};
+    use std::os::windows::fs::OpenOptionsExt;
+    let temp = super::super::tests::SaveTransactionTestDirectory::new();
     let root = &temp.path;
+    let lock = std::cell::Cell::new(None);
+    let error = rejected_second(root, || {
+        let stage = std::fs::read_dir(root).unwrap().map(|item| item.unwrap().path())
+            .find(|p| p.to_string_lossy().ends_with("-1.stage")).unwrap();
+        // FILE_SHARE_READ，允许核对原字节，暂不允许删除这份夹具的暂存件。
+        lock.set(Some(std::fs::File::options().read(true).share_mode(1).open(stage).unwrap()));
+    });
+    assert_eq!(error.reload_asset_paths(), &["a.glb"]);
+    assert!(error.transaction().unwrap().unrestored_targets().is_empty());
+    assert!(ensure_no_pending_writes(root).is_err() && recover_interrupted_writes(root).is_err());
+    drop(lock);
+    assert_eq!(recover_interrupted_writes(root).unwrap(), 1);
+    assert!(ensure_no_pending_writes(root).is_ok());
+    assert!(error.rollback_complete() && error.transaction().unwrap().message().contains("清理"));
+}
+
+fn rejected_second(root: &std::path::Path, block: impl Fn()) -> DraftSaveError {
     let paths = ["a.glb", "b.glb", "c.glb"].map(|p| root.join(p));
     for path in &paths { std::fs::write(path, b"old").unwrap(); }
     let error = (feathrise_editor_scene_io::SCENE_IO.commit)(SaveBatch {
@@ -353,7 +379,10 @@ fn failed_batch_distinguishes_replaced_conflicting_and_unstarted_rows() {
         writes: paths.iter().map(|path| super::super::transaction::PreparedWrite::new(path.clone(), b"new".to_vec())).collect(),
         deletions: &[],
         access: None,
-        check_source: &|path| if path == paths[1] { Err("外部工具已修改来源".into()) } else { Ok(()) },
+        check_source: &|path| if path == paths[1] {
+            block();
+            Err("外部工具已修改来源".into())
+        } else { Ok(()) },
     }).unwrap_err();
     let mut files = paths.iter().map(|path| SaveFile::planned(
         scene_document(&SceneId::parse("MAP-report").unwrap(), None, 11, 5), path.clone(), "场景修改的源模型"
@@ -363,6 +392,7 @@ fn failed_batch_distinguishes_replaced_conflicting_and_unstarted_rows() {
         [SaveState::RolledBack, SaveState::Conflict, SaveState::Skipped]);
     assert!(files[1].detail.as_deref().unwrap().contains("外部工具"));
     for path in &paths { assert_eq!(std::fs::read(path).unwrap(), b"old"); }
+    error
 }
 
 #[test]

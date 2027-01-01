@@ -143,9 +143,11 @@ pub(super) fn drafts(first: &Value, second: &Value, mode: &str, before: &Hashes)
         }) {
         return Err("旧 JSON 场景来源不符或未在指定坐标追加一次摆放".into());
     }
-    if [pending, loaded].iter().any(|v| v["scene"]["scene_id"] != "M1-SAMPLE"
+    // 持续工况最后撤回第二个试验方块。首份草稿不变，多出的一条重做不得跨重开保留。
+    if pending["scene"]["redo_len"] != u64::from(first["launch"]["steady"] == true) || loaded["scene"]["redo_len"] != 0
+        || [pending, loaded].iter().any(|v| v["scene"]["scene_id"] != "M1-SAMPLE"
             || v["scene"]["same_session"] != true || v["scene"]["save_advanced"] != false
-            || v["scene"]["redo_len"] != 0 || v["glb"]["path"] != MODEL
+            || v["glb"]["path"] != MODEL
             || v["glb"]["same_document"] != true || v["glb"]["source_changed"] != false
             || v["glb"]["disk_sha256"] != original.as_str())
         || pending["adopted"] != json!({"scene":false,"glb":false,"text":false})
