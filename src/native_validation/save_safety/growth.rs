@@ -10,9 +10,9 @@ use feathrise_runtime::project::poll_camera_readiness;
 use serde_json::{Value, json};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-// 20 秒空闲对照两次、持续跨越 30 秒写入周期、10 轮各等两秒静止并取 6 秒稳定段，另留异步收口时间。
+// 首十轮曾遇显存与私有内存集中回落，后十轮继续观察同一会话。保留前后各 20 秒空闲对照。
 pub(super) const TIMEOUT: Duration = Duration::from_secs(360);
-const ROUNDS: u64 = 10;
+const ROUNDS: u64 = 20;
 const SECOND: [f32; 3] = [-5., 1., -2.];
 
 fn now_ms() -> u64 {
