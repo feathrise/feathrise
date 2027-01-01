@@ -49,6 +49,14 @@ enum Step {
     CopyForm,
     CopyReady,
     CopyOpen,
+    DeleteCopy,
+    DeleteRestore,
+    DeleteSelect,
+    DeleteContext,
+    DeleteMenu,
+    DeleteConfirm,
+    DeleteAdopt,
+    DeleteResult,
     CopyObject,
     CopySaved,
     Cube,
@@ -82,6 +90,8 @@ struct Plan {
     cube_probe: Option<cube::Probe>,
     child: Option<SceneId>,
     copy: Option<SceneId>,
+    delete_before: Option<Task<Result<Value, String>>>,
+    delete_log: Option<Instant>,
     pressed: Option<Entity>,
     creation_pointer: Option<(Entity, bool)>,
     save_before: u64,
@@ -110,6 +120,8 @@ pub(super) fn install(app: &mut App, directory: PathBuf, scenes: Option<ScenePai
         cube_probe,
         child,
         copy: None,
+        delete_before: None,
+        delete_log: None,
         pressed: None,
         creation_pointer: None,
         save_before: 0,
@@ -126,6 +138,11 @@ pub(super) fn install(app: &mut App, directory: PathBuf, scenes: Option<ScenePai
 
 impl Plan {
     fn go(&mut self, next: Step) {
+        if super::delete_only() {
+            eprintln!("FEATHRISE_SCENE_DELETE_VALIDATION {:?} elapsed_ms={} -> {next:?}",
+                self.step, self.since.elapsed().as_millis());
+            self.delete_log = None;
+        }
         self.step = next;
         self.since = Instant::now();
     }
@@ -306,9 +323,17 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
                 if observed.placement_count != 1 {
                     return Err("副本未载入实际保存的源立方体".into());
                 }
+                if super::delete_only() {
+                    plan.go(Step::DeleteCopy);
+                    return Ok(());
+                }
                 author::request_cuboid_at(world, copy, Vec3::new(3., 1., 0.))?;
                 plan.go(Step::CopyObject);
             }
+        }
+        Step::DeleteCopy | Step::DeleteRestore | Step::DeleteSelect | Step::DeleteContext
+        | Step::DeleteMenu | Step::DeleteConfirm | Step::DeleteAdopt | Step::DeleteResult => {
+            advance_deletion(world, plan, &observed)?;
         }
         Step::CopyObject if observed.placement_count == 2 && observed.dirty => {
             if standalone::project_close_snapshot(world).pending.is_none() {
@@ -554,6 +579,112 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
     Ok(())
 }
 
+/// 只在独占复制夹具里走真实标签、目录和二次确认。副本卸载由正式删除流程等待。
+fn advance_deletion(world: &mut World, plan: &mut Plan, observed: &author::Observation) -> Result<(), String> {
+    let source = plan.child.clone().ok_or("缺少删除专项原图")?;
+    let copy = plan.copy.clone().ok_or("缺少删除专项副本")?;
+    let source_ready = observed.current.as_ref() == Some(&source) && !observed.dirty
+        && observed.placement_count == 1 && author::source_restored(world, &source, &copy);
+    if plan.delete_log.is_none_or(|time| time.elapsed() >= Duration::from_secs(3)) {
+        let state = author::deletion_diagnostic(world, &copy);
+        eprintln!("FEATHRISE_SCENE_DELETE_VALIDATION {:?} elapsed_ms={} {state}",
+            plan.step, plan.since.elapsed().as_millis());
+        plan.proof["last_deletion_state"] = json!(state);
+        plan.delete_log = Some(Instant::now());
+    }
+    match plan.step {
+        Step::DeleteCopy => {
+            if !standalone::preview_ready_for(world, copy.as_str()) { return Ok(()); }
+            if plan.proof["before"].is_null() {
+                if plan.delete_before.is_none() {
+                    let assets = plan.directory.parent().ok_or("缺少本轮独占工作根")?.join("project/assets");
+                    let (source, copy) = (source.clone(), copy.clone());
+                    plan.delete_before = Some(IoTaskPool::get().spawn(async move {
+                        super::fixture::deletion_snapshot(&assets, &source, Some(&copy))
+                    }));
+                }
+                let Some(result) = plan.delete_before.as_mut().and_then(check_ready) else { return Ok(()) };
+                plan.delete_before = None;
+                plan.proof["before"] = result?;
+            }
+            let close = author::close_copy_button(world, &source, &copy)?;
+            if close.is_some() && deletion_capture(world, plan, "delete-copy")?
+                && click_creation(world, plan, close, MouseButton::Left)
+            {
+                plan.go(Step::DeleteRestore);
+            }
+        }
+        Step::DeleteRestore if source_ready => {
+            plan.proof["restored"] = json!({"source": observed.current, "placements": observed.placement_count,
+                "save_sequence": observed.save_sequence, "dirty": observed.dirty});
+            plan.go(Step::DeleteSelect);
+        }
+        Step::DeleteSelect | Step::DeleteContext => {
+            let selecting = plan.step == Step::DeleteSelect;
+            if !observed.directory_visible {
+                plan.pressed = click_text(world, "场景");
+            } else if observed.directory_ready && (selecting || observed.selected_source.as_ref() == Some(&copy)) {
+                let row = author::source_row(world, &copy)?;
+                let button = if selecting { MouseButton::Left } else { MouseButton::Right };
+                if click_creation(world, plan, row, button) {
+                    if !selecting { plan.proof["selected"] = json!(observed.selected_source); }
+                    plan.go(if selecting { Step::DeleteContext } else { Step::DeleteMenu });
+                }
+            }
+        }
+        Step::DeleteMenu if observed.directory_menu_active => {
+            let button = author::delete_copy_button(world, &copy, false)?;
+            if click_creation(world, plan, button, MouseButton::Left) {
+                plan.go(Step::DeleteConfirm);
+            }
+        }
+        Step::DeleteConfirm => {
+            let button = author::delete_copy_button(world, &copy, true)?;
+            if button.is_some() && deletion_capture(world, plan, "delete-confirm")?
+                && click_creation(world, plan, button, MouseButton::Left)
+            {
+                plan.go(Step::DeleteAdopt);
+            }
+        }
+        Step::DeleteAdopt => {
+            let receipt = author::deletion_receipt(world, &copy)?;
+            if (plan.capture.is_some() || receipt.is_none() && plan.since.elapsed() >= Duration::from_secs(2))
+                && !deletion_capture(world, plan, "delete-waiting")?
+            {
+                return Ok(());
+            }
+            let Some((ticket, status)) = receipt else { return Ok(()) };
+            if observed.directory_ready && observed.catalog.as_ref().is_some_and(|rows| rows.len() == 1 && rows[0].0 == source)
+                && author::source_row(world, &source)?.is_some() && author::source_row(world, &copy)?.is_none()
+                && source_ready
+            {
+                if plan.proof["restored"]["save_sequence"] != observed.save_sequence
+                {
+                    return Err("直接删除期间原图草稿或保存状态改变".into());
+                }
+                plan.proof["deleted"] = json!({"ticket":ticket,"status":status,"remaining":observed.current,
+                    "elapsed_ms":plan.since.elapsed().as_millis()});
+                plan.go(Step::DeleteResult);
+            }
+        }
+        Step::DeleteResult => {
+            if deletion_capture(world, plan, "delete-result")? {
+                plan.finish(None);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn deletion_capture(world: &mut World, plan: &mut Plan, name: &str) -> Result<bool, String> {
+    if plan.proof[name].is_null() {
+        let Some(capture) = capture_named(world, plan, name)? else { return Ok(false) };
+        plan.proof[name] = capture;
+    }
+    Ok(true)
+}
+
 #[derive(serde::Serialize)]
 struct PreviewFocus {
     author_hwnd: usize,
@@ -712,12 +843,8 @@ pub(super) fn visible(world: &World, entity: Entity) -> bool {
 }
 
 fn capture(world: &mut World, plan: &mut Plan) -> Result<Option<Value>, String> {
-    if let Some(receiver) = &plan.capture {
-        return match receiver.try_recv() {
-            Ok(result) => result.map(Some),
-            Err(async_channel::TryRecvError::Empty) => Ok(None),
-            Err(async_channel::TryRecvError::Closed) => Err("场景格式截图没有GPU回执".into()),
-        };
+    if plan.capture.is_some() {
+        return capture_named(world, plan, "scene-tree");
     }
     // 等真实树内容出现后再回读，避免只截到切换页签前的目录或加载遮罩。
     let mut labels = [false; 3];
@@ -734,11 +861,27 @@ fn capture(world: &mut World, plan: &mut Plan) -> Result<Option<Value>, String> 
     }
     if !labels.into_iter().all(|visible| visible)
         || !author::reference_row_visible(world, &plan.scenes().parent, if copy_only() { COPY } else { CHILD })
-        || plan.since.elapsed() < Duration::from_millis(300)
     {
         return Ok(None);
     }
-    let path = plan.directory.join("scene-tree.png");
+    capture_named(world, plan, "scene-tree")
+}
+
+fn capture_named(world: &mut World, plan: &mut Plan, name: &str) -> Result<Option<Value>, String> {
+    if let Some(receiver) = &plan.capture {
+        return match receiver.try_recv() {
+            Ok(result) => {
+                plan.capture = None;
+                result.map(Some)
+            }
+            Err(async_channel::TryRecvError::Empty) => Ok(None),
+            Err(async_channel::TryRecvError::Closed) => Err("场景格式截图没有GPU回执".into()),
+        };
+    }
+    if plan.since.elapsed() < Duration::from_millis(300) {
+        return Ok(None);
+    }
+    let path = plan.directory.join(format!("{name}.png"));
     let (sender, receiver) = async_channel::bounded(1);
     plan.capture = Some(receiver);
     world
@@ -754,16 +897,18 @@ fn capture(world: &mut World, plan: &mut Plan) -> Result<Option<Value>, String> 
                         if image.width() < 320 || image.height() < 240 {
                             return Err("场景格式截图尺寸无效".into());
                         }
-                        let proof = json!({"source":"Bevy ScreenshotCaptured","path":path,
-                    "width":image.width(),"height":image.height(),
-                    "sha256":Sha256::digest(pixels).iter().map(|byte| format!("{byte:02x}")).collect::<String>()});
+                        let width = image.width();
+                        let height = image.height();
+                        let sha256 = Sha256::digest(pixels).iter().map(|byte| format!("{byte:02x}")).collect::<String>();
                         image
                             .try_into_dynamic()
                             .map_err(|error| error.to_string())?
                             .to_rgb8()
-                            .save(path)
+                            .save(&path)
                             .map_err(|error| error.to_string())?;
-                        Ok(proof)
+                        let (png_sha256, _) = crate::build_artifacts::hash_file(&path, &Default::default())?;
+                        Ok(json!({"source":"Bevy ScreenshotCaptured","path":path, "width":width,
+                            "height":height, "sha256":sha256, "png_sha256":png_sha256}))
                     })();
                     let _ = sender.try_send(result);
                 })

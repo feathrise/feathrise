@@ -29,6 +29,8 @@ impl CloseTarget {
     pub(super) fn action_label(self, action: CloseAction) -> &'static str {
         match (self, action) {
             (_, CloseAction::Cancel) => "取消 (Esc)",
+            (_, CloseAction::Force) => "强制退出",
+            (_, CloseAction::ConfirmForce) => "确认强退",
             (Self::Project, CloseAction::Close) => "关闭工程",
             (Self::Project, CloseAction::Save) => "保存并关闭",
             (Self::Project, CloseAction::Discard) => "不保存并关闭",
@@ -54,6 +56,7 @@ pub(super) enum CloseStage {
     Idle,
     Inspecting,
     Confirm,
+    ConfirmForce,
     Waiting,
     Blocked,
     Saving,
@@ -112,8 +115,32 @@ impl NativeProjectCloseState {
         !self.documents.is_empty() || self.failed.is_some()
     }
 
+    /// 仅在退出整个编辑器受阻时显示。切工程或关工程不能借此取得退出许可。
+    fn can_offer_force(&self) -> bool {
+        self.target == CloseTarget::Editor && matches!(self.stage,
+            CloseStage::Waiting | CloseStage::Saving | CloseStage::Blocked | CloseStage::Draining)
+    }
+
+    pub(crate) fn confirming_force(&self) -> bool {
+        self.target == CloseTarget::Editor && self.stage == CloseStage::ConfirmForce
+    }
+
+    /// 作者已正常结束而主工作台仍在收尾时，沿用同一次退出许可，不再询问一次普通退出。
+    pub(crate) fn continue_editor_exit(&mut self) {
+        self.set_target(CloseTarget::Editor);
+        self.stage = CloseStage::Draining;
+        self.intent = Some(CloseAction::Close);
+        self.focus_cancel = true;
+        self.status = "正在退出编辑器，等待本次任务收口…".into();
+    }
+
     pub(super) fn action_visible(&self, action: CloseAction) -> bool {
+        if self.confirming_force() {
+            return matches!(action, CloseAction::ConfirmForce | CloseAction::Cancel);
+        }
         match action {
+            CloseAction::Force => self.can_offer_force(),
+            CloseAction::ConfirmForce => false,
             CloseAction::Close => !self.needs_save_decision(),
             CloseAction::Save | CloseAction::Discard => self.needs_save_decision(),
             CloseAction::Cancel => true,
@@ -122,8 +149,8 @@ impl NativeProjectCloseState {
 
     /// 展示和输入共用动作门，状态切换后不能消费刚隐藏按钮的迟到松开事件。
     pub(super) fn action_enabled(&self, action: CloseAction) -> bool {
-        action == CloseAction::Cancel
-            || self.stage == CloseStage::Confirm && self.action_visible(action)
+        self.action_visible(action) && (matches!(action, CloseAction::Cancel | CloseAction::Force | CloseAction::ConfirmForce)
+            || self.stage == CloseStage::Confirm)
     }
 
     pub(crate) fn hold(&mut self, reason: String) {

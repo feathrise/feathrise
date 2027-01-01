@@ -23,6 +23,7 @@ use std::{
 const ENV: &str = "FEATHRISE_SCENE_FORMAT_VALIDATION";
 const CUBE_ENV: &str = "FEATHRISE_CUBE_SAVE_WIREFRAME_VALIDATION";
 const COPY_ENV: &str = "FEATHRISE_SCENE_COPY_VALIDATION";
+const DELETE_ENV: &str = "FEATHRISE_SCENE_DELETE_VALIDATION";
 const OWNER: &str = ".scene-format-validation-owner.json";
 const PURPOSE: &str = "owned-new-scene-format";
 const PARENT: &str = "验收父场景";
@@ -77,6 +78,11 @@ pub(crate) fn preflight(project: &crate::project::Project) -> Result<Option<Owne
     if mode == "author" {
         fixture::verify_empty(project)?;
     }
+    if delete_only() && (mode != "author" || cube_only()
+        || project.context.asset_roots.first() != Some(&project.root.join("assets")))
+    {
+        return Err("直接删除专项只允许本轮独占空模板的作者进程和工程内资产根".into());
+    }
     let (saved, cube_probe) = if cube_only() {
         let disk = if mode == "reopen" { Some(fixture::verify_saved_cube(project)?) } else { None };
         (None, Some(cube::Probe::new(disk)))
@@ -93,7 +99,11 @@ fn cube_only() -> bool {
 }
 
 fn copy_only() -> bool {
-    !cube_only() && std::env::var(COPY_ENV).as_deref() == Ok("1")
+    !cube_only() && (delete_only() || std::env::var(COPY_ENV).as_deref() == Ok("1"))
+}
+
+fn delete_only() -> bool {
+    std::env::var(DELETE_ENV).as_deref() == Ok("1")
 }
 
 impl OwnedFixture {

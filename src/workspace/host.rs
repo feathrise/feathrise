@@ -473,11 +473,24 @@ pub(super) fn request_app_exit(host: &mut Host, world: &mut World) {
     host.notice("正在退出编辑器，等待当前工程和本次任务收口…");
 }
 
+/// 强退只处理本工作台尚未交给用户的候选。活动作者必须已经自行退出。
+fn force_host_exit(host: &mut Host) -> ! {
+    debug_assert!(host.current.is_none());
+    for author in [host.candidate.as_mut(), host.retiring.as_mut().map(|(author, _)| author)].into_iter().flatten() {
+        // 持有原 Child，不枚举进程、不影响其他编辑器或用户在外部启动的程序。
+        let _ = author.child.kill();
+    }
+    crate::native_project_close::force_exit_now();
+}
+
 pub(super) fn poll_empty_exit(host: &mut Host, world: &mut World) {
     if host.current.is_some() { return; } // 有作者时沿用带目标的子进程协议，不叠加第二个父确认层。
     let active = world.get_resource::<NativeProjectCloseState>()
         .is_some_and(|state| state.target() == CloseTarget::Editor && state.active());
     if !active { return; }
+    if crate::native_project_close::take_force_exit(world) {
+        force_host_exit(host);
+    }
     if crate::native_project_close::authorize_exit(world, false) {
         if !host.exit_app {
             upgrade_to_editor_exit(&mut host.exit_app, &mut host.close_sent);
@@ -500,6 +513,13 @@ pub(super) fn poll_empty_exit(host: &mut Host, world: &mut World) {
 }
 
 pub(super) fn finish_app_exit(host: &mut Host, world: &mut World) {
+    if host.exit_app && host.current.is_none()
+        && let Some(mut state) = world.get_resource_mut::<NativeProjectCloseState>()
+    {
+        // 子作者结束后，主工作台的后台任务仍可能未完成。此时沿用同一退出框和取消入口。
+        if !state.active() { state.continue_editor_exit(); }
+        if state.confirming_force() { return; }
+    }
     // 无工程必须先通过同一确认取得exit_app；后台线程、候选和设置写者继续沿原有非阻塞门收口。
     if host.exit_app && host.current.is_none() && !host.busy()
         && crate::native_plugins::management::ready_to_exit(world) {
@@ -751,6 +771,12 @@ fn poll_candidate_exit(host: &mut Host, parent: usize) {
     }
 }
 
+// 只信任当前作者的真实退出码，且必须已经把本次整应用退出请求送达。
+fn forced_editor_exit(host: &Host, status: std::process::ExitStatus) -> bool {
+    host.exit_app && host.want_close && host.close_sent
+        && status.code() == Some(crate::native_project_close::FORCE_EXIT_CODE)
+}
+
 fn poll_processes(host: &mut Host, world: &mut World, parent: usize) {
     if host
         .retiring
@@ -775,6 +801,7 @@ fn poll_processes(host: &mut Host, world: &mut World, parent: usize) {
         .map(|current| current.child.try_wait());
     if let Some(Ok(Some(status))) = ended {
         host.current = None;
+        if forced_editor_exit(host, status) { force_host_exit(host); }
         host.want_close = false;
         host.close_sent = false;
         host.changed = true;

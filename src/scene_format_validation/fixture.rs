@@ -52,6 +52,9 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
 }
 
 fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String> {
+    if super::delete_only() && cube_only() {
+        return Err("直接删除与立方体专项不能同时启动".into());
+    }
     let root = crate::project_template::create_with_control(
         &work.join("project"),
         &std::env::var("FEATHRISE_VALIDATION_PROJECT_NAME").unwrap_or_else(|_| "场景格式验收".into()),
@@ -67,7 +70,7 @@ fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String>
     if cube_only() {
         // 立方体和碰撞专项都要展开网格、点选图元，夹具从完整树开始。
         launch["scene_tree"] = json!({"compact":false});
-    } else {
+    } else if !super::delete_only() {
         enable_runtime_validation(&project)?;
     }
     write_json_new(&project.context.ensure_launch_settings_file()?, &launch)?;
@@ -79,10 +82,34 @@ fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String>
     if cube_only() {
         return exercise_cube(work, target, &project, proof);
     }
-    if copy_only() {
+    if super::delete_only() {
+        proof["scope"] = json!("editor-3d-close-and-delete-copy");
+    } else if copy_only() {
         proof["scope"] = json!("editor-3d-independent-scene-copy");
     }
-    proof["author"] = run_editor(work, target, &project, "author", 600)?;
+    proof["author"] = run_editor(work, target, &project, "author", 600).or_else(|error| {
+        if let Ok(window) = read_json(&work.join("author").join(WINDOW_REPORT)) {
+            proof["author"] = window;
+        }
+        Err(error)
+    })?;
+    if super::delete_only() {
+        // 本轮只验关闭副本与删除，退出后用磁盘实物复核目录，不启动导出和试玩。
+        let assets = &project.context.asset_roots[0];
+        let author = &proof["author"];
+        let source = serde_json::from_value(author["copy"]["source"].clone()).map_err(|e| e.to_string())?;
+        let after = deletion_snapshot(assets, &source, None)?;
+        let before = &author["before"];
+        let removed = assets.join(before["copy"]["folder"].as_str().ok_or("删除前缺少副本目录")?);
+        if before["copy"]["id"] != author["copy"]["destination"]
+            || before["source"] != after["source"] || before["files"] != after["files"]
+            || !matches!(fs::symlink_metadata(&removed), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+        {
+            return Err("直接删除后源场景登记或文件改变，或副本目录仍在".into());
+        }
+        proof["disk"] = after;
+        return Ok(());
+    }
     let (scenes, saved) = verify_saved(&project)?;
     if proof["author"]["startup_save_completed"] != true
         || proof["author"]["child_save_sequence"].as_u64().unwrap_or(0) == 0
@@ -194,6 +221,52 @@ pub(super) fn verify_empty(project: &Project) -> Result<(), String> {
 fn read_asset<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> {
     serde_json::from_value(read_json(path)?)
         .map_err(|error| format!("读取场景文件 {} 失败：{error}", path.display()))
+}
+
+/// 关闭前在后台冻结原图，作者退出后从磁盘重算。大场景也只逐文件流式读取。
+pub(super) fn deletion_snapshot(assets: &Path, source: &SceneId, copy: Option<&SceneId>) -> Result<Value, String> {
+    use std::os::windows::fs::MetadataExt;
+
+    let catalog: SceneCatalogAsset = read_asset(&assets.join(SCENE_CATALOG_ASSET_PATH))?;
+    let entry = |id: &SceneId| -> Result<&SceneCatalogEntry, String> {
+        let entry = catalog.scenes.iter().find(|entry| &entry.id == id).ok_or("本轮场景未登记")?;
+        entry.validate_asset_paths()?;
+        let directory = assets.join(&entry.folder);
+        if directory.parent() != Some(assets.join("scenes").as_path())
+            || directory.canonicalize().map_err(|e| e.to_string())? != directory
+            || !assets.join(entry.manifest_path()).is_file() || !assets.join(entry.placements_path()).is_file()
+        {
+            return Err(format!("场景 {id} 未在本轮工程内完整落盘"));
+        }
+        Ok(entry)
+    };
+    let source = entry(source)?;
+    let copy = copy.map(entry).transpose()?;
+    if catalog.schema_version != SCENE_SCHEMA_VERSION || catalog.scenes.len() != 1 + copy.is_some() as usize
+        || copy.is_some_and(|c| c.id == source.id || c.folder.eq_ignore_ascii_case(&source.folder))
+    {
+        return Err("直接删除专项的原图、副本身份或目录范围不符".into());
+    }
+    let root = assets.join(&source.folder);
+    let mut pending = vec![root.clone()];
+    let mut files = std::collections::BTreeMap::new();
+    let control = BuildControl::default();
+    while let Some(dir) = pending.pop() {
+        for item in fs::read_dir(dir).map_err(|e| e.to_string())? {
+            let item = item.map_err(|e| e.to_string())?;
+            let meta = item.metadata().map_err(|e| e.to_string())?;
+            let path = item.path();
+            if meta.file_attributes() & 0x400 != 0 {
+                return Err("原图私有目录含重解析点".into());
+            } else if meta.is_dir() {
+                pending.push(path);
+            } else {
+                let name = path.strip_prefix(&root).map_err(|e| e.to_string())?.to_owned();
+                files.insert(name, crate::build_artifacts::hash_file(&path, &control)?);
+            }
+        }
+    }
+    Ok(json!({"source":source, "copy":copy, "files":files}))
 }
 
 fn find_scene<'a>(
@@ -365,6 +438,8 @@ fn run_editor(
     }
     if cube_only() {
         command.env(CUBE_ENV, "1");
+    } else if super::delete_only() {
+        command.env(super::DELETE_ENV, "1");
     } else if copy_only() {
         command.env(COPY_ENV, "1");
     }
@@ -394,6 +469,17 @@ fn run_editor(
         let names: &[_] = if mode == "author" { &[cube::BEFORE, cube::AFTER] } else { &[cube::REOPENED] };
         for &name in names {
             verify_png(&directory.join(format!("{name}.png")), &window["cuboid"][name])?;
+        }
+    } else if super::delete_only() {
+        for name in ["delete-copy", "delete-confirm", "delete-result"] {
+            let path = directory.join(format!("{name}.png"));
+            let capture = &window[name];
+            verify_png(&path, capture)?;
+            if capture["path"] != json!(path)
+                || capture["png_sha256"] != crate::build_artifacts::hash_file(&path, &BuildControl::default())?.0
+            {
+                return Err(format!("本轮截图 {name} 路径或内容已改变"));
+            }
         }
     } else {
         verify_png(&directory.join("scene-tree.png"), &window["screenshot"])?;

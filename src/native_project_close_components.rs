@@ -6,6 +6,9 @@ use bevy::prelude::*;
 pub(super) enum CloseAction {
     /// 仅在工程干净时确认当前关闭目标，不包含保存或放弃任何草稿的授权。
     Close,
+    /// 第一次只显示风险。最终授权用另一个按钮实体，不能复用按下或松开。
+    Force,
+    ConfirmForce,
     Save,
     Discard,
     Cancel,

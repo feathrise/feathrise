@@ -42,6 +42,76 @@ fn controls(app: &mut App) -> Entity {
 }
 
 #[test]
+fn deletion_receipts_show_the_reason_and_keep_the_original_scene_in_english() {
+    use crate::types::{EditorStatusOperation, EditorStatusTarget};
+    let mut app = app();
+    app.insert_resource(feathrise_editor_ui::localization::EditorLocale::English);
+    app.world_mut().resource_mut::<EditorStatusBarState>().popup_open = true;
+    let target = EditorStatusTarget::new("SCENE-copy", "1 副本");
+    for (kind, message, expected) in [
+        (EditorStatusKind::Error, "目标场景仍在使用，未删除文件。请关闭目标场景后重试", "Scene still in use"),
+        (EditorStatusKind::Success, "场景“1 副本” [SCENE-copy]已直接删除；文件不可恢复", "Permanently deleted"),
+    ] {
+        let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+        editor.status = message.into();
+        editor.record_operation_result(EditorStatusOperation::SceneDelete, &target, kind);
+        app.update();
+        let state = app.world().resource::<EditorStatusBarState>();
+        assert!(state.summary.starts_with(expected), "{}", state.summary);
+        assert!(state.detail.contains(expected) && state.detail.contains("1 副本") && state.detail.contains("SCENE-copy"), "{}", state.detail);
+        assert!(!state.detail.contains(message));
+    }
+}
+
+#[test]
+fn pending_scene_deletion_shows_one_task_in_the_confirmed_mode() {
+    use crate::resources::SceneDeletionTask;
+    use crate::types::{SceneDeletionMode, SceneDeletionPlan, SceneDeletionRequest};
+    use feathrise_editor_ui::localization::EditorLocale::{Chinese, English};
+    let mut app = app();
+    let copy = feathrise_scene_content::SceneId::parse("SCENE-copy").unwrap();
+    for (mode, caption) in [(SceneDeletionMode::Permanent, "Delete permanently"), (SceneDeletionMode::Recycle, "Move to Trash")] {
+        let plan = SceneDeletionPlan {
+            safe_active_scene_id: app.world().resource::<SceneEditorState>().selected_scene_id.clone(),
+            mode,
+            request: SceneDeletionRequest { scene_id: copy.clone(), display_name: "1 副本".into(), folder: format!("scenes/{copy}") },
+        };
+        app.insert_resource(SceneDeletionTask { pending_start: Some(plan), ..default() });
+        for locale in [Chinese, English] {
+            app.insert_resource(locale);
+            app.update();
+            let state = app.world().resource::<EditorStatusBarState>();
+            assert_eq!(state.phase, StatusPhase::Working);
+            let expected = if locale == Chinese {
+                format!("{} · 正在检查场景“1 副本” [{copy}]", mode.label())
+            } else {
+                format!("{caption} · Checking “1 副本” [{copy}]")
+            };
+            assert_eq!(state.task, expected);
+            assert_eq!(state.task_summary.as_deref(), Some(format!("{} · 1 副本", locale.editor_label(mode.label())).as_str()));
+        }
+    }
+    // 已受理的文件任务即使关闭浏览窗也会继续，删除短名不能挡住它的进度。
+    use crate::ui::file_manager::FileManagerState;
+    use feathrise_editor_project_browser_model::file_operations::{FileOperationProgress, FileOperationSnapshot};
+    let mut files = FileManagerState::default();
+    files.snapshot = Some(FileOperationSnapshot {
+        active: Some(FileOperationProgress {
+            id: 1, context: files.context, label: "复制".into(), completed: 1, bytes: 16,
+            current: None, cancel_requested: false,
+        }),
+        ..default()
+    });
+    let progress = files.progress_text(English).unwrap();
+    app.insert_resource(files);
+    app.world_mut().resource_mut::<EditorStatusBarState>().popup_open = true;
+    app.update();
+    let state = app.world().resource::<EditorStatusBarState>();
+    assert!(state.task_summary.is_none() && state.task.starts_with(&progress));
+    assert!(state.detail.contains(&progress) && state.detail.contains(copy.as_str()));
+}
+
+#[test]
 fn placement_copy_translates_long_receipts_before_shortening_the_summary() {
     use feathrise_editor_ui::localization::EditorLocale::{Chinese, English};
     let mut app = app();

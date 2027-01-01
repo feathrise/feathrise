@@ -199,6 +199,18 @@ impl StatusInputs<'_> {
         ]
     }
 
+    /// 单行栏只放已确认的动作和名称；完整 ID 与并行任务保留在详情里。
+    pub(super) fn removal_caption(&self, locale: feathrise_editor_ui::localization::EditorLocale) -> Option<String> {
+        let deletion = self.deletion.as_deref()?;
+        let (action, name) = if let Some(plan) = &deletion.pending_start {
+            (plan.mode.label(), plan.request.display_name.as_str())
+        } else {
+            deletion.task.as_ref()?;
+            ("删除场景", deletion.feedback_target.as_ref()?.label.as_ref())
+        };
+        Some(format!("{} · {name}", locale.editor_label(action)))
+    }
+
     pub(super) fn task(&self, entries: &[RuntimeEntry<'_>; 5]) -> String {
         let mut task = if self.session.as_ref().is_some_and(|session| session.saving) {
             "保存中".into()
@@ -226,16 +238,16 @@ impl StatusInputs<'_> {
                     || "新建场景".into(),
                     |target| format!("新建场景“{}” · 后台处理中", target.label),
                 )
-        } else if self
-            .deletion
-            .as_ref()
-            .is_some_and(|state| state.task.is_some() || state.pending_start.is_some())
+        } else if let Some(plan) = self.deletion.as_ref().and_then(|state| state.pending_start.as_ref()) {
+            // 确认后的检查和文件事务共用一个任务位置，不能再拼接一条默认的回收任务。
+            format!("{} · 正在检查场景“{}” [{}]", plan.mode.label(), plan.request.display_name, plan.request.scene_id)
+        } else if self.deletion.as_ref().is_some_and(|state| state.task.is_some())
         {
             self.deletion
                 .as_ref()
                 .and_then(|state| state.feedback_target.as_ref())
                 .map_or_else(
-                    || "回收场景".into(),
+                    || "正在处理场景删除请求".into(),
                     |target| format!("删除场景“{}” [{}] · 后台处理中", target.label, target.id),
                 )
         } else if self.editor.save_requested {
@@ -260,19 +272,6 @@ impl StatusInputs<'_> {
         }
         if let Some(request) = self.creation.as_ref().and_then(|state| state.copy_after_save.as_ref()) {
             append_task(&mut task, &format!("复制场景“{}” · 等待源场景保存", request.name));
-        }
-        if let Some(plan) = self
-            .deletion
-            .as_ref()
-            .and_then(|state| state.pending_start.as_ref())
-        {
-            append_task(
-                &mut task,
-                &format!(
-                    "删除场景“{}” [{}] · 等待安全回收校验",
-                    plan.request.display_name, plan.request.scene_id
-                ),
-            );
         }
         // 至多三项独立保存同时进行；全部阶段进入详情，不扫描预设标签或目录内容。
         for preset in [

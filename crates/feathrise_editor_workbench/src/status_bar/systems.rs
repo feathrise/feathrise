@@ -224,7 +224,9 @@ pub fn sync_presentation(suppressed: bool, loading: bool, params: StatusPresenta
     let full_context = width >= 700.0;
     let locale = locale.as_deref().copied().unwrap_or_default();
     let file_notice = locale.editor_notice(&state.file_notice);
-    let task = if state.task.is_empty() { file_notice.as_ref() } else { state.task.as_str() };
+    let task = state.task_summary.as_deref().unwrap_or_else(|| {
+        if state.task.is_empty() { file_notice.as_ref() } else { state.task.as_str() }
+    });
     for (role, mut text, mut color, mut node) in &mut texts {
         let (value, tint, show) = match role.0 {
             StatusTextRole::Phase => (state.phase.label(), phase_color(state.phase), true),

@@ -124,7 +124,11 @@ pub(super) fn observe_status(
             .iter()
             .flatten()
             .max_by_key(|notice| (notice.kind == EditorStatusKind::Error, notice.sequence))
-            .map(|notice| (notice.kind, notice.detail.clone()))
+            .map(|notice| {
+                // 删除被拒时，先显示原因，避免窄栏只剩“删除场景”和名称。
+                let text = if notice.operation == EditorStatusOperation::SceneDelete { &notice.status_text } else { &notice.detail };
+                (notice.kind, text.clone())
+            })
     });
     let locale_changed = locale.as_ref().is_some_and(|locale| locale.is_changed());
     let locale = locale.as_deref().copied().unwrap_or_default();
@@ -132,6 +136,7 @@ pub(super) fn observe_status(
     // 文件进度放在任务文字前面，窄窗裁切时仍先看到当前文件操作。
     let separator = if locale == feathrise_editor_ui::localization::EditorLocale::English { " · " } else { "；" };
     let mut task = inputs.files.as_deref().and_then(|files| files.progress_text(locale)).unwrap_or_default();
+    let has_file_progress = !task.is_empty();
     if !editor_task.is_empty() {
         if !task.is_empty() { task.push_str(separator); }
         task.push_str(&locale.editor_notice(&editor_task));
@@ -206,7 +211,8 @@ pub(super) fn observe_status(
     {
         summary(failure.summary)
     } else {
-        state.retained.as_ref().map_or_else(|| state.observed_summary.clone(), |(_, detail)| summary(detail))
+        state.retained.as_ref().filter(|(_, detail)| detail.as_ref() != editor.status)
+            .map_or_else(|| state.observed_summary.clone(), |(_, detail)| summary(detail))
     };
     if state.phase != phase {
         state.phase = phase;
@@ -214,7 +220,8 @@ pub(super) fn observe_status(
     if state.summary != short {
         state.summary = short;
     }
-    if state.task != task {
+    if state.task != task || locale_changed {
+        state.task_summary = if has_file_progress { None } else { inputs.removal_caption(locale) };
         state.task = task;
         state.detail_dirty = true;
     }
@@ -267,7 +274,19 @@ pub(super) fn observe_status(
         }
         // 保留通知和确认阅读后的最近回执共用翻译。只在展开详情时投影，不改写原始错误。
         let append_receipt = |out: &mut String, receipt: &crate::types::EditorStatusResult| {
-            if receipt.operation == EditorStatusOperation::SceneSave && receipt.kind == EditorStatusKind::Error {
+            if receipt.operation == EditorStatusOperation::SceneDelete {
+                // 成功正文已有对象和 ID。拒绝原因另配冻结目标，不能引用现在选中的场景。
+                if receipt.kind != EditorStatusKind::Success {
+                    out.push_str(locale.editor_label(receipt.operation.label()));
+                    let target = &receipt.target;
+                    if !target.id.is_empty() {
+                        out.push_str(&format!(" “{}”", target.label));
+                        if target.label != target.id { out.push_str(&format!(" [{}]", target.id)); }
+                    }
+                    out.push('\n');
+                }
+                out.push_str(&locale.editor_notice(&receipt.status_text));
+            } else if receipt.operation == EditorStatusOperation::SceneSave && receipt.kind == EditorStatusKind::Error {
                 out.push_str(&locale.editor_notice(&receipt.detail));
             } else {
                 out.push_str(&receipt.detail);

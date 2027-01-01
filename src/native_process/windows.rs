@@ -22,11 +22,11 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::{HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT},
+    Foundation::{HANDLE_FLAG_INHERIT, SetHandleInformation, WAIT_OBJECT_0, WAIT_TIMEOUT},
     Security::SECURITY_ATTRIBUTES,
     System::{
         JobObjects::{
-            AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
             JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
             JobObjectBasicAccountingInformation, JobObjectExtendedLimitInformation,
             QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
@@ -36,7 +36,7 @@ use windows_sys::Win32::{
             CREATE_NO_WINDOW, CREATE_SUSPENDED, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, DeleteProcThreadAttributeList,
             EXTENDED_STARTUPINFO_PRESENT, GetExitCodeProcess, InitializeProcThreadAttributeList,
             LPPROC_THREAD_ATTRIBUTE_LIST, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
-            ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW, TerminateProcess,
+            PROC_THREAD_ATTRIBUTE_JOB_LIST, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
             UpdateProcThreadAttribute, WaitForSingleObject,
         },
     },
@@ -210,20 +210,19 @@ impl JobProcess {
         // 命令行必须保留调用名，不能把 cargo fetch 变成 rustup fetch。
         let invoked = command_options.map(Command::get_program).unwrap_or(exe.as_os_str());
         let mut command = command_line(invoked, &child_args)?;
+        // 创建时原子加入本次 Job。强退会跳过析构，不能留下已创建但还没入组的挂起进程。
+        // Job 只参与创建属性，绝不放进子进程可继承的句柄白名单。
+        let jobs = [job.as_raw_handle()];
         let mut attributes = AttributeList::new()?;
-        if unsafe {
-            UpdateProcThreadAttribute(
-                attributes.pointer(),
-                0,
-                PROC_THREAD_ATTRIBUTE_HANDLE_LIST as usize,
-                inherited.as_ptr().cast(),
-                inherited.len() * size_of::<HANDLE>(),
-                null_mut(),
-                null(),
-            )
-        } == 0
+        for (key, handles) in [(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, inherited.as_slice()),
+            (PROC_THREAD_ATTRIBUTE_JOB_LIST, jobs.as_slice())]
         {
-            return Err(win_error("UpdateProcThreadAttribute(HANDLE_LIST)").into());
+            if unsafe {
+                UpdateProcThreadAttribute(attributes.pointer(), 0, key as usize, handles.as_ptr().cast(),
+                    std::mem::size_of_val(handles), null_mut(), null())
+            } == 0 {
+                return Err(win_error(&format!("UpdateProcThreadAttribute({key})")).into());
+            }
         }
         let mut startup = STARTUPINFOEXW::default();
         startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
@@ -255,13 +254,9 @@ impl JobProcess {
         }
         let process = unsafe { OwnedHandle::from_raw_handle(information.hProcess) };
         let thread = unsafe { OwnedHandle::from_raw_handle(information.hThread) };
-        if unsafe { AssignProcessToJobObject(job.as_raw_handle(), process.as_raw_handle()) } == 0 {
-            let error = win_error("AssignProcessToJobObject");
-            return Err(abort_start(&job, &process, false, error));
-        }
         if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
             let error = win_error("ResumeThread");
-            return Err(abort_start(&job, &process, true, error));
+            return Err(abort_start(&job, &process, error));
         }
         // 创建线程、白名单缓冲及子端在返回时关闭。父端不可继承，其他子进程不会
         // 延长本次管道/Job 的生命周期；返回后唯一 worker 拥有本次完整进程边界。
@@ -359,6 +354,7 @@ impl JobProcess {
 /// 已接管的两个句柄。不得把其他打开文件、标准流或借用的句柄传给本函数。
 #[cfg(test)] // 仅测试夹具把宿主自身作为子端启动；真实工程子端由 SDK 接管管道。
 pub unsafe fn child_channels(read: usize, write: usize) -> Result<(File, File), String> {
+    use windows_sys::Win32::Foundation::HANDLE;
     if read == 0 || write == 0 || read == usize::MAX || write == usize::MAX || read == write {
         return Err("专用控制管道需要两个有效且不同的继承句柄".into());
     }
@@ -407,7 +403,8 @@ struct AttributeList {
 impl AttributeList {
     fn new() -> Result<Self, String> {
         let mut bytes = 0;
-        unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &mut bytes) };
+        const COUNT: u32 = 2; // HANDLE_LIST 与 JOB_LIST
+        unsafe { InitializeProcThreadAttributeList(null_mut(), COUNT, 0, &mut bytes) };
         if bytes == 0 {
             return Err(win_error("InitializeProcThreadAttributeList(size)"));
         }
@@ -415,7 +412,7 @@ impl AttributeList {
             storage: vec![0; bytes.div_ceil(size_of::<usize>())],
             initialized: false,
         };
-        if unsafe { InitializeProcThreadAttributeList(value.pointer(), 1, 0, &mut bytes) } == 0 {
+        if unsafe { InitializeProcThreadAttributeList(value.pointer(), COUNT, 0, &mut bytes) } == 0 {
             // 初始化失败时不可调用 Delete；此处只让原始存储自然释放。
             return Err(win_error("InitializeProcThreadAttributeList"));
         }
@@ -436,21 +433,9 @@ impl Drop for AttributeList {
     }
 }
 
-fn abort_start(
-    job: &OwnedHandle,
-    process: &OwnedHandle,
-    assigned: bool,
-    mut error: String,
-) -> SpawnFailure {
-    // Assign 失败时仍是本次 CreateProcess 返回的挂起根，只对该精确句柄终止。
-    // 入 Job 后则经 Job 收口。此函数只在后台 spawn 失败分支有限等待。
-    let terminated = unsafe {
-        if assigned {
-            TerminateJobObject(job.as_raw_handle(), 1)
-        } else {
-            TerminateProcess(process.as_raw_handle(), 1)
-        }
-    };
+fn abort_start(job: &OwnedHandle, process: &OwnedHandle, mut error: String) -> SpawnFailure {
+    // 创建成功就已经入组。恢复线程失败时仍须在后台确认整个 Job 已经收口。
+    let terminated = unsafe { TerminateJobObject(job.as_raw_handle(), 1) };
     if terminated == 0 {
         error.push_str(&format!(
             "；启动失败收口请求失败：{}",
@@ -469,18 +454,16 @@ fn abort_start(
             error.push_str(&format!("；{}", win_error("等待启动失败根进程")));
         }
     }
-    if assigned {
-        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
-        if unsafe { QueryInformationJobObject(job.as_raw_handle(), JobObjectBasicAccountingInformation,
-            (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
-            size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, null_mut()) } == 0
-        {
-            cleanup_unconfirmed = true;
-            error.push_str(&format!("；{}", win_error("确认启动失败Job收口")));
-        } else if accounting.ActiveProcesses != 0 {
-            cleanup_unconfirmed = true;
-            error.push_str(&format!("；启动失败Job仍有{}个进程，未确认收口", accounting.ActiveProcesses));
-        }
+    let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    if unsafe { QueryInformationJobObject(job.as_raw_handle(), JobObjectBasicAccountingInformation,
+        (&mut accounting as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+        size_of::<JOBOBJECT_BASIC_ACCOUNTING_INFORMATION>() as u32, null_mut()) } == 0
+    {
+        cleanup_unconfirmed = true;
+        error.push_str(&format!("；{}", win_error("确认启动失败Job收口")));
+    } else if accounting.ActiveProcesses != 0 {
+        cleanup_unconfirmed = true;
+        error.push_str(&format!("；启动失败Job仍有{}个进程，未确认收口", accounting.ActiveProcesses));
     }
     SpawnFailure { message: error, cleanup_unconfirmed, rust_tool_missing: false }
 }

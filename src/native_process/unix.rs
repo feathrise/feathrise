@@ -9,7 +9,7 @@ use std::{
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::Mutex,
+    sync::{Arc, Mutex, Weak},
 };
 
 #[derive(Debug)]
@@ -34,7 +34,7 @@ impl From<&str> for SpawnFailure {
 
 /// 根进程在 exec 前建立独立组；所有停止都针对本次拥有的组，不接触宿主所属组。
 pub struct JobProcess {
-    child: Mutex<ProcessState>,
+    child: Arc<Mutex<ProcessState>>,
     pid: u32,
     // 根进程退出后仍需排空同组后代；确认组为空后永久撤销信号权限，避免 PGID 复用。
     drained: std::sync::atomic::AtomicBool,
@@ -44,6 +44,22 @@ struct ProcessState {
     child: Option<Child>,
     exit: Option<u32>,
     signaled: bool,
+}
+
+// 强退跳过 Drop。只弱持有本进程创建的原任务，不延长子进程寿命，也不另存可复用的 PGID。
+type OwnedGroups = Mutex<Option<Vec<Weak<Mutex<ProcessState>>>>>;
+static OWNED: OwnedGroups = Mutex::new(Some(Vec::new()));
+
+pub(crate) fn terminate_owned_for_exit() {
+    terminate_registered(&OWNED);
+}
+
+fn terminate_registered(owned: &OwnedGroups) {
+    let groups = owned.lock().unwrap_or_else(|e| e.into_inner()).take();
+    for group in groups.unwrap_or_default().iter().filter_map(Weak::upgrade) {
+        // 只发停止信号。单个任务的错误不能阻止其他已登记组收口。
+        let _ = JobProcess::terminate_group(&group);
+    }
 }
 
 impl JobProcess {
@@ -127,24 +143,26 @@ impl JobProcess {
     }
 
     pub fn terminate(&self) -> Result<(), String> {
-        let mut state = self
-            .child
+        Self::terminate_group(&self.child)
+    }
+
+    fn terminate_group(group: &Mutex<ProcessState>) -> Result<(), String> {
+        let mut state = group
             .lock()
             .map_err(|_| "原生子进程锁已损坏".to_owned())?;
         if state.signaled {
             return Ok(());
         }
-        let result = unsafe { libc::kill(-(self.pid as libc::pid_t), libc::SIGKILL) };
+        let Some(child) = state.child.as_mut() else { return Ok(()) };
+        let result = unsafe { libc::kill(-(child.id() as libc::pid_t), libc::SIGKILL) };
         let error = std::io::Error::last_os_error();
         if result != 0 && error.raw_os_error() != Some(libc::ESRCH) {
             return Err(format!("无法结束本次原生进程组：{error}"));
         }
         // 根若主动改变组，仍精确结束这个尚未reap的直属Child；不能按名称追踪已逃逸其他会话。
-        if let Some(child) = state.child.as_mut() {
-            if let Err(error) = child.kill() {
-                if error.raw_os_error() != Some(libc::ESRCH) {
-                    return Err(format!("无法结束本次原生根进程：{error}"));
-                }
+        if let Err(error) = child.kill() {
+            if error.raw_os_error() != Some(libc::ESRCH) {
+                return Err(format!("无法结束本次原生根进程：{error}"));
             }
         }
         state.signaled = true;
@@ -177,11 +195,8 @@ impl Drop for JobProcess {
     fn drop(&mut self) {
         // 发出回收保障但不在 UI 线程 wait；调用者仍须按 active_processes 确认正式收口。
         let _ = self.terminate();
-        let state = self
-            .child
-            .get_mut()
-            .unwrap_or_else(|error| error.into_inner());
-        if let Some(mut child) = state.child.take() {
+        let child = self.child.lock().unwrap_or_else(|error| error.into_inner()).child.take();
+        if let Some(mut child) = child {
             std::thread::spawn(move || {
                 let _ = child.wait();
             });
@@ -284,20 +299,31 @@ fn spawn_inner(options: &Command, dedicated: bool) -> Result<Spawned, SpawnFailu
             });
         }
     }
+    // exec 可能阻塞。强退只拿短登记锁，不能等待工具启动或持锁回收子进程。
+    if OWNED.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+        return Err("正在强制退出编辑器".into());
+    }
     let child = command
         .spawn()
         .map_err(|error| format!("无法启动原生工具：{error}"))?;
-    let pid = child.id();
+    let process = JobProcess {
+        pid: child.id(),
+        child: Arc::new(Mutex::new(ProcessState {
+            child: Some(child),
+            exit: None,
+            signaled: false,
+        })),
+        drained: false.into(),
+    };
+    {
+        // 若在启动期间已经开始强退，返回时由原 JobProcess::drop 精确结束未交出的组。
+        let mut owned = OWNED.lock().unwrap_or_else(|e| e.into_inner());
+        let groups = owned.as_mut().ok_or("正在强制退出编辑器")?;
+        groups.retain(|group| group.strong_count() != 0);
+        groups.push(Arc::downgrade(&process.child));
+    }
     Ok((
-        JobProcess {
-            child: Mutex::new(ProcessState {
-                child: Some(child),
-                exit: None,
-                signaled: false,
-            }),
-            pid,
-            drained: false.into(),
-        },
+        process,
         File::from(parent_input),
         File::from(parent_output),
         File::from(parent_errors),
@@ -365,6 +391,19 @@ pub unsafe fn child_channels(read: usize, write: usize) -> Result<(File, File), 
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn force_exit_only_signals_live_registered_groups() {
+        // 保持两组的 stdin 打开。只关闭局部登记表，不触碰并行测试的全局启动入口。
+        let (owned, _input, _output, _errors) = JobProcess::spawn_command(&Command::new("cat")).unwrap();
+        let (other, _in, _out, _err) = JobProcess::spawn_command(&Command::new("cat")).unwrap();
+        let groups = Mutex::new(Some(vec![Weak::new(), Arc::downgrade(&owned.child)]));
+        terminate_registered(&groups);
+        assert!(groups.lock().unwrap().is_none());
+        assert!(owned.child.lock().unwrap().signaled);
+        assert!(!other.child.lock().unwrap().signaled);
+        assert_eq!(other.try_exit().unwrap(), None);
+    }
 
     #[test]
     fn owned_group_is_signaled_before_reap_and_reports_drain() {

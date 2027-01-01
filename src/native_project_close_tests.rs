@@ -34,6 +34,62 @@ pub(crate) fn choose_cancel(world: &mut World) {
     world.resource_mut::<NativeProjectCloseState>().choice = Some(CloseAction::Cancel);
 }
 
+/// 向真实作者退出系统投递两次独立选择，不能从测试直接调用进程退出。
+#[cfg(windows)]
+pub(crate) fn choose_force(world: &mut World) {
+    let mut state = world.resource_mut::<NativeProjectCloseState>();
+    let action = if state.confirming_force() { CloseAction::ConfirmForce } else { CloseAction::Force };
+    assert!(state.action_enabled(action));
+    state.choice = Some(action);
+}
+
+#[test]
+fn force_quit_is_bound_to_a_blocked_editor_exit_and_a_new_confirmation() {
+    use super::take_force_exit;
+    for stage in [CloseStage::Idle, CloseStage::Inspecting, CloseStage::Confirm,
+        CloseStage::Waiting, CloseStage::Blocked, CloseStage::Saving, CloseStage::Draining]
+    {
+        let mut world = dirty_world();
+        for target in [CloseTarget::Project, CloseTarget::Editor] {
+            let mut state = world.resource_mut::<NativeProjectCloseState>();
+            state.set_target(target);
+            state.stage = stage;
+            let offered = target == CloseTarget::Editor && matches!(stage,
+                CloseStage::Waiting | CloseStage::Blocked | CloseStage::Saving | CloseStage::Draining);
+            assert_eq!(state.action_visible(CloseAction::Force), offered);
+            assert_eq!(state.action_enabled(CloseAction::Force), offered);
+            state.choice = Some(CloseAction::ConfirmForce);
+            assert!(!take_force_exit(&mut world), "迟到的确认不能跳过风险提示");
+            if !offered { continue; }
+            world.resource_mut::<NativeProjectCloseState>().choice = Some(CloseAction::Force);
+            assert!(!authorize_exit(&mut world, false));
+            assert!(!authorize_exit(&mut world, false), "即使等待已解除也不自动退出");
+            let mut state = world.resource_mut::<NativeProjectCloseState>();
+            assert!(state.confirming_force());
+            assert!(!state.action_enabled(CloseAction::Discard));
+            state.choice = Some(CloseAction::ConfirmForce);
+            state.set_target(CloseTarget::Project);
+            assert!(!take_force_exit(&mut world));
+            assert!(world.resource::<SurfacePresetEditorState>().tabs[0].draft.dirty());
+        }
+    }
+}
+
+#[test]
+fn force_warning_can_cancel_even_when_the_host_reports_a_failure() {
+    let mut world = dirty_world();
+    let mut state = world.resource_mut::<NativeProjectCloseState>();
+    state.set_target(CloseTarget::Editor);
+    state.hold("无法收口".into());
+    state.choice = Some(CloseAction::Force);
+    assert!(!authorize_exit(&mut world, false));
+    assert!(world.resource::<NativeProjectCloseState>().confirming_force());
+    choose_cancel(&mut world);
+    assert!(!authorize_exit(&mut world, false));
+    assert!(!world.resource::<NativeProjectCloseState>().active());
+    assert!(world.resource::<SurfacePresetEditorState>().tabs[0].draft.dirty());
+}
+
 #[test]
 fn clean_close_waits_for_explicit_choice_and_cancel_requires_a_fresh_confirmation() {
     let mut world = World::new();

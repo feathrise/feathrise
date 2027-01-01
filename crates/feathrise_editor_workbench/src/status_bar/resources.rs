@@ -23,6 +23,8 @@ pub struct EditorStatusBarState {
     pub phase: StatusPhase,
     pub summary: String,
     pub task: String,
+    /// 长任务可单独提供单行摘要。详情和复制操作仍取完整任务文本。
+    pub task_summary: Option<String>,
     pub file_notice: String,
     pub file_receipt: FileReceiptView,
     pub context: String,

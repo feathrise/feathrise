@@ -23,7 +23,18 @@ pub(crate) mod embedded_validation;
 
 use bevy::prelude::*;
 pub(crate) use resources::{CloseTarget, NativeProjectCloseState};
-pub(crate) use systems::authorize_exit;
+pub(crate) use systems::{authorize_exit, take_force_exit};
+
+/// 只供持有本次作者子进程句柄的工作台判定。普通取消、异常退出和其他工程不能触发强退。
+pub(crate) const FORCE_EXIT_CODE: i32 = 88;
+
+pub(crate) fn force_exit_now() -> ! {
+    // 正常 AppExit 之后还会等待偏好写者。用户已明确选择中断，保留未完成事务和恢复副本。
+    // Windows 的专属 Job 由内核随进程关闭，Unix 主动通知本进程所拥有的任务组。
+    #[cfg(unix)]
+    crate::native_process::terminate_owned_for_exit();
+    std::process::exit(FORCE_EXIT_CODE)
+}
 #[cfg(all(feature = "validation", windows))]
 pub(crate) use validation::{request_window_close as request_validation_close, shows_save_plan, cancel_validation_close};
 #[cfg(feature = "validation")]

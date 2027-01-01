@@ -353,6 +353,9 @@ pub(crate) fn request_exit(
     if !requested && !pending {
         return;
     }
+    if crate::native_project_close::take_force_exit(world) {
+        crate::native_project_close::force_exit_now();
+    }
     if !crate::embedded_viewport::return_to_edit_before_close(world) {
         world.non_send_mut::<NativePlayRuntime>().exit_requested = true;
         return;
@@ -477,6 +480,47 @@ mod tests {
             .add_message::<AppExit>()
             .add_systems(Update, request_exit);
         app
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn force_quit_exits_author_and_reclaims_only_its_owned_job() {
+        use crate::{native_process::JobProcess, native_project_close as close};
+        use std::time::{Duration, Instant};
+        const ROLE: &str = "FEATHRISE_FORCE_TEST_ROLE";
+        let spawn = |role: &str| {
+            let name = concat!(module_path!(), "::force_quit_exits_author_and_reclaims_only_its_owned_job");
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", name.split_once("::").unwrap().1]).env(ROLE, role);
+            JobProcess::spawn_command(&cmd).unwrap()
+        };
+        match std::env::var(ROLE).as_deref() {
+            Ok("worker") => return thread::sleep(Duration::from_secs(30)),
+            Ok("author") => {
+                let owned = spawn("worker");
+                let mut app = exit_app();
+                app.world_mut().resource_mut::<close::NativeProjectCloseState>().hold("工具尚未结束".into());
+                close::tests::choose_force(app.world_mut());
+                app.update();
+                assert!(app.world().resource::<close::NativeProjectCloseState>().confirming_force());
+                assert_eq!(owned.0.try_exit().unwrap(), None);
+                close::tests::choose_force(app.world_mut());
+                app.update();
+                panic!("确认强退后未退出作者进程");
+            }
+            _ => (),
+        }
+        // 外层 Job 始终保持打开。内层任务随作者退出清零才算通过，不能靠测试析构回收冒充。
+        let other = spawn("worker");
+        let author = spawn("author");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while author.0.active_processes().unwrap() != 0 || author.0.try_exit().unwrap().is_none() {
+            assert!(Instant::now() < deadline, "作者或其子进程未退出");
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(author.0.try_exit().unwrap(), Some(close::FORCE_EXIT_CODE as u32));
+        assert_eq!(other.0.try_exit().unwrap(), None);
+        other.0.terminate().unwrap();
     }
 
     #[test]

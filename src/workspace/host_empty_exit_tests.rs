@@ -152,6 +152,54 @@ fn explicit_empty_exit_cancels_owned_preparation_then_writes_app_exit_after_drai
 }
 
 #[test]
+fn host_tail_keeps_force_cancel_and_cannot_finish_behind_the_warning() {
+    let (mut app, mut host) = fixture();
+    let mut work = OwnedPreparation::install(&mut host);
+    host.exit_app = true; // 旧作者已关，尚有本次工作台准备任务。
+    finish_app_exit(&mut host, app.world_mut());
+    app.update();
+    choose(&mut app, "强制退出");
+    poll_empty_exit(&mut host, app.world_mut());
+    assert!(app.world().resource::<NativeProjectCloseState>().confirming_force());
+    work.finish(&mut host);
+    finish_app_exit(&mut host, app.world_mut());
+    assert!(app.world().resource::<Messages<AppExit>>().is_empty());
+    app.update();
+    choose(&mut app, "取消 (Esc)");
+    poll_empty_exit(&mut host, app.world_mut());
+    assert!(!host.exit_app && !app.world().resource::<NativeProjectCloseState>().active());
+}
+
+#[test]
+fn force_quit_interrupts_only_an_explicitly_confirmed_test_process() {
+    // 在专用子进程中让准备线程一直等候，必须由正式强退路径终止，不能仅检查 AppExit 消息。
+    const CHILD: &str = "FEATHRISE_TEST_FORCE_QUIT_CHILD";
+    let (mut app, mut host) = fixture();
+    if std::env::var_os(CHILD).is_some() {
+        let _pending = OwnedPreparation::install(&mut host);
+        request_app_exit(&mut host, app.world_mut());
+        for label in ["退出编辑器", "强制退出", "确认强退"] {
+            app.update();
+            choose(&mut app, label);
+            poll_empty_exit(&mut host, app.world_mut());
+            finish_app_exit(&mut host, app.world_mut());
+            assert!(app.world().resource::<Messages<AppExit>>().is_empty());
+        }
+        panic!("确认强退后仍在等待");
+    }
+    let name = concat!(module_path!(), "::force_quit_interrupts_only_an_explicitly_confirmed_test_process");
+    let exit = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name.split_once("::").unwrap().1]).env(CHILD, "1").status().unwrap();
+    assert_eq!(exit.code(), Some(crate::native_project_close::FORCE_EXIT_CODE));
+    for flags in 0..8 {
+        host.exit_app = flags & 1 != 0;
+        host.want_close = flags & 2 != 0;
+        host.close_sent = flags & 4 != 0;
+        assert_eq!(forced_editor_exit(&host, exit), flags == 7);
+    }
+}
+
+#[test]
 fn empty_workspace_plugin_command_opens_global_manager_without_starting_a_project() {
     use crate::native_plugins::management::{PluginManagerState, types::PluginScope};
     let (mut app, mut host) = fixture();

@@ -8,6 +8,16 @@ use feathrise_editor_scene::standalone::{
     take_scene_source_close_failure,
 };
 
+/// 只有当前目标的第二次明确点击才能中断写者。不能把强退翻译成保存成功或丢弃草稿。
+pub(crate) fn take_force_exit(world: &mut World) -> bool {
+    let mut state = world.resource_mut::<NativeProjectCloseState>();
+    if state.confirming_force() && state.choice == Some(CloseAction::ConfirmForce) {
+        state.choice = None;
+        return true;
+    }
+    false
+}
+
 /// 返回true只是作者部分已经允许关闭；宿主仍须确认自己拥有的游戏和构建全部收口。
 pub(crate) fn authorize_exit(world: &mut World, requested: bool) -> bool {
     if requested && !world.resource::<NativeProjectCloseState>().active() {
@@ -47,11 +57,19 @@ pub(crate) fn authorize_exit(world: &mut World, requested: bool) -> bool {
         ));
         return false;
     }
-    if world
-        .resource::<NativeProjectCloseState>()
-        .host_blocked
-        .is_some()
+    // 即使是偏好写入、运行实例清理失败等宿主阻塞，也能查看风险、取消或明确强退。
+    // 停在确认页期间不再推进普通退出，后台任务仍可自然完成。
+    if choice == Some(CloseAction::Force)
+        && world.resource::<NativeProjectCloseState>().action_enabled(CloseAction::Force)
     {
+        let mut state = world.resource_mut::<NativeProjectCloseState>();
+        state.stage = CloseStage::ConfirmForce;
+        state.intent = None;
+        state.focus_cancel = true;
+        state.status = "强制退出会丢失未保存的修改，正在写入的文件可能不完整。确定强制退出吗？".into();
+        return false;
+    }
+    if stage == CloseStage::ConfirmForce || world.resource::<NativeProjectCloseState>().host_blocked.is_some() {
         return false;
     }
     if stage == CloseStage::Confirm && matches!(choice, Some(CloseAction::Close | CloseAction::Save | CloseAction::Discard)) {

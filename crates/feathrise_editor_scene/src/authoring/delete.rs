@@ -46,6 +46,18 @@ fn ensure_no_draft_referrers(references: &crate::resources::SceneDeletionReferen
     Ok(())
 }
 
+/// 等待期间目标被重新占用时结束这一次意图，不能一直锁住关闭标签的入口。
+fn cancel_pending_deletion(deletion: &mut SceneDeletionTask, editor: &mut SceneEditorState, reason: String) {
+    let plan = deletion.pending_start.take().expect("只取消已确认的计划");
+    deletion.references = None;
+    editor.status = reason;
+    editor.record_operation_result(
+        crate::types::EditorStatusOperation::SceneDelete,
+        &crate::types::EditorStatusTarget::new(plan.request.scene_id.as_str(), &plan.request.display_name),
+        crate::types::EditorStatusKind::Error,
+    );
+}
+
 /// 等待安全回退并非阻塞采用删除结果；稳定帧只检查轻量状态和一个任务句柄。
 pub(crate) fn poll_scene_deletion(
     io: Res<feathrise_editor_scene_model::io::SceneIo>,
@@ -59,7 +71,8 @@ pub(crate) fn poll_scene_deletion(
     documents: Option<Res<crate::ui::scene_documents::SceneDocuments>>,
     session: Option<Res<super::EditorAuthoringSession>>,
     world: crate::resources::SceneEditorWorldSession,
-    residency: Option<Res<feathrise_scene::ResidentScenes>>,
+    mut residency: Option<ResMut<feathrise_scene::ResidentScenes>>,
+    save: Option<Res<super::DraftSaveTask>>,
 ) {
     if deletion.task.is_none()
         && let Some(plan) = deletion.pending_start.as_ref()
@@ -72,12 +85,33 @@ pub(crate) fn poll_scene_deletion(
             && editor.pending_scene_transition.is_none()
             && !editor.scene_transition_in_progress; // 目标已卸载且完整就绪，作者外壳可见不能冒充切换场景完成。
         if safe_ready {
-            if residency.as_ref().is_some_and(|scenes| scenes.contains(&plan.request.scene_id)) {
-                editor.status = format!("正在等待已关闭场景的场景资源退出，再执行{}", plan.mode.label());
-                return; // 标签关闭先移除入口，实际实体按预算退役；仍被运行时持有时不移动其私有目录。
-            }
-            if documents.as_ref().is_some_and(|documents| documents.history_task.is_some() || documents.pending_history.is_some()) { return; }
+            let target = &plan.request.scene_id;
             let current = session.as_ref().and_then(|session| session.draft.as_ref()).map(|draft| draft.scene_id.clone());
+            // 确认到真正派发之间可能隔许多帧，迟到的编辑或新保存都必须让本次确认失效。
+            if editor.dirty || editor.save_requested || save.as_ref().is_some_and(|task| task.task.is_some()) {
+                cancel_pending_deletion(&mut deletion, &mut editor, "当前场景有修改或正在保存，未删除文件。请处理完修改后重试".into());
+                return;
+            }
+            // 会话索引覆盖已打开和正在打开的标签。停放的草稿也不能由删除操作代为关闭。
+            if editor.selected_scene_id != active_scene_id || current.as_ref() == Some(target)
+                || documents.as_ref().is_some_and(|docs| docs.sessions.identity(target).is_some()
+                    || docs.parked.contains_key(target))
+            {
+                cancel_pending_deletion(&mut deletion, &mut editor, "场景文档已变化，未删除文件。请核对并关闭目标标签后重试".into());
+                return;
+            }
+            if documents.as_ref().is_some_and(|docs| docs.history_task.is_some() || docs.pending_history.is_some()) { return; }
+            if let Some(scenes) = residency.as_mut() && scenes.contains(target) {
+                // 没有文档的残留登记也要有退出请求。绝不把已排队当成实体已经退出。
+                if scenes.request_unused_retirement(target) {
+                    if editor.status != "正在等待场景资源退出" {
+                        editor.status = "正在等待场景资源退出".into();
+                    }
+                } else {
+                    cancel_pending_deletion(&mut deletion, &mut editor, "目标场景仍在使用，未删除文件。请关闭目标场景后重试".into());
+                }
+                return;
+            }
             let revision = session.as_ref().map_or(0, |session| session.revision);
             let capture = deletion.references.get_or_insert_with(|| {
                 let mut capture = crate::resources::SceneDeletionReferences { current: current.clone(), revision, ..default() };
@@ -112,17 +146,9 @@ pub(crate) fn poll_scene_deletion(
             && !editor.scene_transition_in_progress
             && *current_scene.get() != ScenePhase::Loading
         {
-            let target = plan.request.scene_id.clone(); // 清除前保留错误反馈身份。
-            let expected = plan.safe_active_scene_id.as_ref().map_or("空工作台", |id| id.as_str()).to_owned(); // 空世界同样是明确冻结的安全目标。
-            let feedback =
-                crate::types::EditorStatusTarget::new(target.as_str(), &plan.request.display_name);
-            deletion.pending_start = None; // 安全身份不符时绝不继续移动场景可能依赖的目录。
-            editor.status = format!("当前运行场景未稳定在{expected}，场景{target}没有删除"); // 明确保持原场景完整。
-            editor.record_operation_result(
-                crate::types::EditorStatusOperation::SceneDelete,
-                &feedback,
-                crate::types::EditorStatusKind::Error,
-            );
+            let expected = plan.safe_active_scene_id.as_ref().map_or("空工作台", |id| id.as_str());
+            let reason = format!("当前运行场景未稳定在{expected}，场景{}没有删除", plan.request.scene_id);
+            cancel_pending_deletion(&mut deletion, &mut editor, reason);
         }
     }
 
@@ -281,6 +307,47 @@ fn move_scene_to_trash_at(asset_root: &Path, request: &SceneDeletionRequest) -> 
     }
 
     #[test]
+    fn changes_during_deletion_checks_cancel_without_touching_files() {
+        use crate::ui::scene_documents::SceneDocuments;
+        let safe = feathrise_scene_content::SceneId::parse("SCENE-source").unwrap();
+        let target = feathrise_scene_content::SceneId::parse("SCENE-copy").unwrap();
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin::default()))
+            .insert_resource(feathrise_editor_scene_io::SCENE_IO)
+            .insert_resource(State::new(ScenePhase::Active))
+            .insert_resource(ActiveDynamicScene { scene_id: Some(safe.clone()) })
+            .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(safe.clone()), ..default() })
+            .init_resource::<SceneDocuments>()
+            .init_resource::<EditorAssetCatalog>()
+            .init_resource::<SceneBrowserState>()
+            .add_systems(Update, poll_scene_deletion);
+        for (dirty, saving, opening) in [(true, false, false), (false, true, false), (false, false, true)] {
+            let mut editor = app.world_mut().resource_mut::<SceneEditorState>();
+            editor.dirty = dirty;
+            editor.save_requested = saving;
+            if opening {
+                // 新会话已取得身份，实际标签还未绘制。
+                let _ = app.world_mut().resource_mut::<SceneDocuments>().sessions.begin(&target);
+            }
+            app.insert_resource(SceneDeletionTask {
+                pending_start: Some(crate::types::SceneDeletionPlan {
+                    request: SceneDeletionRequest { folder: format!("scenes/{target}"), scene_id: target.clone(), display_name: "1 副本".into() },
+                    safe_active_scene_id: Some(safe.clone()),
+                    mode: SceneDeletionMode::Permanent,
+                }),
+                references: Some(crate::resources::SceneDeletionReferences { revision: 1, ..default() }),
+                ..default()
+            });
+            app.update();
+            let deletion = app.world().resource::<SceneDeletionTask>();
+            assert!(!deletion.busy() && deletion.references.is_none());
+            assert_eq!(deletion.ticket, 0);
+            assert!(app.world().resource::<SceneEditorState>().status.contains("未删除文件"));
+        }
+        assert!(app.world().resource::<SceneDocuments>().sessions.identity(&target).is_some());
+    }
+
+    #[test]
     fn empty_workspace_deletion_waits_for_world_handoff_then_starts_the_confirmed_plan() {
         let target = feathrise_scene_content::SceneId::parse("SCENE-empty-workspace-delete").unwrap();
         let mut app = App::new();
@@ -393,6 +460,65 @@ fn move_scene_to_trash_at(asset_root: &Path, request: &SceneDeletionRequest) -> 
             },
         )
         .expect("写入测试传送图");
+    }
+
+    #[test]
+    fn confirmed_deletion_drains_late_resident_entities_before_touching_the_directory() {
+        use feathrise_scene_core::residency::SceneResidencyActivity;
+        let root = TestAssetRoot::new("late-residents");
+        let source = entry(FALLBACK_SCENE_ID, "保留");
+        let copy = entry("SCENE-copy", "1 副本");
+        write_fixture(root.path(), &SceneCatalogAsset {
+            schema_version: SCENE_SCHEMA_VERSION, scenes: vec![source.clone(), copy.clone()],
+        }, vec![]);
+        let original = std::fs::read(root.path().join(source.manifest_path())).unwrap();
+        // 只替换本次 IO 的根路径，不改并行用例的工程配置，执行正式目录事务。
+        static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+        ROOT.set(root.path().to_owned()).unwrap();
+        let mut io = feathrise_editor_scene_io::SCENE_IO;
+        io.delete = |_, request, mode| (feathrise_editor_scene_io::SCENE_IO.delete)(ROOT.get().unwrap(), request, mode);
+        let mut app = App::new();
+        app.add_plugins((MinimalPlugins, bevy::asset::AssetPlugin {
+            file_path: root.path().to_string_lossy().into_owned(), watch_for_changes_override: Some(false), ..default()
+        }, bevy::state::app::StatesPlugin))
+            .init_state::<ScenePhase>()
+            .init_asset::<Image>()
+            .insert_resource(io)
+            .insert_resource(ActiveDynamicScene { scene_id: Some(copy.id.clone()) })
+            .insert_resource(SceneEditorState { open: true, selected_scene_id: Some(source.id.clone()), ..default() })
+            .init_resource::<EditorAssetCatalog>()
+            .init_resource::<SceneBrowserState>()
+            .init_resource::<SceneDeletionTask>()
+            .add_systems(Update, poll_scene_deletion);
+        feathrise_scene::runtime_test_support::install_scene_residency(&mut app);
+        app.world_mut().resource_mut::<SceneResidencyActivity>().enabled = true;
+        // 空工作台仍有上次动态 ID，关签后迟到的实体不能靠另一次关闭通知退出。
+        let late = app.world_mut().spawn(DespawnOnExit(ScenePhase::Active)).id();
+        for _ in 0..512 { app.world_mut().spawn(ChildOf(late)); }
+        app.world_mut().resource_mut::<ActiveDynamicScene>().select(source.id.clone());
+        app.world_mut().resource_mut::<NextState<ScenePhase>>().set(ScenePhase::Active);
+        app.update();
+        app.world_mut().resource_mut::<SceneDeletionTask>().pending_start = Some(crate::types::SceneDeletionPlan {
+            request: scene_deletion_request(&copy).unwrap(),
+            safe_active_scene_id: Some(source.id.clone()), mode: SceneDeletionMode::Permanent,
+        });
+        app.update();
+        assert!(app.world().resource::<SceneEditorState>().status.contains("等待场景资源退出"));
+        assert_eq!(app.world().resource::<SceneDeletionTask>().ticket, 0);
+        assert!(app.world().get_entity(late).is_ok() && root.path().join(&copy.folder).is_dir());
+        let start = std::time::Instant::now();
+        while app.world().resource::<SceneDeletionTask>().busy() {
+            assert!(start.elapsed().as_secs() < 10, "{}", app.world().resource::<SceneEditorState>().status);
+            app.update();
+            std::thread::yield_now();
+        }
+        assert_eq!(app.world().resource::<SceneDeletionTask>().ticket, 1);
+        assert!(app.world().get_entity(late).is_err() && !root.path().join(&copy.folder).exists());
+        assert!(app.world().resource::<SceneEditorState>().status.contains("已直接删除"));
+        let catalog: SceneCatalogAsset = read_json_file(&root.path().join(SCENE_CATALOG_ASSET_PATH)).unwrap();
+        assert_eq!(catalog.scenes.len(), 1);
+        assert_eq!(catalog.scenes[0].id, source.id);
+        assert_eq!(std::fs::read(root.path().join(source.manifest_path())).unwrap(), original);
     }
 
     #[test]

@@ -205,6 +205,13 @@ about.licenses.page	许可与署名  {page}/{total}	Licenses and Attributions  {
 about.return	返回关于	Back to About
 app.quit	退出编辑器	Quit Editor
 app.quit.confirm	确定退出编辑器？	Quit the editor?
+app.quit.force	强制退出	Force Quit
+app.quit.force_confirm	确认强退	Confirm Force Quit
+app.quit.force_warning	强制退出会丢失未保存的修改，正在写入的文件可能不完整。确定强制退出吗？	Unsaved changes will be lost. Files being written may be incomplete. Force quit the editor?
+app.quit.waiting	{reason}。完成后继续检查退出编辑器，可取消。	{reason} You can cancel or wait to quit.
+app.quit.blocked	{reason}。请取消本次操作，回到原控件完成或取消当前操作。	{reason} Choose Cancel to go back.
+app.quit.queue	正在等待原保存队列收口：{current}。收到完整回执后继续退出编辑器，可取消。	Waiting for the current save to finish: {current}. You can cancel or wait to quit.
+app.quit.saving	正在保存：{current}。全部成功后退出编辑器，可取消后续保存。	Saving {current} before quitting. You can cancel the remaining saves.
 app.quit.unsaved	有 {count} 项未保存修改，是否保存后退出？	Save {count} unsaved changes before quitting?
 app.quit.save	保存并退出	Save and Quit
 app.quit.discard	不保存并退出	Discard and Quit
@@ -2035,7 +2042,21 @@ save.list.bake	地表烘焙回执	Surface bake receipt
 status.task.waiting_to_save	等待保存	Waiting to Save
 status.task.preparing_scene	准备场景	Preparing Scene
 status.task.confirm_close	确认关闭	Confirm Close
-status.task.recycle_scene	回收场景	Move Scene to Trash
+scene.remove.pending	正在处理场景删除请求	Processing scene removal
+scene.remove.check	正在检查删除条件 · 尚未改动文件	Checking scene removal · No files changed
+scene.remove.confirm	请核对场景和删除方式 · 尚未删除	Confirm the scene and removal method · Nothing deleted
+scene.remove.direct	直接删除 · 正在检查场景“{name}” [{id}]	Delete permanently · Checking “{name}” [{id}]
+scene.remove.recycle	放入回收站 · 正在检查场景“{name}” [{id}]	Move to Trash · Checking “{name}” [{id}]
+scene.remove.running	删除场景“{name}” [{id}] · 后台处理中	Removing “{name}” [{id}] in the background
+scene.remove.wait	正在等待场景资源退出	Releasing scene resources
+scene.remove.changed	场景文档已变化，未删除文件。请核对并关闭目标标签后重试	Scene documents changed. No files deleted. Check and close the target tab before retrying.
+scene.remove.busy	目标场景仍在使用，未删除文件。请关闭目标场景后重试	Scene still in use. No files deleted. Close the scene and retry.
+scene.remove.dirty	当前场景有修改或正在保存，未删除文件。请处理完修改后重试	Changes or a save are pending. No files deleted. Finish editing or saving and try again.
+scene.remove.references	正在检查打开文档中的子场景引用	Checking subscene references in open documents
+scene.remove.deleting	正在后台执行直接删除：场景“{name}”	Deleting “{name}” permanently
+scene.remove.recycling	正在后台执行放入回收站：场景“{name}”	Moving “{name}” to Trash
+scene.remove.deleted	场景“{name}” [{id}]已直接删除；文件不可恢复	Permanently deleted “{name}” [{id}]. Files cannot be recovered.
+scene.remove.recycled	场景“{name}” [{id}]已移入 assets/{path}；可人工恢复	Moved “{name}” [{id}] to assets/{path}. Restore it manually.
 workspace.tab.confirm_close	确认×	Confirm ×
 asset.menu.vscode.file	用 VS Code 打开	Open File in VS Code
 asset.menu.vscode.project_at_file	用 VS Code 打开工程并定位文件	Open Project at File in VS Code

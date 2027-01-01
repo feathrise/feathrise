@@ -8,6 +8,7 @@ use bevy::{
     text::{EditableText, TextEdit},
 };
 use feathrise_editor_ui::{EditorButtonClick, InteractionButton, UiInteraction};
+use feathrise_scene::ResidentScenes;
 use feathrise_scene_content::{SceneCatalogAsset, SceneContentRegistry, SceneId};
 
 use super::validation_fixture::ui_visible;
@@ -19,11 +20,12 @@ use crate::{
     components::{
         NewSceneNameText, SceneEditorActionButton, SceneEditorGltfBrowserRowGlyph, SceneEditorSceneRootRow, SceneEditorSceneRow,
     },
-    resources::{SceneBrowserIndexState, SceneBrowserState, SceneEditorState, SceneEditorViewportState},
-    types::{EditorAction, SceneBrowserItem},
+    resources::{SceneBrowserIndexState, SceneBrowserState, SceneDeletionTask, SceneEditorState, SceneEditorViewportState},
+    types::{EditorAction, EditorStatusKind, EditorStatusOperation, SceneBrowserItem, SceneDeletionMode},
     ui::{
         gltf_browser::{EditorGltfBrowserState, PlacementTreeExpander},
         scene_context_menu::{SceneObjectKey, SceneObjectRow},
+        scene_documents::{SceneDocumentButton, SceneDocuments},
         scene_inspector::InspectorTree,
         sidebars::{EditorNavigatorTab, EditorSidebarTab, SceneEditorSidebarPage},
     },
@@ -182,6 +184,77 @@ pub fn creation_root(world: &mut World) -> Result<Option<Entity>, String> {
 pub fn creation_menu_button(world: &mut World) -> Result<Option<Entity>, String> {
     require_owned(world)?;
     Ok(action_button(world, EditorAction::NewScene))
+}
+
+/// 必须关闭当前副本的真实标签，保留原图以走正式驻留切回流程。
+pub fn close_copy_button(world: &mut World, source: &SceneId, copy: &SceneId) -> Result<Option<Entity>, String> {
+    require_owned(world)?;
+    let docs = world.resource::<SceneDocuments>();
+    let scenes = world.resource::<ResidentScenes>();
+    if !docs.contains(source) || !docs.contains(copy) || !scenes.active_is(copy) || !scenes.sleeping(source) {
+        return Ok(None);
+    }
+    Ok(world.query::<(Entity, &SceneDocumentButton)>().iter(world).find_map(|(entity, button)| {
+        (matches!(button, SceneDocumentButton::Close(id) if id == copy) && ui_visible(world, entity))
+            .then_some(entity)
+    }))
+}
+
+/// 文档已关、原图已暖恢复即可操作目录。这里不能等副本实体退出，否则会绕开待复现的时序。
+pub fn source_restored(world: &World, source: &SceneId, copy: &SceneId) -> bool {
+    let docs = world.resource::<SceneDocuments>();
+    docs.contains(source) && !docs.contains(copy) && docs.sessions.identity(copy).is_none()
+        && !docs.parked.contains_key(copy) && world.resource::<ResidentScenes>().restored(source)
+        && super::preview_ready_for(world, source.as_str())
+}
+
+pub fn delete_copy_button(world: &mut World, copy: &SceneId, confirm: bool) -> Result<Option<Entity>, String> {
+    require_owned(world)?;
+    let deletion = world.resource::<SceneDeletionTask>();
+    if world.resource::<SceneEditorState>().scene_list_selection_id.as_ref() != Some(copy)
+        || deletion.ticket != 0 || world.resource::<SceneDocuments>().contains(copy)
+    {
+        return Err("直接删除前目标已变化、重新打开或已有本轮删除票据".into());
+    }
+    let action = if confirm {
+        let Some(target) = &deletion.confirmation else { return Ok(None) };
+        if &target.scene_id != copy { return Err("确认框目标不是本轮副本".into()); }
+        EditorAction::ConfirmDeleteScenePermanently
+    } else {
+        EditorAction::DeleteScene
+    };
+    Ok(action_button(world, action))
+}
+
+pub fn deletion_diagnostic(world: &World, copy: &SceneId) -> String {
+    let deletion = world.resource::<SceneDeletionTask>();
+    let docs = world.resource::<SceneDocuments>();
+    format!("status={} open={} pending={} ticket={} io={} {}",
+        world.resource::<SceneEditorState>().status, docs.contains(copy), deletion.pending_start.is_some(),
+        deletion.ticket, deletion.task.is_some(), world.resource::<ResidentScenes>().retirement_diagnostic(world, copy))
+}
+
+/// 只认当前删除任务对应的业务回执，底栏上一次完成文字不能替代本轮结果。
+pub fn deletion_receipt(world: &World, copy: &SceneId) -> Result<Option<(u64, String)>, String> {
+    require_owned(world)?;
+    let deletion = world.resource::<SceneDeletionTask>();
+    if deletion.pending_start.as_ref().is_some_and(|plan| {
+        &plan.request.scene_id != copy || plan.mode != SceneDeletionMode::Permanent
+    }) {
+        return Err("等待退出期间删除目标或方式改变".into());
+    }
+    if deletion.busy() { return Ok(None); }
+    let editor = world.resource::<SceneEditorState>();
+    let Some(result) = &editor.status_results[EditorStatusOperation::SceneDelete.slot()] else {
+        return Ok(None);
+    };
+    if deletion.ticket != 1 || result.target.id.as_ref() != copy.as_str()
+        || result.kind != EditorStatusKind::Success || !result.status_text.contains("已直接删除")
+        || world.resource::<ResidentScenes>().contains(copy)
+    {
+        return Err(format!("副本未完整退出并直接删除：{}", result.status_text));
+    }
+    Ok(Some((deletion.ticket, result.status_text.to_string())))
 }
 
 pub fn submit_creation(world: &mut World, name: &str) -> Result<Option<Entity>, String> {

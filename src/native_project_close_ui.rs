@@ -84,10 +84,12 @@ pub(super) fn mount(
                                 .spawn((CloseFooter, CloseActions, feathrise_editor_ui::dialog_footer_node(),
                                     BackgroundColor(c::DIALOG_HEADER_BG), BorderColor::all(c::DIALOG_BORDER)))
                                 .with_children(|buttons| {
+                                    button(buttons, &font, CloseAction::Force);
                                     button(buttons, &font, CloseAction::Close);
                                     button(buttons, &font, CloseAction::Save);
                                     button(buttons, &font, CloseAction::Discard);
                                     button(buttons, &font, CloseAction::Cancel);
+                                    button(buttons, &font, CloseAction::ConfirmForce);
                                 });
                         });
                 });
@@ -189,7 +191,8 @@ pub(super) fn present(
     mut buttons: Query<(Entity, &CloseAction, &mut Node, Has<InteractionDisabled>, &mut feathrise_editor_ui::EditorButtonClick),
         (Without<CloseOverlay>, Without<ClosePanel>, Without<CloseScroll>)>,
 ) {
-    let visible = state.active() && (state.needs_save_decision() || state.stage == CloseStage::Saving);
+    let visible = state.active() && !state.confirming_force()
+        && (state.needs_save_decision() || state.stage == CloseStage::Saving);
     let drafts_changed = !state.documents.same_presentation(&rendered_documents);
     if let Some(request) = files.request.as_mut()
         && (request.closing != visible || (visible && drafts_changed))
@@ -230,7 +233,8 @@ pub(super) fn present(
         return;
     }
     for mut node in &mut panels {
-        let width = px(if state.needs_save_decision() { 440. } else { 360. });
+        // 风险确认已收起草稿清单，只保留警告和两个按钮，沿用普通两项确认的排版。
+        let width = px(if visible { 440. } else { 360. });
         if node.width != width {
             node.width = width;
         }
@@ -248,7 +252,9 @@ pub(super) fn present(
             text.0 = label.into();
         }
     }
-    let status = locale.editor_notice(&state.status);
+    let status = ["app.quit.waiting", "app.quit.blocked"].into_iter()
+        .find_map(|key| locale.editor_notice_with(key, &state.status, |_, reason| locale.editor_notice(reason).into_owned()))
+        .map(std::borrow::Cow::Owned).unwrap_or_else(|| locale.editor_notice(&state.status));
     for mut text in &mut statuses {
         if text.as_str() != status.as_ref() {
             text.0 = status.as_ref().to_owned();
@@ -268,14 +274,14 @@ pub(super) fn present(
     }
     // 干净工程只提供直接关闭和取消，保存/放弃仅在真实修改或未解决失败时出现。
     for mut node in &mut scrolls {
-        node.display = if state.documents.is_empty() && !(visible && count > 0) { Display::None } else { Display::Flex };
+        node.display = if visible && (!state.documents.is_empty() || count > 0) { Display::Flex } else { Display::None };
     }
-    for (entity, action, mut node, disabled, _) in &mut buttons {
+    for (entity, action, mut node, disabled, mut click) in &mut buttons {
         let display = if state.action_visible(*action) { Display::Flex } else { Display::None };
-        if node.display != display {
-            node.display = display;
-        }
         let next = !state.action_enabled(*action);
+        // 从等待进入二次确认时，原先的鼠标按下不得沿用到新动作。
+        if node.display != display || next != disabled { click.invalidate(); }
+        if node.display != display { node.display = display; }
         if next != disabled {
             if next {
                 commands.entity(entity).insert(InteractionDisabled);
@@ -310,8 +316,15 @@ fn button(
     action: CloseAction,
 ) {
     // 复用共享按钮实体树和配色，避免此弹窗继续维护一套全宽按钮及独立描边。
+    let mut style = feathrise_editor_ui::confirmation_button_style(matches!(action, CloseAction::Close | CloseAction::Save));
+    if matches!(action, CloseAction::Force | CloseAction::ConfirmForce) {
+        style.colors = feathrise_editor_ui::ButtonColors::new(c::DANGER_BG, c::DANGER_BG, c::DANGER_BG);
+        style.border_color = Some(c::DANGER_BORDER);
+        style.text_color = c::DANGER_TEXT;
+        // 首次动作靠左，二次确认回到右侧。原位置连续点击不会直接强退。
+        if action == CloseAction::Force { style.node.margin.right = Val::Auto; }
+    }
     feathrise_editor_ui::spawn_custom_text_button_with_text_marker(
-        parent, action, CloseActionLabel(action), font.clone(), CloseTarget::default().action_label(action),
-        feathrise_editor_ui::confirmation_button_style(matches!(action, CloseAction::Close | CloseAction::Save)),
+        parent, action, CloseActionLabel(action), font.clone(), CloseTarget::default().action_label(action), style,
     );
 }

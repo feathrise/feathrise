@@ -12,7 +12,9 @@ use bevy::{
     window::{CursorLeft, CursorMoved, PrimaryWindow, WindowEvent, WindowRef},
 };
 use crate::project_log::gpu_tests::{assert_dialog_chrome, frame, screenshot};
+use feathrise_editor_scene::game_authoring::scene_api::resources::SceneEditorState;
 use feathrise_editor_scene::{standalone::SavedPlayFeedback, workbench::WorkbenchHeader};
+use feathrise_editor_ui::localization::EditorLocale;
 use std::{fs::OpenOptions, path::PathBuf};
 
 #[derive(Resource, Clone)]
@@ -92,6 +94,8 @@ fn action_label_entity(app: &mut App, action: CloseAction) -> Entity {
 fn expected_action_label(target: CloseTarget, action: CloseAction) -> &'static str {
     match (target, action) {
         (_, CloseAction::Cancel) => "取消 (Esc)",
+        (_, CloseAction::Force) => "强制退出",
+        (_, CloseAction::ConfirmForce) => "确认强退",
         (CloseTarget::Project, CloseAction::Close) => "关闭工程",
         (CloseTarget::Project, CloseAction::Save) => "保存并关闭",
         (CloseTarget::Project, CloseAction::Discard) => "不保存并关闭",
@@ -114,7 +118,7 @@ fn assert_visible_text(app: &App, entity: Entity, parent: Entity, expected: &str
         && rect.min.y >= parent_rect.min.y - 1.1 && rect.max.y <= parent_rect.max.y + 1.1,
         "真实文案不能超出所属标题栏或按钮：{expected} {rect:?}/{parent_rect:?}");
     assert!(layout.size.x <= rect.width() + 1.1 && layout.size.y <= rect.height() + 1.1,
-        "排版后的中文必须完整留在实际文字区域：{expected}");
+        "排版后文字必须完整留在实际区域：{expected} {:?} / {rect:?}", layout.size);
     serde_json::json!({"text":text.0,"glyphs":layout.glyphs.len(),
         "rect":[rect.min.x,rect.min.y,rect.max.x,rect.max.y],"layout":[layout.size.x,layout.size.y]})
 }
@@ -160,7 +164,8 @@ fn assert_compact(app: &mut App, expected_width: f32, clean: bool) -> serde_json
         else { vec![CloseAction::Save, CloseAction::Discard, CloseAction::Cancel] };
     assert_eq!(buttons.len(), expected.len(), "干净工程显示两项，真实修改或失败显示三项");
     assert!(expected.iter().all(|action| buttons.iter().any(|(_, actual)| actual == action)));
-    for action in [CloseAction::Close, CloseAction::Save, CloseAction::Discard, CloseAction::Cancel] {
+    for action in [CloseAction::Close, CloseAction::Save, CloseAction::Discard, CloseAction::Cancel,
+        CloseAction::Force, CloseAction::ConfirmForce] {
         let entity = action_entity(app, action);
         let shown = expected.contains(&action);
         assert_eq!(app.world().get::<Node>(entity).unwrap().display != Display::None, shown);
@@ -284,13 +289,17 @@ fn cancel_through_original_button(app: &mut App) {
 }
 
 fn cancel_through_escape(app: &mut App, window: Entity) {
+    cancel_through_key(app, window, KeyCode::Escape, Key::Escape);
+}
+
+fn cancel_through_key(app: &mut App, window: Entity, key_code: KeyCode, key: Key) {
     // 真实InputPlugin先消费键盘消息，原handle再选择取消；不直接写choice或关闭阶段。
-    app.world_mut().write_message(KeyboardInput { key_code: KeyCode::Escape, logical_key: Key::Escape,
+    app.world_mut().write_message(KeyboardInput { key_code, logical_key: key.clone(),
         state: ButtonState::Pressed, text: None, repeat: false, window });
     frame(app);
     assert_eq!(app.world().resource::<NativeProjectCloseState>().choice, Some(CloseAction::Cancel));
     assert!(!authorize_exit(app.world_mut(), false));
-    app.world_mut().write_message(KeyboardInput { key_code: KeyCode::Escape, logical_key: Key::Escape,
+    app.world_mut().write_message(KeyboardInput { key_code, logical_key: key,
         state: ButtonState::Released, text: None, repeat: false, window });
     settle(app);
     assert!(!app.world().resource::<NativeProjectCloseState>().active());
@@ -332,6 +341,87 @@ fn choose_action_through_mouse(app: &mut App, window: Entity, action: CloseActio
     assert!(app.world().get::<feathrise_editor_ui::EditorButtonClick>(button).unwrap().is_clicked());
     assert_eq!(app.world().resource::<NativeProjectCloseState>().choice, Some(action));
     app.world_mut().resource_mut::<CursorFixture>().position = None;
+}
+
+/// 等待页保留灰置的普通退出，风险页只允许明确强退或取消。两页均检查正式文字和 GPU 回读。
+fn capture_force_page(app: &mut App, target: &Handle<Image>, output: &std::path::Path,
+    width: usize, confirm: bool) -> serde_json::Value {
+    use feathrise_editor_ui::colors as c;
+    use CloseAction::{Cancel, Close, ConfirmForce, Discard, Force, Save};
+    settle(app);
+    let state = app.world().resource::<NativeProjectCloseState>();
+    assert_eq!(state.target(), CloseTarget::Editor);
+    assert_eq!(state.stage, if confirm { CloseStage::ConfirmForce } else { CloseStage::Waiting });
+    assert_eq!(state.choice, None, "第一次松开不能传给二次确认");
+    let dirty = state.needs_save_decision();
+    let english = *app.world().resource::<EditorLocale>() == EditorLocale::English;
+    let message = match (english, confirm) {
+        (false, false) => "原场景、图层、对象或文件事务尚未完成，正在保留作者现场等待。完成后继续检查退出编辑器，可取消。",
+        (true, false) => "Waiting for scene, layer, object or file operations to finish. Your edits are kept. You can cancel or wait to quit.",
+        (false, true) => "强制退出会丢失未保存的修改，正在写入的文件可能不完整。确定强制退出吗？",
+        (true, true) => "Unsaved changes will be lost. Files being written may be incomplete. Force quit the editor?",
+    };
+    let title = entity::<CloseTitle>(app);
+    let header = entity::<CloseHeader>(app);
+    let body = entity::<CloseBody>(app);
+    let status = entity::<CloseStatus>(app);
+    let footer = entity::<CloseFooter>(app);
+    let title = assert_visible_text(app, title, header, if english { "Quit Editor" } else { "退出编辑器" });
+    let text = assert_visible_text(app, status, body, message);
+    let row = bounds(app, footer);
+    assert!(bounds(app, header).max.y <= bounds(app, status).min.y && bounds(app, status).max.y <= row.min.y);
+    assert!(row.min.x >= 0. && row.max.x <= width as f32 && row.max.y <= 720.);
+    let expected: &[CloseAction] = if confirm { &[Cancel, ConfirmForce] }
+        else if dirty { &[Force, Save, Discard, Cancel] }
+        else { &[Force, Close, Cancel] };
+    let mut buttons = actions(app);
+    buttons.sort_by(|(a, _), (b, _)| {
+        let (a, b) = (bounds(app, *a).min, bounds(app, *b).min);
+        a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x))
+    });
+    assert_eq!(buttons.len(), expected.len());
+    let mut labels = Vec::new();
+    let mut previous = Rect::from_corners(row.min, row.min);
+    for ((button, action), wanted) in buttons.iter().copied().zip(expected) {
+        assert_eq!(action, *wanted);
+        let rect = bounds(app, button);
+        assert!((rect.min.x >= previous.max.x || rect.min.y >= previous.max.y)
+            && rect.min.x >= row.min.x && rect.max.x <= row.max.x && rect.min.y >= row.min.y && rect.max.y <= row.max.y,
+            "动作不能互相覆盖或超出底栏：{action:?} {rect:?} / {row:?}");
+        previous = rect;
+        assert_eq!(app.world().get::<bevy::ui::InteractionDisabled>(button).is_some(), matches!(action, Close | Save | Discard));
+        let label = action_label_entity(app, action);
+        let expected_label = if english {
+            match action {
+                Force => "Force Quit", ConfirmForce => "Confirm Force Quit",
+                Close => "Quit Editor", Save => "Save and Quit", Discard => "Discard and Quit", Cancel => "Cancel (Esc)",
+            }
+        } else { expected_action_label(CloseTarget::Editor, action) };
+        labels.push(assert_visible_text(app, label, button, expected_label));
+        if action == Cancel {
+            assert_eq!(app.world().resource::<bevy::input_focus::InputFocus>().get(), Some(button));
+        } else if matches!(action, Force | ConfirmForce) {
+            assert_eq!(app.world().get::<feathrise_editor_ui::ButtonColors>(button).unwrap().normal, c::DANGER_BG);
+            assert_eq!(app.world().get::<BorderColor>(button).unwrap(), &BorderColor::all(c::DANGER_BORDER));
+            assert_eq!(app.world().get::<TextColor>(label).unwrap().0, c::DANGER_TEXT);
+        }
+    }
+    let pixels = screenshot(app, target, output);
+    let chrome = assert_close_chrome(app, width, &pixels);
+    let ink = assert_visible_text_pixels(app, width, &pixels);
+    // 取左内边距中的实际填充像素，避开边框和字形，防止主题覆盖危险色。
+    let danger = bounds(app, buttons.iter().find(|(_, a)| matches!(a, Force | ConfirmForce)).unwrap().0);
+    let at = (danger.center().y as usize * width + danger.min.x as usize + 5) * 4;
+    let red = &pixels[at..at + 3];
+    assert!(red[0] > red[1].max(red[2]).saturating_add(20), "强退按钮须呈红色：{red:?}");
+    serde_json::json!({"title":title,"message":text,"actions":labels,"chrome":chrome,"ink":ink,"danger_rgb":red})
+}
+
+fn enter_force_confirmation(app: &mut App, window: Entity) {
+    choose_action_through_mouse(app, window, CloseAction::Force);
+    assert!(!super::take_force_exit(app.world_mut()), "首次点击只能进入风险确认");
+    assert!(!authorize_exit(app.world_mut(), false));
+    assert_eq!(app.world().resource::<NativeProjectCloseState>().stage, CloseStage::ConfirmForce);
 }
 
 fn upgrade_while_project_button_is_held(app: &mut App, window: Entity) -> serde_json::Value {
@@ -504,9 +594,64 @@ fn production_close_dialog_uses_shared_chrome_and_keeps_original_cancel_flow() {
         feathrise_editor_project_save::ProjectSaveProgress::Idle);
     cancel_through_original_button(&mut app);
 
-    // 原地表作者生成真实基线差异，由正式关闭快照聚合出未保存列表，不手写展示文档。
+    // 使用原作者状态触发阻塞和等待，取消后原对话框或保存请求应仍在。
+    app.init_resource::<SceneEditorState>();
+    // 对话框阻塞也要给出可操作的原因。取消风险确认后，原命名对话框仍在。
+    app.insert_resource(EditorLocale::English);
+    app.world_mut().resource_mut::<SceneEditorState>().new_scene_dialog_open = true;
+    assert!(!authorize_exit(app.world_mut(), true));
+    settle(&mut app);
+    let message = entity::<CloseStatus>(&mut app);
+    assert_eq!(app.world().get::<Text>(message).unwrap().as_str(),
+        "Finish or cancel the scene, folder or naming dialog before closing the project. Choose Cancel to go back.");
+    enter_force_confirmation(&mut app, window);
+    cancel_through_escape(&mut app, window);
+    assert!(app.world().resource::<SceneEditorState>().new_scene_dialog_open);
+    app.world_mut().resource_mut::<SceneEditorState>().new_scene_dialog_open = false;
+    app.world_mut().resource_mut::<SceneEditorState>().save_requested = true;
+    let mut force_pages = Vec::new();
+    for (dirty, kind) in [(false, ""), (true, "dirty-")] {
+        if dirty {
+            app.world_mut().insert_resource(crate::native_authoring_validation::dirty_surface_fixture());
+        }
+        for (locale, language) in [(EditorLocale::English, "en"), (EditorLocale::Chinese, "zh")] {
+            app.insert_resource(locale);
+            for width in [1280, 400, 280] {
+                resize_fixture(&mut app, &target, window, width);
+                assert!(!authorize_exit(app.world_mut(), true));
+                assert_eq!(app.world().resource::<NativeProjectCloseState>().needs_save_decision(), dirty);
+                let prefix = format!("force-quit-{kind}{language}-{width}");
+                let waiting = capture_force_page(&mut app, &target, &output.join(format!("{prefix}-waiting.png")), width as usize, false);
+                let trigger = action_entity(&mut app, CloseAction::Force);
+                let initial = bounds(&app, trigger);
+                enter_force_confirmation(&mut app, window);
+                let confirm = capture_force_page(&mut app, &target, &output.join(format!("{prefix}-confirm.png")), width as usize, true);
+                let confirm_button = action_entity(&mut app, CloseAction::ConfirmForce);
+                let accept = bounds(&app, confirm_button);
+                assert!(initial.intersect(accept).is_empty(), "原位置连点有强退风险：{initial:?} / {accept:?}");
+                match (dirty, width) {
+                    (true, 1280) => cancel_through_key(&mut app, window, KeyCode::Enter, Key::Enter),
+                    (true, 400) => cancel_through_button(&mut app, header_close),
+                    (true, _) => cancel_through_escape(&mut app, window),
+                    _ => {
+                        choose_action_through_mouse(&mut app, window, CloseAction::Cancel);
+                        assert!(!authorize_exit(app.world_mut(), false));
+                        settle(&mut app);
+                    }
+                }
+                assert!(!super::take_force_exit(app.world_mut()));
+                assert!(!app.world().resource::<NativeProjectCloseState>().active());
+                assert!(app.world().resource::<SceneEditorState>().save_requested);
+                assert!(app.world().get_entity(original).is_ok());
+                force_pages.push(serde_json::json!({"prefix":prefix,"waiting":waiting,"confirm":confirm,"cancelled":true}));
+            }
+        }
+    }
+    app.world_mut().resource_mut::<SceneEditorState>().save_requested = false;
+    resize_fixture(&mut app, &target, window, 280);
+
+    // 继续沿用取消强退前的真实地表草稿，核对切换退出目标后仍需明确保存或放弃。
     app.world_mut().resource_mut::<NativeProjectCloseState>().set_target(CloseTarget::Project);
-    app.world_mut().insert_resource(crate::native_authoring_validation::dirty_surface_fixture());
     assert!(!authorize_exit(app.world_mut(), true));
     settle(&mut app);
     let documents = app.world().resource::<NativeProjectCloseState>().documents.clone();
@@ -544,6 +689,20 @@ fn production_close_dialog_uses_shared_chrome_and_keeps_original_cancel_flow() {
     assert!(surface.tabs[0].draft.dirty());
     assert_eq!(surface.tabs[0].draft.descriptor.label, "未保存地表·修改");
     assert!(app.world().get_entity(original).is_ok());
+
+    // 带着真实地表草稿再次请求退出。验收只消费一次强退授权，绝不运行宿主终止进程的分支。
+    resize_fixture(&mut app, &target, window, 1280);
+    app.world_mut().resource_mut::<SceneEditorState>().save_requested = true;
+    assert!(!authorize_exit(app.world_mut(), true));
+    settle(&mut app);
+    assert_eq!(app.world().resource::<NativeProjectCloseState>().stage, CloseStage::Waiting);
+    enter_force_confirmation(&mut app, window);
+    settle(&mut app);
+    choose_action_through_mouse(&mut app, window, CloseAction::ConfirmForce);
+    assert!(super::take_force_exit(app.world_mut()));
+    assert!(!super::take_force_exit(app.world_mut()), "一次松开只能授权一次");
+    assert!(app.world().resource::<feathrise_editor_surface_model::SurfacePresetEditorState>().tabs[0].draft.dirty());
+    assert!(app.world().get_entity(original).is_ok());
     let report = serde_json::json!({"passed":true,"fixture":owner,"clean":clean,"narrow":narrow,
         "dirty":dirty,"documents":documents,"hover_brighter_pixels":brighter,
         "dialog_chrome":{"wide":clean_chrome,"narrow":narrow_chrome,"dirty":dirty_chrome},
@@ -554,6 +713,7 @@ fn production_close_dialog_uses_shared_chrome_and_keeps_original_cancel_flow() {
         "clean_close_authorized_without_save":true,"hidden_close_rejected_after_dirty":true,"escape_and_header_cancelled":true,
         "editor_clean_exit_authorized_without_save":true,"project_choice_rejected_after_target_upgrade":true,
         "held_project_button_upgrade":held_upgrade,"fresh_editor_mouse_click_authorized":true,
+        "force_quit":{"pages":force_pages,"explicit_confirmation_consumed_once":true,"process_exit_invoked":false},
         "scope":"离屏GPU与官方输入系统，不代表实体鼠标操作"});
     serde_json::to_writer_pretty(OpenOptions::new().write(true).create_new(true).open(output.join("evidence.json")).unwrap(), &report).unwrap();
     println!("FEATHRISE_CLOSE_UI_GPU_REPORT {}", output.display());

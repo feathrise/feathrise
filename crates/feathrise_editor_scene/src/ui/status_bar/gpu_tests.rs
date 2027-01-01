@@ -288,7 +288,11 @@ fn snapshot(app: &mut App, name: &str) {
         let labels = world.query::<(&StatusText, &Text)>().iter(world)
             .filter(|(role, _)| role.0 == super::types::StatusTextRole::Title)
             .map(|(_, value)| value.as_str().to_owned()).collect::<Vec<_>>();
-        assert_eq!(labels, vec![String::from("状态详情")], "复制反馈不能替换对话框标题");
+        let title = match world.resource::<EditorSettings>().ui_locale {
+            feathrise_editor_core::EditorLocalePreference::English => "Status Details",
+            _ => "状态详情",
+        };
+        assert_eq!(labels, [title], "复制反馈不能替换对话框标题");
         let edge = rect.min + Vec2::new(0.5 / logical_scale, rect.height() * 0.5);
         let inner = Vec2::new(rect.min.x + 4. / logical_scale, edge.y);
         let at = |point: Vec2| (point.y as usize * width as usize + point.x as usize) * 4;
@@ -582,6 +586,65 @@ fn status_bar_gpu_loading_progress_failure_and_recovery_remain_accessible() {
     assert_eq!(world.query::<&Node>().iter(world).count(), node_count);
     assert!(world.resource::<SceneEditorState>().dirty);
     assert!(!world.resource::<SceneEditorState>().save_requested);
+}
+
+#[test]
+#[ignore = "离屏检查删除等待中的正式底栏和详情，不运行文件事务"]
+fn status_bar_gpu_pending_scene_deletion() {
+    use crate::resources::SceneDeletionTask;
+    use crate::types::{SceneDeletionMode, SceneDeletionPlan, SceneDeletionRequest};
+    use feathrise_editor_core::EditorLocalePreference::{Chinese, English};
+    let mut app = gpu_page("deletion");
+    let target = feathrise_scene_content::SceneId::parse("SCENE-1234567890123").unwrap();
+    let editor = &mut *app.world_mut().resource_mut::<SceneEditorState>();
+    editor.dirty = false;
+    // 上次成功和当前等待来自两个不同目标，回执不能冒充这次任务已经完成。
+    editor.status = "场景“旧场景” [SCENE-previous]已直接删除；文件不可恢复".into();
+    editor.record_operation_result(
+        crate::types::EditorStatusOperation::SceneDelete,
+        &crate::types::EditorStatusTarget::new("SCENE-previous", "旧场景"),
+        crate::types::EditorStatusKind::Success,
+    );
+    editor.status = "正在等待场景资源退出".into();
+    app.insert_resource(SceneDeletionTask {
+        pending_start: Some(SceneDeletionPlan {
+            request: SceneDeletionRequest { scene_id: target.clone(), display_name: "1 副本".into(), folder: format!("scenes/{target}") },
+            safe_active_scene_id: None, mode: SceneDeletionMode::Permanent,
+        }),
+        ..default()
+    });
+    for (locale, language) in [(Chinese, "zh"), (English, "en")] {
+        app.world_mut().resource_mut::<EditorSettings>().ui_locale = locale;
+        for (width, height) in [(1920, 1080), (960, 640)] {
+            resize(&mut app, width, height, 1.);
+            snapshot(&mut app, &format!("{language}-{width}.png"));
+            // 文本实体可以超出父节点并被硬裁。以实际排版宽度对照承担裁切的栏位。
+            let world = app.world_mut();
+            let mut columns = 0;
+            for (role, text, layout, parent) in world.query::<(&StatusText, &Text, &bevy::text::TextLayoutInfo, &ChildOf)>().iter(world) {
+                use super::types::StatusTextRole::{Summary, Task};
+                if !matches!(role.0, Summary | Task) { continue; }
+                let available = world.get::<ComputedNode>(parent.parent()).unwrap().size().x;
+                assert!(layout.size.x > 0. && layout.size.x <= available + 1., "{language} {width} {}: {} > {available}", text.as_str(), layout.size.x);
+                if role.0 == Task {
+                    assert!(text.contains("1 副本") && !text.contains("SCENE-"));
+                }
+                columns += 1;
+            }
+            assert_eq!(columns, 2);
+            let toggle = button(&mut app, StatusAction::Toggle);
+            click(&mut app, toggle);
+            let state = app.world().resource::<EditorStatusBarState>();
+            assert!(state.popup_open && state.task.contains(target.as_str()));
+            assert!(state.detail.contains("SCENE-previous") && state.detail.contains(target.as_str()));
+            if language == "en" {
+                assert!(state.detail.contains("Permanently deleted") && state.detail.contains("Delete permanently"), "{}", state.detail);
+            }
+            snapshot(&mut app, &format!("{language}-{width}-details.png"));
+            let close = button(&mut app, StatusAction::Close);
+            click(&mut app, close);
+        }
+    }
 }
 
 #[test]

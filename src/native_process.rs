@@ -14,4 +14,4 @@ pub(crate) use windows::isolate_registry_for_validation;
 #[cfg(unix)]
 pub use unix::JobProcess;
 #[cfg(unix)]
-pub(crate) use unix::executable as resolve_tool;
+pub(crate) use unix::{executable as resolve_tool, terminate_owned_for_exit};
