@@ -2,7 +2,7 @@
 
 use bevy::{input_focus::{FocusCause, InputFocus}, prelude::*, text::{EditableText, FontSourceTemplate}};
 use feathrise_editor_documents_model::session::{DocumentStage, DocumentState, animation_controller::is_path};
-use feathrise_editor_ui::{EditorButtonClick, InteractionButton, single_line_input};
+use feathrise_editor_ui::{EditorButtonClick, InteractionButton, replace_single_line_value};
 
 use super::{PlacementTransformTarget, property_button, property_panel_layout, selected_target};
 use crate::{
@@ -153,7 +153,8 @@ pub(crate) fn edit(
         if focus.get() == Some(field) { focus.clear(); }
         if let Some((_, target)) = next.as_ref() {
             let record = &session.draft.as_ref().unwrap().placements.placements[target.record_index];
-            *text = single_line_input(record.asset_target.animation_controller().unwrap_or(""), usize::MAX);
+            // 切换摆放或修订只换路径，沿用输入框已同步的字体和排版状态。
+            replace_single_line_value(&mut text, record.asset_target.animation_controller().unwrap_or(""), usize::MAX);
         }
         current.0 = next;
         return; // 选择换代后不能把上一对象的释放消息写到新对象。

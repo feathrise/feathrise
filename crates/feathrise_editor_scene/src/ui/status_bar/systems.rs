@@ -265,9 +265,17 @@ pub(super) fn observe_status(
             detail.push_str(retained);
             detail.push_str("\n\n");
         }
+        // 保留通知和确认阅读后的最近回执共用翻译。只在展开详情时投影，不改写原始错误。
+        let append_receipt = |out: &mut String, receipt: &crate::types::EditorStatusResult| {
+            if receipt.operation == EditorStatusOperation::SceneSave && receipt.kind == EditorStatusKind::Error {
+                out.push_str(&locale.editor_notice(&receipt.detail));
+            } else {
+                out.push_str(&receipt.detail);
+            }
+        };
         for notice in state.notices.iter().flatten() {
             detail.push_str(locale.text("status.detail.retained_operation"));
-            detail.push_str(&notice.detail);
+            append_receipt(&mut detail, notice);
             detail.push_str("\n\n");
         }
         if let Some(result) = &state.latest_result
@@ -278,7 +286,7 @@ pub(super) fn observe_status(
                 .any(|notice| notice.sequence == result.sequence)
         {
             detail.push_str(locale.text("status.detail.receipt"));
-            detail.push_str(&result.detail);
+            append_receipt(&mut detail, result);
             detail.push_str("\n\n");
         }
         let current_is_receipt = state

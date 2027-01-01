@@ -133,6 +133,8 @@ impl Plan {
                 // CPU 取景完成时 PBR 可能还未编译。两次截图分票，等当前作者相机在 RenderApp 真正提交。
                 if !standalone::preview_ready_for(world, "M1-SAMPLE") { return Ok(()); }
                 let result = matches!(self.phase, Phase::RenderingResult);
+                // 保留保存回执的采集时点，结果图等正式根的真实描边重新发布后才申请相机票。
+                if result && self.mode == "control" && !self.batch.saved_cube_visible(world) { return Ok(()); }
                 let camera = world.resource::<SceneEditorViewportState>().camera;
                 let (ready, evidence) = poll_camera_readiness(world, if result { 2 } else { 1 }, camera);
                 self.report["render_readiness"] = evidence;

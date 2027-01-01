@@ -87,6 +87,7 @@ fn rename(world: &mut World, index: usize, expected_hash: String) -> Result<(), 
 pub struct Driver {
     pub before: Value,
     pub pending: Value,
+    cube: String,
     requested: usize,
     pressed: Option<Entity>,
     saving: bool,
@@ -110,9 +111,9 @@ impl Driver {
         let session = world.resource::<EditorAuthoringSession>();
         if session.source_glb_busy { return Ok(None); }
         let draft = session.draft.as_ref().ok_or("联合保存已失去活动草稿")?;
-        if !draft.placements.placements.iter().any(|p| p.translation == POSITION.to_array()) {
-            return Ok(None);
-        }
+        let Some(cube) = draft.placements.placements.iter().find(|p| p.translation == POSITION.to_array())
+            else { return Ok(None); };
+        if self.requested == 0 { self.cube.clone_from(&cube.id); }
         if self.requested > 0 {
             let i = self.requested - 1;
             let Some(version) = draft.source_glb_edits.version(SOURCES[i]) else { return Ok(None) };
@@ -144,6 +145,16 @@ impl Driver {
         Ok(Some(self.pending.clone()))
     }
 
+    /// 对照案落盘后等正式立方体接管。失败案保留作者预览，不能收紧为同一条件。
+    pub fn saved_cube_visible(&self, world: &World) -> bool {
+        let Some(root) = scene_format_validation::outlined_placement(world, "M1-SAMPLE", &self.cube) else { return false; };
+        let Some(draft) = world.resource::<EditorAuthoringSession>().draft.as_ref() else { return false; };
+        let Some(cube) = draft.placements.placements.iter().find(|p| p.id == self.cube) else { return false; };
+        !world.resource::<crate::viewport::SelectedPlacementViewportState>().source_is_author_preview
+            && world.get::<ScenePlacementInstance>(root).is_some_and(|p| p.is_active() && p.matches_record(&draft.scene_id, cube))
+            && feathrise_scene::builtin_placement_visual_ready(world, root)
+    }
+
     pub fn save(&mut self, world: &mut World, control: bool) -> Result<Option<Value>, String> {
         if self.pressed.is_none() && !self.saving {
             // 保存按钮可能仍绑定上一次编辑前的修订。只在最新绑定就绪后投递一次真实请求。
@@ -155,6 +166,9 @@ impl Driver {
             if self.pending["save_ticket"] != world.resource::<crate::authoring::DraftSaveTask>().ticket
                 || self.pending["revision"] != world.resource::<EditorAuthoringSession>().revision {
                 return Err("联合保存点击前票号或草稿已改变".into());
+            }
+            if world.resource::<SceneEditorState>().close_requested {
+                return Err("普通保存前不应存在关闭请求".into());
             }
             self.pressed = scene_format_validation::cube_save::press_save(world)?;
             return Ok(None);
@@ -169,6 +183,10 @@ impl Driver {
         let before = self.before["sequence"].as_u64().ok_or("保存序号缺失")?;
         if session.successful_save_sequence == before && !editor.status.contains("保存失败") {
             return Ok(None);
+        }
+        if !control && !editor.status.starts_with("场景保存失败，可修正后重新保存：")
+            && !editor.status.starts_with("场景保存失败，正在确认磁盘旧版本") {
+            return Err(format!("普通保存的失败提示与回滚结果不符：{}", editor.status));
         }
         // 保存序号与失败提示可能早于清单投影。只读本次场景票的终态，强退时不会产生作者回执。
         let ticket = self.pending["save_ticket"].as_u64().ok_or("缺少联合保存前票号")?.wrapping_add(1);

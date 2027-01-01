@@ -351,6 +351,30 @@ fn saving_and_waiting_are_not_completion_and_only_a_real_receipt_is_success() {
 }
 
 #[test]
+fn scene_save_error_keeps_the_diagnostic_after_dismissing_and_reopening_details() {
+    let mut app = app();
+    let button = controls(&mut app);
+    let reason = format!("{}东门 {{1}}.glb (os error 5)", "目录/".repeat(50));
+    let raw = format!("场景保存失败，可修正后重新保存：{reason}");
+    app.insert_resource(feathrise_editor_ui::localization::EditorLocale::English);
+    app.world_mut().resource_mut::<SceneEditorState>().cancel_close_with_error(raw.clone());
+    for dismissed in [false, true] {
+        app.world_mut().resource_mut::<EditorStatusBarState>().popup_open = true;
+        app.update();
+        let status = app.world().resource::<EditorStatusBarState>();
+        assert_eq!(status.retained.is_none(), dismissed);
+        assert!(status.detail.contains(&format!("Scene save failed. Fix the issue and try again. {reason}")));
+        assert_eq!(status.latest_result.as_ref().unwrap().detail.as_ref(), raw);
+        if !dismissed {
+            app.world_mut().entity_mut(button).insert((StatusButton(StatusAction::Dismiss),
+                UiInteraction::Pressed, feathrise_editor_ui::EditorButtonClick::triggered()));
+            app.update();
+            app.world_mut().entity_mut(button).remove::<feathrise_editor_ui::EditorButtonClick>();
+        }
+    }
+}
+
+#[test]
 fn a_save_error_survives_same_frame_and_later_preview_messages() {
     let mut app = app();
     let full = format!(

@@ -1454,6 +1454,28 @@ fn consume_completed_placement_save(app: &mut App) {
 }
 
 #[test]
+fn scene_save_failure_reports_only_an_actual_close_request() {
+    for closing in [false, true] {
+        let (mut app, _, _, _) = completed_placement_save_app(false, false, true);
+        app.world_mut().resource_mut::<SceneEditorState>().close_requested = closing;
+        let revision = app.world().resource::<EditorAuthoringSession>().revision;
+        let mut save = app.world_mut().resource_mut::<DraftSaveTask>();
+        let ticket = save.ticket;
+        save.task = Some(bevy::tasks::IoTaskPool::get().spawn(async move {
+            (ticket, revision, Err(DraftSaveError::from("东门.glb (os error 5)")))
+        }));
+        consume_completed_placement_save(&mut app);
+        let editor = app.world().resource::<SceneEditorState>();
+        assert!(editor.dirty && !editor.close_requested);
+        assert_eq!(editor.status.contains("本次关闭已取消"), closing);
+        assert!(editor.status.ends_with("可修正后重新保存：东门.glb (os error 5)"), "{}", editor.status);
+        let result = editor.status_results[crate::types::EditorStatusOperation::SceneSave.slot()].as_ref().unwrap();
+        assert_eq!(result.kind, crate::types::EditorStatusKind::Error);
+        assert_eq!(result.detail.as_ref(), editor.status);
+    }
+}
+
+#[test]
 fn incomplete_scene_rollback_without_water_blocks_close_until_same_scene_save() {
     let temporary = SaveTransactionTestDirectory::new();
     let first = temporary.path.join("first.json");

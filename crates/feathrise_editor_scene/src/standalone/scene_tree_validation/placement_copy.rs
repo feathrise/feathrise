@@ -25,6 +25,22 @@ fn with_direct() -> bool {
 }
 
 const DIRECT_X: f32 = 0.625;
+const CONTROLLER: &str = "scene/gate.animation_controller.json";
+
+/// 三门夹具的路径是无空格 ASCII。原地换选后，值正确也可能只画出残字，需核排版与实图。
+fn controller_field(world: &mut World) -> Option<URect> {
+    use crate::ui::{list_layout, placement_transform::animation_controller::PathInput};
+    let id = visible(world, |_: &PathInput| true)?;
+    let text = world.get::<bevy::text::EditableText>(id)?;
+    let layout = world.get::<bevy::text::TextLayoutInfo>(id)?;
+    if !ui_visible(world, id) || text.value() != CONTROLLER || layout.glyphs.len() < CONTROLLER.len()
+        || layout.glyphs.iter().any(|g| g.line_index != 0) { return None; }
+    let bounds = list_layout::physical_rect(world.get::<ComputedNode>(id)?, world.get::<UiGlobalTransform>(id)?);
+    let ink = list_layout::glyph_bounds_from(world, id, 0)?.translate(-text.viewport.offset);
+    if !bounds.contains(ink.center()) || world.get::<bevy::ui::CalculatedClip>(id)
+        .is_some_and(|clip| !clip.contains_point(ink.min) || !clip.contains_point(ink.max)) { return None; }
+    Some(ink.intersect(bounds).as_urect())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in super::super) enum Stage {
@@ -179,7 +195,8 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, revision: &mut u64, 
                     return Err(format!("共享引用结果未覆盖三门：{hits}，{files:?}"));
                 }
                 let path = run.output.join("placement-users.png");
-                let Some(shot) = evidence::capture(world, &mut run.capture, &path)? else { return Ok(None); };
+                let Some(field) = controller_field(world) else { return Ok(None); };
+                let Some(shot) = evidence::capture_field(world, &mut run.capture, &path, Some(field))? else { return Ok(None); };
                 run.users = json!({"ticket":ticket,"hits":hits,"files":files,"screenshot":shot});
                 Stage::CloseUsers
             }
@@ -198,8 +215,8 @@ pub(super) fn advance(world: &mut World, stage: &mut Stage, revision: &mut u64, 
                     return Err(format!("副本预检被拒绝：{:?}", copy.error));
                 }
                 if !matches!(copy.phase, Phase::Ready) { return Ok(None); }
-                let expected: &[&str] = if with_blender() { &["scene/gate.animation_controller.json"] }
-                    else { &["scene/albedo.png", "scene/gate.animation_controller.json", "scene/gate.bin"] };
+                let expected: &[&str] = if with_blender() { &[CONTROLLER] }
+                    else { &["scene/albedo.png", CONTROLLER, "scene/gate.bin"] };
                 if copy.placement_id != MODEL || copy.source != run.original[0].asset_path || copy.destination == copy.source
                     || !copy.shared.iter().map(String::as_str).eq(expected.iter().copied())
                 { return Err(format!("预检对象、目标或共享依赖错误：{}，{:?}", copy.destination, copy.shared)); }

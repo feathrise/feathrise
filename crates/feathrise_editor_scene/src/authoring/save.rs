@@ -769,16 +769,16 @@ pub(crate) fn poll_draft_save(
                 asset_server.reload(path.clone()); // 所有曾发布后回滚的目标及联合屏障输入都显式纠正缓存。
             }
             session.saving = false; // 保存失败保留草稿，但释放single-flight忙碌门允许修正后重试。
-            editor.cancel_close_with_error(format!(
-                "场景保存失败：{error}；本次关闭已取消{}",
-                if rollback_gate_started {
-                    "，正在确认磁盘旧版本已完整恢复到正式运行时"
-                } else if rollback_unresolved {
-                    "，正式文件状态尚未证明完整，请直接重试保存"
-                } else {
-                    "，可修正后重新保存"
-                }
-            )); // dirty始终保留；有回滚门或未解决态时后续F12也不能绕过正式缓存一致性。
+            // 先说明当前操作的结果，长路径和系统错误完整留在末尾。只有在途关闭才会被取消。
+            let close = if editor.close_requested { "本次关闭已取消，" } else { "" };
+            let hint = if rollback_gate_started {
+                "正在确认磁盘旧版本已完整恢复到正式运行时"
+            } else if rollback_unresolved {
+                "正式文件状态尚未证明完整，请直接重试保存"
+            } else {
+                "可修正后重新保存"
+            };
+            editor.cancel_close_with_error(format!("场景保存失败，{close}{hint}：{error}"));
             error!("{}", editor.status);
         }
     }

@@ -1943,6 +1943,12 @@ save.list.dialog	请先完成或取消原场景/目录/名称对话框，再关�
 save.list.drag	请先松开当前拖动、用Enter提交或Esc取消数值/笔划，再关闭工程	Finish dragging. Press Enter to apply the value or stroke, or Esc to cancel before closing.
 save.list.text_input	文字或输入法候选尚未收口，请先完成或取消输入再关闭工程	Finish or cancel text input before closing the project.
 save.list.preflight	预检失败：{error}	Preflight failed. {error}
+save.scene.retry	场景保存失败，可修正后重新保存：{error}	Scene save failed. Fix the issue and try again. {error}
+save.scene.retry_close	场景保存失败，本次关闭已取消，可修正后重新保存：{error}	Scene save failed. Close canceled. Fix the issue and try again. {error}
+save.scene.rollback	场景保存失败，正在确认磁盘旧版本已完整恢复到正式运行时：{error}	Scene save failed. Checking the restored files in the runtime. {error}
+save.scene.rollback_close	场景保存失败，本次关闭已取消，正在确认磁盘旧版本已完整恢复到正式运行时：{error}	Scene save failed. Close canceled. Checking the restored files in the runtime. {error}
+save.scene.incomplete	场景保存失败，正式文件状态尚未证明完整，请直接重试保存：{error}	Scene save failed. Files may be incomplete. Retry saving. {error}
+save.scene.incomplete_close	场景保存失败，本次关闭已取消，正式文件状态尚未证明完整，请直接重试保存：{error}	Scene save failed. Close canceled. Files may be incomplete. Retry saving. {error}
 save.list.staging	暂存失败：{error}	Could not stage the file. {error}
 save.list.replace	替换失败：{error}	Could not replace the file. {error}
 save.list.document_pending	部分文档未完成保存或采用：{error}	Some documents could not be saved or applied. {error}

@@ -27,6 +27,15 @@ fn save_file_details_translate_product_text_and_preserve_external_messages() {
     ] {
         assert!(en.editor_notice(source).is_ascii(), "{source}");
     }
+    for phase in ["可修正后重新保存", "正在确认磁盘旧版本已完整恢复到正式运行时", "正式文件状态尚未证明完整，请直接重试保存"] {
+        for close in ["", "本次关闭已取消，"] {
+            let raw = format!("场景保存失败，{close}{phase}：目录/东门 {{x}}.glb (os error 5)");
+            let notice = en.editor_notice(&raw);
+            assert!(notice.starts_with("Scene save failed."));
+            assert_eq!(notice.contains("Close canceled."), !close.is_empty());
+            assert!(notice.ends_with("目录/东门 {x}.glb (os error 5)"));
+        }
+    }
     let applied = "场景 M1-SAMPLE 已保存，摆放已生效";
     assert_eq!(en.editor_notice(applied), "Saved M1-SAMPLE. Placements applied.");
     assert_eq!(EditorLocale::Chinese.editor_notice(applied), applied);

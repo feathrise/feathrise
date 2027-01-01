@@ -333,6 +333,19 @@ fn visible_labels_in(world: &mut World, root: Entity) -> Vec<String> {
     }).collect()
 }
 
+/// 树上已选中和相机已发布描边可能相差数帧。核对同一场景、整例身份和实际描边来源。
+pub(crate) fn outlined_placement(world: &World, scene: &str, placement: &str) -> Option<Entity> {
+    let view = world.resource::<crate::viewport::SelectedPlacementViewportState>();
+    let camera = world.resource::<SceneEditorViewportState>().camera;
+    let outline = world.get::<feathrise_scene::author_view::SelectionOutline>(camera)?;
+    let id = &view.resolved_identity.as_ref()?.scene_id;
+    if id.as_str() != scene || view.outline_sources.is_empty() || outline.entities() != view.outline_sources {
+        return None;
+    }
+    view.whole_instance_bounds(id, placement)?;
+    view.root_entity
+}
+
 pub struct PlacementTreeView {
     pub row: Entity,
     pub selected: bool,

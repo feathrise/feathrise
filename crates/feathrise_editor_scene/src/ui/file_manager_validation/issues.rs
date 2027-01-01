@@ -73,12 +73,7 @@ fn presented(world: &mut World, scene: &str, source: bool) -> bool {
         let pose = Transform::from_xyz(3., 0., 0.);
         return crate::ui::scene_source_glb::file_axes_for_validation(world, "fixture-missing", Some(pose)).is_some();
     }
-    let view = world.resource::<crate::viewport::SelectedPlacementViewportState>();
-    let camera = world.resource::<crate::resources::SceneEditorViewportState>().camera;
-    let Some(outline) = world.get::<feathrise_scene::author_view::SelectionOutline>(camera) else { return false; };
-    if view.previewing || view.outline_sources.is_empty() || !view.resolved_identity.as_ref().is_some_and(|selected|
-        selected.scene_id.as_str() == scene && selected.placement_id == "fixture-missing" && selected.whole_instance)
-        || outline.entities() != view.outline_sources {
+    if crate::standalone::scene_format_validation::outlined_placement(world, scene, "fixture-missing").is_none() {
         return false;
     }
     visible(world, |field: &PlacementTransformField| *field == PlacementTransformField::TranslationX)

@@ -297,6 +297,11 @@ pub(super) fn run(root: &Path, work: &Path, target: &Path, control: &super::Buil
         || !summary_matches(&proof["summaries"][1], source, false)
         || !summary_matches(&proof["summaries"][2], copy, true)
     { return Err(format!("东门取消、目标冲突、撤销重做、独立副本或原件字节不符：{proof}")); }
+    let users = read_author_screenshot(&output.join("placement-users.png"))?;
+    let shot = &proof["users"]["screenshot"];
+    if users["sha256"] != shot["sha256"] || shot["field_foreground_pixels"].as_u64().is_none() {
+        return Err("三门引用截图不符或缺少控制器绑定的可见文字证据".into());
+    }
     let conflict = read_author_screenshot(&output.join("placement-conflict.png"))?;
     if conflict["sha256"] != proof["conflict_screenshot"]["sha256"] {
         return Err("冲突回执与实际截图不符".into());
