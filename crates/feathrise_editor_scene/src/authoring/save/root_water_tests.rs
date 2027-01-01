@@ -41,7 +41,11 @@ fn empty_scene_button_paint_save_and_reopen_keeps_actual_json_path_water_level_b
     std::fs::create_dir_all(catalog_path.parent().unwrap()).unwrap();
     std::fs::write(&catalog_path, serde_json::to_vec(&serde_json::json!({
         "schema_version": SCENE_SCHEMA_VERSION,
-        "scenes": [{ "id": draft.scene_id, "display_name": "空图静水", "folder": draft.folder }]
+        "unknown": {"ext":[true,3]},
+        "scenes": [
+            { "id": draft.scene_id, "display_name": "空图静水", "folder": draft.folder, "unknown":{"x":1} },
+            { "id":"other", "display_name":"另图", "folder":"scenes/second", "unknown":{"x":2} }
+        ]
     })).unwrap()).unwrap();
     let layer = draft.water.as_ref().unwrap().layers[0].clone();
     let expected = draft.water_masks[&layer.id].clone();
@@ -51,7 +55,12 @@ fn empty_scene_button_paint_save_and_reopen_keeps_actual_json_path_water_level_b
     assert!(prepared.water_changed);
     commit_prepared_writes_checked(prepared.writes, move |_, path| guard.check(path))
         .unwrap_or_else(|error| panic!("空图静水事务失败：{}", error.message()));
-    let catalog: feathrise_scene_content::SceneCatalogAsset = serde_json::from_slice(&std::fs::read(catalog_path).unwrap()).unwrap();
+    let raw = std::fs::read(catalog_path).unwrap();
+    let value: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(value["unknown"]["ext"][1], 3);
+    assert_eq!(value["scenes"][0]["unknown"]["x"], 1);
+    assert_eq!(value["scenes"][1]["unknown"]["x"], 2);
+    let catalog: feathrise_scene_content::SceneCatalogAsset = serde_json::from_slice(&raw).unwrap();
     assert_eq!(catalog.scenes[0].water_path.as_deref(), Some(draft.water_asset_path.as_str()));
     let manifest: SceneManifestAsset = serde_json::from_slice(&std::fs::read(temporary.path.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME)).unwrap()).unwrap();
     assert!(manifest.terrain.is_empty() && manifest.terrains.as_ref().unwrap().is_empty());

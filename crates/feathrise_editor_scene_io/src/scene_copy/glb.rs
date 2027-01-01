@@ -8,6 +8,7 @@ use super::{
 use feathrise_editor_assets::{
     files::gltf_uri::GltfUri, glb_metadata, json_fields::AuthoredJsonDocument,
 };
+use feathrise_scene_content::authoring_io::{edit_json_bytes, parse_json_bytes};
 use serde_json::Value;
 use std::{
     fs::File,
@@ -39,7 +40,15 @@ pub(super) fn copy(
         }
         Err(error) => return Err(error),
     };
-    let mut document: Value = match serde_json::from_slice(&json) {
+    // glTF 的 JSON 块没有文本文件的 BOM 兼容约定，保留原来的格式门。
+    if json.starts_with(b"\xef\xbb\xbf") {
+        if scene {
+            return Err("场景 GLB 的 JSON 块不能含有字节序标记".into());
+        }
+        input.rewind().map_err(|error| error.to_string())?;
+        return filesystem::stream(input, output, entry.length, cancelled);
+    }
+    let mut document: Value = match parse_json_bytes(&json) {
         Ok(document) => document,
         Err(_) if !scene => {
             input.rewind().map_err(|error| error.to_string())?;
@@ -48,11 +57,11 @@ pub(super) fn copy(
         Err(error) => return Err(error.to_string()),
     };
     let marker = if scene {
-        Some(rebind_scene_root(documents, &mut document)?)
+        Some(rebind_scene_root(documents, &path, &mut document)?)
     } else {
         None
     };
-    let changed_uri = rewrite_uris(documents.paths, entry, &mut document);
+    let changed_uri = rewrite_uris(documents.paths, entry, &mut document)?;
     if !scene && !changed_uri {
         input.rewind().map_err(|error| error.to_string())?;
         return filesystem::stream(input, output, entry.length, cancelled);
@@ -61,18 +70,23 @@ pub(super) fn copy(
         && let Some(expected) = document["nodes"][index]["extras"][GEOMETRY_HASH].as_str()
     {
         // 新素材相对路径也参与参数化网格摘要。只有原本匹配的配方才随合法路径调整移动摘要。
-        let previous = serde_json::from_slice(&json).map_err(|error| error.to_string())?;
+        let previous = parse_json_bytes(&json).map_err(|error| error.to_string())?;
         if let Some(next) = feathrise_scene_glb::rebind_scene_uri_geometry_hash(
             &previous, &document, expected, &mut input, tail, || check_cancelled(cancelled),
         )? {
             document["nodes"][index]["extras"][GEOMETRY_HASH] = Value::String(next);
         }
     }
-    glb_metadata::write_json_prefix(output, &document, tail)?;
+    let next = edit_json_bytes(&path, &json, &document)?;
+    glb_metadata::write_json_prefix_bytes(output, &next, tail)?;
     filesystem::stream(input, output, tail, cancelled)
 }
 
-fn rebind_scene_root(documents: &Documents, document: &mut Value) -> Result<usize, String> {
+fn rebind_scene_root(
+    documents: &Documents,
+    path: &std::path::Path,
+    document: &mut Value,
+) -> Result<usize, String> {
     let scene = document.get("scene").and_then(Value::as_u64).unwrap_or(0) as usize;
     let roots = document["scenes"][scene]["nodes"]
         .as_array()
@@ -112,16 +126,18 @@ fn rebind_scene_root(documents: &Documents, document: &mut Value) -> Result<usiz
         let Some(raw) = value.as_str() else {
             continue;
         };
-        let mut placement = serde_json::from_str(raw)
+        let mut placement = parse_json_bytes(raw.as_bytes())
             .map_err(|error| format!("场景 GLB 的摆放属性无效：{error}"))?;
-        documents.rewrite_paths(&mut placement, AuthoredJsonDocument::PlacementExtra);
-        *value =
-            Value::String(serde_json::to_string(&placement).map_err(|error| error.to_string())?);
+        documents.rewrite_paths(&mut placement, AuthoredJsonDocument::PlacementExtra)?;
+        let next = edit_json_bytes(path, raw.as_bytes(), &placement)?;
+        if next != raw.as_bytes() {
+            *value = Value::String(String::from_utf8(next).map_err(|error| error.to_string())?);
+        }
     }
     Ok(index)
 }
 
-pub(super) fn rewrite_uris(paths: &CopyPaths, entry: &CopyEntry, document: &mut Value) -> bool {
+pub(super) fn rewrite_uris(paths: &CopyPaths, entry: &CopyEntry, document: &mut Value) -> Result<bool, String> {
     let mut changed = false;
     for key in ["buffers", "images"] {
         let Some(items) = document.get_mut(key).and_then(Value::as_array_mut) else {
@@ -131,17 +147,15 @@ pub(super) fn rewrite_uris(paths: &CopyPaths, entry: &CopyEntry, document: &mut 
             let Some(uri) = item.get_mut("uri") else {
                 continue;
             };
-            if let Some(rebased) = uri.as_str().and_then(|uri| rebased_uri(paths, entry, uri)) {
+            let Some(link) = GltfUri::parse(&entry.source, uri.as_str().ok_or("模型外链 URI 不是字符串")?)? else {
+                continue;
+            };
+            let target = paths.rebase(&link.resource);
+            if let Some(rebased) = link.checked_rebase(&entry.target, target.as_deref().unwrap_or(&link.resource))? {
                 *uri = Value::String(rebased);
                 changed = true;
             }
         }
     }
-    changed
-}
-
-fn rebased_uri(paths: &CopyPaths, entry: &CopyEntry, uri: &str) -> Option<String> {
-    let uri = GltfUri::parse(&entry.source, uri).ok()??;
-    let target = paths.rebase(&uri.resource);
-    uri.rebased(&entry.target, target.as_deref().unwrap_or(&uri.resource))
+    Ok(changed)
 }

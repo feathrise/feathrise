@@ -15,6 +15,7 @@ use feathrise_editor_core::constants::render_layers::SCENE_EDITOR_SKY_LIGHT_LAYE
 use feathrise_atmosphere::{WorldCelestialLight, WeatherOutput, WorldClock, dynamic_day_night_factor};
 use feathrise_editor_ui::localization::EditorLocale;
 use feathrise_scene_content::{ActiveDynamicScene, DEFAULT_SCENE_SKYBOX_BRIGHTNESS, EnvironmentSimulation};
+use feathrise_scene_content::gltf_source::project_asset_path;
 use feathrise_scene_core::constants::render_layers::{CELESTIAL_AUTHORING_LAYER, WEATHER_EFFECT_LAYER};
 
 use feathrise_editor_core::viewport::SceneEditorCamera;
@@ -161,7 +162,7 @@ pub fn displayed_rect(world: &mut World, profile: Option<&str>, cube: Option<&st
         let id = match &preview.source { SkySource::Scene => None, SkySource::Profile(id) => Some(id.as_str()) };
         if id != profile || !in_view(layout, position, clip) { return None; }
         let matches = match cube {
-            Some(path) => material.and_then(|m| materials.get(&m.0))?.cube.as_ref()?.path()?.path() == std::path::Path::new(path),
+            Some(path) => material.and_then(|m| materials.get(&m.0))?.cube.as_ref()?.path()? == &project_asset_path(path)?,
             None => image?.image == cameras.single(world).ok()?.0,
         };
         matches.then(|| Rect::from_center_size(position.translation, layout.size()))
@@ -206,9 +207,9 @@ fn sync_previews(
         let mut image = None;
         let mut paint = None;
         if let Some((sim, path, yaw, brightness, live)) = settings {
-            if let Some(path) = path {
-                if requested.0.as_ref().and_then(|h| h.path()).map(|p| p.path()) != Some(std::path::Path::new(path)) {
-                    requested.0 = Some(assets.load(path.to_owned()));
+            if let Some(path) = path.and_then(project_asset_path) {
+                if requested.0.as_ref().and_then(|h| h.path()) != Some(&path) {
+                    requested.0 = Some(assets.load(path.into_owned()));
                 }
                 let handle = requested.0.as_ref().unwrap();
                 match images.get(handle) {
@@ -220,6 +221,9 @@ fn sync_previews(
                     None if matches!(assets.load_state(handle.id()), LoadState::Failed(_)) => label = "天空盒不可用",
                     None => label = "天空盒加载中",
                 }
+            } else if path.is_some() {
+                requested.0 = None;
+                label = "天空盒不可用";
             } else if live && let Some(origin) = origin {
                 image = Some(target.get_or_insert_with(|| capture_sky(&factory, &mut commands, &mut images, origin, &mut capture)).clone());
             } else {

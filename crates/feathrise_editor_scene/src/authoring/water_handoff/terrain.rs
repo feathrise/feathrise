@@ -152,19 +152,19 @@ pub(super) fn advance(pending: &mut PendingWaterFileHandoff, runtime: &mut Water
     if !batch.armed {
         if pending.water.is_none() {
             pending.water = Some(pending_asset(&runtime.server, &target.water_asset_path));
-            runtime.server.reload(target.water_asset_path.clone());
-            runtime.server.reload(pending.manifest_asset_path.clone());
+            runtime.server.reload(std::path::PathBuf::from(&target.water_asset_path));
+            runtime.server.reload(std::path::PathBuf::from(&pending.manifest_asset_path));
         }
         let end = (batch.asset_cursor + 8).min(target.dirty_layers.len());
         for (_, raw, gpu) in &target.dirty_layers[batch.asset_cursor..end] {
             let include = |path: &String| batch.rollback_paths.as_ref().is_none_or(|paths| paths.contains(path));
             if include(raw) {
                 pending.masks.push(pending_asset(&runtime.server, raw));
-                runtime.server.reload(raw.clone());
+                runtime.server.reload(std::path::PathBuf::from(raw));
             }
             if include(gpu) {
                 pending.textures.push(pending_numeric_image(&runtime.server, gpu));
-                runtime.server.reload(gpu.clone());
+                runtime.server.reload(std::path::PathBuf::from(gpu));
             }
         }
         batch.asset_cursor = end;

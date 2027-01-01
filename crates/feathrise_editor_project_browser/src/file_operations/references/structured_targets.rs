@@ -124,6 +124,51 @@ fn relink_hash_model_names_preserves_labels_and_requires_implicit_scene_zero() {
 }
 
 #[test]
+fn relink_gltf_checks_the_exact_hash_file_and_scene_and_legacy_labels() {
+    let f = Fixture::new();
+    let mut r = missing_fixture(&f);
+    let old = "区#1/树.gltf";
+    let new = "out/树#2.gltf";
+    let target = f.path("assets").join(new);
+    let scene_path = "scenes/a/scene.glb";
+    let scene = f.path("assets").join(scene_path);
+    let legacy = f.path("assets/scenes/b/placements.scene_placements.json");
+    let mut saved = placements(Target::Scene0);
+    saved.placements[0].asset_path = old.into();
+    let before = feathrise_scene_glb::write_scene_placements_glb(&saved, scene_path, None).unwrap();
+    fs::write(&scene, &before).unwrap();
+    let tagged = json!({"placements":[{"asset_path":format!("{old}#Node0")}]}).to_string();
+    fs::write(&legacy, &tagged).unwrap();
+
+    let valid = r#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"name":"树"}]}"#;
+    gltf::Gltf::from_slice(valid.as_bytes()).unwrap();
+    // 不能退回去读取不带井号的同名文件，或只检查旧路径里的 #。
+    fs::write(f.path("assets/out/树.gltf"), valid).unwrap();
+    for (name, content, expected) in [
+        ("树#2.png", valid, "glTF"),
+        ("树#2.gltf", r#"{"asset":{"version":"2.0"},"nodes":[{}]}"#, "#Scene0"),
+        ("树#2.gltf", r#"{"asset":{"version":"2.0"},"scenes":[{}]}"#, "#Node0"),
+    ] {
+        let file = target.with_file_name(name);
+        fs::write(&file, content).unwrap();
+        r.operation = FileOperation::Relink { missing: old.into(), target: file, stamp: FileEntryStamp::Untracked };
+        let error = run(r.clone(), false).1.unwrap_err();
+        assert!(error.contains(expected), "{error}");
+        assert_eq!(fs::read(&scene).unwrap(), before);
+        assert_eq!(fs::read_to_string(&legacy).unwrap(), tagged);
+    }
+    fs::write(&target, valid).unwrap();
+    r.references = Some(ReferenceUpdate::Confirm(inspect(&r)));
+    let (receipt, result) = run(r, false);
+    result.unwrap();
+    assert_eq!(receipt.repaired_documents, 2);
+    saved.placements[0].asset_path = new.into();
+    assert_eq!(feathrise_scene_glb::read_scene_placements(&fs::read(scene).unwrap(), scene_path).unwrap().placements, saved.placements);
+    assert_eq!(fs::read_to_string(legacy).unwrap(), tagged.replace(old, new));
+    assert_eq!(fs::read_to_string(target).unwrap(), valid);
+}
+
+#[test]
 fn relink_hash_target_cannot_break_animation_controller_paths() {
     let f = Fixture::new();
     let mut r = missing_fixture(&f);
@@ -131,10 +176,24 @@ fn relink_hash_target_cannot_break_animation_controller_paths() {
     *target = f.path("assets/out/门 #1.glb");
     fs::write(target, mirrored_model(1., 1., 0, true)).unwrap();
     let controller = f.path("assets/config/gate.animation_controller.json");
-    let text = json!({"preview_model":OLD}).to_string();
-    fs::write(&controller, &text).unwrap();
-    assert!(run(r, false).1.unwrap_err().contains("路径或文件格式"));
-    assert_eq!(fs::read_to_string(controller).unwrap(), text);
+    // 控制器的预览模型和动画来源只能引用完整 GLB，不能把子资源签写回这两个字段。
+    let document = |preview: &str, clip: &str| json!({
+        "preview_model": preview, "layers":[{"states":[{"clip":{"path":clip}}]}], "label": OLD
+    });
+    for invalid in [
+        document(&format!("{OLD}#Scene0"), OLD),
+        document(OLD, &format!("{OLD}#Animation0")),
+    ] {
+        let text = invalid.to_string();
+        fs::write(&controller, &text).unwrap();
+        assert!(run(r.clone(), false).1.unwrap_err().contains("路径或文件格式"));
+        assert_eq!(fs::read_to_string(&controller).unwrap(), text);
+    }
+    fs::write(&controller, document(OLD, OLD).to_string()).unwrap();
+    r.references = Some(ReferenceUpdate::Confirm(inspect(&r)));
+    run(r, false).1.unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(controller).unwrap()).unwrap();
+    assert_eq!(saved, document("out/门 #1.glb", "out/门 #1.glb"));
 }
 
 #[test]

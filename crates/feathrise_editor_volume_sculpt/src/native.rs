@@ -29,11 +29,12 @@ pub(super) fn read_voxel(
     descriptor: &SceneVoxelTerrainDescriptor,
     owner: &SceneId,
     terrain: &TerrainId,
-) -> Result<(SceneVoxelTerrainSource, String), String> {
-    let (bytes, digest) = read_source(root, &descriptor.source_path, 32 * 1024 * 1024)?;
-    let source: SceneVoxelTerrainSource =
-        serde_json::from_slice(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes))
-            .map_err(|e| e.to_string())?;
+) -> Result<(SceneVoxelTerrainSource, Vec<u8>), String> {
+    // 仅二进制密度块和字段页受格式大小约束。另存清单时还需要这份原始 JSON。
+    let path = safe_asset_path(root, &descriptor.source_path)?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("{}：{e}", path.display()))?;
+    let source: SceneVoxelTerrainSource = authoring_io::parse_json_bytes(&bytes)
+        .map_err(|e| format!("{}：{e}", path.display()))?;
     source.validate()?;
     if &source.scene_id != owner
         || &source.terrain_id != terrain
@@ -43,29 +44,31 @@ pub(super) fn read_voxel(
     {
         return Err("体素作者源身份或规格已换代".into());
     }
-    Ok((source, digest))
+    Ok((source, bytes))
 }
 
 /// 先发布内容寻址的块或字段，最后同事务发布源清单。回执成功才可替换草稿中的版本路径。
 pub(super) async fn publish(
     root: PathBuf,
-    owner: &SceneId,
     mut object: SceneTerrainObject,
     version: String,
-    digest: String,
+    raw: Vec<u8>,
     mut files: Vec<(String, Vec<u8>)>,
-    bytes: Vec<u8>,
+    next: SceneVoxelTerrainSource,
 ) -> Result<SceneTerrainObject, String> {
     let target = format!(
         "{}/versions/{version}.scene_voxel_source.json",
-        object.private_folder(owner)
+        object.private_folder(&next.scene_id)
     );
-    files.push((target.clone(), bytes));
+    let output = target.clone();
     let descriptor = object.voxel.as_mut().ok_or("缺少独立体素作者源")?;
     let original = descriptor.source_path.clone();
     IoTaskPool::get()
         .spawn(async move {
             let source = safe_asset_path(&root, &original)?;
+            next.validate()?;
+            let digest = authoring_io::bytes_hash(&raw);
+            files.push((output, authoring_io::edit_json_bytes(&source, &raw, &next)?));
             let mut writes = Vec::new();
             for (path, bytes) in files {
                 let path = safe_asset_path(&root, &path)?;

@@ -35,8 +35,9 @@ fn request_reveal(
     // 工程目录跨入登记资产根时需要显式打开根目录；空文件引用仍必须由原规范化器拒绝。
     let reference = if is_directory && raw_path.is_empty() { String::new() }
         else { normalize_asset_reference(raw_path)? }; // 失败不改变旧请求、目录、选择或任何作者数据。
-    let file_path = reference.split('#').next().unwrap_or_default().to_owned(); // 只定位 # 前的所属文件。
-    if is_directory && reference.contains('#') { return Err("目录不能携带子资产标签".into()); }
+    let file_path = if is_directory { reference.clone() } else {
+        feathrise_scene_content::gltf_source::asset_path_label(&reference).0.to_owned()
+    };
     let folder = if is_directory { file_path.clone() } else {
         file_path.rsplit_once('/').map_or("", |(folder, _)| folder).to_owned()
     }; // 目录扫描自身，文件精确取直接父目录，不全库搜索同名文件。

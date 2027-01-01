@@ -26,7 +26,7 @@ pub(super) fn load_unregistered_clipmap_vegetation(
         // 仅后台执行磁盘读取。
         Ok(bytes) => {
             // 既有作者内容优先，绝不靠文件缺登记就重新初始化。
-            let value: SceneVegetationAsset = serde_json::from_slice(&bytes)
+            let value: SceneVegetationAsset = feathrise_scene_content::authoring_io::parse_json_bytes(&bytes)
                 .map_err(|error| format!("解析旧Clipmap植被文件{}失败：{error}", path.display()))?; // 损坏显式报错。
             (
                 value,

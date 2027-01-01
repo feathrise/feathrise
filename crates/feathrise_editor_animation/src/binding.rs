@@ -430,7 +430,7 @@ fn drive(
             let AssetPreviewContent::Model { handle, .. } = &preview.content else { return };
             handle.clone()
         } else {
-            assets.load(GltfAssetLabel::Scene(0).from_asset(identity.model))
+            assets.load(GltfAssetLabel::Scene(0).from_asset(std::path::PathBuf::from(identity.model)))
         };
         for (index, bank) in binding.banks.iter_mut().enumerate() {
             bank.root = Some(

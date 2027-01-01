@@ -7,6 +7,7 @@ use feathrise_editor_domain_api::project_save::{
     ProjectSaveReport, SaveDocument, SaveKind, SaveOperation, SavePlan, SaveScope, SaveState,
 };
 use feathrise_editor_project_save::{ProjectSaveProgress, project_save_progress, request_save_all};
+use feathrise_editor_scene::recovery::validation as recovery;
 use feathrise_editor_scene::standalone::{
     embedded_validation, save_list_documents::{Documents, INITIAL_TEXT, file_hashes}, save_list_scene as scene,
     save_receipts::file, validation_fixture::{self as view, StatusAction, StatusTextRole},
@@ -49,6 +50,7 @@ fn run_case(work: &Path, repository: &Path, target: &Path, control: &BuildContro
     placements.placements.push(record);
     fixture::write_sample_scene_glb(assets, &placements, None)?;
     let before = file_hashes(assets, &FILES)?;
+    let paths = feathrise_editor_core::EditorProjectPaths::new(&project.root, assets)?;
     let mut saved = None;
     for stage in stages {
         let output = work.join(stage);
@@ -67,7 +69,11 @@ fn run_case(work: &Path, repository: &Path, target: &Path, control: &BuildContro
             || proof["scene"]["added_id"] != disk["added_id"]
             || proof["scene"]["meshes"] != disk["meshes"]
         { return Err(format!("保存清单进程和独立验盘不一致 {proof} {disk}")); }
-        if let Some((pid, written)) = saved {
+        let copies = recovery::stored_copies(&paths, &project.id)?;
+        if let Some((pid, written, previous)) = saved {
+            if previous != copies || proof["deferred"].is_null() != copies.is_empty() {
+                return Err(format!("重开时未保留首窗的恢复副本：{previous:?} → {copies:?}"));
+            }
             let reopened = &proof["reopen"]["disk"];
             if pid == proof["pid"] || written != after
                 || reopened["text"]["sha256"] != after[0] || reopened["glb"]["sha256"] != after[1] {
@@ -95,8 +101,8 @@ fn run_case(work: &Path, repository: &Path, target: &Path, control: &BuildContro
         }
         steps.push(json!({"stage":stage,"passed":true,"root":root,"project_id":project.id,
             "window_title":observed["window_title"],"screenshot":screenshot,"proof":proof,"disk":disk,
-            "files":FILES,"original_sha256":before,"sha256":after}));
-        saved = Some((proof["pid"].clone(), after));
+            "files":FILES,"original_sha256":before,"sha256":after,"stored_copies":copies}));
+        saved = Some((proof["pid"].clone(), after, copies));
     }
     Ok(())
 }
@@ -118,6 +124,7 @@ pub(crate) struct Run {
     scope: SaveScope,
     documents: Documents,
     mouse: Option<(Entity, bool)>,
+    later: Option<Entity>,
     proof: Value,
     click_wait: u8,
 }
@@ -149,12 +156,30 @@ pub(crate) fn install(app: &mut App, project: &project::Project, directory: &Pat
         phase: Phase::Start, started: std::time::Instant::now(), dir: directory.to_owned(), edit, scope,
         assets: project.context.asset_roots[0].clone(), targets: BTreeMap::new(),
         documents: Documents::new(move || check_owner(&project)), mouse: None, click_wait: 0,
-        proof: json!({"pid":std::process::id(),"stage":stage}),
+        later: None, proof: json!({"pid":std::process::id(),"stage":stage}),
     });
     Ok(())
 }
 
 pub(crate) fn enabled(world: &World) -> bool { world.contains_resource::<Run>() }
+
+/// 保存当前场景刻意留下独立 GLB 未保存。若已经落了副本，重开时只按一次“下次再说”以核对正式件。
+pub(crate) fn prepare_open(world: &mut World) -> Result<bool, String> {
+    world.resource_scope(|world, mut run: Mut<Run>| {
+        let Some(prompt) = recovery::observe(world) else { return Ok(false) };
+        if prompt["open"] == true && run.later.is_none() {
+            if run.edit || run.scope != SaveScope::Current || prompt["recovered_batches"] != 0
+                || prompt["copies"] != json!([{"kind":"glb","key":MODEL,"available":true}]) {
+                return Err(format!("保存清单出现意外恢复提示：{prompt}"));
+            }
+            let Some(button) = recovery::button(world, false) else { return Ok(false) };
+            run.proof["deferred"] = prompt;
+            recovery::press(world, button);
+            run.later = Some(button);
+        }
+        Ok(recovery::released(world, &mut run.later))
+    })
+}
 
 pub(crate) fn advance(world: &mut World, ready: bool) -> Result<Option<Value>, String> {
     world.resource_scope(|world, mut run: Mut<Run>| {

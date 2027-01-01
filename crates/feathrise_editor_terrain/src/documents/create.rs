@@ -29,15 +29,15 @@ pub(crate) fn prepare_sources(
         (surface.weight_texture_path.clone(), weight_texture),
         (
             format!("{folder}/{SCENE_SURFACE_FILE_NAME}"),
-            serde_json::to_vec_pretty(&surface).map_err(|e| e.to_string())?,
+            authoring_transaction::encode_json_bytes(std::path::Path::new(SCENE_SURFACE_FILE_NAME), &surface)?,
         ),
         (
             format!("{folder}/{SCENE_VEGETATION_FILE_NAME}"),
-            serde_json::to_vec_pretty(&vegetation).map_err(|e| e.to_string())?,
+            authoring_transaction::encode_json_bytes(std::path::Path::new(SCENE_VEGETATION_FILE_NAME), &vegetation)?,
         ),
         (
             format!("{folder}/{SCENE_WATER_FILE_NAME}"),
-            serde_json::to_vec_pretty(&water).map_err(|e| e.to_string())?,
+            authoring_transaction::encode_json_bytes(std::path::Path::new(SCENE_WATER_FILE_NAME), &water)?,
         ),
     ])
 }

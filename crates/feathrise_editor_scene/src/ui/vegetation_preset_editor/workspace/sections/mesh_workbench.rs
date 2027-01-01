@@ -107,8 +107,8 @@ pub(super) fn spawn(
                 let mut paths = lod
                     .parts
                     .iter()
-                    .map(|p| p.mesh_path.split('#').next().unwrap_or(&p.mesh_path));
-                let first_file = first.mesh_path.split('#').next().unwrap_or(&first.mesh_path);
+                    .map(|p| feathrise_scene_content::gltf_source::asset_path_label(&p.mesh_path).0);
+                let first_file = feathrise_scene_content::gltf_source::asset_path_label(&first.mesh_path).0;
                 let caption = if paths.all(|p| p == first_file) {
                     first_file
                 } else {

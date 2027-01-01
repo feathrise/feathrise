@@ -53,10 +53,9 @@ fn save_checked(
     // 所有保存来源（四轨、原生源码及全部保存）在同一个后台发布边界执行运行时格式校验。
     if cinematic {feathrise_cinematic::Cinematic::from_slice(&bytes).map_err(|e|format!("剧情演出校验失败，草稿已保留：{e}"))?;}
     if controller {
-        let source = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
         let validation = || -> Result<(), String> {
             let definition: feathrise_character::character_animation::ControllerDefinition =
-                serde_json::from_slice(source).map_err(|error| error.to_string())?;
+                feathrise_scene_content::authoring_io::parse_json_bytes(&bytes).map_err(|error| error.to_string())?;
             definition.validate()
         };
         validation().map_err(|error| format!("动画控制器校验失败，草稿已保留：{error}"))?;

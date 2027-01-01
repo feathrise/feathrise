@@ -12,7 +12,7 @@ fn request_numeric_image(asset_server: &AssetServer, path: String) -> Handle<Ima
             settings.is_srgb = false;
             settings.sampler = ImageSampler::nearest();
         })
-        .load(path)
+        .load(feathrise_scene_content::gltf_source::asset_file_request(path))
 }
 
 /// 只读核对基础Mip布局；失败时不得先取得`AssetMut`，否则即使没写像素也会发布Modified事件。

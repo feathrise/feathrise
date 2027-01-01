@@ -403,7 +403,7 @@ pub fn drive_jobs(
         state.lods.active = Some(key);
         job.root = Some(root);
     } else if kind == SceneAssetKind::Scene {
-        let asset_path = GltfAssetLabel::Scene(0).from_asset(path);
+        let asset_path = GltfAssetLabel::Scene(0).from_asset(std::path::PathBuf::from(path));
         let existing = server.get_handle::<WorldAsset>(asset_path.clone());
         job.await_reload = reload && existing.is_some();
         job.scene = Some(existing.unwrap_or_else(|| server.load(asset_path.clone())));
@@ -411,14 +411,14 @@ pub fn drive_jobs(
             server.reload(asset_path);
         }
     } else {
-        let existing = server.get_handle::<CompatiblePreviewTexture>(path.clone());
+        let existing = server.get_handle::<CompatiblePreviewTexture>(bevy::asset::AssetPath::from_path(path.as_ref()));
         job.refresh_after_load = reload && existing.is_some(); // 所有旧句柄都先跨过下一轮事件冲刷，再派发显式刷新。
         job.await_reload = job.refresh_after_load && existing.as_ref().is_some_and(|handle| {
             !matches!(server.load_state(handle.id()), LoadState::Loaded)
                 || !previews.as_ref().is_some_and(|assets| assets.contains(handle.id()))
         }); // refresh=true/await=false是warm冲刷；true/true必须等旧在途发布回执。
         job.image = Some(Handle::default()); // 保留图片工作项身份；唯一解码请求由私有父资产持有。
-        job.texture_preview = Some(existing.unwrap_or_else(|| server.load(path.clone())));
+        job.texture_preview = Some(existing.unwrap_or_else(|| server.load(std::path::PathBuf::from(path))));
     }
     state.active = Some(job);
 }
@@ -468,13 +468,13 @@ pub fn poll_reloaded_assets(
             LoadState::Failed(_) | LoadState::NotLoaded => {
                 job.refresh_after_load = false;
                 job.await_reload = false;
-                job.texture_preview = Some(server.load(job.path.clone())); // Failed→Loading同步发生；旧有效值也不能绕过这次加载状态门。
+                job.texture_preview = Some(server.load(std::path::PathBuf::from(&job.path))); // Failed→Loading同步发生；旧有效值也不能绕过这次加载状态门。
             }
             LoadState::Loaded if preview_assets.as_ref().is_some_and(|assets| assets.contains(handle.id())) => {
                 if initial_published || !job.await_reload {
                     job.refresh_after_load = false;
                     job.await_reload = true;
-                    server.reload(job.path.clone());
+                    server.reload(bevy::asset::AssetPath::from_path(job.path.as_ref()));
                 } // cold必须消费旧发布回执；warm已经跨过创建工作项之后的PostUpdate并排空事件。
             }
             LoadState::Loading => { job.await_reload = true; } // 共享父可能被另一可见客户端从Failed同步重试，转为cold回执门。

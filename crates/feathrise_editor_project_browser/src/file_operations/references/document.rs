@@ -6,7 +6,8 @@ use feathrise_editor_assets::{glb_metadata, json_fields::{
     AuthoredAssetReference, AuthoredJsonDocument, asset_path_label, placement_asset_field, placement_node, visit_strings,
 }};
 pub(super) use feathrise_editor_assets::json_fields::authored_reference_document as supported;
-use feathrise_scene_content::ScenePlacementAssetTarget;
+use feathrise_editor_project_browser_model::file_operations::validate_relink_target;
+use feathrise_scene_content::{ScenePlacementAssetTarget, gltf_source::is_physical_asset_file};
 use serde_json::Value;
 use std::{collections::{BTreeMap, BTreeSet}, fs::{self, File}, io::{self, Write}, ops::Range, path::{Component, Path, PathBuf}};
 
@@ -162,21 +163,37 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
         }
         Some(target)
     };
-    let mut remap = |value: &str, reference: AuthoredAssetReference, fragments: &mut BTreeSet<String>| -> Option<Option<String>> {
-        let (physical, fragment) = asset_path_label(value);
+    let mut remap = |value: &str, reference: AuthoredAssetReference, directory: bool, fragments: &mut BTreeSet<String>| -> Option<Option<String>> {
+        // 目录从不携带子资产标签，即使最后一段是“场景.版本#1”，也必须原样匹配。
+        let (physical, fragment) = if directory { (value, "") } else { asset_path_label(value) };
         if physical.is_empty() || physical.contains(['\\', ':']) || physical.split('/').any(|c| c.is_empty() || c == "." || c == "..")
             || !Path::new(physical).components().all(|c| matches!(c, Component::Normal(_))) { return None; }
         let target = moved_target(&root.join(physical))?;
         count += 1;
-        if inspect_bindings && let Some(label) = fragment.strip_prefix('#') { fragments.insert(label.to_owned()); }
-        let relative = target.strip_prefix(root).ok().and_then(Path::to_str);
-        // 仅缺失重联会核验目标模型的实际绑定。普通搬移到含 # 的路径仍须提示仅移动文件。
-        let Some(relative) = relative.filter(|s| !s.is_empty() && reference.accepts_target(s, fragment)
-            && (!s.contains('#') || exact && matches!(reference, AuthoredAssetReference::Asset) && is_model(Path::new(s)))) else {
-            unrepresentable = true; return None;
+        // 普通改名只搬原字节，不会在 GLB 与 glTF 间转码。重关联另有替代模型与目标校验。
+        let original = Path::new(physical);
+        let Some(relative) = target.strip_prefix(root).ok().and_then(Path::to_str) else {
+            unrepresentable = true;
+            return None;
         };
+        let relative = relative.replace('\\', "/");
+        if !directory && is_model(original) {
+            let compatible = if exact {
+                validate_relink_target(physical, &relative).is_ok()
+            } else {
+                original.extension().zip(target.extension()).is_some_and(|(old, new)| old.eq_ignore_ascii_case(new))
+            };
+            if !compatible { unrepresentable = true; return None; }
+        }
+        if inspect_bindings && let Some(label) = fragment.strip_prefix('#') { fragments.insert(label.to_owned()); }
+        // 带井号的文件须能按物理路径回读。旧标签也只有接在扩展名后才能与文件名区分。
+        if relative.is_empty() || !reference.accepts_target(&relative, fragment)
+            || !directory && (relative.contains('#') && !is_physical_asset_file(&relative)
+                || !fragment.is_empty() && target.extension().is_none()) {
+            unrepresentable = true; return None;
+        }
         // 外层表示命中，只有暂存阶段才需要生成内层的替换字符串。
-        Some(prepare.then(|| format!("{}{fragment}", relative.replace('\\', "/"))))
+        Some(prepare.then(|| format!("{relative}{fragment}")))
     };
     let is_catalog = kind.file_name().is_some_and(|n| n == "catalog.scene_catalog.json");
     let records = if matches!(document_kind, AuthoredJsonDocument::ScenePlacements) { Some("placements") }
@@ -216,7 +233,7 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
                     }
                     return Ok(());
                 }
-                if let Some(replacement) = remap(path, reference, &mut fragments) {
+                if let Some(replacement) = remap(path, reference, false, &mut fragments) {
                     if inspect_bindings && pointer == "/asset_path" {
                         // GLB 子资产标签只约束模型替换，动画控制器是独立的 JSON 资产。
                         let record = serde_json::from_str(value).map_err(|e| e.to_string())?;
@@ -232,7 +249,7 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
         {
             // SDK 从旧目录项查找场景时会忽略尾斜线。移动与改名按同一路径匹配，写回保留原尾斜线。
             let reference = if catalog_folder && !exact { value.trim_end_matches('/') } else { value };
-            let matched = remap(reference, reference_kind, &mut fragments);
+            let matched = remap(reference, reference_kind, catalog_folder || key == "asset_roots", &mut fragments);
             if inspect_bindings && matched.is_some() && key == "asset_path"
                 && let Some((list, index)) = pointer.strip_prefix('/').and_then(|s| s.strip_suffix("/asset_path")).and_then(|s| s.split_once('/'))
                 && records == Some(list) && let Ok(index) = index.parse::<usize>() {
@@ -269,9 +286,14 @@ fn scan(path: &Path, kind: &Path, root: &Path, moves: &Moves, source_path: &dyn 
                 count += 1;
                 continue;
             };
-            if let Some(updated) = uri.rebased(next_owner, &target) {
-                count += 1;
-                if prepare { edits.push((range, json_string(&updated)?)); }
+            match uri.checked_rebase(next_owner, &target) {
+                Ok(Some(updated)) => {
+                    count += 1;
+                    if prepare { edits.push((range, json_string(&updated)?)); }
+                }
+                Ok(None) => {}
+                Err(error) if matches!(mode, Mode::Copy | Mode::CrossRoot { .. }) => return Err(error),
+                Err(_) => { unrepresentable = true; count += 1; }
             }
         }
         if edits.len() != before {

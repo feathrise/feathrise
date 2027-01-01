@@ -18,6 +18,15 @@ fn source() -> EditorSceneDraft {
     draft
 }
 
+#[test]
+fn absent_json_placement_requires_the_first_manual_save_before_recovery() {
+    let mut draft = source();
+    for absent in [Some("missing".into()), None] {
+        draft.placement_json_hash = absent;
+        assert!(Sources::current(&draft).files().unwrap_err().contains("手动保存"));
+    }
+}
+
 fn opened(draft: EditorSceneDraft, dirty: bool) -> World {
     let mut world = World::new();
     world.insert_resource(SceneEditorState { open: true, selected_scene_id: Some(draft.scene_id.clone()), dirty, ..default() });

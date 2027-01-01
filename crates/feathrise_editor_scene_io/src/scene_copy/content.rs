@@ -9,17 +9,18 @@ use crate::private_roots::{
     check_isolation, contains_folder, folder_tail, overlaps, sdk_folder, separate_sdk_folder,
 };
 use feathrise_editor_assets::json_fields::{
-    AuthoredJsonDocument, asset_path_label, authored_reference_document, push_pointer_index, push_pointer_key,
+    AuthoredJsonDocument, asset_path_field, authored_reference_document,
+    push_pointer_index, push_pointer_key,
 };
 use feathrise_scene_content::{
-    SceneCatalogEntry, SceneId, SceneManifestAsset, ScenePlacementsAsset, ScenePortalsAsset,
+    SceneBoundariesAsset, SceneCatalogEntry, SceneId, SceneManifestAsset, ScenePlacementsAsset,
+    ScenePortalsAsset, SceneSurfaceAsset, SceneVegetationAsset, SceneVoxelTerrainSource,
+    SceneWaterAsset, SparseHeightManifest, authoring_io::{edit_json_bytes, parse_json_bytes},
 };
-use serde::Deserialize;
 use serde_json::Value;
 use std::{fs::File, io::Write, path::Path, sync::atomic::AtomicBool};
 
 pub(super) const SCENE_CHARACTERS_FILE: &str = "characters.map_characters.json";
-const BOM: &[u8] = &[0xef, 0xbb, 0xbf];
 
 pub(super) struct RootMapping {
     pub(super) source: String,
@@ -95,9 +96,9 @@ impl<'a> CopyPaths<'a> {
     }
 
     pub(super) fn rebase(&self, value: &str) -> Option<String> {
-        let (path, label) = asset_path_label(value);
+        // 只替换所属目录的完整路径分量。目录名中的井号属于原名，文件尾部的标签也无需拆解。
         self.roots.iter().find_map(|root| {
-            let (prefix, tail) = folder_tail(&root.source, path)?;
+            let (prefix, tail) = folder_tail(&root.source, value)?;
             if prefix != root.source {
                 // 大小写只作为候选。Windows 上启用大小写敏感的目录仍可包含两个不同目录。
                 let same_physical = self.assets.join(prefix).canonicalize().ok()?
@@ -106,8 +107,16 @@ impl<'a> CopyPaths<'a> {
                     return None;
                 }
             }
-            Some(format!("{}{tail}{label}", root.target))
+            Some(format!("{}{tail}", root.target))
         })
+    }
+
+    /// 扩展的引用若仍指向源图私有目录，无法判断是共享还是随副本迁移。普通说明文字无需猜测。
+    pub(super) fn reject_private_reference(&self, field: &str, value: &str) -> Result<(), String> {
+        if asset_path_field(field) && self.rebase(value).is_some() {
+            return Err(format!("无法安全复制指向源场景私有文件的未知字段 {field}：{value}"));
+        }
+        Ok(())
     }
 }
 
@@ -169,7 +178,14 @@ impl<'a> Documents<'a> {
         } else {
             self.copy_bytes(entry, &mut output, cancelled)
         };
-        result.map_err(|error| format!("复制场景文件 {} 失败：{error}", absolute.display()))?;
+        result.map_err(|error| {
+            let kind = if same_path(&entry.source, &self.source.portals_path()) {
+                "场景传送点文件"
+            } else {
+                "场景文件"
+            };
+            format!("复制{kind} {} 失败：{error}", absolute.display())
+        })?;
         sync_file(&destination, &output)
     }
 
@@ -191,10 +207,10 @@ impl<'a> Documents<'a> {
         output: &mut File,
         cancelled: &AtomicBool,
     ) -> Result<(), String> {
-        if let Ok((mut document, bom)) = self.read_json(&entry.source)
-            && glb::rewrite_uris(self.paths, entry, &mut document)
+        if let Ok((mut document, original)) = self.read_json(&entry.source)
+            && glb::rewrite_uris(self.paths, entry, &mut document)?
         {
-            return write_json(destination, output, &document, bom);
+            return write_json(destination, output, &original, &document);
         }
         // 普通素材的未知格式或非必要改写仍走原始字节，保留制作中的外部资产。
         self.copy_bytes(entry, output, cancelled)
@@ -223,34 +239,41 @@ impl<'a> Documents<'a> {
         destination: &Path,
         output: &mut File,
     ) -> Result<(), String> {
-        let (mut document, bom) = self.read_json(&entry.source)?;
+        let (mut document, original) = self.read_json(&entry.source)?;
         let path = &entry.source;
         let is_portals = same_path(path, &self.source.portals_path());
         let is_placements =
             !self.source.placements_glb && same_path(path, &self.source.placements_path());
-        // 正式摆放和传送必须能由 SDK 加载。验证后仍用原 JSON 重绑，保留扩展字段。
+        // 已识别的私有作者文档按各自 SDK 版本校验。只改原文中的归属和引用，绝不借复制强制升版。
+        let registered = |declared: &Option<String>| {
+            declared.as_deref().is_some_and(|p| same_path(p, path))
+        };
+        let invalid = |e: serde_json::Error| e.to_string();
         if is_portals {
-            ScenePortalsAsset::deserialize(&document)
-                .map_err(|error| format!("场景传送点文档无效：{error}"))?;
+            parse_json_bytes::<ScenePortalsAsset>(&original).map_err(invalid)?;
         } else if is_placements {
-            ScenePlacementsAsset::deserialize(&document)
-                .map_err(|error| format!("场景摆放文档无效：{error}"))?;
+            parse_json_bytes::<ScenePlacementsAsset>(&original).map_err(invalid)?;
+        } else if registered(&self.source.surface_path) || path.ends_with(".scene_surface.json") {
+            parse_json_bytes::<SceneSurfaceAsset>(&original).map_err(invalid)?;
+        } else if registered(&self.source.vegetation_path) || path.ends_with(".scene_vegetation.json") {
+            parse_json_bytes::<SceneVegetationAsset>(&original).map_err(invalid)?;
+        } else if registered(&self.source.water_path) || path.ends_with(".scene_water.json") {
+            parse_json_bytes::<SceneWaterAsset>(&original).map_err(invalid)?;
+        } else if registered(&self.source.boundary_path) || path.ends_with(".scene_boundaries.json") {
+            parse_json_bytes::<SceneBoundariesAsset>(&original).map_err(invalid)?;
+        } else if path.ends_with(".scene_height_manifest.json") {
+            parse_json_bytes::<SparseHeightManifest>(&original).map_err(invalid)?.validate()?;
+        } else if path.ends_with(".scene_voxel_source.json") {
+            parse_json_bytes::<SceneVoxelTerrainSource>(&original).map_err(invalid)?.validate()?;
         }
         if same_path(path, &self.source.manifest_path()) {
-            let manifest: SceneManifestAsset =
-                serde_json::from_value(document.clone()).map_err(|error| error.to_string())?;
-            if manifest.runtime_scene != "data_driven" {
-                return Err(format!(
-                    "当前场景的运行类型 {} 不支持复制",
-                    manifest.runtime_scene
-                ));
-            }
+            parse_json_bytes::<SceneManifestAsset>(&original).map_err(invalid)?.validate_structure()?;
             self.set_owner(&mut document, "id")?;
             document["display_name"] = Value::String(self.target.display_name.clone());
         } else if self.roles.is_some_and(|role| same_path(role, path)) {
             // RPG 私有文档只通过目录协议标识。角色模板、点位和自定义字段继续按原含义保存。
             self.set_owner(&mut document, "map_id")?;
-            return write_json(destination, output, &document, bom);
+            return write_json(destination, output, &original, &document);
         } else if document.get("scene_id").is_some() || self.is_known_scene_document(entry) {
             self.set_owner(&mut document, "scene_id")?;
         }
@@ -278,16 +301,15 @@ impl<'a> Documents<'a> {
         } else {
             AuthoredJsonDocument::from_path(Path::new(path))
         };
-        self.rewrite_paths(&mut document, document_kind);
-        write_json(destination, output, &document, bom)
+        self.rewrite_paths(&mut document, document_kind)?;
+        write_json(destination, output, &original, &document)
     }
 
-    fn read_json(&self, relative: &str) -> Result<(Value, bool), String> {
+    fn read_json(&self, relative: &str) -> Result<(Value, Vec<u8>), String> {
         let bytes = read_file(&self.paths.assets.join(relative))?;
-        let json = bytes.strip_prefix(BOM).unwrap_or(&bytes);
-        let document = serde_json::from_slice(json)
+        let document = parse_json_bytes(&bytes)
             .map_err(|error| format!("解析 {relative} 失败：{error}"))?;
-        Ok((document, bytes.starts_with(BOM)))
+        Ok((document, bytes))
     }
 
     pub(super) fn set_owner(&self, document: &mut Value, field: &str) -> Result<(), String> {
@@ -304,8 +326,8 @@ impl<'a> Documents<'a> {
         Ok(())
     }
 
-    pub(super) fn rewrite_paths(&self, data: &mut Value, kind: AuthoredJsonDocument) {
-        self.rewrite_path_fields(data, "", &mut String::new(), kind);
+    pub(super) fn rewrite_paths(&self, data: &mut Value, kind: AuthoredJsonDocument) -> Result<(), String> {
+        self.rewrite_path_fields(data, "", &mut String::new(), kind)
     }
 
     fn rewrite_path_fields(
@@ -314,7 +336,7 @@ impl<'a> Documents<'a> {
         field: &str,
         pointer: &mut String,
         kind: AuthoredJsonDocument,
-    ) {
+    ) -> Result<(), String> {
         // 通用文档只依赖字段名。正式摆放或控制器沿同一遍历提供结构位置。
         let needs_pointer = !matches!(kind, AuthoredJsonDocument::Generic);
         let depth = pointer.len();
@@ -324,7 +346,7 @@ impl<'a> Documents<'a> {
                     if needs_pointer {
                         push_pointer_key(pointer, field);
                     }
-                    self.rewrite_path_fields(value, field, pointer, kind);
+                    self.rewrite_path_fields(value, field, pointer, kind)?;
                     pointer.truncate(depth);
                 }
             }
@@ -333,7 +355,7 @@ impl<'a> Documents<'a> {
                     if needs_pointer {
                         push_pointer_index(pointer, index);
                     }
-                    self.rewrite_path_fields(value, field, pointer, kind);
+                    self.rewrite_path_fields(value, field, pointer, kind)?;
                     pointer.truncate(depth);
                 }
             }
@@ -344,24 +366,18 @@ impl<'a> Documents<'a> {
                     *value = rebased;
                 }
             }
+            Value::String(value) => self.paths.reject_private_reference(field, value)?,
             _ => {}
         }
+        Ok(())
     }
 }
 
-fn write_bytes(path: &Path, output: &mut File, bytes: &[u8]) -> Result<(), String> {
+fn write_json(path: &Path, output: &mut File, original: &[u8], document: &Value) -> Result<(), String> {
+    // 调整 ID 和路径不应改变未知字段的数字精度或原有字节序标记。
     output
-        .write_all(bytes)
+        .write_all(&edit_json_bytes(path, original, document)?)
         .map_err(|error| format!("写入 {} 失败：{error}", path.display()))
-}
-
-fn write_json(path: &Path, output: &mut File, document: &Value, bom: bool) -> Result<(), String> {
-    if bom {
-        write_bytes(path, output, BOM)?;
-    }
-    serde_json::to_writer_pretty(&mut *output, document)
-        .map_err(|error| format!("写入 {} 失败：{error}", path.display()))?;
-    write_bytes(path, output, b"\n")
 }
 
 fn sync_file(path: &Path, file: &File) -> Result<(), String> {

@@ -112,7 +112,7 @@ pub fn poll_asset_preview_loading(
     };
     let result = if let Some((_source, _phase)) = image_source {
         if state.texture_preview.is_none() && let Some(path) = state.selected_path.clone() {
-            state.texture_preview = Some(asset_server.load(path));
+            state.texture_preview = Some(asset_server.load(super::mount::preview_file(path)));
         }
         state.texture_preview.clone().map(|handle| match asset_server.load_state(handle.id()) {
             LoadState::Failed(error) => {

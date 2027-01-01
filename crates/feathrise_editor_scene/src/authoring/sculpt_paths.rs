@@ -41,19 +41,20 @@ async fn read(
     root: PathBuf,
     folder: String,
     map: String,
-) -> Result<Arc<SculptPathLibrary>, String> {
+) -> Result<(Arc<SculptPathLibrary>, Option<Vec<u8>>), String> {
     let file = path(&root, &folder)?;
     let bytes = match std::fs::read(&file) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Arc::new(SculptPathLibrary::empty(map)));
+            return Ok((Arc::new(SculptPathLibrary::empty(map)), None));
         }
         Err(e) => return Err(format!("读取路径库失败：{e}")),
     };
     AsyncComputeTaskPool::get()
         .spawn(async move {
             let library: SculptPathLibrary =
-                serde_json::from_slice(&bytes).map_err(|e| format!("路径库格式无效：{e}"))?;
+                feathrise_scene_content::authoring_io::parse_json_bytes(&bytes)
+                    .map_err(|e| format!("路径库 {} 格式无效：{e}", file.display()))?;
             if library.schema_version != feathrise_scene_content::SCENE_SCHEMA_VERSION || library.scene_id != map {
                 return Err("路径库版本或所属场景无效".into());
             }
@@ -73,7 +74,7 @@ async fn read(
                     return Err("路径库包含无效节点或截面".into());
                 }
             }
-            Ok(Arc::new(library))
+            Ok((Arc::new(library), Some(bytes)))
         })
         .await
 }
@@ -82,7 +83,7 @@ pub(crate) async fn load_sculpt_paths(
     folder: String,
     map: String,
 ) -> Result<Arc<SculptPathLibrary>, String> {
-    read(files::workspace_asset_root(), folder, map).await
+    read(files::workspace_asset_root(), folder, map).await.map(|(library, _)| library)
 }
 
 pub(crate) async fn save_sculpt_path(
@@ -113,8 +114,9 @@ async fn save(
 ) -> Result<Arc<SculptPathLibrary>, String> {
     // 与场景作者写入共用资产根锁；在后台重新读取旧库，不能用过期UI快照覆盖外部新条目。
     let _lock = feathrise_scene_content::authoring_io::ContentAuthorLock::acquire(&root)?;
-    let current = read(root.clone(), folder.clone(), map.clone()).await?;
-    let (library, bytes) = AsyncComputeTaskPool::get()
+    let target = path(&root, &folder)?;
+    let (current, original) = read(root.clone(), folder, map.clone()).await?;
+    let (library, bytes, baseline, target) = AsyncComputeTaskPool::get()
         .spawn(async move {
             let mut paths = current.paths.clone();
             paths
@@ -131,15 +133,16 @@ async fn save(
                 scene_id: map,
                 paths,
             };
-            let mut bytes = serde_json::to_vec_pretty(&library).map_err(|e| e.to_string())?;
-            bytes.push(b'\n');
-            Ok::<_, String>((Arc::new(library), bytes))
+            let (bytes, baseline) = match original {
+                Some(raw) => (feathrise_scene_content::authoring_io::edit_json_bytes(&target, &raw, &library)?, files::bytes_hash(&raw)),
+                None => (feathrise_scene_content::authoring_transaction::encode_json_bytes(&target, &library)?, "missing".into()),
+            };
+            Ok::<_, String>((Arc::new(library), bytes, baseline, target))
         })
         .await?;
-    if !active.load(Ordering::Acquire) {
-        return Err("路径保存请求已取消，旧路径库保持不变".into());
-    }
-    files::atomic_write(&path(&root, &folder)?, &bytes)?;
+    files::replace_confirmed(&target, &bytes, &baseline, || {
+        active.load(Ordering::Acquire).then_some(()).ok_or_else(|| "路径保存请求已取消，旧路径库保持不变".into())
+    })?;
     Ok(library)
 }
 
@@ -172,7 +175,14 @@ mod tests {
         .unwrap();
         assert_eq!(library.paths.len(), 1);
         let file = path(&root, folder).unwrap();
+        let raw = std::fs::read_to_string(&file).unwrap()
+            .replacen("\"name\":", "\"future\":1234567890123456789012345,\"name\":", 1);
+        std::fs::write(&file, format!("\u{feff}{raw}")).unwrap();
+        let appended = block_on(save(root.clone(), folder.into(), "MAP-PATH".into(),
+            nodes.clone(), VolumePathParameters::default(), Arc::new(AtomicBool::new(true)))).unwrap();
+        assert_eq!(appended.paths.len(), 2);
         let before = std::fs::read(&file).unwrap();
+        assert!(std::str::from_utf8(&before).unwrap().contains("1234567890123456789012345"));
         assert!(
             block_on(save(
                 root.clone(),
@@ -185,7 +195,7 @@ mod tests {
             .is_err()
         );
         assert_eq!(std::fs::read(&file).unwrap(), before);
-        let reopened = block_on(read(root.clone(), folder.into(), "MAP-PATH".into())).unwrap();
+        let (reopened, _) = block_on(read(root.clone(), folder.into(), "MAP-PATH".into())).unwrap();
         assert_eq!(reopened.paths[0].nodes[1], [8., -2., 8.]);
         assert!(path(&root, "../outside").is_err());
         assert!(

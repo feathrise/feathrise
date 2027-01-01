@@ -143,17 +143,7 @@ impl Plan {
                 self.phase = Phase::PromptClicked(Some(button));
             }
             Phase::PromptClicked(ref mut button) => {
-                if drafts::observe(world).is_none_or(|p| p["open"] != false) { return Ok(()); }
-                if let Some(entity) = button.take() {
-                    standalone::embedded_validation::release_pulse(world, entity);
-                    return Ok(());
-                }
-                // 模态关闭的释放帧仍归原按钮；等实际输入门解除后再进入作者场景。
-                if world.resource::<feathrise_editor_core::EditorHostOverlay>().active
-                    || world.resource::<feathrise_editor_core::EditorTextInputGuard>().block_shortcuts
-                    || world.resource::<feathrise_editor_core::SceneEditorNumericScrubMouseGuard>().blocked() {
-                    return Ok(());
-                }
+                if !drafts::released(world, button) { return Ok(()); }
                 standalone::request_open_scene(world, "M1-SAMPLE")?;
                 self.phase = Phase::Opening;
             }

@@ -99,6 +99,11 @@ pub fn split_json(bytes: &[u8]) -> Result<(&[u8], &[u8]), String> {
 /// 场景复制流式转存尾块，内存草稿直接借用原尾块。两种入口只重写同一段 JSON 前缀。
 pub fn write_json_prefix(output: &mut impl Write, document: &Value, tail: u64) -> Result<(), String> {
     let json = serde_json::to_vec(document).map_err(|error| error.to_string())?;
+    write_json_prefix_bytes(output, &json, tail)
+}
+
+/// 场景副本沿用已校验的 JSON 原文片段，避免再次转为 Value 时损失扩展字段的数字精度。
+pub fn write_json_prefix_bytes(output: &mut impl Write, json: &[u8], tail: u64) -> Result<(), String> {
     let padded = json.len().next_multiple_of(4);
     let size = tail.checked_add(20 + padded as u64)
         .and_then(|n| u32::try_from(n).ok()).ok_or("超出 GLB v2 长度范围")?;
@@ -108,7 +113,7 @@ pub fn write_json_prefix(output: &mut impl Write, document: &Value, tail: u64) -
         output.write_all(&size.to_le_bytes())?;
         output.write_all(&(padded as u32).to_le_bytes())?;
         output.write_all(b"JSON")?;
-        output.write_all(&json)?;
+        output.write_all(json)?;
         output.write_all(&b"   "[..padded - json.len()])
     };
     write().map_err(|error| error.to_string())

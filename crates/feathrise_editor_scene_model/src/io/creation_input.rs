@@ -159,7 +159,7 @@ pub fn normalize_display_name(raw: &str) -> Result<String, String> {
     Ok(name.to_owned())
 }
 
-/// 保留 Unicode 名称，去除跨平台路径非法字符。# 在 Bevy 中用于子资产标签。
+/// 场景目录使用物理路径，保留井号和 Unicode 名称，只去除跨平台非法字符。
 pub fn scene_directory_name(display_name: &str) -> Result<String, String> {
     let cleaned: String = display_name
         .chars()
@@ -167,7 +167,7 @@ pub fn scene_directory_name(display_name: &str) -> Result<String, String> {
             !c.is_control()
                 && !matches!(
                     c,
-                    '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*' | '#'
+                    '/' | '\\' | '<' | '>' | ':' | '"' | '|' | '?' | '*'
                 )
         })
         .collect();

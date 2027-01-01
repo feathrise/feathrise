@@ -1,9 +1,10 @@
 //! 有界导航快照变更与严格项目相对路径门；不读取文件系统。
 
 use super::{constants::*, resources::AssetShortcuts, types::*};
+use feathrise_scene_content::gltf_source::{asset_path_label, is_physical_asset_file};
 
 pub fn target(path: &str, is_directory: bool) -> Result<ShortcutTarget, String> {
-    let path = path.split('#').next().unwrap_or_default(); // 子资产访问归入所属文件。
+    let path = if is_directory { path } else { asset_path_label(path).0 };
     let result = ShortcutTarget {
         path: format!("assets/{path}"),
         is_directory,
@@ -21,7 +22,8 @@ pub fn asset_path(target: &ShortcutTarget) -> Result<&str, String> {
         .strip_prefix("assets/")
         .ok_or("导航记录必须相对于当前工程的 assets/ 目录")?;
     let normalized = crate::paths::normalize_asset_reference(path)?;
-    if normalized != path || path.contains('#') {
+    // 入口可从已知子资源回到文件，持久导航记录本身必须是可区分的物理路径。
+    if normalized != path || !target.is_directory && !is_physical_asset_file(path) {
         return Err("导航记录不是规范文件路径".into());
     }
     Ok(path)

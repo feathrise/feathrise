@@ -398,7 +398,7 @@ fn begin_revalidation(world: &mut World, surface: &mut SurfaceProjection) -> Opt
             _ => return None,
         };
         let server = world.get_resource::<AssetServer>()?;
-        let gltf: Handle<Gltf> = server.load(path.to_owned());
+        let gltf: Handle<Gltf> = server.load(std::path::PathBuf::from(path));
         let scene_gltf = model.catalog.gltf.clone();
         // 同句柄 Scene0 可在原根上换树，预览代次与节点都会更新。认领以原根和已冻结 Scene0 为准，
         // 再用当前实例映射、父链和作者 before 比较确认新节点，旧代次只约束已开始的事务。

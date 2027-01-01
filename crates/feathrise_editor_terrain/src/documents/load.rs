@@ -14,19 +14,7 @@ fn json<T: serde::de::DeserializeOwned>(
         return Ok(None);
     };
     let target = safe_asset_path(root, path)?;
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    std::fs::File::open(&target)
-        .map_err(|e| format!("读取地形文档{path}失败：{e}"))?
-        .take(16 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    if bytes.len() > 16 * 1024 * 1024 {
-        return Err("地形文档超过16MiB读取预算".into());
-    }
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|e| format!("地形文档{path}格式无效：{e}"))
+    authoring_io::read_json_file(&target).map(Some)
 }
 pub(crate) fn load(
     mut identity: TerrainDocumentIdentity,

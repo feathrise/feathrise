@@ -84,7 +84,7 @@ impl<'a, A: LayerDefinition> LayerCatalogAssets<'a, A> {
     fn definition(
         &self, draft: &EditorSceneDraft, source: &SceneTerrainObject, id: AssetId<A>,
     ) -> Option<Option<&'a A>> {
-        let path = AssetPath::try_parse(A::path(source)?).ok()?;
+        let path = AssetPath::from_path(A::path(source)?.as_ref());
         let handle = self.server?.get_handle::<A>(path)?;
         if handle.id() != id { return None; }
         Some(self.definitions?.get(id).filter(|asset| asset.belongs_to(&draft.scene_id)))
@@ -141,7 +141,8 @@ impl<A: LayerDefinition> PrivateLayerCatalog<A> {
         // 正式地形已有的定义句柄直接共用。未请求的文件只保留一份在途加载。
         let end = (start + crate::ui::gltf_browser::MAX_GLTF_ASSET_DEMAND_PATHS_PER_FRAME).min(objects.len());
         for object in &objects[start..end] {
-            let handle = A::path(object).and_then(|path| AssetPath::try_parse(path).ok()).map(|path| {
+            let handle = A::path(object).map(|path| {
+                let path = AssetPath::from_path(path.as_ref());
                 server.get_handle(path.clone()).unwrap_or_else(|| server.load(path.into_owned()))
             });
             if let Some(handle) = &handle

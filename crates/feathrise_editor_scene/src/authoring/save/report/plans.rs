@@ -382,8 +382,8 @@ pub(super) fn main_changed(root: &Path, draft: &EditorSceneDraft) -> bool {
     if draft.placement_glb_hash.is_none() {
         let Ok(path) = crate::authoring::files::safe_asset_path(root, &relative) else { return false; };
         let previous = std::fs::read(path).ok();
-        let (placements, folders) = batch::json_changes(previous.as_deref(), draft);
-        return placements || folders;
+        // 计划中保留损坏的目标，正式准备时展示具体解析错误。
+        return !matches!(batch::json_changes(previous.as_deref(), draft), Ok((false, false)));
     }
     if draft.motion.dirty || draft.source_glb_edits.scene_version(&relative).is_some() { return true; }
     let Some(basis) = draft.source_glb_edits.placement_basis(&relative) else { return true; };

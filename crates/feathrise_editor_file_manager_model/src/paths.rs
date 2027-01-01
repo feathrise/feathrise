@@ -14,22 +14,19 @@ pub fn normalize_asset_reference(raw_path: &str) -> Result<String, String> {
     }) {
         return Err("资产引用包含控制字符或非法路径字符".to_owned()); // 不把无效作者输入交给后台 IO。
     }
-    let (file_path, label) = reference
-        .split_once('#') // 子资产标签属于引用，不属于所在目录或文件名。
-        .map_or((reference.as_str(), None), |(file, label)| {
-            (file, Some(label))
-        }); // 普通文件仍使用相同验证链。
+    use feathrise_scene_content::gltf_source::asset_path_label;
+    let (file_path, fragment) = asset_path_label(&reference);
     validate_segments(file_path, "资产文件路径")?; // 文件路径必须明确位于 assets 根内。
     if file_path.split('/').any(|segment| segment == ".trash") {
         return Err("回收区中的资产不可作为正式资产定位，请先恢复文件".to_owned()); // 不绕过浏览器既有回收区隐藏约束。
     }
-    if let Some(label) = label {
+    if let Some(label) = fragment.strip_prefix('#') {
         validate_segments(label, "资产 # 子资产标签")?; // Mesh0/Primitive0 与 Material0/std 保持原样。
-        if label.contains('#') {
+        if !asset_path_label(file_path).1.is_empty() {
             return Err("资产引用只能包含一个 # 子资产分隔符".to_owned()); // 防止多标签被错误当作可加载引用。
         }
     }
-    Ok(reference) // 调用方可按 split_once('#') 取得所属文件，标签大小写不得改写。
+    Ok(reference) // 保留物理文件里的井号和子资产标签的大小写。
 }
 
 /// 文件和子资产段都拒绝空段、当前目录别名和父级跳转，保证完整路径可精确匹配。
@@ -49,6 +46,8 @@ mod tests {
 
     #[test]
     fn windows_separators_and_gltf_labels_are_normalized_without_losing_identity() {
+        assert_eq!(normalize_asset_reference(r"植被#一\树#1.glb#Mesh0\Primitive0").unwrap(),
+            "植被#一/树#1.glb#Mesh0/Primitive0");
         assert_eq!(
             normalize_asset_reference("  植被\\树木.glb#Mesh0\\Primitive2  ").unwrap(), // 常见复制路径和网格标签。
             "植被/树木.glb#Mesh0/Primitive2" // 仅分隔符和外侧空白变化。

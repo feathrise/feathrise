@@ -77,13 +77,15 @@ fn shortcut_paths_are_project_relative_and_reject_traversal_and_subasset_records
     for path in ["../a", "/a", "C:/a", "a\\b", ".trash/a", "", "a/./b"] {
         assert!(helpers::target(path, false).is_err(), "{path}");
     }
-    assert!(
-        helpers::asset_path(&ShortcutTarget {
-            path: "assets/a#Scene0".into(),
-            is_directory: false
-        })
-        .is_err()
-    );
+    let model = target("gltf/人物#1.glb", false);
+    assert_eq!(helpers::asset_path(&model).unwrap(), "gltf/人物#1.glb");
+    assert_eq!(target("gltf/人物#1.glb#Mesh0/Primitive0", false), model);
+    assert_eq!(target("gltf/人物.v1#1", true).path, "assets/gltf/人物.v1#1");
+    for path in ["assets/a#Scene0", "assets/a.glb#Scene0", "assets/a#1.glb#Scene0"] {
+        assert!(helpers::asset_path(&ShortcutTarget {
+            path: path.into(), is_directory: false,
+        }).is_err(), "{path}");
+    }
     assert!(helpers::target(&"a".repeat(PATH_BYTES), false).is_err());
 }
 

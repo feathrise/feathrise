@@ -34,9 +34,20 @@ fn ordinary_non_water_outputs_reject_preserved_document_alias_without_writing_or
         SCENE_PLACEMENTS_FILE_NAME,
         SCENE_PORTALS_FILE_NAME,
     ];
-    let original = br#"{ "private_game_schema": 998, "body": "preserve raw bytes" }"#;
-    for file in files {
-        std::fs::write(folder.join(file), original).unwrap();
+    // 原件也须能通过本身的格式校验，使这个用例真正走到保存路径冲突检查。
+    let mut original = [
+        serde_json::to_value(&draft.manifest).unwrap(),
+        serde_json::to_value(&draft.placements).unwrap(),
+        serde_json::to_value(&draft.portals).unwrap(),
+    ];
+    original[1]["feathrise_object_folders"] = serde_json::json!(["原目录"]);
+    let originals = original.map(|mut fields| {
+        fields["private_game_schema"] = 998.into();
+        fields["body"] = "preserve raw bytes".into();
+        serde_json::to_vec(&fields).unwrap()
+    });
+    for (file, bytes) in files.iter().zip(&originals) {
+        std::fs::write(folder.join(file), bytes).unwrap();
     }
     for (index, file) in files.into_iter().enumerate() {
         let mut preserved = format!("{}/{file}", draft.folder);
@@ -48,8 +59,8 @@ fn ordinary_non_water_outputs_reject_preserved_document_alias_without_writing_or
             .err()
             .expect("普通非水目标必须拒绝冒用保留文档路径");
         assert!(error.to_string().contains("保留的外部作者文档路径冲突"), "{error}");
-        for source in files {
-            assert_eq!(std::fs::read(folder.join(source)).unwrap(), original);
+        for (source, bytes) in files.iter().zip(&originals) {
+            assert_eq!(&std::fs::read(folder.join(source)).unwrap(), bytes);
         }
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), files.len()); // 失败发生在首个stage/backup创建前。
     }
@@ -140,6 +151,95 @@ fn boundary_save_fixture(root: &Path) -> (EditorSceneDraft, SceneCatalogAsset) {
 }
 
 #[test]
+fn registered_vegetation_merges_the_source_seen_at_staging_and_rejects_duplicate_fields() {
+    use crate::authoring::terrain_documents::root_vegetation::VegetationSource;
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let (mut draft, _) = boundary_save_fixture(&temporary.path);
+    draft.vegetation = Some(feathrise_scene_content::SceneVegetationAsset {
+        schema_version: SCENE_SCHEMA_VERSION,
+        scene_id: draft.scene_id.clone(),
+        layers: Vec::new(),
+        authoring: Some(crate::authoring::vegetation_defaults::empty_vegetation_authoring()),
+    });
+    let path = temporary.path.join(&draft.folder).join(SCENE_VEGETATION_FILE_NAME);
+    let source = VegetationSource::active(&draft);
+    let original = serde_json::to_string(source.vegetation.unwrap()).unwrap();
+    for duplicate in [false, true] {
+        std::fs::write(&path, &original).unwrap();
+        let mut writes = Vec::new();
+        prepare_vegetation_writes(&temporary.path, &draft.folder, &source, &mut writes).unwrap();
+        let ext = if duplicate { r#""vendor":1,"vendor":2,"# } else { r#""vendor":1844674407370955161707,"# };
+        let external = format!("\u{feff}{}", original.replacen("\"authoring\":{",
+            &format!("\"authoring\":{{{ext}"), 1));
+        assert!(external.contains(ext));
+        std::fs::write(&path, &external).unwrap();
+        let result = commit_prepared_writes(writes);
+        assert_eq!(result.is_err(), duplicate);
+        let saved = std::fs::read_to_string(&path).unwrap();
+        if duplicate {
+            assert_eq!(saved, external);
+        } else {
+            assert!(saved.starts_with('\u{feff}') && saved.contains("1844674407370955161707"));
+            let json: serde_json::Value = feathrise_scene_content::authoring_io::parse_json_bytes(saved.as_bytes()).unwrap();
+            assert!(json["authoring"]["vendor"].is_number());
+        }
+    }
+}
+
+#[test]
+fn old_json_changes_after_preparation_block_the_whole_batch() {
+    use super::super::domain_files::DraftSourceSaveGuard;
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let (mut draft, _) = boundary_save_fixture(&temporary.path);
+    let path = temporary.path.join(draft.placements_path());
+    let mut original = serde_json::to_value(&draft.placements).unwrap();
+    original["feathrise_object_folders"] = serde_json::json!(["旧"]);
+    let bytes = serde_json::to_vec(&original).unwrap();
+    draft.placement_json_hash = Some(feathrise_scene_content::authoring_io::bytes_hash(&bytes));
+    std::fs::write(&path, &bytes).unwrap();
+    let guard = DraftSourceSaveGuard::prepare(&temporary.path, &draft).unwrap();
+    let mut transient = original.clone();
+    transient["third_party"] = 9.into();
+    std::fs::write(&path, serde_json::to_vec(&transient).unwrap()).unwrap();
+    for baseline in [Some("missing".to_owned()), draft.placement_json_hash.clone()] {
+        draft.placement_json_hash = baseline;
+        let error = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO,
+            &temporary.path, &draft, None, &Default::default()).err().unwrap();
+        assert!(error.to_string().contains("版本冲突"), "{error}");
+    }
+    std::fs::write(&path, &bytes).unwrap();
+    let writes = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO,
+        &temporary.path, &draft, None, &Default::default()).unwrap().writes;
+    original["feathrise_object_folders"] = serde_json::json!([{"name":"旧","vendor":7}]);
+    let external = serde_json::to_vec(&original).unwrap();
+    std::fs::write(&path, &external).unwrap();
+    assert!(commit_prepared_writes_checked(writes, |_, path| guard.check(path)).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), external);
+    assert!(!temporary.path.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME).exists());
+    draft.placement_json_hash = Some(feathrise_scene_content::authoring_io::bytes_hash(&external));
+    let error = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO,
+        &temporary.path, &draft, None, &Default::default()).err().unwrap();
+    assert!(error.to_string().contains("文件夹名称无效"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), external);
+}
+
+#[test]
+fn broken_or_newer_placements_stop_before_publishing_other_files() {
+    let temporary = super::super::tests::SaveTransactionTestDirectory::new();
+    let (draft, _) = boundary_save_fixture(&temporary.path);
+    let path = temporary.path.join(draft.placements_path());
+    let manifest = temporary.path.join(&draft.folder).join(SCENE_MANIFEST_FILE_NAME);
+    for original in [b"{".as_slice(), br#"{"schema_version":999,"placements":[],"scene_id":"EDGE-TEST"}"#] {
+        std::fs::write(&path, original).unwrap();
+        let error = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO,
+            &temporary.path, &draft, None, &Default::default()).err().unwrap();
+        assert!(error.to_string().contains(SCENE_PLACEMENTS_FILE_NAME), "{error}");
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        assert!(!manifest.exists());
+    }
+}
+
+#[test]
 fn first_boundary_save_preserves_externally_changed_catalog_and_reopens_registered_path() {
     let temporary = super::super::tests::SaveTransactionTestDirectory::new();
     let (mut draft, mut catalog) = boundary_save_fixture(&temporary.path);
@@ -163,11 +263,15 @@ fn first_boundary_save_preserves_externally_changed_catalog_and_reopens_register
     }
 
     catalog.scenes[0].boundary_path = None;
-    std::fs::write(&catalog_path, serde_json::to_vec(&catalog).unwrap()).unwrap();
+    let mut raw = serde_json::to_value(&catalog).unwrap();
+    raw["scenes"][0]["owner_extension"] = serde_json::json!({"value":42});
+    std::fs::write(&catalog_path, serde_json::to_vec(&raw).unwrap()).unwrap();
     let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None, &Default::default()).unwrap();
     assert_eq!(prepared.writes.last().unwrap().path, catalog_path);
     commit_prepared_writes(prepared.writes).unwrap_or_else(|error| panic!("{}", error.message()));
     let saved_catalog: SceneCatalogAsset = serde_json::from_slice(&std::fs::read(&catalog_path).unwrap()).unwrap();
+    let actual: serde_json::Value = serde_json::from_slice(&std::fs::read(&catalog_path).unwrap()).unwrap();
+    assert_eq!(actual["scenes"][0]["owner_extension"]["value"], 42);
     let published = temporary.path.join(saved_catalog.scenes[0].boundary_path.as_ref().unwrap());
     assert_eq!(published, default_boundary);
     let walls: SceneBoundariesAsset = serde_json::from_slice(&std::fs::read(published).unwrap()).unwrap();
@@ -692,10 +796,25 @@ fn clipmap_placement_saves_and_reopens_without_a_terrain_glb_and_rolls_back_as_o
     std::fs::create_dir_all(&folder).unwrap();
     let placement_path = folder.join(SCENE_PLACEMENTS_FILE_NAME);
     let manifest_path = folder.join(SCENE_MANIFEST_FILE_NAME);
-    let original_placements = b"old-placement-bytes";
-    let original_manifest = b"old-manifest-bytes";
-    std::fs::write(&placement_path, original_placements).unwrap();
-    std::fs::write(&manifest_path, original_manifest).unwrap();
+    // 先证明确实拒绝损坏的原件。故障注入需要两份合法且与候选不同的磁盘基线。
+    let mut prior = draft.placements.clone();
+    prior.placements.clear();
+    let original_placements = serde_json::to_vec(&prior).unwrap();
+    std::fs::write(&placement_path, &original_placements).unwrap();
+    std::fs::write(&manifest_path, b"old-manifest-bytes").unwrap();
+    assert!(prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO,
+        &temporary.path, &draft, None, &Default::default()).is_err());
+    assert_eq!(std::fs::read(&manifest_path).unwrap(), b"old-manifest-bytes");
+    assert_eq!(std::fs::read(&placement_path).unwrap(), original_placements);
+    let mut old = draft.manifest.clone();
+    old.notes = "事务前".into();
+    let original_manifest = serde_json::to_vec(&old).unwrap();
+    std::fs::write(&manifest_path, &original_manifest).unwrap();
+    // 从旧清单实际打开，走缺省碰撞层的迁移。只改地形枚举无法构造可保存的稀疏地形。
+    draft.manifest = feathrise_scene_content::authoring_io::parse_json_bytes(&original_manifest).unwrap();
+    draft.manifest_hash = Some(feathrise_scene_content::authoring_io::bytes_hash(&original_manifest));
+    draft.manifest.notes = "本次摆放".into();
+    assert!(!draft.manifest.terrain.collision_lods.is_empty());
     for fail in [true, false] {
         let prepared = prepare_draft_writes(feathrise_editor_scene_io::SCENE_IO, &temporary.path, &draft, None, &Default::default()).unwrap();
         assert!(prepared.placements_changed);
@@ -719,9 +838,15 @@ fn clipmap_placement_saves_and_reopens_without_a_terrain_glb_and_rolls_back_as_o
     }
     let saved: ScenePlacementsAsset =
         serde_json::from_slice(&std::fs::read(placement_path).unwrap()).unwrap();
+    let written = std::fs::read(manifest_path).unwrap();
+    // 直接检查磁盘字段，避免重开时再次补缺省值掩盖漏写。
+    let raw: serde_json::Value = serde_json::from_slice(&written).unwrap();
+    assert_eq!(raw["terrain"]["collision_lods"], serde_json::json!(draft.manifest.terrain.collision_lods));
     let manifest: feathrise_scene_content::SceneManifestAsset =
-        serde_json::from_slice(&std::fs::read(manifest_path).unwrap()).unwrap();
+        feathrise_scene_content::authoring_io::parse_json_bytes(&written).unwrap();
     assert_eq!(manifest.terrain.kind, SceneTerrainKind::SparseClipmap);
+    assert_eq!(manifest.notes, "本次摆放");
+    assert_eq!(manifest.terrain.collision_lods, draft.manifest.terrain.collision_lods);
     assert!(manifest.terrain.glb_path.is_empty());
     assert!(placement_documents_equal(&saved, &draft.placements));
     assert!(!folder.join("terrain.glb").exists()); // 保存网格语义不能暗中物化稀疏地形的完整GLB。

@@ -40,11 +40,16 @@ fn witness(assets: &Path, files: &Files, phase: &str) -> Result<Identity, String
             return Err(format!("本轮联合保存没有唯一的 {phase} 凭据"));
         }
     }
-    let local = File::options().read(true).share_mode(FILE_SHARE_READ).open(&path).map_err(io)?;
+    // 包应用可把本机凭据重定向到 LocalCache。只读已拒绝写入和替换的同一实体，不按路径重新打开。
+    let local = File::options().read(true).share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path).map_err(io)?;
     let id = identity(&local, &path)?;
     let manifest = files.get(Path::new(JOURNAL)).ok_or("缺少首退清单")?;
     let length = assets.join(JOURNAL).metadata().map_err(io)?.len();
-    let bytes = read_owned(&base, path.file_name().and_then(|s| s.to_str()).ok_or("凭据名无效")?, length)?;
+    if !single_file(&local, length)? { return Err("本机凭据必须是与清单等长的单链接普通文件".into()); }
+    let mut bytes = Vec::new();
+    (&local).take(length).read_to_end(&mut bytes).map_err(io)?;
+    if bytes.len() as u64 != length { return Err("未读到完整本机凭据".into()); }
     let head: Value = serde_json::from_slice(bytes.split(|&b| b == b'\n').next().unwrap()).map_err(|e| e.to_string())?;
     if digest(&bytes) != manifest.0 || head["records"]["local"] != json!(journal_id(id))
         || head["records"]["manifest"] != json!(journal_id(manifest.1))
@@ -68,14 +73,21 @@ fn alternate(bytes: &[u8]) -> Result<(usize, Vec<u8>), String> {
     Ok((offset, changed))
 }
 
+fn single_file(file: &File, length: u64) -> Result<bool, String> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY：查询期间借用句柄保持有效，输出指向当前栈。拒绝链接，避免外改波及另一条路径。
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(io(std::io::Error::last_os_error()));
+    }
+    let meta = file.metadata().map_err(io)?;
+    Ok(meta.is_file() && meta.len() == length && info.nNumberOfLinks == 1
+        && info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+}
+
 fn change_byte(path: &Path, id: Identity, modified: SystemTime, bytes: &[u8], at: usize, next: u8) -> Result<(), String> {
     let mut file = File::options().read(true).write(true).share_mode(0)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).map_err(io)?;
-    let mut info = BY_HANDLE_FILE_INFORMATION::default();
-    // SAFETY：句柄由本函数独占到写入结束，输出指向当前栈。拒绝链接，避免原地写波及另一条路径。
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0
-        || info.nNumberOfLinks != 1 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || identity(&file, path)? != id || file.metadata().map_err(io)?.len() != bytes.len() as u64
+    if !single_file(&file, bytes.len() as u64)? || identity(&file, path)? != id
         || file.metadata().and_then(|m| m.modified()).map_err(io)? != modified {
         return Err("拒绝修改失去本轮归属或元数据已改变的 GLB".into());
     }

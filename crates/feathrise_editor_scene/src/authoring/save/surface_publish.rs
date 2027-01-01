@@ -127,17 +127,17 @@ impl SavedSurfacePublish {
             && !(publisher.surface)(registry, scene_id, snapshot, surfaces)
             && let Some(path) = self.definition_path.as_ref()
         {
-            asset_server.reload(path.clone()); // 唯一句柄尚未就绪时明确重新请求刚写完的定义。
+            asset_server.reload(std::path::PathBuf::from(path)); // 唯一句柄尚未就绪时明确重新请求刚写完的定义。
         }
         if let Some(path) = self.weight_texture_path.as_ref() {
-            asset_server.reload(path.clone()); // 只有真实地表笔划才显式发布新权重KTX2。
+            asset_server.reload(std::path::PathBuf::from(path)); // 只有真实地表笔划才显式发布新权重KTX2。
         }
         if let Some(path) = self.index_texture_path.as_ref() {
-            asset_server.reload(path.clone()); // 权重不能与旧索引混用，同帧显式请求新派生图。
+            asset_server.reload(std::path::PathBuf::from(path)); // 权重不能与旧索引混用，同帧显式请求新派生图。
         }
         if let Some(paths) = self.source_paths.as_ref() {
             for path in paths {
-                asset_server.reload(path.clone());
+                asset_server.reload(std::path::PathBuf::from(path));
             } // 已武装保存票据；不用文件监听偶然次序完成CPU/GPU联合交接。
         }
     }

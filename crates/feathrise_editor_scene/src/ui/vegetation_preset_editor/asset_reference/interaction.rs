@@ -103,9 +103,7 @@ pub(super) fn prepare_source(
     let kind = reference_kind(field).ok_or_else(|| "当前字段不是资产引用".to_owned())?; // 数值字段不接收文件。
     let selected = selected.ok_or_else(|| "请先在左侧资产页选中文件".to_owned())?; // 不猜最后一个目录。
     let normalized = normalize_asset_reference(selected)?; // 拒绝根外/绝对/无效路径。
-    let source = normalized
-        .split_once('#')
-        .map_or(normalized.as_str(), |(owner, _)| owner); // 子资产所属文件才是异步根。
+    let source = feathrise_scene_content::gltf_source::asset_path_label(&normalized).0; // 仅移除末尾子资产标签。
     let extension = source
         .rsplit_once('.')
         .map(|(_, extension)| extension.to_ascii_lowercase())
@@ -149,8 +147,8 @@ fn begin_request(
         ticket, // 当前请求唯一票据。
         target, // 完整字段身份。
         kind,   // 字段要求的真正类型。
-        gltf: (kind != ReferenceKind::Image).then(|| server.load::<Gltf>(source.clone())), // 异步加载根，复用已有缓存。
-        image: (kind == ReferenceKind::Image).then(|| server.load::<Image>(source.clone())), // 图片只加载Image。
+        gltf: (kind != ReferenceKind::Image).then(|| server.load::<Gltf>(std::path::PathBuf::from(&source))), // 异步加载根，复用已有缓存。
+        image: (kind == ReferenceKind::Image).then(|| server.load::<Image>(std::path::PathBuf::from(&source))), // 图片只加载Image。
         source_path: source,                // 右侧后续选择不会改变这次请求。
         phase: ReferencePhase::Loading,     // 所有结果先经过真实加载门。
         cursor: ReferenceCursor::default(), // 固定预算枚举从零开始。

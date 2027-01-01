@@ -194,7 +194,7 @@ impl LayerInventory {
         if complete_canvas(draft, terrain) { return Err(missing); }
         let Some(path) = terrain.vegetation_path.as_ref() else { return Err(missing); };
         if let Some(server) = assets.server.as_deref()
-            && let Some(handle) = server.get_handle::<SceneVegetationAsset>(path.clone())
+            && let Some(handle) = server.get_handle::<SceneVegetationAsset>(bevy::asset::AssetPath::from_path(path.as_ref()))
             && matches!(server.get_load_state(handle.id()), Some(bevy::asset::LoadState::Failed(_)))
         {
             return Err(missing);

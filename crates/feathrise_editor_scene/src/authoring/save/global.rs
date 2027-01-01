@@ -162,7 +162,7 @@ pub(crate) fn poll_global_environment_save(
         }
         Err(error) => {
             for path in error.reload_asset_paths() {
-                asset_server.reload(path.clone()); // 事务曾发布又回滚时纠正可能读到中间值的缓存。
+                asset_server.reload(std::path::PathBuf::from(path)); // 事务曾发布又回滚时纠正可能读到中间值的缓存。
             }
             editor.cancel_global_close_with_error(format!(
                 "全局世界环境保存失败：{error}；草稿、撤销记录和脏状态已保留"

@@ -4,6 +4,22 @@ use super::{prompt::Action, RecoveryPrompt, Session};
 use bevy::prelude::*;
 use serde_json::{Value, json};
 
+pub use super::storage::stored_copies;
+
+/// 模态关闭的释放帧仍归原按钮。两个保存专项都等真实输入门解除后再请求进入场景。
+pub fn released(world: &mut World, button: &mut Option<Entity>) -> bool {
+    if !world.resource::<RecoveryPrompt>().scanned || world.resource::<RecoveryPrompt>().captures_input() {
+        return false;
+    }
+    if let Some(entity) = button.take() {
+        crate::standalone::embedded_validation::release_pulse(world, entity);
+        return false;
+    }
+    !world.resource::<feathrise_editor_core::EditorHostOverlay>().active
+        && !world.resource::<feathrise_editor_core::EditorTextInputGuard>().block_shortcuts
+        && !world.resource::<feathrise_editor_core::SceneEditorNumericScrubMouseGuard>().blocked()
+}
+
 pub fn adopted(world: &World, kind: &str) -> bool {
     world.resource::<Session>().adopted.iter().any(|doc| doc.kind == kind)
 }

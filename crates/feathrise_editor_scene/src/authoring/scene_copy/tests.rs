@@ -316,8 +316,11 @@ fn cancellation_and_malformed_input_leave_no_registered_or_private_output() {
     fixture.write_json(&source.portals_path(), &json!({
         "schema_version": SCENE_SCHEMA_VERSION, "scene_id": &source.id, "portals": [42],
     }));
-    assert!(copy_scene(&fixture.root, &source.id, "损坏传送点", &AtomicBool::new(false), |_| {})
-        .unwrap_err().contains("场景传送点"));
+    let error = copy_scene(&fixture.root, &source.id, "损坏传送点", &AtomicBool::new(false), |_| {})
+        .unwrap_err();
+    assert!(error.contains("场景传送点"), "{error}");
+    assert!(error.replace('\\', "/").contains(&source.portals_path()), "{error}");
+    assert!(error.contains("line ") && error.contains("column "), "{error}");
     assert_eq!(fixture.scene_names(), existing);
     assert_eq!(fs::read(fixture.root.join(SCENE_CATALOG_ASSET_PATH)).unwrap(), catalog);
 }

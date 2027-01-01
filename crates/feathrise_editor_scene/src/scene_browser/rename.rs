@@ -85,7 +85,7 @@ pub(crate) fn poll_scene_edit(
                     let path = draft.placements_path();
                     draft.source_glb_edits.accept_scene_rename(&path, before, after);
                     draft.placement_glb_hash = Some(after.clone());
-                    asset_server.reload(path);
+                    asset_server.reload(std::path::PathBuf::from(path));
                 }
             }
             if let Some(registry) = registry.as_deref() {
@@ -105,7 +105,7 @@ pub(crate) fn poll_scene_edit(
             if result.name_changed {
                 asset_server.reload(SCENE_CATALOG_ASSET_PATH);
             }
-            asset_server.reload(result.manifest_path);
+            asset_server.reload(std::path::PathBuf::from(result.manifest_path));
             editor.status = format!("场景“{}”名称和备注已保存", result.name);
             if editor.new_scene_dialog_open
                 && form.edit_target
@@ -116,7 +116,7 @@ pub(crate) fn poll_scene_edit(
             }
         }
         Err(error) => {
-            asset_server.reload(manifest_path);
+            asset_server.reload(std::path::PathBuf::from(manifest_path));
             asset_server.reload(SCENE_CATALOG_ASSET_PATH);
             report_edit_failure(&mut editor, &error);
         }

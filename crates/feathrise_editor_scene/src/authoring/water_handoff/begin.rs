@@ -211,7 +211,7 @@ pub(super) fn pending_numeric_image(asset_server: &AssetServer, path: &str) -> P
             settings.is_srgb = false;
             settings.sampler = ImageSampler::linear();
         })
-        .load(path.to_owned()); // 与Clipmap运行时保持同一数值纹理设置和资产身份。
+        .load(std::path::PathBuf::from(path)); // 与Clipmap运行时保持同一数值纹理设置和资产身份。
     PendingWaterAsset {
         id: handle.id(),
         _handle: handle,
@@ -220,7 +220,7 @@ pub(super) fn pending_numeric_image(asset_server: &AssetServer, path: &str) -> P
 }
 
 pub(super) fn pending_asset<A: Asset>(asset_server: &AssetServer, path: &str) -> PendingWaterAsset<A> {
-    let handle = asset_server.load::<A>(path.to_owned());
+    let handle = asset_server.load::<A>(std::path::PathBuf::from(path));
     PendingWaterAsset {
         id: handle.id(),
         _handle: handle,

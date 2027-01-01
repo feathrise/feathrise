@@ -7,14 +7,15 @@ use std::path::{Path, PathBuf}; // 目录身份校验与同文件系统回收路
 use std::time::{SystemTime, UNIX_EPOCH}; // 回收目录使用稳定可读的时间后缀避免碰撞。
 
 use feathrise_editor_assets::files::{
-    atomic_write, atomic_write_json, decode_scene_catalog, safe_asset_path,
+    bytes_hash, decode_scene_catalog, replace_confirmed, safe_asset_path,
 }; // 目录更新沿用现有原子文件工具并限制在assets根内。
-use feathrise_editor_scene_files::transaction::prepare_scene_assignment_removal;
+use feathrise_editor_scene_files::transaction::{prepare_scene_assignment_removal, publish_catalog_edit};
 use feathrise_editor_scene_model::io::{
     DeletedScene, SceneDeletionMode, SceneDeletionRequest, scene_deletion_request,
 };
 use feathrise_scene_content::{
     SCENE_CATALOG_ASSET_PATH, SCENE_SCHEMA_VERSION, SceneCatalogAsset, SceneId, ScenePortalsAsset,
+    authoring_io::{edit_json_bytes, parse_json_bytes},
 }; // 删除严格复用正式目录、传送图和版本契约。
 const MAX_TRASH_NAME_ATTEMPTS: u32 = 10_000; // 同一毫秒回收目录碰撞具有固定最坏尝试次数。
 
@@ -78,8 +79,8 @@ fn ensure_no_incoming_portals(
             }
             Err(error) => return Err(format!("读取场景{}传送图失败：{error}", entry.id)), // 受保护场景、损坏路径及其他IO错误继续阻止删除。
         };
-        let portals: ScenePortalsAsset = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("解析场景{}传送图失败：{error}", entry.id))?; // 损坏传送图不能被静默忽略。
+        let portals: ScenePortalsAsset = parse_json_bytes(&bytes)
+            .map_err(|error| format!("解析场景{}传送图{}失败：{error}", entry.id, portals_path.display()))?;
         if portals.schema_version != SCENE_SCHEMA_VERSION || portals.scene_id != entry.id {
             return Err(format!("场景{}传送图版本或所属身份不一致", entry.id)); // 只检查正式且身份一致的传送数据。
         }
@@ -255,31 +256,17 @@ fn delete_scene_transaction(
         None // 手动删除的文件夹没有可以承诺恢复的备份。
     };
 
-    let latest_catalog_bytes = std::fs::read(&catalog_path)
-        .map_err(|error| format!("再次读取场景目录{}失败：{error}", catalog_path.display()))?; // 写入前检查外部并发修改。
-    if latest_catalog_bytes != original_catalog_bytes {
-        return Err("场景目录在删除检查期间发生变化，请重试".to_owned()); // 禁止覆盖同时发生的新建或外部编辑。
-    }
     let folder_mutation = prepare_scene_assignment_removal(asset_root, &request.scene_id)?; // 损坏归类文件阻止留下失效键或覆盖原件。
-    let mut next_catalog = catalog.clone(); // 完整副本只在后台单次删除事务中分配。
+    let mut next_catalog = catalog;
     next_catalog
         .scenes
         .retain(|entry| entry.id != request.scene_id); // 原子目录版本只移除唯一目标入口。
-    if let Some(mutation) = folder_mutation.as_ref() {
-        mutation.publish_checked()?; // 先移除编辑器归属，随后运行时catalog才隐藏场景入口。
-    }
-    if let Err(catalog_error) = atomic_write_json(&catalog_path, &next_catalog) {
-        let rollback = folder_mutation.as_ref().map(|mutation| mutation.rollback()); // catalog失败同步恢复归类文件。
-        return match rollback {
-            Some(Err(rollback_error)) => Err(format!(
-                "更新场景目录失败：{catalog_error}；恢复场景归类也失败：{rollback_error}"
-            )),
-            _ => Err(format!("更新场景目录失败：{catalog_error}")),
-        };
-    } // 先隐藏目录入口；崩溃时最多留下可恢复的原地孤儿目录。
+    let next = edit_json_bytes(&catalog_path, &original_catalog_bytes, &next_catalog)?;
+    publish_catalog_edit(&catalog_path, &original_catalog_bytes, &next, folder_mutation.as_ref())?;
     if let Some(destination) = destination.as_ref() {
         if let Err(move_error) = isolate(&roots, destination, rename) {
-            let catalog_rollback = atomic_write(&catalog_path, &original_catalog_bytes); // 移动失败时尽力精确恢复原目录字节。
+            // 移动失败只回滚本次刚写入的目录，保留期间出现的其他作者改动。
+            let catalog_rollback = replace_confirmed(&catalog_path, &original_catalog_bytes, &bytes_hash(&next), || Ok(()));
             let folder_rollback = folder_mutation.as_ref().map(|mutation| mutation.rollback()); // 同时恢复删除前归属。
             let mut message = format!("移动场景{}到回收区失败：{move_error}", request.scene_id); // 始终保留原始移动错误。
             if let Err(rollback_error) = catalog_rollback {
@@ -401,6 +388,7 @@ fn finish_permanent_deletion(
 #[cfg(test)]
 #[test]
 fn second_directory_failure_restores_the_pair_catalog_and_folder_bytes() {
+    use feathrise_editor_assets::files::atomic_write_json;
     use feathrise_editor_scene_model::{
         browser::{
             constants::SCENE_FOLDER_ASSET_PATH,

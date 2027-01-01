@@ -124,7 +124,7 @@ pub(super) fn focus(
             let Some(path) = task.reloads.pop_front() else {
                 break;
             };
-            server.reload(path);
+            server.reload(std::path::PathBuf::from(path));
         }
     }
     scope_history(&mut session);

@@ -148,7 +148,10 @@ fn voxel_object_dig_writes_hashed_density_without_mutating_the_original_source()
         display_lods: default_collision_lods(),
         collision_lods: default_collision_lods(),
     });
-    let baseline = serde_json::to_vec_pretty(&source).unwrap();
+    // 超过旧的 32 MiB 读取门，写新版本仍需继承原件的精确扩展值。
+    let mut baseline = format!("\u{feff}{}", serde_json::to_string(&source).unwrap()
+        .replacen('{', "{\"vendor\":1234567890123456789012345,", 1)).into_bytes();
+    baseline.resize(32 * 1024 * 1024 + 1, b' ');
     write(&temporary.0, &path, &baseline);
     let mut input = brush(EditorTool::VolumeDig);
     input.radius = 1.;
@@ -162,10 +165,10 @@ fn voxel_object_dig_writes_hashed_density_without_mutating_the_original_source()
     ))
     .unwrap();
     assert_eq!(std::fs::read(temporary.0.join(&path)).unwrap(), baseline);
-    let reopened: SceneVoxelTerrainSource = serde_json::from_slice(
-        &std::fs::read(temporary.0.join(&edited.voxel.unwrap().source_path)).unwrap(),
-    )
-    .unwrap();
+    let output = std::fs::read(temporary.0.join(&edited.voxel.unwrap().source_path)).unwrap();
+    assert!(output.starts_with(b"\xef\xbb\xbf"));
+    assert!(std::str::from_utf8(&output).unwrap().contains("1234567890123456789012345"));
+    let reopened: SceneVoxelTerrainSource = authoring_io::parse_json_bytes(&output).unwrap();
     reopened.validate().unwrap();
     assert!(!reopened.blocks.is_empty());
     let reference = reopened
@@ -213,7 +216,8 @@ fn native_surface_fields_reopen_without_a_clipmap_and_preserve_the_previous_sour
         display_lods: default_collision_lods(),
         collision_lods: default_collision_lods(),
     });
-    let original = serde_json::to_vec_pretty(&source).unwrap();
+    let original = serde_json::to_string(&source).unwrap()
+        .replacen('{', "{\"future\":{\"stone\":7},", 1).into_bytes();
     write(&temporary.0, &path, &original);
     let frame =
         feathrise_scene_core::residency::SceneSourceFrame::from_transform(object.transform.as_transform());
@@ -257,10 +261,9 @@ fn native_surface_fields_reopen_without_a_clipmap_and_preserve_the_previous_sour
     ))
     .unwrap();
     assert_eq!(std::fs::read(temporary.0.join(&path)).unwrap(), original);
-    let next_source: SceneVoxelTerrainSource = serde_json::from_slice(
-        &std::fs::read(temporary.0.join(&next.voxel.unwrap().source_path)).unwrap(),
-    )
-    .unwrap();
+    let saved = std::fs::read(temporary.0.join(&next.voxel.unwrap().source_path)).unwrap();
+    assert_eq!(authoring_io::parse_json_bytes::<serde_json::Value>(&saved).unwrap()["future"]["stone"], 7);
+    let next_source: SceneVoxelTerrainSource = authoring_io::parse_json_bytes(&saved).unwrap();
     next_source.validate().unwrap();
     assert!(next_source.blocks.is_empty() && source.blocks.is_empty());
     let field_path = temporary.0.join(next_source.surface_fields_path.unwrap());

@@ -93,6 +93,45 @@ fn metadata_save_never_reads_height_sources_or_changes_mesh_lods() {
 }
 
 #[test]
+fn notes_then_rename_preserve_both_boms_extension_numbers_and_legacy_settings() {
+    use feathrise_scene_content::authoring_io::parse_json_bytes;
+    use serde_json::{Value, json};
+    const PRECISE: &str = "18446744073709551615999";
+    let mut fixture = Fixture::new();
+    let (catalog, manifest) = fixture.bytes();
+    let mut catalog: Value = parse_json_bytes(&catalog).unwrap();
+    let mut manifest: Value = parse_json_bytes(&manifest).unwrap();
+    catalog["scenes"][0]["vendor"] = json!({"number":"precise"});
+    manifest["vendor"] = json!({"nested":{"number":"precise"}});
+    let encode = |v: &Value| format!("\u{feff}{}", v.to_string().replace("\"precise\"", PRECISE));
+    let catalog = encode(&catalog);
+    let manifest = encode(&manifest);
+    std::fs::write(fixture.root.join(SCENE_CATALOG_ASSET_PATH), &catalog).unwrap();
+    std::fs::write(fixture.root.join(fixture.entry.manifest_path()), &manifest).unwrap();
+    let mut expected: Value = parse_json_bytes(manifest.as_bytes()).unwrap();
+    // 旧文件带有非零出生点且省略环境，资料编辑不能顺带执行整图保存的迁移。
+    fixture.save("原名称", "只改备注").unwrap();
+    let (unchanged, noted) = fixture.bytes();
+    assert_eq!(unchanged, catalog.as_bytes());
+    expected["notes"] = json!("只改备注");
+    assert_eq!(parse_json_bytes::<Value>(&noted).unwrap(), expected);
+
+    fixture.target.original_notes = "只改备注".into();
+    fixture.save("新名称", "").unwrap();
+    let (updated, renamed) = fixture.bytes();
+    let mut index: Value = parse_json_bytes(catalog.as_bytes()).unwrap();
+    index["scenes"][0]["display_name"] = json!("新名称");
+    expected["display_name"] = json!("新名称");
+    expected.as_object_mut().unwrap().remove("notes");
+    assert_eq!(parse_json_bytes::<Value>(&updated).unwrap(), index);
+    assert_eq!(parse_json_bytes::<Value>(&renamed).unwrap(), expected);
+    for raw in [noted, updated, renamed] {
+        assert!(raw.starts_with(b"\xef\xbb\xbf"));
+        assert!(std::str::from_utf8(&raw).unwrap().contains(PRECISE));
+    }
+}
+
+#[test]
 fn scene_rename_updates_standard_glb_name_and_rejects_another_owner() {
     use feathrise_scene_content::{SceneId, ScenePlacementsAsset, authoring_io::bytes_hash};
     let mut fixture = Fixture::new();

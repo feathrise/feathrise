@@ -86,7 +86,9 @@ fn legacy_json_reloads_from_disk_without_claiming_a_main_glb() {
         "default_spawn":[0.0,0.0,0.0], "terrains":[], "asset_roots":[scene.folder]
     });
     fs::write(root.join(scene.manifest_path()), manifest.to_string()).unwrap();
-    assert!(load(root, &scene).unwrap().placements.is_none());
+    let empty = load(root, &scene).unwrap();
+    assert!(empty.placements.is_none());
+    assert_eq!(empty.placement_json_hash.as_deref(), Some("missing"));
     let path = root.join(scene.placements_path());
     let mut data = json!({
         "schema_version":SCENE_SCHEMA_VERSION, "scene_id":scene.id, "placements":[gate(&scene)],
@@ -350,10 +352,21 @@ fn normal_open_and_targeted_reload_share_the_main_file_and_external_revision() {
 
 #[test]
 fn cancelled_publication_can_retry_and_reopen_without_the_source_directory() {
+    use feathrise_editor_assets::glb_metadata::{split_json, write_json_prefix_bytes};
     let dir = project();
     let root = &dir.0;
     let source = saved_scene(root);
-    let original_glb = fs::read(root.join(source.placements_path())).unwrap();
+    let source_path = root.join(source.placements_path());
+    let stored = fs::read(&source_path).unwrap();
+    let (json, tail) = split_json(&stored).unwrap();
+    // 扩展字段含超出 u64 的字面整数，改名、改归属和引用时都不能经由浮点数重编码。
+    let mut doc: serde_json::Value = feathrise_scene_content::authoring_io::parse_json_bytes(json).unwrap();
+    doc["asset"]["extras"]["vendor"] = json!({"number":"precise"});
+    let json = doc.to_string().replace("\"precise\"", "18446744073709551615999");
+    let mut original_glb = Vec::new();
+    write_json_prefix_bytes(&mut original_glb, json.as_bytes(), tail.len() as u64).unwrap();
+    original_glb.extend_from_slice(tail);
+    fs::write(&source_path, &original_glb).unwrap();
     let catalog = root.join(SCENE_CATALOG_ASSET_PATH);
     let original = fs::read(&catalog).unwrap();
     let cancel = AtomicBool::new(false);
@@ -371,6 +384,10 @@ fn cancelled_publication_can_retry_and_reopen_without_the_source_directory() {
     let target = entry(root, "副院");
     assert_eq!(target.id, copy.scene_id);
     assert_ne!(target.id, source.id);
+    let copied = fs::read(root.join(target.placements_path())).unwrap();
+    let (json, copied_tail) = split_json(&copied).unwrap();
+    assert!(std::str::from_utf8(json).unwrap().contains("18446744073709551615999"));
+    assert_eq!(copied_tail, tail);
     // 读副本前移开原目录。旧 ID、旧私有路径或旧图像快照均不能帮助副本通过。
     fs::rename(root.join(source.folder), root.join("移开的来源")).unwrap();
     let reopened = load(root, &target).unwrap();

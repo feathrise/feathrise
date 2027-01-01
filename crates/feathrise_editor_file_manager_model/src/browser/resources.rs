@@ -10,6 +10,7 @@ use feathrise_editor_core::AssetBrowserViewMode;
 use feathrise_editor_project_browser_model::{
     AnimationClipInfo, DirectoryAnimations, DirectoryWorker, EditorAssetEntry,
     browser::{BrowserScanProgress, BrowserSnapshot},
+    file_operations::validate_relink_target,
 };
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -92,7 +93,7 @@ impl BrowserSessions {
         let missing = window.relink_missing()?;
         let (_, path) = self.picker_asset(window)?;
         // 这里只选择目录中的物理文件。井号可以属于文件名，子资产与控制器约束由引用事务核对。
-        (!crate::asset_icons::is_glb(missing) || crate::asset_icons::is_glb(path)).then_some(path)
+        validate_relink_target(missing, path).ok().map(|_| path)
     }
 
     pub fn picker_clip<'a>(&'a self, window: &FileWindow) -> Option<(&'a str, &'a AnimationClipInfo)> {
@@ -239,13 +240,19 @@ pub struct BrowserScan {
 
 #[test]
 fn relink_picker_accepts_hash_in_glb_name_and_still_rejects_wrong_file_type() {
+    check_relink_picker("区#1/门 #2.glb", [true, false, false]);
+    check_relink_picker("区#1/树.gltf", [true, false, true]);
+}
+
+#[cfg(test)]
+fn check_relink_picker(missing: &str, expected: [bool; 3]) {
     use feathrise_editor_project_browser_model::file_operations::{FileDirectory, FileEntry};
     let root = PathBuf::from("assets");
     let mut files = crate::resources::FileManagerState::default();
     files.asset_root = Some(root.clone());
-    files.open_relink_picker(&root.join("区#1/门 #2.glb"));
+    files.open_relink_picker(&root.join(missing));
     let window = &mut files.windows[0];
-    let names = ["新门 #3.GLB", "其他文件.png"];
+    let names = ["新门 #3.GLB", "树#2.png", "树#2.GLTF"];
     window.loading = false;
     window.entries = Arc::new(FileDirectory::new(&root, names.map(|name| FileEntry {
         path: root.join(name), name: name.into(), directory: false, bytes: 1,
@@ -258,10 +265,10 @@ fn relink_picker_accepts_hash_in_glb_name_and_still_rejects_wrong_file_type() {
         asset_path: name.into(), display_name: name.into(), is_directory: false, kind: default(), metadata: default(),
     }).into();
     browser.sessions.insert(window.id, session);
-    for (index, expected) in [Some(names[0]), None].into_iter().enumerate() {
+    for (index, accepts) in expected.into_iter().enumerate() {
         window.anchor = Some(index);
         window.selection.select(&window.entries, index..index + 1, false);
-        assert_eq!(browser.picker_replacement(window), expected);
+        assert_eq!(browser.picker_replacement(window), accepts.then_some(names[index]));
     }
 }
 

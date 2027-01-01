@@ -1,14 +1,14 @@
 //! 建筑预设与院落模板在同一作者锁下互查引用，避免先删后写留下失效的印章。
 
 use std::path::{Path, PathBuf};
-use feathrise_editor_assets::{commit_owned_files, files::{read_scene_catalog, safe_asset_path}};
+use feathrise_editor_assets::files::{publish_json_edit, read_json_for_edit, read_scene_catalog, safe_asset_path};
 use feathrise_editor_building_model::preset_reference_names;
 use feathrise_editor_assets::preset_catalog::PresetCatalog;
 use feathrise_scene_content::{
     COURTYARD_PRESET_CATALOG_ASSET_PATH, CourtyardPresetCatalogAsset, CourtyardPresetDescriptor,
     BUILDING_PRESET_CATALOG_ASSET_PATH, BuildingPresetCatalogAsset,
     BuildingPresetDescriptor, SCENE_SCHEMA_VERSION, ResolvedBuildingPresetCatalog,
-    authoring_io::{parse_json_bytes, read_json_file},
+    authoring_io::read_json_file,
 }; // 目录与场景引用统一复用公共严格格式。
 
 pub(super) const CATALOG: PresetCatalog<BuildingPresetCatalogAsset, BuildingPresetDescriptor> = PresetCatalog {
@@ -24,16 +24,12 @@ pub(super) const CATALOG: PresetCatalog<BuildingPresetCatalogAsset, BuildingPres
 };
 
 /// 旧工程可以尚无院落目录。已有目录读取或校验失败时，不能把它当作没有引用。
-fn read_courtyards(path: &Path) -> Result<Option<CourtyardPresetCatalogAsset>, String> {
-    let bytes = match std::fs::read(path) {
-        Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("读取院落目录{}失败：{error}", path.display())),
+fn read_courtyards(path: &Path) -> Result<Option<(CourtyardPresetCatalogAsset, Vec<u8>)>, String> {
+    let Some((catalog, original)) = read_json_for_edit::<CourtyardPresetCatalogAsset>(path, "院落目录")? else {
+        return Ok(None);
     };
-    let catalog: CourtyardPresetCatalogAsset = parse_json_bytes(&bytes)
-        .map_err(|error| format!("解析院落目录{}失败：{error}", path.display()))?;
     catalog.validate()?;
-    Ok(Some(catalog))
+    Ok(Some((catalog, original)))
 }
 
 /// 从未在场景中盖印的院落模板也能单独持有建筑预设，包括旧目录里的历史别名。
@@ -45,7 +41,7 @@ fn scan_references(
     let names = preset_reference_names(preset);
     let matches = |id: Option<&str>| id.is_some_and(|id| names.contains(id));
     let mut references = Vec::new();
-    if let Some(library) = read_courtyards(&safe_asset_path(root, COURTYARD_PRESET_CATALOG_ASSET_PATH)?)? {
+    if let Some((library, _)) = read_courtyards(&safe_asset_path(root, COURTYARD_PRESET_CATALOG_ASSET_PATH)?)? {
         for template in library.presets {
             if template.members.iter().any(|member| matches(member.building_preset_id.as_deref())) {
                 references.push(format!("院落模板{}({})", template.label, template.id));
@@ -99,14 +95,10 @@ pub(super) fn write_courtyard(
         }
     }
     let path = safe_asset_path(&root, COURTYARD_PRESET_CATALOG_ASSET_PATH)?;
-    let mut catalog = read_courtyards(&path)?.ok_or_else(|| format!("找不到院落目录{}", path.display()))?;
+    let (mut catalog, original) = read_courtyards(&path)?.ok_or_else(|| format!("找不到院落目录{}", path.display()))?;
     catalog.presets.push(descriptor); // 从最新磁盘版本追加，保留外部新增项。
     catalog.validate()?; // 同名 ID 或容量冲突整份拒绝。
-    let mut updated = serde_json::to_vec_pretty(&catalog)
-        .map_err(|error| format!("序列化院落目录失败：{error}"))?;
-    updated.push(b'\n');
-    commit_owned_files(vec![(path, updated)])?; // 与场景保存相同的原子发布链。
-    Ok(())
+    publish_json_edit(&path, Some(&original), &catalog)
 }
 
 #[cfg(test)]
@@ -256,7 +248,28 @@ mod tests {
         assert_eq!(std::fs::read(&library).unwrap(), before);
         std::fs::remove_file(fixture.root.join(BUILDING_PRESET_CATALOG_ASSET_PATH)).unwrap();
         (crate::OPERATIONS.write_courtyard)(fixture.root.clone(), courtyard(None)).unwrap();
-        assert_eq!(read_courtyards(&library).unwrap().unwrap().presets, [courtyard(None)]);
+        assert_eq!(read_courtyards(&library).unwrap().unwrap().0.presets, [courtyard(None)]);
+    }
+
+    #[test]
+    fn courtyard_append_preserves_bom_and_refuses_unknown_member_fields() {
+        let fixture = Fixture::new("courtyard-extensions");
+        let library = fixture.courtyards(vec![]);
+        let mut bytes = b"\xef\xbb\xbf".to_vec();
+        bytes.extend(std::fs::read(&library).unwrap());
+        std::fs::write(&library, &bytes).unwrap();
+        write_courtyard(fixture.root.clone(), courtyard(None)).unwrap();
+        let saved = std::fs::read_to_string(&library).unwrap();
+        assert!(saved.starts_with('\u{feff}'));
+
+        let extended = saved.replacen("\"asset_path\"", "\"vendor\":42,\"asset_path\"", 1);
+        assert_ne!(extended, saved);
+        std::fs::write(&library, &extended).unwrap();
+        let mut addition = courtyard(None);
+        addition.id = "yard-b".into();
+        addition.label = "别院".into();
+        assert!(write_courtyard(fixture.root.clone(), addition).unwrap_err().contains("vendor"));
+        assert_eq!(std::fs::read_to_string(library).unwrap(), extended);
     }
 
     #[test]
@@ -268,6 +281,6 @@ mod tests {
         let error = (crate::OPERATIONS.write_courtyard)(fixture.root.clone(), request).unwrap_err();
         assert!(error.contains("模型来源不一致"), "{error}");
         (crate::OPERATIONS.write_courtyard)(fixture.root.clone(), courtyard(Some("old-a"))).unwrap();
-        assert_eq!(read_courtyards(&library).unwrap().unwrap().presets, [courtyard(Some("house-a"))]);
+        assert_eq!(read_courtyards(&library).unwrap().unwrap().0.presets, [courtyard(Some("house-a"))]);
     }
 }

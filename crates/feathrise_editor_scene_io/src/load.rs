@@ -68,7 +68,10 @@ pub(super) async fn load_scene(request: SceneLoadRequest<'_>) -> Result<LoadedSc
                 loaded.placement_json_hash = Some(feathrise_scene_content::authoring_io::bytes_hash(&bytes));
                 loaded.placements = Some(placements);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            // 缺席也是打开时观察到的状态。若作者首次保存前另一个工具创建了摆放文件，不得认领。
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                loaded.placement_json_hash = Some("missing".into());
+            }
             Err(error) => return Err(format!("读取摆放文件夹 {} 失败：{error}", path.display())),
         }
     }

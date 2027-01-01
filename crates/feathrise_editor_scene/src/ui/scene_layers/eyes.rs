@@ -79,7 +79,7 @@ impl LayerEyePlan {
             let id = match leaf {
                 LayerLeaf::Water(..) => root_water::listed_source(draft, terrain).or_else(|| {
                     let path = owner?.water_path.as_ref()?;
-                    let handle = assets.server.as_ref()?.get_handle::<SceneWaterAsset>(path.clone())?;
+                    let handle = assets.server.as_ref()?.get_handle::<SceneWaterAsset>(bevy::asset::AssetPath::from_path(path.as_ref()))?;
                     water?.get(&handle)
                 }).and_then(|source| source.layers.get(self.index)).map(|item| item.id.as_str()),
                 LayerLeaf::Vegetation(..) => inventory.vegetation_at(draft, terrain_index, Some(assets)).0

@@ -2,11 +2,10 @@
 
 use super::{files::{Plan, SourceFile, read_bounded}, paths};
 use crate::{build_process::BuildControl, project::Project, startup_document};
-use bevy::asset::AssetPath;
 use feathrise_editor_assets::{
-    files::{decode_gltf_uri, gltf_uri::{self, GltfUri}},
+    files::gltf_uri::{self, GltfUri},
     glb_metadata,
-    json_fields::{AuthoredJsonDocument, authored_reference_document, visit_strings},
+    json_fields::{AuthoredJsonDocument, asset_path_label, authored_reference_document, visit_strings},
 };
 use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneCatalogAsset, SceneCatalogEntry, authoring_io::parse_json_bytes};
 use std::{collections::{BTreeMap, BTreeSet}, path::Path};
@@ -52,13 +51,16 @@ pub(super) fn validate(project: &Project, plan: &Plan, control: &BuildControl) -
     let cancelled = || control.check().is_err();
     while let Some(reference) = pending.pop_first() {
         control.check()?;
-        let asset = AssetPath::try_parse(&reference).map_err(|e| format!("无效工程资产路径 {reference}：{e}"))?;
+        // 旧式尾签只参与交付依赖寻址，正式摆放的子资源由 asset_target 决定。
+        let (physical, _) = asset_path_label(&reference);
+        let asset = feathrise_scene_content::gltf_source::project_asset_path(physical)
+            .ok_or_else(|| format!("无效工程资产路径：{reference}"))?;
         let root = match asset.source().as_str() {
             None => 0,
             Some(source) => (1..roots.len()).find(|i| source == format!("root{i}"))
                 .ok_or_else(|| format!("资产来源未登记：{reference}"))?,
         };
-        let owner = asset.path().to_str().ok_or("模型路径不是 UTF-8")?;
+        let owner = asset.path().to_str().ok_or("工程资产路径须为 UTF-8")?;
         let file = lookup(root, owner)?;
         if !visited.insert(&file.source) { continue; }
         let manifest = root == 0 && manifests.contains(owner);
@@ -102,16 +104,11 @@ pub(super) fn validate(project: &Project, plan: &Plan, control: &BuildControl) -
                     let scene = by_id.get(value).ok_or_else(|| format!("目录缺少子场景 {value}"))?;
                     queue_scene(scene, &mut pending, &mut manifests, &mut scenes);
                 } else if !matches!(key, "author_asset_path" | "preview_model") && kind.asset_field(key, pointer).is_some() {
-                    let path = Path::new(value.split('#').next().unwrap_or_default());
+                    let path = Path::new(asset_path_label(value).0);
                     if gltf_uri::is_model(path) || authored_reference_document(path) { pending.insert(value.to_owned()); }
                 }
             } else if gltf_uri::is_resource(pointer) {
                 if let Some(uri) = GltfUri::parse(owner, value)? {
-                    // Bevy 先解码再解析 AssetPath；%23 等文件名不得被误当作子资产并通过交付检查。
-                    let runtime = asset.resolve_embed_str(&decode_gltf_uri(value)?).map_err(|e| e.to_string())?;
-                    if runtime.source() != asset.source() || runtime.path() != Path::new(&uri.resource) {
-                        return Err(format!("模型外链与运行时解析路径不一致：{value}"));
-                    }
                     lookup(root, &uri.resource)?;
                 }
             }

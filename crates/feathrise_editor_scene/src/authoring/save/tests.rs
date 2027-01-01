@@ -1686,7 +1686,10 @@ fn clipmap_registration_fixture(root: &Path) -> super::super::resources::EditorS
     draft.manifest.terrain.kind = feathrise_scene_content::SceneTerrainKind::SparseClipmap; // 本轮目标地形路线。
     draft.manifest.terrain.glb_path.clear(); // Clipmap无整图GLB高度依赖。
     draft.heights = None; // 植被创建与加载不能再要求GLB派生数组。
-    let catalog = serde_json::json!({"schema_version": SCENE_SCHEMA_VERSION, "scenes": [{"id": draft.scene_id, "display_name": "旧Clipmap", "folder": draft.folder, "published": true}]}); // 精确模拟旧图遗漏vegetation_path。
+    let catalog = serde_json::json!({"schema_version": SCENE_SCHEMA_VERSION, "scenes": [{
+        "id":draft.scene_id, "display_name":"旧Clipmap", "folder":draft.folder,
+        "published":true, "unknown":{"keep":true}
+    }]}); // 旧图未登记植被，但已有其他工具写入的条目。
     std::fs::create_dir_all(root.join(&draft.folder)).unwrap(); // 仅创建隔离临时场景目录。
     std::fs::write(
         root.join(SCENE_CATALOG_ASSET_PATH),
@@ -1719,6 +1722,7 @@ fn clipmap_missing_vegetation_opens_without_writes_and_registers_on_save() {
     let (_, bytes) = super::write_helpers::prepare_optional_catalog_bytes(&temporary.path, &draft)
         .unwrap()
         .unwrap(); // 使用生产联合事务目录编码。
+    assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["scenes"][0]["unknown"]["keep"], true);
     let catalog: SceneCatalogAsset = serde_json::from_slice(&bytes).unwrap(); // 验证真实序列化协议。
     assert_eq!(
         catalog.scenes[0].vegetation_path.as_deref(),

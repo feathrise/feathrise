@@ -17,7 +17,8 @@ pub(crate) struct EmbeddedPreviewIdle;
 pub(crate) struct EmbeddedModelCaption;
 
 pub(crate) fn primitive_preview_reference(reference: &str) -> Option<(&str, AssetPreviewPrimitiveId)> {
-    let (path, label) = reference.split_once('#')?;
+    let (path, fragment) = feathrise_scene_content::gltf_source::asset_path_label(reference);
+    let label = fragment.strip_prefix('#')?;
     if preview_file_kind(path) != AssetPreviewFileKind::Model {
         return None;
     }

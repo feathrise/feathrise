@@ -15,7 +15,7 @@ const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 fn read(root: &Path, relative: &str, cancel: &AtomicBool) -> Result<Vec<u8>, String> {
     if relative.is_empty()
-        || relative.contains(['\\', ':', '#'])
+        || relative.contains(['\\', ':', '\0'])
         || Path::new(relative)
             .components()
             .any(|part| !matches!(part, Component::Normal(_)))

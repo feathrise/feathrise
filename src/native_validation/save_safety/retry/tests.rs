@@ -42,7 +42,11 @@ fn only_the_original_unlinked_file_with_expected_bytes_may_be_changed_and_put_ba
     let id = identity(&File::open(&path).unwrap(), &path).unwrap();
     let modified = path.metadata().unwrap().modified().unwrap();
     let write = |key, bytes: &[u8], byte| change_byte(&path, key, modified, bytes, at, byte);
+    let ordinary = |size| single_file(&File::open(&path).unwrap(), size).unwrap();
+    assert!(ordinary(original.len() as u64));
+    assert!(!ordinary(original.len() as u64 + 1));
     fs::hard_link(&path, &other).unwrap();
+    assert!(!ordinary(original.len() as u64));
     assert!(write(id, &original, changed[at]).is_err());
     assert_eq!(fs::read(&other).unwrap(), original);
     fs::remove_file(&other).unwrap();

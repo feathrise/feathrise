@@ -7,7 +7,7 @@ use feathrise_editor_core::{
     save_report::SaveState,
 };
 use feathrise_scene_save::authoring_transaction::{
-    PreparedWrite, TransactionFailure, commit_prepared_writes,
+    PreparedWrite, TransactionFailure, commit_prepared_writes_checked,
 };
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -67,7 +67,7 @@ impl<C: Serialize + DeserializeOwned, D: Clone> PresetCatalog<C, D> {
         let path = safe_asset_path(root, self.path)?;
         let bytes = std::fs::read(&path)
             .map_err(|error| format!("读取{kind}目录{}失败：{error}", path.display()))?;
-        let mut disk: C = serde_json::from_slice(&bytes)
+        let mut disk: C = feathrise_scene_content::authoring_io::parse_json_bytes(&bytes)
             .map_err(|error| format!("解析{kind}目录{}失败：{error}", path.display()))?;
         (self.validate)(&disk)?;
         if !(self.same)(&disk, baseline) {
@@ -86,14 +86,19 @@ impl<C: Serialize + DeserializeOwned, D: Clone> PresetCatalog<C, D> {
         }
         let mut updated = self.mutate(disk, mutation)?;
         let mut files = prepare(&mut updated)?;
-        let mut bytes = serde_json::to_vec_pretty(&updated)
-            .map_err(|error| format!("序列化{kind}目录失败：{error}"))?;
-        bytes.push(b'\n');
+        use feathrise_scene_content::authoring_io::{bytes_hash, edit_json_bytes};
+        let expected = bytes_hash(&bytes);
+        let bytes = edit_json_bytes(&path, &bytes, &updated)?;
         let derived = files.iter().map(|(path, _)| path.clone()).collect();
         files.push((path.clone(), bytes));
         // 同一 SDK 提交，保留其结构化回滚结果，不从错误文字推测哪些文件曾被替换。
         let writes = files.into_iter().map(|(path, bytes)| PreparedWrite::new(path, bytes)).collect();
-        if let Err(failure) = commit_prepared_writes(writes) {
+        if let Err(failure) = commit_prepared_writes_checked(writes, |_, target| {
+            if target == path {
+                crate::files::check_confirmed_target(target, &expected, || Ok(()))?;
+            }
+            Ok(())
+        }) {
             return Err(transaction_failure(&path, derived, failure));
         }
         Ok(derived)

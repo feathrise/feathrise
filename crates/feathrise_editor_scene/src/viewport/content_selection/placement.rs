@@ -3,7 +3,7 @@
 //! 【功能设计】Scene0通过Blender节点路径与网格名精确高亮、定位。
 //! 直接primitive通过可视标记恢复所属placement根，支持整条记录的变换、复制和删除。
 
-use bevy::{asset::AssetPath, ecs::system::SystemParam, world_serialization::WorldAssetRoot};
+use bevy::{ecs::system::SystemParam, world_serialization::WorldAssetRoot};
 use feathrise_editor_animation_model::{surface::SurfaceIdentity, types::EmbeddedPrimitive};
 use bevy::gltf::GltfMeshName; // Scene0网格最终身份使用Blender导出的Mesh datablock名称。
 use bevy::prelude::*; // Entity、Query、层级组件和资产句柄。
@@ -180,7 +180,7 @@ fn scene_mesh_selection_from_hit(
             if let Some(path) = mesh_path {
                 let same_file = match scene_primitives.worlds.get(root).ok().and_then(|world| world.0.path()) {
                     Some(world) => &world.without_label() == path,
-                    None => AssetPath::try_parse(instance.asset_path()).is_ok_and(|source| &source == path),
+                    None => &feathrise_scene_content::gltf_source::placement_asset_path(instance.asset_path())? == path,
                 };
                 if !same_file { return None; }
             }

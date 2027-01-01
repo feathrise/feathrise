@@ -114,10 +114,9 @@ pub(super) fn prepare(
                             surface_fields_path: None,
                         };
                         data.validate()?;
-                        NewSource::Voxel(
-                            format!("{folder}/source.scene_voxel_source.json"),
-                            serde_json::to_vec_pretty(&data).map_err(|e| e.to_string())?,
-                        )
+                        let path = format!("{folder}/source.scene_voxel_source.json");
+                        let bytes = authoring_transaction::encode_json_bytes(std::path::Path::new(&path), &data)?;
+                        NewSource::Voxel(path, bytes)
                     }
                     _ => return Err("添加操作只接受高度地形或体素地形".into()),
                 });

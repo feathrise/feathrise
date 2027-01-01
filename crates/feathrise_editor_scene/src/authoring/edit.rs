@@ -12,7 +12,7 @@ use bevy::color::LinearRgba; // 传送点作者预览使用高可见度自发光
 use bevy::prelude::*; // ECS、GLTF、PBR预览和输入。
 use bevy::ui::RelativeCursorPosition; // 左键只在编辑视口内生效。
 use feathrise_scene_content::{
-    SceneContentRegistry, SceneId, SceneManifestAsset,
+    SceneContentRegistry, SceneId, SceneManifestAsset, gltf_source::placement_asset_path,
     ScenePlacementAssetTarget, ScenePlacementHeightMode, ScenePlacementRecord, ScenePortalRecord,
 }; // 新传送点名称从目标正式清单派生，编辑结果仍直接写作者结构。
 use feathrise_portal::{
@@ -391,12 +391,7 @@ pub(super) fn scene_asset_path(path: &str) -> bool {
     if path == super::basic_shapes::CUBOID_SELECTION {
         return true; // 仅编辑器当前工具接受固定内置选择令牌；落盘前必须转为空资产路径。
     }
-    let lower = path.to_ascii_lowercase();
-    !path.is_empty()
-        && !path.starts_with('/')
-        && path.split('/').all(|part| !matches!(part, "." | ".."))
-        && !path.contains('\\')
-        && (lower.ends_with(".glb") || lower.ends_with(".gltf"))
+    placement_asset_path(path).is_some()
 }
 
 pub(crate) fn next_author_id(session: &mut EditorAuthoringSession, prefix: &str) -> String {
@@ -486,9 +481,11 @@ pub(crate) fn spawn_placement_preview(
             feathrise_scene::spawn_builtin_placement_visual(commands, root, record.asset_target.clone());
         }
         _ => {
-            root_commands.insert(WorldAssetRoot(
-                asset_server.load(GltfAssetLabel::Scene(0).from_asset(std::path::PathBuf::from(&record.asset_path))),
-            ));
+            if let Some(path) = placement_asset_path(&record.asset_path) {
+                root_commands.insert(WorldAssetRoot(asset_server.load(GltfAssetLabel::Scene(0).from_asset(path.into_owned()))));
+            } else {
+                warn!("未保存实例 {} 的模型路径无效：{}", record.id, record.asset_path);
+            }
         }
     }
     root
@@ -1133,7 +1130,7 @@ mod tests {
             .init_asset::<bevy::world_serialization::WorldAsset>();
         let map = SceneId::parse("MAP-unsaved-static-patch").unwrap();
         let record: ScenePlacementRecord = serde_json::from_value(serde_json::json!({
-            "id":"cave", "asset_path":"gltf/cave.glb", "translation":[0,3,0],
+            "id":"cave", "asset_path":"root1://gltf/cave#1.glb", "translation":[0,3,0],
             "yaw_degrees":0.0, "scale":[1.0,1.0,1.0],
             "terrain_patch":{"cutout":{"min":[-2,-2],"max":[2,2]}}
         })).unwrap();
@@ -1141,6 +1138,10 @@ mod tests {
             spawn_placement_preview(&mut commands, &assets, &map, &record)
         }).unwrap();
         assert!(app.world().get::<ScenePlacementInstance>(root).unwrap().is_terrain_patch());
+        let path = app.world().get::<WorldAssetRoot>(root).unwrap().0.path().unwrap();
+        assert_eq!(path.source().as_str(), Some("root1"));
+        assert_eq!(path.path(), std::path::Path::new("gltf/cave#1.glb"));
+        assert_eq!(path.label(), Some("Scene0"));
         assert!(app.world().get::<feathrise_scene::TerrainPatchCollisionRequest>(root).is_none());
         assert!(app.world().get::<avian3d::prelude::Collider>(root).is_none());
         assert_eq!(app.world().get::<Transform>(root).unwrap().translation, Vec3::new(0.0, 3.0, 0.0));
@@ -1150,6 +1151,9 @@ mod tests {
     fn arbitrary_asset_selection_still_rejects_non_scene_files_for_placement() {
         assert!(scene_asset_path("gltf/树.glb"));
         assert!(scene_asset_path("scenes/山..谷/models/树.glb"));
+        assert!(scene_asset_path("root1://models/树#青.glb"));
+        assert!(!scene_asset_path("root1://models/树#青.glb#Scene0"));
+        assert!(!scene_asset_path("root1://../树.glb"));
         assert!(!scene_asset_path("textures/树.png"));
         assert!(!scene_asset_path("../tree.glb"));
         assert!(!scene_asset_path("scenes/山谷/../树.glb"));

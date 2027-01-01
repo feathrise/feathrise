@@ -13,6 +13,29 @@ fn confirm(request: &mut FileOperationRequest, count: usize) {
 }
 
 #[test]
+fn gltf_external_buffer_rename_rejects_a_literal_hash_that_changes_the_loaded_file() {
+    let f = Fixture::new();
+    prepare(&f);
+    let base = f.path("assets/models");
+    let model = base.join("tree.gltf");
+    let original = r#"{"asset":{"version":"2.0"},"buffers":[{"uri":"b.bin","byteLength":4}]}"#;
+    fs::write(&model, original).unwrap();
+    fs::write(base.join("b.bin"), b"mesh").unwrap();
+    let mut rename = request(&f, FileOperation::Rename { source: base.join("b.bin"),
+        name: "b#1.bin".into(), stamp: FileEntryStamp::Untracked });
+    let plan = inspect(&rename);
+    assert!(plan.unrepresentable);
+    rename.references = Some(ReferenceUpdate::Confirm(plan.clone()));
+    assert!(run(rename.clone(), false).1.is_err());
+    assert_eq!(fs::read(base.join("b.bin")).unwrap(), b"mesh");
+    assert!(!base.join("b#1.bin").exists());
+    rename.references = Some(ReferenceUpdate::FilesOnly(plan));
+    run(rename, false).1.unwrap();
+    assert_eq!(fs::read(base.join("b#1.bin")).unwrap(), b"mesh");
+    assert_eq!(fs::read_to_string(model).unwrap(), original);
+}
+
+#[test]
 fn gltf_external_image_rename_and_model_move_rebase_only_standard_uri_fields() {
     let f = Fixture::new();
     prepare(&f);

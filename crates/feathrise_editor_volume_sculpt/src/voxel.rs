@@ -85,9 +85,9 @@ pub(super) async fn edit(
     let asset_root = root.clone();
     let expected = owner.clone();
     let id = object.id.clone();
-    let (mut frozen, digest) = IoTaskPool::get()
+    let (mut frozen, original) = IoTaskPool::get()
         .spawn(async move {
-            let (source, digest) = read_voxel(&asset_root, &descriptor, &expected, &id)?;
+            let (source, original) = read_voxel(&asset_root, &descriptor, &expected, &id)?;
             let lower = (min.max(Vec3::from_array(source.min)) / source.cell_size_meters)
                 .floor()
                 .as_ivec3();
@@ -148,7 +148,7 @@ pub(super) async fn edit(
                     min: lower,
                     max: upper,
                 },
-                digest,
+                original,
             ))
         })
         .await?;
@@ -230,12 +230,11 @@ pub(super) async fn edit(
                 .map(|(key, sha256)| SceneVoxelDensityBlockRef { key, sha256 })
                 .collect::<Vec<_>>()
                 .into();
-            let bytes = serde_json::to_vec_pretty(&frozen.source).map_err(|e| e.to_string())?;
-            Ok(Some((files, bytes)))
+            Ok(Some((files, frozen.source)))
         })
         .await?;
-    if let Some((files, bytes)) = computed {
-        return publish(root, &owner, object, version, digest, files, bytes).await;
+    if let Some((files, source)) = computed {
+        return publish(root, object, version, original, files, source).await;
     }
     Ok(object)
 }

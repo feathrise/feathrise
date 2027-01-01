@@ -125,7 +125,7 @@ pub(crate) fn start_draft_load(
     let boundary_source = boundary_handle.map(Handle::id);
     let boundary_matches = match (entry.boundary_path.as_deref(), boundary_path) {
         (Some(expected), Some(actual)) => {
-            AssetPath::try_parse(expected).is_ok_and(|expected| actual == &expected)
+            actual == &AssetPath::from_path(expected.as_ref())
         }
         (None, None) => true,
         _ => false,

@@ -252,7 +252,8 @@ pub(super) fn read_batch(
 ) -> Result<Value, String> {
     let main = fixture::SAMPLE_SCENE_GLB;
     let manifest = read_bytes(assets, super::super::CLOSE_SCENE_MANIFEST_PATH)?;
-    let header: SceneManifestAsset = serde_json::from_slice(&manifest).map_err(|e| e.to_string())?;
+    let header: SceneManifestAsset = feathrise_scene_content::authoring_io::parse_json_bytes(&manifest)
+        .map_err(|e| e.to_string())?;
     let yaw = header.environment.skybox_yaw_degrees;
     let scene = read_scene_placements(&read_bytes(assets, main)?, main)?;
     let positions: Vec<_> = scene.placements.iter().map(|p| (&p.id, p.translation)).collect();
@@ -268,7 +269,37 @@ pub(super) fn read_batch(
     Ok(json!({"yaw":yaw,"placements":positions,"loaded_nodes":nodes}))
 }
 
-pub(super) fn batch(project: &project::Project, first: &Value, second: &Value, mode: &str) -> Result<Value, String> {
+/// 用字段原文判定精度。全文搜索会把旁边的数字、负数和多一位的数字都当成命中。
+fn check_extension(bytes: &[u8], relative: &str, saved: bool) -> Result<(), String> {
+    #[derive(serde::Deserialize)]
+    struct Probe<'a> {
+        #[serde(borrow)]
+        value: &'a serde_json::value::RawValue,
+    }
+    #[derive(serde::Deserialize)]
+    struct Document<'a> {
+        #[serde(borrow)]
+        external_probe: Probe<'a>,
+        scenes: Option<Vec<Value>>,
+    }
+    let doc: Document<'_> = feathrise_scene_content::authoring_io::parse_json_bytes(bytes)
+        .map_err(|e| format!("{relative}：{e}"))?;
+    if !bytes.starts_with(b"\xef\xbb\xbf") || doc.external_probe.value.get() != super::PROBE_INTEGER {
+        return Err(format!("重开后 {relative} 的 BOM、扩展字段或原始数字已变化"));
+    }
+    if relative == feathrise_scene_content::SCENE_CATALOG_ASSET_PATH {
+        let row = doc.scenes.as_deref().and_then(|rows| rows.iter().find(|row| row["id"] == "M1-SAMPLE"))
+            .ok_or("重开后的场景目录缺少 M1-SAMPLE")?;
+        if row["vendor"]["keep"] != json!([1,2,3])
+            || saved && row["water_path"] != "scenes/M1-SAMPLE/water.scene_water.json"
+        {
+            return Err("重开后的场景目录丢失原有扩展或未登记水域".into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn batch(project: &project::Project, first: &Value, second: &Value, mode: &str, before: &Hashes) -> Result<Value, String> {
     let assets = project.root.join("assets");
     feathrise_scene_content::authoring_transaction::ensure_no_pending_writes(&assets)?;
     let output = project.root.parent().unwrap().join("editor-1");
@@ -277,7 +308,15 @@ pub(super) fn batch(project: &project::Project, first: &Value, second: &Value, m
     let loaded = &second["current"];
     let record = read(&output.join("v2-batch.json"))?;
     for (i, path) in joint::SOURCES.iter().enumerate() {
-        // 暂存报错时尚未生成整批条目。进入发布阶段的源必须与首窗实际待写的两版字节一致。
+        // 暂存失败还没有发布条目，也必须证明两份源各自有一份不同于磁盘基线的新草稿。
+        let pair = &desired["sources"][i];
+        if !pair.as_array().is_some_and(|a| a.len() == 2)
+            || pair[0].as_str() != before.get(Path::new(path)).map(String::as_str)
+            || pair[0] == pair[1] || !pair[1].as_str().is_some_and(|s|
+                s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err(format!("首窗待存版本与源文件基线不符：{path}"));
+        }
         if mode != "stage-error" && !record["entries"].as_array().is_some_and(|entries|
             entries.iter().any(|e| e["path"] == *path && desired["sources"][i] == json!([e["old"],e["new"]])))
         {
@@ -286,6 +325,10 @@ pub(super) fn batch(project: &project::Project, first: &Value, second: &Value, m
     }
     let (expected, nodes) = if mode == "control" { (desired, joint::EDITED) } else { (initial, joint::ORIGINAL) };
     let mut review = read_batch(&assets, expected, expected, nodes)?;
+    for relative in super::EXTENSION_FILES {
+        check_extension(&read_bytes(&assets, relative)?, relative, mode == "control")?;
+    }
+    review["preserved_extensions"] = json!(super::EXTENSION_FILES);
     if initial["yaw"] == desired["yaw"] || initial["placements"] == desired["placements"]
         || loaded["undo"] != 0 || loaded["sources"] != json!([null, null])
         || loaded["sequence"] != 0 || loaded["save_ticket"] != 0
@@ -314,6 +357,16 @@ pub(super) fn batch(project: &project::Project, first: &Value, second: &Value, m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extension_evidence_reads_the_exact_number_at_the_expected_key() {
+        let n = super::super::PROBE_INTEGER;
+        for (value, ok) in [(n.into(), true), (format!("-{n}"), false), (format!("{n}0"), false),
+            (format!("\"{n}\""), false), ("7".to_owned(), false)] {
+            let doc = format!("\u{feff}{{\"external_probe\":{{\"value\":{value}}},\"other\":{n}}}");
+            assert_eq!(check_extension(doc.as_bytes(), "probe.json", false).is_ok(), ok);
+        }
+    }
 
     #[test]
     fn joint_files_use_sdk_order_and_the_original_failure() {

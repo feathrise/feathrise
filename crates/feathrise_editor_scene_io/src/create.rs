@@ -7,7 +7,7 @@ use feathrise_editor_assets::{
     files::{atomic_write, atomic_write_json, decode_scene_catalog},
     ktx2::encode_surface_maps,
 };
-use feathrise_editor_scene_files::transaction::prepare_scene_assignment_mutation;
+use feathrise_editor_scene_files::transaction::{prepare_scene_assignment_mutation, publish_catalog_edit};
 use feathrise_editor_scene_model::io::{
     CreatedScene, NewSceneTerrainMode, SceneCreationRequest, creation_input::*,
     vegetation_defaults::empty_vegetation_authoring, water_defaults::default_water_asset,
@@ -19,7 +19,7 @@ use feathrise_scene_content::{
     SCENE_WATER_FILE_NAME, SceneBoundariesAsset, SceneCatalogEntry, SceneClipmapCollisionMode,
     SceneId, SceneManifestAsset, ScenePlacementsAsset, ScenePortalsAsset, SceneTerrainDescriptor,
     SceneVegetationAsset, SparseHeightDocument, SparseHeightSpec,
-    sparse_height_manifest_asset_path,
+    authoring_io::edit_json_bytes, sparse_height_manifest_asset_path,
 }; // 新建文件严格复用运行时资产契约。 // 后台任务只返回轻量成功身份。
 use feathrise_scene_save::SparseHeightSave as _;
 /// 保留可手动绘制的完整尺寸画布，但新图不产生任何隐含材质贡献。
@@ -339,23 +339,8 @@ pub(super) fn create_scene(
             &folder_relative,
             request.terrain_mode,
         )); // 私有文件全部完成后，两条路线均公开Blade植被入口。
-        let latest_catalog_bytes = std::fs::read(&catalog_path)
-            .map_err(|error| format!("再次读取场景目录{}失败：{error}", catalog_path.display()))?; // 发布前检测外部并发修改。
-        if latest_catalog_bytes != original_catalog_bytes {
-            return Err("场景目录在创建检查期间发生变化，请重试".to_owned()); // 禁止覆盖同时发生的删除或外部编辑。
-        }
-        if let Some(mutation) = folder_mutation.as_ref() {
-            mutation.publish_checked()?; // 先发布场景归属，catalog入口随后才对运行时可见。
-        }
-        if let Err(catalog_error) = atomic_write_json(&catalog_path, &catalog) {
-            let rollback = folder_mutation.as_ref().map(|mutation| mutation.rollback()); // catalog失败必须恢复原归类文件。
-            return match rollback {
-                Some(Err(rollback_error)) => Err(format!(
-                    "发布场景目录失败：{catalog_error}；恢复场景归类也失败：{rollback_error}"
-                )),
-                _ => Err(format!("发布场景目录失败：{catalog_error}")),
-            };
-        }
+        let next = edit_json_bytes(&catalog_path, &original_catalog_bytes, &catalog)?;
+        publish_catalog_edit(&catalog_path, &original_catalog_bytes, &next, folder_mutation.as_ref())?;
         let folder_snapshot = folder_mutation.as_ref().map(|mutation| mutation.snapshot()); // 主世界直接采用联合事务成功值。
         Ok(CreatedScene {
             scene_id,
@@ -386,7 +371,7 @@ mod tests {
     fn scene_directory_names_preserve_unicode_and_reject_reserved_components() {
         assert_eq!(
             scene_directory_name("   秋風/河谷: Forêt #01. . ").unwrap(),
-            "秋風河谷 Forêt 01"
+            "秋風河谷 Forêt #01"
         );
         for name in [
             "..",
@@ -506,11 +491,11 @@ mod tests {
         );
         assert_eq!(std::fs::read(&catalog_path).unwrap(), original);
 
-        let scene = create("新/場景 Réserve*.").unwrap();
-        assert_eq!(scene.display_name, "新/場景 Réserve*.");
-        assert_eq!(scene.folder, "scenes/新場景 Réserve");
+        let scene = create("新/場景 Réserve #01*.").unwrap();
+        assert_eq!(scene.display_name, "新/場景 Réserve #01*.");
+        assert_eq!(scene.folder, "scenes/新場景 Réserve #01");
         let bytes = std::fs::read(&catalog_path).unwrap();
-        assert!(create("新場景 Réserve").is_err(), "清理后同目录也不能覆盖");
+        assert!(create("新場景 Réserve #01").is_err(), "清理后同目录也不能覆盖");
         assert_eq!(std::fs::read(&catalog_path).unwrap(), bytes);
         let catalog = decode_scene_catalog(&catalog_path, &bytes).unwrap();
         assert_eq!(catalog.scenes[0].folder, "scenes/SCENE-legacy");

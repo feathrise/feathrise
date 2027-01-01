@@ -2,6 +2,14 @@
 use bevy::{gltf::Gltf,prelude::*};
 use feathrise_editor_animation_model::media::*;
 
+/// 预览库还接受 Bevy 内嵌源。文件名中的井号属于文件，不要把它解释成子资源选择。
+pub(super) fn preview_file(path: String) -> bevy::asset::AssetPath<'static> {
+    if let Some(relative) = path.strip_prefix("embedded://") {
+        return bevy::asset::AssetPath::from_path_buf(relative.into()).with_source("embedded");
+    }
+    feathrise_scene_content::gltf_source::asset_file_request(path)
+}
+
 fn begin_model(state: &mut AssetPreviewState, root: Entity, gltf: Handle<Gltf>) {
     let generation = state.allocate_model_generation();
     state.content = AssetPreviewContent::Model {
@@ -30,13 +38,13 @@ pub(super) fn start(commands: &mut Commands, asset_server: &AssetServer, state: 
         }
     } else if let Some(path) = state.selected_path.clone() {
         if state.embedded_primitive.is_some() {
-            begin_model(state, Entity::PLACEHOLDER, asset_server.load(path));
+            begin_model(state, Entity::PLACEHOLDER, asset_server.load(preview_file(path)));
             state.status = "正在加载所选档位的 GLTF 图元".into();
             return;
         }
         match preview_file_kind(&path) {
             AssetPreviewFileKind::Image => {
-                state.texture_preview = Some(asset_server.load(path.clone())); // 画面和元数据始终来自同一私有安全发布。
+                state.texture_preview = Some(asset_server.load(preview_file(path.clone()))); // 画面和元数据始终来自同一私有安全发布。
                 state.content = AssetPreviewContent::Image {
                     handle: Handle::default(), // 不再额外请求原Image；采用后记录同一安全label供原会话使用。
                     phase: AssetPreviewPhase::Loading,
@@ -44,7 +52,7 @@ pub(super) fn start(commands: &mut Commands, asset_server: &AssetServer, state: 
                 state.status = format!("正在异步加载图片 assets/{path}");
             }
             AssetPreviewFileKind::Model => {
-                let gltf: Handle<Gltf> = asset_server.load(path.clone()); // 根元数据只异步加载一次并保活全部子资产。
+                let gltf: Handle<Gltf> = asset_server.load(preview_file(path.clone())); // 根元数据只异步加载一次并保活全部子资产。
                 let root = if let Some(root) = external_root {
                     root // 应用只提交已冻结完整来源的展示根，生命周期、扫描与唯一RTT仍由本预览接管。
                 } else {

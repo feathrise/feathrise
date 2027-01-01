@@ -19,7 +19,7 @@ pub(super) fn load_unregistered_clipmap_water(
     let path = safe_scene_private_asset_path(root, &draft.terrain_folder(), &relative)?;
     let (water, source_hash) = match std::fs::read(&path) {
         Ok(bytes) => {
-            let water: SceneWaterAsset = serde_json::from_slice(&bytes)
+            let water: SceneWaterAsset = feathrise_scene_content::authoring_io::parse_json_bytes(&bytes)
                 .map_err(|error| format!("解析旧Clipmap水域文件{}失败：{error}", path.display()))?;
             (
                 water,

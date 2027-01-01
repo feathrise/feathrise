@@ -87,8 +87,28 @@ fn prepare(project: &project::Project, v1: bool) -> Result<(), String> {
             "translation":[if index == 0 { -3.0 } else { 3.0 },1.0,0.0],"yaw_degrees":0,"scale":[1,1,1]
         })).map_err(|e| e.to_string())?);
     }
-    fixture::write_sample_scene_glb(&assets, &placements, None)
+    fixture::write_sample_scene_glb(&assets, &placements, None)?;
+    // 保存前注入第三方字段。长整数超出 u64，不能以两次同样舍入的 Value 比较冒充无损。
+    for relative in EXTENSION_FILES {
+        let file = assets.join(relative);
+        let mut value: Value = feathrise_scene_content::authoring_io::read_json_file(&file)?;
+        value["external_probe"] = json!({"value":"large-integer-probe"});
+        if relative == feathrise_scene_content::SCENE_CATALOG_ASSET_PATH {
+            let entry = value["scenes"].as_array_mut().and_then(|rows|
+                rows.iter_mut().find(|row| row["id"] == "M1-SAMPLE")).ok_or("缺少原场景条目")?;
+            entry["vendor"] = json!({"keep":[1,2,3]});
+        }
+        let text = value.to_string().replace("\"large-integer-probe\"", PROBE_INTEGER);
+        fs::write(file, format!("\u{feff}{text}\n")).map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
+
+const PROBE_INTEGER: &str = "1844674407370955161707";
+const EXTENSION_FILES: [&str; 3] = [
+    feathrise_scene_content::SCENE_CATALOG_ASSET_PATH, super::CLOSE_SCENE_MANIFEST_PATH,
+    "scenes/M1-SAMPLE/portals.scene_portals.json",
+];
 
 struct Run<'a> {
     project: &'a project::Project,
@@ -262,7 +282,7 @@ pub(super) fn run(work: &Path, repository: &Path, target: &Path, control: &Build
         if actual != files { return Err("清理已核凭据时正式件发生变化".into()); }
     }
     let review = if is_v1(mode) { verify::drafts(&first, &second, mode, &before)? }
-        else { verify::batch(&project, &first, &second, mode)? };
+        else { verify::batch(&project, &first, &second, mode, &before)? };
     steps.push(json!({"stage":"independent_reopen","mode":requested,"review":review,"passed":true}));
     Ok(())
 }

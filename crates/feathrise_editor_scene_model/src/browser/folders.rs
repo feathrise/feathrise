@@ -5,7 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet}; // 稳定查重、父链解析和确定性测试输出。
 
 use bevy::math::Vec2; // 拖拽阈值只比较物理像素向量。
-use feathrise_scene_content::SceneId; // 场景归属键必须继续使用正式稳定身份语法。
+use feathrise_scene_content::{SceneId, authoring_io::parse_json_bytes, authoring_transaction::encode_json_bytes};
 
 use super::constants::{
     SCENE_BROWSER_DRAG_THRESHOLD_PHYSICAL_PIXELS, SCENE_FOLDER_MAX_ASSIGNMENTS, SCENE_FOLDER_MAX_DEPTH,
@@ -141,7 +141,7 @@ pub fn decode_folder_document(bytes: &[u8]) -> Result<SceneFolderDocument, Strin
             SCENE_FOLDER_MAX_FILE_BYTES
         )); // 在Serde分配任何目录结构前拒绝异常大文件。
     }
-    let document = serde_json::from_slice::<SceneFolderDocument>(bytes)
+    let document = parse_json_bytes::<SceneFolderDocument>(bytes)
         .map_err(|error| format!("解析场景归类JSON失败：{error}"))?; // 损坏JSON绝不能被默认空结构覆盖。
     validate_folder_document(&document)?; // 加载与写入共用完全相同的结构门。
     Ok(document) // 调用方可以原子采用整份有效文档。
@@ -150,9 +150,8 @@ pub fn decode_folder_document(bytes: &[u8]) -> Result<SceneFolderDocument, Strin
 /// 以漂亮UTF-8 JSON和终止换行编码完整归类文档。
 pub fn encode_folder_document(document: &SceneFolderDocument) -> Result<Vec<u8>, String> {
     validate_folder_document(document)?; // 任何内存操作遗漏校验都不能越过最终写入门。
-    let mut bytes = serde_json::to_vec_pretty(document)
-        .map_err(|error| format!("序列化场景归类JSON失败：{error}"))?; // 序列化错误保持旧磁盘文件不变。
-    bytes.push(b'\n'); // 与项目其他作者JSON保持一致，便于Git审阅。
+    let path = std::path::Path::new(super::constants::SCENE_FOLDER_ASSET_PATH);
+    let bytes = encode_json_bytes(path, document)?;
     if bytes.len() > SCENE_FOLDER_MAX_FILE_BYTES {
         return Err(format!(
             "场景归类文件编码后{}字节，超过{}字节上限",

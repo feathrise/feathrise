@@ -1,5 +1,6 @@
 //! 场景作者草稿后台保存与热加载发布。
 
+use std::path::PathBuf;
 use bevy::ecs::system::SystemParam; // 保存完成发布参数合并后仍保持清晰的只读/可写边界。
 use bevy::prelude::*; // Commands、ECS资源与日志。
 use bevy::tasks::futures::check_ready; // Update只非阻塞探测结果。
@@ -352,7 +353,7 @@ pub(crate) fn poll_draft_save(
                     } // 完成内容证明登记。
                     if let Some(layer) = draft.manifest.puddles.as_ref() {
                         // 交接门建立后才唤醒正式加载。
-                        asset_server.reload(layer.texture_path.clone()); // 不依赖文件监听时序。
+                        asset_server.reload(PathBuf::from(&layer.texture_path)); // 不依赖文件监听时序。
                     } // 清单无积水时不加载旧文件。
                     draft.puddles_dirty = false; // IO失败分支保留脏责任与原画面。
                 } // 画面交接由正式场景的后台精确R8比对完成。
@@ -369,7 +370,7 @@ pub(crate) fn poll_draft_save(
                 super::terrain_documents::root_vegetation::clear_saved(draft);
                 if let Some(hash) = domain_hash && let Some(domain) = draft.domain.as_mut() {
                     domain.value = (domain.ops.saved)(&*domain.value, &hash);
-                    asset_server.reload(domain.asset_path().to_owned());
+                    asset_server.reload(PathBuf::from(domain.asset_path()));
                 } // 内容hash不变时，各领域运行时保留已采用内容。
                 if let Some(mut motion) = motion {
                     if let Some(id) = draft.motion.active_clip_id() {
@@ -489,10 +490,10 @@ pub(crate) fn poll_draft_save(
                             scene_id: scene_id.clone(),
                         }); // 强制新代次必须先于下面任何显式reload或JSON直接发布。
                         for path in &mask_paths {
-                            asset_server.reload(path.clone()); // 门和代次请求都已存在，现在才发布本次raw R8。
+                            asset_server.reload(PathBuf::from(path)); // 门和代次请求都已存在，现在才发布本次raw R8。
                         }
                         for path in &texture_paths {
-                            asset_server.reload(path.clone()); // Clipmap GPU遮罩显式重载，完成门会等待对应Image成功事件。
+                            asset_server.reload(PathBuf::from(path)); // Clipmap GPU遮罩显式重载，完成门会等待对应Image成功事件。
                         }
                         true
                     }
@@ -551,13 +552,13 @@ pub(crate) fn poll_draft_save(
                 &mut portal_publish.assets, // 主线程替换并产生唯一Modified事件。
             ) && let Some(path) = portals_asset_path
             {
-                asset_server.reload(path); // 句柄尚未就绪时显式请求正式传送图，不依赖Windows文件监听偶然命中。
+                asset_server.reload(PathBuf::from(path)); // 句柄尚未就绪时显式请求正式传送图，不依赖Windows文件监听偶然命中。
             }
             if catalog_registration_changed {
                 asset_server.reload(SCENE_CATALOG_ASSET_PATH); // 旧动态场景新增入口无需等待文件监听时序。
             }
             if let Some(path) = boundary_asset_path {
-                asset_server.reload(path); // 保存后的边界文件显式进入正式热重载与原子替换路径。
+                asset_server.reload(PathBuf::from(path)); // 保存后的边界文件显式进入正式热重载与原子替换路径。
             }
             if let Some(snapshot) = manifest_snapshot.as_ref()
                 && !(io.publish.manifest)(
@@ -568,7 +569,7 @@ pub(crate) fn poll_draft_save(
                 )
                 && let Some(path) = manifest_asset_path
             {
-                asset_server.reload(path);
+                asset_server.reload(PathBuf::from(path));
             }
             if let Some(author) = environment_publish.surface_author.as_deref_mut() {
                 author.begin_saved_handoff(
@@ -598,10 +599,10 @@ pub(crate) fn poll_draft_save(
             };
             if motion_written && let Some(path) = placements_asset_path {
                 // 动画通道随主场景 GLB 加载，内存摆放快照不包含动画的缓冲数据。
-                asset_server.reload(path);
+                asset_server.reload(PathBuf::from(path));
             }
             for source in source_glb_reload_paths {
-                asset_server.reload(source); // 同一源的所有引用共享本次落盘版本。
+                asset_server.reload(PathBuf::from(source)); // 同一源的所有引用共享本次落盘版本。
             }
             if let Some(retirement) = authoring_retirement.as_deref_mut()
                 && let Some(obsolete) = previous_placements.or(placements_snapshot)
@@ -617,7 +618,7 @@ pub(crate) fn poll_draft_save(
                 )
                 && let Some(path) = vegetation_asset_path
             {
-                asset_server.reload(path); // 句柄尚未就绪时明确请求异步重载，不能继续依赖文件监听偶然命中。
+                asset_server.reload(PathBuf::from(path)); // 句柄尚未就绪时明确请求异步重载，不能继续依赖文件监听偶然命中。
             }
             if let Some(snapshot) = water_snapshot.as_ref()
                 && !(io.publish.water)(
@@ -628,7 +629,7 @@ pub(crate) fn poll_draft_save(
                 )
                 && let Some(path) = water_asset_path
             {
-                asset_server.reload(path); // 首次登记或加载间隙显式请求新水网JSON，避免依赖文件监听时序。
+                asset_server.reload(PathBuf::from(path)); // 首次登记或加载间隙显式请求新水网JSON，避免依赖文件监听时序。
             }
             session.saving = false; // IO已经完成；文件交接另由明确关闭门保护，编辑器仍可继续工作。
             if let Some(error) = scene_handoff_start_error {
@@ -774,7 +775,7 @@ pub(crate) fn poll_draft_save(
                 }
             }
             for path in &reload_paths {
-                asset_server.reload(path.clone()); // 所有曾发布后回滚的目标及联合屏障输入都显式纠正缓存。
+                asset_server.reload(PathBuf::from(path)); // 所有曾发布后回滚的目标及联合屏障输入都显式纠正缓存。
             }
             session.saving = false; // 保存失败保留草稿，但释放single-flight忙碌门允许修正后重试。
             // 先说明当前操作的结果，长路径和系统错误完整留在末尾。只有在途关闭才会被取消。

@@ -137,7 +137,7 @@ pub fn validate_snapshot(
         .clone()
         .ok_or("场景领域没有返回完整文档")?;
     let body = Arc::new(read_blob(&port.project_root, &descriptor.body)?);
-    let scene = serde_json::from_slice(&read_blob(&port.project_root, &descriptor.scene)?)
+    let scene = feathrise_scene_content::authoring_io::parse_json_bytes(&read_blob(&port.project_root, &descriptor.scene)?)
         .map_err(|e| format!("场景领域场景格式无效：{e}"))?;
     let value = NativeDocument {
         identity,
@@ -164,10 +164,11 @@ fn check_guard(root: &Path, value: &NativeDocument) -> Result<DomainSaveGuard, S
     descriptor.validate()?;
     // 领域只可写当前场景私有目录；宿主不允许插件将字符槽改向全局配置或另一个场景。
     let catalog_path = safe_content_path(root, feathrise_scene_content::SCENE_CATALOG_ASSET_PATH)?;
-    compare_content_hash(&descriptor.catalog_hash, &file_hash(&catalog_path)?)?;
+    let bytes = fs::read(&catalog_path).map_err(|e| e.to_string())?;
+    compare_content_hash(&descriptor.catalog_hash, &bytes_hash(&bytes))?;
     let catalog: feathrise_scene_content::SceneCatalogAsset =
-        serde_json::from_slice(&fs::read(&catalog_path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+        feathrise_scene_content::authoring_io::parse_json_bytes(&bytes)
+            .map_err(|e| format!("{}：{e}", catalog_path.display()))?;
     let entry = catalog
         .scenes
         .iter()

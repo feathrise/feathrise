@@ -7,8 +7,8 @@ mod filesystem;
 mod glb;
 use super::create::{ensure_unique_scene_name, next_scene_id};
 use content::{CopyPaths, SCENE_CHARACTERS_FILE, same_path};
-use feathrise_editor_assets::files::{atomic_write_json, decode_scene_catalog, safe_asset_path};
-use feathrise_editor_scene_files::transaction::prepare_scene_assignment_mutation;
+use feathrise_editor_assets::files::{decode_scene_catalog, safe_asset_path};
+use feathrise_editor_scene_files::transaction::{prepare_scene_assignment_mutation, publish_catalog_edit};
 use feathrise_editor_scene_model::{
     browser::{constants::SCENE_FOLDER_ASSET_PATH, folders::decode_folder_document},
     io::{
@@ -16,7 +16,10 @@ use feathrise_editor_scene_model::{
         creation_input::{normalize_display_name, scene_directory_name},
     },
 };
-use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, SceneId, authoring_io::ContentAuthorLock};
+use feathrise_scene_content::{
+    SCENE_CATALOG_ASSET_PATH, SceneCatalogEntry, SceneId,
+    authoring_io::{ContentAuthorLock, RawValue, edit_json_bytes, parse_json_bytes},
+};
 use filesystem::{OwnedFolders, collect_entries, ordinary};
 use std::{
     fs, io,
@@ -159,43 +162,9 @@ pub fn copy_scene(
         }
         progress("正在登记场景副本…");
         check_cancelled(cancelled)?;
-        if read_file(&catalog_path)? != original_catalog {
-            return Err("场景目录在复制期间发生变化，请重试".into());
-        }
-        // 保留原目录项中的额外数据。只用副本的已知字段覆盖它自己的克隆条目。
-        let mut catalog_json: serde_json::Value =
-            serde_json::from_slice(&original_catalog).map_err(|error| error.to_string())?;
-        let scenes = catalog_json["scenes"]
-            .as_array_mut()
-            .ok_or("场景目录缺少场景列表")?;
-        let mut target_json = scenes[source_index].clone();
-        let target_fields = serde_json::to_value(&target).map_err(|error| error.to_string())?;
-        target_json
-            .as_object_mut()
-            .ok_or("来源场景目录项无效")?
-            .extend(
-                target_fields
-                    .as_object()
-                    .ok_or("副本场景目录项无效")?
-                    .clone(),
-            );
-        scenes.push(target_json);
-
-        // 从此处开始将两个目录索引视为一次提交，归类先写，运行时可见的目录最后写。
-        if let Some(mutation) = &folder_mutation {
-            mutation.publish_checked()?;
-        }
-        if let Err(error) = atomic_write_json(&catalog_path, &catalog_json) {
-            let rollback = folder_mutation
-                .as_ref()
-                .and_then(|mutation| mutation.rollback().err());
-            return match rollback {
-                Some(rollback) => Err(format!(
-                    "发布场景副本失败：{error}，恢复原归类失败：{rollback}"
-                )),
-                None => Err(format!("发布场景副本失败：{error}")),
-            };
-        }
+        let next = copied_catalog(&catalog_path, &original_catalog, source_index, &target, &paths)?;
+        check_cancelled(cancelled)?;
+        publish_catalog_edit(&catalog_path, &original_catalog, &next, folder_mutation.as_ref())?;
         Ok(CopiedScene {
             scene_id,
             display_name,
@@ -210,6 +179,34 @@ pub fn copy_scene(
             Err(cleanup) => Err(format!("{error}，清理未登记副本失败：{cleanup}")),
         },
     }
+}
+
+/// 新 ID 在旧目录中没有可匹配的项。以源条目原文为副本基线，避免未知大整数经 Value 舍入。
+fn copied_catalog(
+    path: &Path,
+    original: &[u8],
+    source_index: usize,
+    target: &SceneCatalogEntry,
+    paths: &CopyPaths,
+) -> Result<Vec<u8>, String> {
+    #[derive(serde::Deserialize)]
+    struct Entries<'a> {
+        #[serde(borrow)]
+        scenes: Vec<&'a RawValue>,
+    }
+    let entries: Entries = parse_json_bytes(original).map_err(|e| format!("解析{}失败：{e}", path.display()))?;
+    let raw = entries.scenes.get(source_index).ok_or("目录缺少来源场景")?.get();
+    let copied = edit_json_bytes(path, raw.as_bytes(), target)?;
+    feathrise_editor_assets::json_fields::visit_strings(
+        std::str::from_utf8(&copied).map_err(|e| e.to_string())?, None, &|| false,
+        |_, field, value, _| paths.reject_private_reference(field, value),
+    )?;
+    // RawValue 直接借用通过 SDK 校验的原字节。插入最后一项之后，保留目录其余内容与 BOM。
+    let last = entries.scenes.last().ok_or("目录缺少来源场景")?.get();
+    let end = last.as_ptr() as usize - original.as_ptr() as usize + last.len();
+    let next = [&original[..end], b",", copied.trim_ascii(), &original[end..]].concat();
+    decode_scene_catalog(path, &next)?;
+    Ok(next)
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<(), String> {

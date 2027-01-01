@@ -2,7 +2,6 @@
 use super::*;
 use super::super::{
     domain_files::DraftSourceSaveGuard, tests::SaveTransactionTestDirectory,
-    write_helpers::encode_name_sync,
 };
 use feathrise_scene_content::{SCENE_CATALOG_ASSET_PATH, authoring_io::bytes_hash};
 use feathrise_scene_glb::{read_scene_glb_name, sync_scene_glb_names, write_scene_placements_glb};
@@ -53,6 +52,7 @@ fn standard_scene_name_repair_keeps_unknown_fields_and_rolls_back_conflicts() {
     let manifest_path = folder.join(SCENE_MANIFEST_FILE_NAME);
     let mut manifest = serde_json::to_value(&draft.manifest).unwrap();
     manifest["future"] = json!({"extra":42});
+    manifest["environment"]["vendor"] = json!({"curve":[1,3,5]});
     let catalog = json!({
         "schema_version": SCENE_SCHEMA_VERSION, "future":true,
         "scenes":[{"id":draft.scene_id, "display_name":draft.manifest.display_name,
@@ -79,8 +79,8 @@ fn standard_scene_name_repair_keeps_unknown_fields_and_rolls_back_conflicts() {
 
     for conflict in [true, false] {
         let guard = DraftSourceSaveGuard::prepare(root, &draft).unwrap();
-        let manifest_bytes = encode_name_sync(
-            &manifest_path, guard.name_source.as_ref().unwrap(), &draft.manifest, None,
+        let manifest_bytes = feathrise_scene_content::authoring_io::edit_manifest_bytes(
+            &manifest_path, guard.manifest_source.as_ref().unwrap(), &draft.manifest,
         ).unwrap();
         let (path, catalog_bytes) = prepare_optional_catalog_bytes(root, &draft).unwrap().unwrap();
         let writes = vec![

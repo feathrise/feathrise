@@ -178,6 +178,17 @@ fn open_original_scene(world: &mut World) {
     }
     let plan = world.resource::<SmokePlan>();
     if !plan.scene_requested && plan.stable_frames >= 30 {
+        #[cfg(windows)]
+        if crate::native_validation::save_list::enabled(world) {
+            match crate::native_validation::save_list::prepare_open(world) {
+                Ok(false) => return,
+                Err(error) => {
+                    world.resource_mut::<SmokePlan>().scene_error = Some(error);
+                    return;
+                }
+                Ok(true) => {}
+            }
+        }
         let result = feathrise_editor_scene::standalone::request_open_scene(world, "M1-SAMPLE");
         let mut plan = world.resource_mut::<SmokePlan>();
         plan.scene_requested = true;

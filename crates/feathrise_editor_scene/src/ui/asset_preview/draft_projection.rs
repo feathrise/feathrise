@@ -334,7 +334,7 @@ fn watch_source(
         &source.path == path && source.tab == tab && source.generation == model.generation);
     if !same_source {
         projection.source = Some(SourceWatch { path: path.clone(), tab,
-            generation: model.generation, source_gltf: server.load(path.clone()), recheck_images: false });
+            generation: model.generation, source_gltf: server.load(std::path::PathBuf::from(path)), recheck_images: false });
         // 新订阅也须消费已排队的同句柄事件；文件比较会过滤属于自身保存的通知。
     }
     // 完整根升级不改变磁盘源，仍要消费同一帧已排队事件。

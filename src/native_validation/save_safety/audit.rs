@@ -152,7 +152,8 @@ fn reconcile(
         if let Some(entry) = entries.get(index) {
             if entry.path != *target || entry.old != old.map_or("missing", String::as_str)
                 || entry.new.len() != 64 || !entry.new.bytes().all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
-                || entry.old == entry.new || entry.old_identity.is_some() != old.is_some()
+                // 传送点参与完整事务但未编辑，必须保留原字节。其余六项都产生了新内容。
+                || (entry.old == entry.new) != (target == TARGETS[1]) || entry.old_identity.is_some() != old.is_some()
             {
                 return Err(format!("V2 候选版本或原件身份不符：{target}"));
             }

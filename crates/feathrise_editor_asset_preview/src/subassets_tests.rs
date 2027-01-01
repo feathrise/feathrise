@@ -826,7 +826,7 @@ fn initial_modified_events_are_drained_before_hot_reload_is_armed() {
     assert_eq!(model.catalog.phase, AssetPreviewCatalogPhase::Loading); // 新目录重新验证编号。
 }
 
-const LIBRARY_PATH: &str = "embedded://tiles.glb";
+const LIBRARY_PATH: &str = "embedded://tiles#1.glb";
 
 // 纯资源库沿用正式 GLB 挂载、目录发布和预览轮询，不为测试虚构 Scene0。
 fn load_library(app: &mut App, bytes: Vec<u8>) {
@@ -835,7 +835,7 @@ fn load_library(app: &mut App, bytes: Vec<u8>) {
 
     app.add_plugins((MinimalPlugins, AssetPlugin::default()));
     test_glb::install_model_assets(app, false);
-    let path = std::path::Path::new("tiles.glb");
+    let path = std::path::Path::new("tiles#1.glb");
     app.world().resource::<EmbeddedAssetRegistry>().insert_asset(path.to_owned(), path, bytes);
     app.init_resource::<AssetPreviewNavigation>()
         .insert_resource(AssetPreviewState { selected_path: Some(LIBRARY_PATH.into()), ..default() })
@@ -904,7 +904,7 @@ fn texture_only_glb_needs_the_matching_document_before_publishing_a_stable_previ
     }"#.parse().unwrap());
     let host = AnimationHost { asset_root: "assets".into(), ..default() };
     let target = host.asset_root().join(LIBRARY_PATH);
-    let other = host.asset_root().join("embedded://archive/tiles.glb");
+    let other = host.asset_root().join("embedded://archive/tiles#1.glb");
     let mut editor = AnimationEditorState::default();
     // 同名同内容的两个文件只有路径不同。切签时不能用旧作者会话替新目录宣告纹理就绪。
     for path in [&other, &target] {

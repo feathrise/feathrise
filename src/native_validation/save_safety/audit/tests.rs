@@ -37,7 +37,7 @@ impl Evidence {
             let original = index != 2;
             let old = if original { bytes_hash(name.as_bytes()) } else { "missing".into() };
             let identity = original.then_some((351u64, [index as u8 + 1; 16]));
-            let new = bytes_hash(format!("edited-{name}").as_bytes());
+            let new = if index == 1 { old.clone() } else { bytes_hash(format!("edited-{name}").as_bytes()) };
             if original { before.insert(name.into(), old.clone()); }
             let published = mode == "control" || mode == "interrupt" && index == 0;
             if published { after.insert(name.into(), new.clone()); }
@@ -89,6 +89,12 @@ impl Evidence {
 fn control_checks_candidate_ownership_and_the_whole_asset_tree() {
     let mut proof = Evidence::new("control");
     assert_eq!(proof.check().unwrap()["files"][2]["state"], "new");
+    for (index, hash) in [(1, bytes_hash(b"portal-edited")), (0, bytes_hash(FILES[0].as_bytes()))] {
+        let mut invalid = Evidence::new("control");
+        invalid.batch["entries"][index]["new"] = json!(hash);
+        invalid.after.insert(FILES[index].into(), hash);
+        assert!(invalid.check().is_err());
+    }
     proof.after.remove(Path::new("untouched"));
     assert!(proof.check().is_err());
     let mut proof = Evidence::new("control");

@@ -134,12 +134,12 @@ pub(super) fn execute_placement_publish(
                 return Some(previous); // 正式资产的完整旧版本交后台释放。
             }
             if let Some(path) = asset_path {
-                asset_server.reload(path.to_owned()); // 句柄意外失效时仍沿已建立交接门兜底。
+                asset_server.reload(std::path::PathBuf::from(path)); // 句柄意外失效时仍沿已建立交接门兜底。
             }
         }
         SavedPlacementsPublishAction::Reload => {
             if let Some(path) = asset_path {
-                asset_server.reload(path.to_owned()); // 句柄尚未就绪时显式读取刚落盘完成值。
+                asset_server.reload(std::path::PathBuf::from(path)); // 句柄尚未就绪时显式读取刚落盘完成值。
             }
         }
         SavedPlacementsPublishAction::Rebuild => {

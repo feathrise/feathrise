@@ -37,7 +37,7 @@ pub(super) fn begin_asset_inspection(
     if !lower.ends_with(".glb") && !lower.ends_with(".gltf") {
         return Err("植被预设资产必须是GLB或GLTF场景文件".to_owned());
     }
-    let handle = asset_server.load::<Gltf>(path.to_owned());
+    let handle = asset_server.load::<Gltf>(std::path::PathBuf::from(path));
     state.pending_inspection = Some(PendingInspection {
         handle,
         source_path: path.to_owned(),

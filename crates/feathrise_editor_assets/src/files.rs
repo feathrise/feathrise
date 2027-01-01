@@ -177,7 +177,7 @@ pub fn safe_scene_private_asset_path(
 
 /// 从写入事务冻结的原字节解码场景目录，SDK 的场景类型统一校验格式版本。
 pub fn decode_scene_catalog(path: &Path, bytes: &[u8]) -> Result<SceneCatalogAsset, String> {
-    serde_json::from_slice(bytes)
+    parse_json_bytes(bytes)
         .map_err(|error| format!("解析场景目录{}失败：{error}", path.display()))
 }
 
@@ -225,7 +225,34 @@ pub fn atomic_create(path: &Path, bytes: &[u8], before_publish: impl FnOnce() ->
     write_staged(path, bytes, false, before_publish)
 }
 
-pub use feathrise_scene_content::authoring_io::{bytes_hash, file_hash as destination_hash};
+pub use feathrise_scene_content::{
+    authoring_io::{bytes_hash, edit_json_bytes, file_hash as destination_hash, parse_json_bytes},
+    authoring_transaction::encode_json_bytes,
+};
+
+/// 后台编辑使用同一份原件做类型校验、扩展保留和发布前复核。仅确切缺失可走新建分支。
+pub fn read_json_for_edit<T: serde::de::DeserializeOwned>(
+    path: &Path, kind: &str,
+) -> Result<Option<(T, Vec<u8>)>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("读取{kind}{}失败：{error}", path.display())),
+    };
+    let value = parse_json_bytes(&bytes).map_err(|error| format!("解析{kind}{}失败：{error}", path.display()))?;
+    Ok(Some((value, bytes)))
+}
+
+/// 单份目录编辑沿用 SDK 原子事务，首建也要拒绝期间出现的同名文件。
+pub fn publish_json_edit<T: serde::Serialize + serde::de::DeserializeOwned>(
+    path: &Path, original: Option<&[u8]>, next: &T,
+) -> Result<(), String> {
+    let (bytes, baseline) = match original {
+        Some(old) => (edit_json_bytes(path, old, next)?, bytes_hash(old)),
+        None => (encode_json_bytes(path, next)?, "missing".to_owned()),
+    };
+    replace_confirmed(path, &bytes, &baseline, || Ok(()))
+}
 
 /// 同路径同字节的工程副本也不能互换票据。规范位置和摘要都从磁盘捕获。
 #[derive(Clone, PartialEq, Eq)]
@@ -263,20 +290,27 @@ pub fn replace_confirmed_with_source(
     source_unchanged: impl Fn() -> Result<(), String>, before_publish: impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     use feathrise_scene_save::authoring_transaction::{PreparedWrite, commit_prepared_writes_checked};
-    const CHANGED: &str = "目标文件已经改变，请重新确认覆盖";
     commit_prepared_writes_checked(vec![PreparedWrite::borrowed(path.to_owned(), bytes)], |_, _| {
         source_unchanged()?;
-        let before = identity::version(path)?;
-        // 外部工具可在核准路径期间原位等长写回并恢复时间。许可返回后再读一次完整内容摘要。
-        before_publish()?;
-        if before.is_none() != (baseline == "missing") || destination_hash(path)? != baseline {
-            return Err(CHANGED.into());
-        }
-        // 读大文件期间仍可撤销授权或出现主场景清单。最后只查许可与身份，不再遍历来源或目标。
-        before_publish()?;
-        if before != identity::version(path)? { return Err(CHANGED.into()); }
-        Ok(())
+        check_confirmed_target(path, baseline, &before_publish)
     }).map_err(|error| error.message().to_string())
+}
+
+/// 单文件覆盖及多文件事务共用最终检查。每次原子替换尝试均须按最初读取的版本复核。
+pub fn check_confirmed_target(
+    path: &Path, baseline: &str, before_publish: impl Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    const CHANGED: &str = "目标文件已经改变，请重新确认覆盖";
+    let before = identity::version(path)?;
+    // 外部工具可在核准路径期间原位等长写回并恢复时间。许可返回后再读一次完整内容摘要。
+    before_publish()?;
+    if before.is_none() != (baseline == "missing") || destination_hash(path)? != baseline {
+        return Err(CHANGED.into());
+    }
+    // 读大文件期间仍可撤销授权或出现主场景清单。最后只查许可与身份，不再遍历来源或目标。
+    before_publish()?;
+    if before != identity::version(path)? { return Err(CHANGED.into()); }
+    Ok(())
 }
 
 fn write_staged(path: &Path, bytes: &[u8], replace: bool, before_publish: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
@@ -309,10 +343,7 @@ fn write_staged(path: &Path, bytes: &[u8], replace: bool, before_publish: impl F
 
 /// 以UTF-8漂亮格式写JSON并补终止换行。
 pub fn atomic_write_json<T: serde::Serialize>(path: &Path, value: &T) -> Result<(), String> {
-    let mut bytes = serde_json::to_vec_pretty(value)
-        .map_err(|error| format!("序列化{}失败：{error}", path.display()))?;
-    bytes.push(b'\n');
-    atomic_write(path, &bytes)
+    atomic_write(path, &encode_json_bytes(path, value)?)
 }
 
 #[cfg(windows)]

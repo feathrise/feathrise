@@ -167,7 +167,7 @@ impl SampleTextures {
                     ));
                 } else if let Some(saved) = &source.saved
                     && let [Some(base), Some(normal), Some(arm)] = saved.arrays.each_ref()
-                        .map(|path| asset_server.get_handle::<Image>(path.clone()))
+                        .map(|path| asset_server.get_handle::<Image>(bevy::asset::AssetPath::from_path(path.as_ref())))
                 {
                     // 借用场景已登记的数组。空地图仍按源图准备，只加载单份所需切片。
                     let handles = [base, normal, arm];

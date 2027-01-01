@@ -177,24 +177,24 @@ fn controller_clip_checks_the_runtime_glb_even_with_a_valid_base_model() {
     let assets = f.project.root.join("assets");
     let placement = assets.join("scenes/SELECTED").join(scene::SCENE_PLACEMENTS_FILE_NAME);
     let mut records: scene::ScenePlacementsAsset = serde_json::from_slice(&fs::read(&placement).unwrap()).unwrap();
-    records.placements[0].asset_path = "base.glb".into();
-    assert!(records.placements[0].asset_target.set_animation_controller(Some("move.animation_controller.json".into())));
+    records.placements[0].asset_path = "base#1.glb".into();
+    assert!(records.placements[0].asset_target.set_animation_controller(Some("move#1.animation_controller.json".into())));
     fs::write(placement, serde_json::to_vec(&records).unwrap()).unwrap();
-    fs::write(assets.join("move.animation_controller.json"), json!({
+    fs::write(assets.join("move#1.animation_controller.json"), json!({
         "schema_version":1,"preview_model":"未采用.glb","parameters":[],
         "layers":[{"kind":"base","initial":"move","transitions":[],"states":[{
             "id":"move","name":"平移","looping":true,"mask":"full_body","position":[0,0],
-            "clip":{"path":"motion.GLB","name":"平移"}
+            "clip":{"path":"motion#2.GLB","name":"平移"}
         }]}]
     }).to_string()).unwrap();
     let broken = detached_model();
     let repaired = scene::references::repair_glb_references(&broken).unwrap();
-    fs::write(assets.join("base.glb"), &repaired).unwrap();
-    fs::write(assets.join("motion.GLB"), broken).unwrap();
+    fs::write(assets.join("base#1.glb"), &repaired).unwrap();
+    fs::write(assets.join("motion#2.GLB"), broken).unwrap();
     let control = BuildControl::default();
     let error = files::Plan::project_files(&f.project, &control).unwrap_err();
-    assert!(error.contains("motion.GLB") && error.contains("nodes[1]"), "{error}");
-    fs::write(assets.join("motion.GLB"), repaired).unwrap();
+    assert!(error.contains("motion#2.GLB") && error.contains("nodes[1]"), "{error}");
+    fs::write(assets.join("motion#2.GLB"), repaired).unwrap();
     files::Plan::project_files(&f.project, &control).unwrap();
 }
 
@@ -223,13 +223,17 @@ fn legacy_placement_uses_the_registered_secondary_root_for_external_buffers() {
     scene_files(&f, false);
     let saved = f.project.root.join("assets/scenes/SELECTED").join(scene::SCENE_PLACEMENTS_FILE_NAME);
     let mut records: Value = serde_json::from_slice(&fs::read(&saved).unwrap()).unwrap();
-    records["placements"][0]["asset_path"] = json!("root1://models/tree.gltf#Scene0");
-    fs::write(&saved, records.to_string()).unwrap();
-    let model = f.project.root.join("secondary/models/tree.gltf");
+    let model = f.project.root.join("secondary/models/tree#青.gltf");
     fs::write(&model, json!({"asset":{"version":"2.0"},"buffers":[{"uri":"../old%20mesh.bin","byteLength":4}]}).to_string()).unwrap();
     fs::write(f.project.root.join("assets/old mesh.bin"), b"fake").unwrap();
-    let error = files::Plan::project_files(&f.project, &BuildControl::default()).unwrap_err();
-    assert!(error.contains("secondary") && error.contains("old mesh.bin"), "{error}");
+    // 旧尾签仅检查历史文件的交付依赖。实际打包采用物理路径和单列目标。
+    for label in ["#Scene0", ""] {
+        records["placements"][0]["asset_path"] = json!(format!("root1://models/tree#青.gltf{label}"));
+        if label.is_empty() { records["placements"][0]["asset_target"] = json!(scene::ScenePlacementAssetTarget::Scene0); }
+        fs::write(&saved, records.to_string()).unwrap();
+        let error = files::Plan::project_files(&f.project, &BuildControl::default()).unwrap_err();
+        assert!(error.contains("secondary") && error.contains("old mesh.bin"), "{error}");
+    }
     fs::write(f.project.root.join("secondary/old mesh.bin"), b"mesh").unwrap();
     f.export_mode(AssetMode::Pak).unwrap();
     assert_eq!(pak_file(&f.output(), "secondary/old mesh.bin").unwrap(), b"mesh");

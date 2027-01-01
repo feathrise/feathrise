@@ -7,17 +7,7 @@ pub fn asset_path_field(key: &str) -> bool {
     key == "path" || key.ends_with("_path") || key.ends_with("_paths")
 }
 
-/// 正式摆放的目标另存于 asset_target。文件和目录中的井号属于原路径，只有扩展名后的
-/// 旧式子资源标签才拆出（保留开头的 #），例如 Tree #1.glb#Mesh0/Primitive0。
-pub fn asset_path_label(value: &str) -> (&str, &str) {
-    let Some(index) = value.rfind('#') else { return (value, ""); };
-    let (path, label) = value.split_at(index);
-    if label.contains('.') || !path.is_empty() && Path::new(path).extension().is_none() {
-        (value, "")
-    } else {
-        (path, label) // 单独的 #Scene0 没有物理文件，交给路径校验拒绝。
-    }
-}
+pub use feathrise_scene_content::gltf_source::asset_path_label;
 
 #[test]
 fn asset_path_label_keeps_hashes_before_the_file_extension() {

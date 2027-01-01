@@ -21,6 +21,23 @@ pub enum ConflictPolicy {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FileOperationKind { Copy, Move, Delete, CreateFolder, CreateFile, Rename, Relink }
 
+/// 选择器与后台事务只接收同一资产根内的文件。GLB 专用入口不降级到文本模型；
+/// 文本 glTF 的替代物可以是任一正式模型，具体子资源由事务读原件核实。
+pub fn validate_relink_target(missing: &str, target: &str) -> Result<(), &'static str> {
+    use feathrise_scene_content::gltf_source::{is_physical_asset_file, placement_asset_path};
+    if !is_physical_asset_file(missing) || !is_physical_asset_file(target) {
+        return Err("缺失来源和替代资产必须是工程内的物理文件相对路径");
+    }
+    if Path::new(missing).extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
+        if !Path::new(target).extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
+            return Err("请选择另一个 GLB 作为缺失模型的替代文件");
+        }
+    } else if placement_asset_path(missing).is_some() && placement_asset_path(target).is_none() {
+        return Err("请选择 GLB 或 glTF 作为缺失模型的替代文件");
+    }
+    Ok(())
+}
+
 /// “新建”菜单只决定初始内容；完整文件名由作者确认，后台不隐式改名或追加扩展名。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NewFileKind { Text, Markdown, Glb, Cinematic, UiLayout, AnimationController }

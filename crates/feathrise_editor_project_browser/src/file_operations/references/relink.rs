@@ -2,9 +2,9 @@
 
 use super::{files, inspect, publish};
 use super::super::Control;
-use feathrise_editor_assets::json_fields::asset_path_label;
+use feathrise_editor_assets::files::gltf_uri::is_model;
 use feathrise_editor_project_browser_model::file_operations::*;
-use feathrise_scene_content::{ContentAuthorLock, authoring_io::file_hash};
+use feathrise_scene_content::{ContentAuthorLock, authoring_io::{file_hash, parse_json_bytes, read_json_file}, gltf_source::is_physical_asset_file};
 use serde_json::Value;
 use std::{collections::{BTreeSet, HashSet}, fs, path::{Path, PathBuf}, sync::Arc};
 
@@ -41,8 +41,7 @@ pub(super) fn execute(request: &FileOperationRequest, root: &Path, roots: &[Path
 
 /// 缺失允许任一级父目录不存在。逐级检查已经存在的部分，不能通过目录联接或无权访问推断缺失。
 fn replacement(root: &Path, missing: &str, target: &Path, stamp: FileEntryStamp) -> Result<(PathBuf, PathBuf), String> {
-    if missing.is_empty() || missing.contains(['\\', ':']) || !asset_path_label(missing).1.is_empty()
-        || missing.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+    if !is_physical_asset_file(missing) {
         return Err("缺失来源必须是工程内的资产相对路径".into());
     }
     let source = root.join(missing);
@@ -57,24 +56,24 @@ fn replacement(root: &Path, missing: &str, target: &Path, stamp: FileEntryStamp)
     }
     let (target, metadata) = files::checked_entry(target, &[root.to_owned()])?;
     files::verify_source_stamp(&target, stamp, &metadata)?;
-    if !metadata.is_file() || !target.strip_prefix(root).ok().and_then(Path::to_str).is_some_and(|s| asset_path_label(s).1.is_empty()) {
+    let Some(relative) = target.strip_prefix(root).ok().and_then(Path::to_str).filter(|_| metadata.is_file()) else {
         return Err("替代资产必须是工程资产根内可表示为引用的普通文件".into());
-    }
-    if source.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) && !target.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
-        return Err("请选择另一个 GLB 作为缺失模型的替代文件".into());
-    }
+    };
+    validate_relink_target(missing, &relative.replace('\\', "/"))?;
     Ok((source, target))
 }
 
 pub(super) fn check_target(target: &Path, documents: &[ReferencingDocument], labels: &BTreeSet<String>) -> Result<(), String> {
     if documents.iter().any(|doc| doc.path == target) { return Err("替代文件本身包含旧路径，重新关联将产生自身引用".into()); }
-    if !labels.is_empty() && target.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
-        // 正式引用事务在后台读取 GLB 元数据。浏览列表的摘要预算不能拦截可加载的场景模型。
-        let gltf = {
+    if !labels.is_empty() && is_model(target) {
+        // 两种封装只差 JSON 所在位置。子资源、场景和倒置材质必须按同一规则在发布前核对。
+        let gltf: Value = if target.extension().is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
             let (json, _, _) = feathrise_editor_assets::glb_metadata::json_prefix(target, u32::MAX.into(), None)?;
-            serde_json::from_slice(&json).map_err(|e| format!("无法读取替代 GLB 元数据：{e}"))?
+            parse_json_bytes(&json).map_err(|e| format!("无法读取替代模型 {} 元数据：{e}", target.display()))?
+        } else {
+            read_json_file(target)?
         };
-        let missing = |label: &str| format!("替代 GLB 缺少引用的子资源 #{label}，请选择包含该子资源的文件");
+        let missing = |label: &str| format!("替代模型缺少引用的子资源 #{label}，请选择包含该子资源的文件");
         let mut inverted = Vec::new();
         let mut default = None;
         for label in labels {
@@ -97,8 +96,8 @@ pub(super) fn check_target(target: &Path, documents: &[ReferencingDocument], lab
 // Bevy 在场景节点中遇到实际使用的图元时才发布默认或倒置材质标签；游离网格没有这些标签。
 fn scene_material_labels(json: Value) -> Result<(bool, HashSet<usize>), String> {
     use bevy::{gltf::gltf, math::{Mat4, Vec3}};
-    let root = serde_json::from_value(json).map_err(|e| format!("替代 GLB 的节点元数据无效：{e}"))?;
-    let document = gltf::Document::from_json(root).map_err(|e| format!("无法核对替代 GLB 的场景材质：{e}"))?;
+    let root = serde_json::from_value(json).map_err(|e| format!("替代模型的节点元数据无效：{e}"))?;
+    let document = gltf::Document::from_json(root).map_err(|e| format!("无法核对替代模型的场景材质：{e}"))?;
     let mut pending: Vec<_> = document.scenes().flat_map(|s| s.nodes().map(|n| (n, false))).collect();
     let mut visited = HashSet::new();
     let mut meshes = HashSet::new();

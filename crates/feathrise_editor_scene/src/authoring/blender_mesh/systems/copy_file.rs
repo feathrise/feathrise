@@ -1,9 +1,9 @@
 //! 整件副本保留 GLB 原字节与同目录相对路径。预览、独占发布、加载后回填共用一份原件和外链票据。
 
-use bevy::{asset::{AssetPath, uuid::Uuid}, tasks::AsyncComputeTaskPool};
+use bevy::{asset::uuid::Uuid, tasks::AsyncComputeTaskPool};
 use feathrise_editor_animation_model::data::{GlbExternalSnapshot, file_matches_bytes};
 use feathrise_editor_assets::{
-    files::{AssetFileSnapshot, atomic_create, decode_gltf_uri, gltf_uri::GltfUri, read_source_bytes, safe_asset_path},
+    files::{AssetFileSnapshot, atomic_create, gltf_uri::GltfUri, read_source_bytes, safe_asset_path},
     glb_metadata::split_json,
     json_fields::{placement_asset_field, visit_strings},
 };
@@ -31,7 +31,6 @@ fn inspect(
     let UniqueValue(document) = serde_json::from_slice(json).map_err(|error| format!("GLB JSON 无效：{error}"))?;
     validate_document(&document)?;
     check_binding(&document, target)?;
-    let owner = AssetPath::from(PathBuf::from(source));
     // 标准 URI 已由 GlbExternalSnapshot 冻结。仅额外冻结不属于该协议的作者外链。
     let mut shared = BTreeMap::new();
     for field in ["buffers", "images"] {
@@ -40,10 +39,6 @@ fn inspect(
             let Some(value) = entry.get("uri") else { continue; };
             let uri = value.as_str().ok_or("GLB 外链 URI 不是字符串")?;
             let Some(link) = GltfUri::parse(source, uri)? else { continue; };
-            let runtime = owner.resolve_embed_str(&decode_gltf_uri(uri)?).map_err(|error| error.to_string())?;
-            if runtime.source() != owner.source() || runtime.path() != Path::new(&link.resource) {
-                return Err(format!("模型外链与运行时解析路径不一致：{uri}"));
-            }
             shared.insert(link.resource, false);
         }
     }

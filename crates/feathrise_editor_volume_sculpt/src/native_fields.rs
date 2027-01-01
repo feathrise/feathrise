@@ -29,9 +29,9 @@ pub(crate) async fn edit_fields(
     let expected = object.id.clone();
     let asset_root = root.clone();
     let fields_root = objects.clone();
-    let (mut source, digest, previous) = IoTaskPool::get()
+    let (mut source, original, previous) = IoTaskPool::get()
         .spawn(async move {
-            let (source, digest) = read_voxel(&asset_root, &descriptor, &owner, &expected)?;
+            let (source, original) = read_voxel(&asset_root, &descriptor, &owner, &expected)?;
             let previous = if let Some(path) = &source.surface_fields_path {
                 let (bytes, _) = read_source(&asset_root, path, 32 * 1024 * 1024)?;
                 // 字段树与密度源共用作者格距，窗口流送可以直接使用同一格点身份。
@@ -43,7 +43,7 @@ pub(crate) async fn edit_fields(
                 return Err("体素字段格距与密度作者源不一致".into());
             }
             std::fs::create_dir_all(&fields_root).map_err(|error| error.to_string())?;
-            Ok::<_, String>((source, digest, previous))
+            Ok::<_, String>((source, original, previous))
         })
         .await?;
     let matrix = object.transform.as_transform().to_matrix();
@@ -115,26 +115,16 @@ pub(crate) async fn edit_fields(
     if next == previous {
         return Ok(object);
     }
-    let (field_bytes, fields_path, bytes, source_scene) = AsyncComputeTaskPool::get()
+    let (field_bytes, fields_path) = AsyncComputeTaskPool::get()
         .spawn(async move {
             let field_bytes = encode_paged_volume(&next)?;
             let fields_path = format!(
                 "{fields_folder}/{}.vpaged",
                 authoring_io::bytes_hash(&field_bytes)
             );
-            source.surface_fields_path = Some(fields_path.clone());
-            let bytes = serde_json::to_vec_pretty(&source).map_err(|error| error.to_string())?;
-            Ok::<_, String>((field_bytes, fields_path, bytes, source.scene_id))
+            Ok::<_, String>((field_bytes, fields_path))
         })
         .await?;
-    publish(
-        root,
-        &source_scene,
-        object,
-        version,
-        digest,
-        vec![(fields_path, field_bytes)],
-        bytes,
-    )
-    .await
+    source.surface_fields_path = Some(fields_path.clone());
+    publish(root, object, version, original, vec![(fields_path, field_bytes)], source).await
 }

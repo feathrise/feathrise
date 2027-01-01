@@ -52,7 +52,9 @@ impl Sources {
         Self {
             root: workspace_asset_root(),
             path: draft.placements_path(),
-            placements: draft.placement_glb_hash.as_ref().or(draft.placement_json_hash.as_ref()).cloned(),
+            // 正式保存要保护加载时的缺席，恢复则必须能从一份真实的摆放原件重新解码。
+            placements: draft.placement_glb_hash.as_ref().or(draft.placement_json_hash.as_ref())
+                .filter(|hash| hash.as_str() != "missing").cloned(),
             manifest: draft.manifest_hash.clone(),
         }
     }

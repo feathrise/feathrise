@@ -108,7 +108,7 @@ fn prepare(f: &Fixture) {
 fn reference_move_previews_and_repairs_two_scenes_and_a_preset_without_touching_other_bytes() {
     let f = Fixture::new();
     prepare(&f);
-    let mut r = request(&f, FileOperation::Rename { source: f.path("assets/models/门.glb"), stamp: FileEntryStamp::Untracked, name: "门楼.glb".into() });
+    let mut r = request(&f, FileOperation::Rename { source: f.path("assets/models/门.glb"), stamp: FileEntryStamp::Untracked, name: "门#1#楼.glb".into() });
     let p = inspect(&r);
     assert_eq!(p.documents.len(), 3);
     assert!(f.path("assets/models/门.glb").exists());
@@ -121,12 +121,12 @@ fn reference_move_previews_and_repairs_two_scenes_and_a_preset_without_touching_
     let (raw, ..) = feathrise_editor_assets::glb_metadata::json_prefix(&f.path("assets/scenes/a/scene.glb"), u64::MAX, None).unwrap();
     let outer: serde_json::Value = serde_json::from_slice(&raw).unwrap();
     let fields: serde_json::Value = serde_json::from_str(outer["nodes"][1]["extras"]["feathrise_placement"].as_str().unwrap()).unwrap();
-    assert_eq!(fields["asset_path"], "models/门楼.glb");
+    assert_eq!(fields["asset_path"], "models/门#1#楼.glb");
     assert_eq!(fields["editor"]["label"], "models/门.glb");
-    assert_eq!(fs::read_to_string(f.path("assets/scenes/b/placements.scene_placements.json")).unwrap(), r#"{"placements":[{"asset_path":"models/门楼.glb"}]}"#);
+    assert_eq!(fs::read_to_string(f.path("assets/scenes/b/placements.scene_placements.json")).unwrap(), r#"{"placements":[{"asset_path":"models/门#1#楼.glb"}]}"#);
     assert_eq!(fs::read_to_string(f.path("assets/config/example.building_presets.json")).unwrap(),
-        "\u{feff}{ \"asset_path\" : \"models/门楼.glb#Scene0\", \"label\": \"models/门.glb\" }\r\n");
-    assert_eq!(fs::read(f.path("assets/models/门楼.glb")).unwrap(), b"model");
+        "\u{feff}{ \"asset_path\" : \"models/门#1#楼.glb#Scene0\", \"label\": \"models/门.glb\" }\r\n");
+    assert_eq!(fs::read(f.path("assets/models/门#1#楼.glb")).unwrap(), b"model");
 }
 
 #[cfg(windows)]
@@ -213,15 +213,15 @@ fn reference_move_keeps_legacy_scene_catalog_folder_resolvable() {
 
     let f = Fixture::new();
     let root = f.path("assets");
-    let source = root.join("scenes/旧渡");
-    let destination = root.join("场景归档");
+    let source = root.join("scenes/场景.版本#1/旧渡");
+    let destination = root.join("场景.版本#归档");
     fs::create_dir_all(&source).unwrap();
     fs::create_dir_all(destination.join("旧渡")).unwrap();
     let catalog = root.join(SCENE_CATALOG_ASSET_PATH);
     let original = r#"{
   "schema_version": 2,
-  "scenes": [{"id":"SCENE-legacy","display_name":"旧渡","folder":"scenes/旧渡///",
-              "published":true,"metadata":{"folder":"scenes/旧渡///"}}]
+  "scenes": [{"id":"SCENE-legacy","display_name":"旧渡","folder":"scenes/场景.版本#1/旧渡///",
+              "published":true,"metadata":{"folder":"scenes/场景.版本#1/旧渡///"}}]
 }"#;
     fs::write(&catalog, original).unwrap();
     let read_entry = || {
@@ -249,9 +249,9 @@ fn reference_move_keeps_legacy_scene_catalog_folder_resolvable() {
     assert_eq!(receipt.repaired_documents, 1);
     assert!(!source.exists());
     let entry = read_entry();
-    assert_eq!(entry.folder, "场景归档/旧渡 (2)///");
+    assert_eq!(entry.folder, "场景.版本#归档/旧渡 (2)///");
     assert_eq!(fs::read_to_string(catalog).unwrap(), original.replacen(
-        r#""folder":"scenes/旧渡///""#, r#""folder":"场景归档/旧渡 (2)///""#, 1,
+        r#""folder":"scenes/场景.版本#1/旧渡///""#, r#""folder":"场景.版本#归档/旧渡 (2)///""#, 1,
     ));
     let placements_path = entry.placements_path();
     let relocated = fs::read(root.join(&placements_path)).unwrap();
@@ -318,11 +318,38 @@ fn reference_rename_reports_the_source_replaced_after_opening_rename() {
 }
 
 #[test]
+fn rename_without_a_legacy_label_cannot_change_the_model_file_format() {
+    let f = Fixture::new();
+    prepare(&f);
+    let source = f.path("assets/models/无标签.glb");
+    let record = f.path("assets/scenes/a/scene.scene_placements.json");
+    let before = r#"{"placements":[{"asset_path":"models/无标签.glb"}]}"#;
+    fs::write(&source, make_scene("", "plain")).unwrap();
+    fs::write(&record, before).unwrap();
+    for name in ["新门", "门#1.png", "门.gltf"] {
+        let mut rename = request(&f, FileOperation::Rename { source: source.clone(), stamp: FileEntryStamp::Untracked, name: name.into() });
+        let plan = inspect(&rename);
+        assert!(plan.unrepresentable, "{name}");
+        rename.references = Some(ReferenceUpdate::Confirm(plan));
+        assert!(run(rename, false).1.is_err());
+        assert!(source.exists());
+        assert_eq!(fs::read_to_string(&record).unwrap(), before);
+    }
+    let rename = request(&f, FileOperation::Rename { source, stamp: FileEntryStamp::Untracked, name: "门#1.GLB".into() });
+    assert!(!inspect(&rename).unrepresentable);
+}
+
+#[test]
 fn reference_move_rejects_replaced_source_and_requires_a_separate_files_only_choice_for_unrepresentable_paths() {
     let f = Fixture::new();
     prepare(&f);
     let source = f.path("assets/models/门.glb");
-    let mut r = request(&f, FileOperation::Rename { source: source.clone(), stamp: FileEntryStamp::Untracked, name: "门#楼.glb".into() });
+    // 无扩展名时，物理井号和原有 #Scene0 都可能失去原义，不能静默生成新引用。
+    for name in ["门#1", "新门"] {
+        let rename = request(&f, FileOperation::Rename { source: source.clone(), stamp: FileEntryStamp::Untracked, name: name.into() });
+        assert!(inspect(&rename).unrepresentable, "{name}");
+    }
+    let mut r = request(&f, FileOperation::Rename { source: source.clone(), stamp: FileEntryStamp::Untracked, name: "门.glb#Scene0".into() });
     let plan = inspect(&r);
     assert!(plan.unrepresentable);
     r.references = Some(ReferenceUpdate::Confirm(plan.clone()));
@@ -335,7 +362,7 @@ fn reference_move_rejects_replaced_source_and_requires_a_separate_files_only_cho
     let (receipt, result) = run(r, false);
     result.unwrap();
     assert_eq!(receipt.repaired_documents, 0);
-    assert!(f.path("assets/models/门#楼.glb").is_file());
+    assert!(f.path("assets/models/门.glb#Scene0").is_file());
     assert!(fs::read_to_string(f.path("assets/scenes/b/placements.scene_placements.json")).unwrap().contains("models/门.glb"));
 }
 
@@ -349,9 +376,9 @@ fn reference_rename_and_move_keep_animation_controller_bindings() {
     let scene_path = "scenes/a/scene.glb";
     let legacy_path = "scenes/b/placements.scene_placements.json";
     let controller = "scenes/a/旧角色.animation_controller.json";
-    let renamed = "scenes/a/新角色.animation_controller.json";
-    let rig = "scenes/a/动作.glb";
-    let moved_rig = "models/动作.glb";
+    let renamed = "scenes/a/新#角色.animation_controller.json";
+    let rig = "scenes/a/动作#一.glb";
+    let moved_rig = "models/动作#一.glb";
     let public_rig = "models/公共动作.glb";
     for dir in ["scenes/a", "scenes/b", "models"] {
         fs::create_dir_all(root.join(dir)).unwrap();
@@ -382,7 +409,7 @@ fn reference_rename_and_move_keep_animation_controller_bindings() {
     fs::write(root.join(legacy_path), serde_json::to_vec(&legacy).unwrap()).unwrap();
 
     let mut rename = request(&f, FileOperation::Rename { source: root.join(controller),
-        stamp: FileEntryStamp::Untracked, name: "新角色.animation_controller.json".into() });
+        stamp: FileEntryStamp::Untracked, name: "新#角色.animation_controller.json".into() });
     let preview = inspect(&rename);
     assert_eq!(preview.documents.len(), 2);
     assert!(preview.documents.iter().all(|entry| entry.matches == 1));
@@ -396,6 +423,8 @@ fn reference_rename_and_move_keep_animation_controller_bindings() {
     assert_eq!(fs::read(root.join(legacy_path)).unwrap(), serde_json::to_vec(&legacy).unwrap());
     for path in [scene_path, legacy_path] {
         let loaded = read_scene_placements(&fs::read(root.join(path)).unwrap(), path).unwrap();
+        assert_eq!(loaded.scene_id.as_str(), if path == scene_path { "SCENE-a" } else { "SCENE-b" });
+        assert_eq!(loaded.placements[0].id, placements.placements[0].id);
         assert_eq!(loaded.placements[0].asset_path, public_rig);
         assert_eq!(loaded.placements[0].asset_target.animation_controller(), Some(renamed));
     }

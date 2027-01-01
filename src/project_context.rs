@@ -191,7 +191,7 @@ fn validate_scene(selection: &SceneSelection, roots: usize) -> Result<(), String
                     value.len() == 1 && matches!(value.as_bytes()[0], b'1'..=b'9')
                 });
         if component_too_long(text)
-            || text.contains([':', '#', '?'])
+            || text.contains([':', '?'])
             || text.ends_with(['.', ' '])
             || text.chars().any(char::is_control)
             || device
@@ -439,7 +439,7 @@ mod tests {
         let id = "045f04e0-1234-4abc-8def-123456789abc";
         let valid = SceneSelection {
             root: 0,
-            path: "scene/probe.glb".into(),
+            path: "scene#甲/probe#1.glb".into(),
             scene: 0,
         };
         let context = ProjectContext::resolve(
@@ -460,6 +460,10 @@ mod tests {
             },
             SceneSelection {
                 path: "../other.glb".into(),
+                ..valid.clone()
+            },
+            SceneSelection {
+                path: "scene#甲/probe#1.glb#Scene0".into(),
                 ..valid.clone()
             },
             SceneSelection {

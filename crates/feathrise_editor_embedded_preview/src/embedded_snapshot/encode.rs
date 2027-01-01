@@ -294,12 +294,7 @@ fn texture_estimate(mut size: [u32; 2], channels: usize) -> Result<usize, String
 
 fn insert(files: &mut Files, path: &str, bytes: Arc<Vec<u8>>) -> Result<(), String> {
     // 传输名始终是资产根内的规范相对文件；拒绝路径穿越和资源片段，不能借IPC获得文件写权限。
-    if path.is_empty()
-        || path.contains(['\\', ':', '#', '\0'])
-        || path.split('/').any(|part| {
-            part.is_empty() || part == "." || part == ".." || part.ends_with(['.', ' '])
-        })
-    {
+    if !feathrise_scene_content::gltf_source::is_physical_asset_file(path) {
         return Err(format!("快照资产路径无效：{path}"));
     }
     let portable = path.to_lowercase();
@@ -384,11 +379,14 @@ mod tests {
             "/absolute",
             "scenes\\bad",
             "scenes/a#Scene0",
+            "scenes/a#1.glb#Scene0",
             "scenes/file.",
             "scenes/file ",
         ] {
             assert!(insert(&mut files, path, Arc::new(vec![])).is_err());
         }
+        insert(&mut files, "scenes/a#1/test#青.r8", Arc::new(vec![2])).unwrap();
+        assert_eq!(files.values["scenes/a#1/test#青.r8"].as_slice(), &[2]);
         assert_eq!(files.values["scenes/a/test.r8"].as_slice(), &[1]);
     }
 }

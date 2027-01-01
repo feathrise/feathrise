@@ -3,7 +3,7 @@
 use feathrise_scene_content::{
     BUILDING_PRESET_CATALOG_ASSET_PATH, BuildingPresetCatalogAsset,
     COURTYARD_PRESET_CATALOG_ASSET_PATH, CourtyardPresetCatalogAsset, SCENE_CATALOG_ASSET_PATH,
-    SCENE_SCHEMA_VERSION, SceneCatalogAsset, SceneId, SceneManifestAsset,
+    SCENE_SCHEMA_VERSION, SceneCatalogAsset, SceneManifestAsset,
     ScenePlacementsAsset, ScenePortalsAsset, ResolvedBuildingPresetCatalog,
     ResolvedSurfacePresetCatalog, ResolvedVegetationPresetCatalog, ResolvedWaterPresetCatalog,
     SURFACE_PRESET_CATALOG_ASSET_PATH, SurfacePresetCatalogAsset,
@@ -15,7 +15,7 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{self, BufReader, Read},
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -58,9 +58,6 @@ impl ProjectScenes {
             .map_err(|e| format!("工程资产根无效：{e}"))?;
         let (mut catalog, catalog_sha256): (SceneCatalogAsset, _) =
             read(&root, SCENE_CATALOG_ASSET_PATH, &mut check)?;
-        if catalog.schema_version != SCENE_SCHEMA_VERSION {
-            return Err("正式场景目录版本不兼容".into());
-        }
         let (buildings, building_presets_sha256): (BuildingPresetCatalogAsset, _) =
             read(&root, BUILDING_PRESET_CATALOG_ASSET_PATH, &mut check)?;
         ResolvedBuildingPresetCatalog::build(&buildings)?;
@@ -87,15 +84,15 @@ impl ProjectScenes {
         let mut entries = Vec::new();
         for entry in &mut catalog.scenes {
             check()?;
-            SceneId::parse(&entry.id.0)?;
-            if positions
-                .insert(entry.id.0.clone(), entries.len())
-                .is_some()
-            {
-                return Err(format!("重复场景ID：{}", entry.id));
-            }
+            // 目录解码已统一检查 ID 和重复项，这里只构建工程序号索引。
+            positions.insert(entry.id.0.clone(), entries.len());
             let (manifest, manifest_sha256): (SceneManifestAsset, _) =
                 read(&root, &entry.manifest_path(), &mut check)?;
+            // 先核归属，再解释清单引用的地形。别图的私有路径不能掩盖真正的身份冲突。
+            if manifest.id != entry.id {
+                return Err(format!("{} 的场景身份应为 {}，实际为 {}", entry.manifest_path(), entry.id, manifest.id));
+            }
+            manifest.validate_structure().map_err(|e| format!("{}：{e}", entry.manifest_path()))?;
             let relative = entry.placements_path();
             let placements: ScenePlacementsAsset = if entry.placements_glb {
                 let path = feathrise_scene_content::authoring_io::safe_content_path(&root, &relative)?;
@@ -112,13 +109,10 @@ impl ProjectScenes {
             };
             let (portals, _): (ScenePortalsAsset, _) =
                 read(&root, &entry.portals_path(), &mut check)?;
-            if manifest.id != entry.id
-                || placements.scene_id != entry.id
+            if placements.scene_id != entry.id
                 || portals.scene_id != entry.id
-                || manifest.schema_version != SCENE_SCHEMA_VERSION
                 || placements.schema_version != SCENE_SCHEMA_VERSION
                 || portals.schema_version != SCENE_SCHEMA_VERSION
-                || !manifest.is_data_driven()
             {
                 return Err(format!("场景{}的正式文件身份或版本不一致", entry.id));
             }
@@ -178,7 +172,7 @@ fn read<T: for<'de> Deserialize<'de>>(
         digest: Sha256::new(),
         check,
     };
-    let value = serde_json::from_reader(BufReader::with_capacity(64 * 1024, &mut stream))
+    let value = feathrise_scene_content::authoring_io::parse_json_reader(&mut stream)
         .map_err(|e| format!("{relative}格式或读取无效：{e}"))?;
     Ok((
         value,

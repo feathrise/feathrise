@@ -12,11 +12,13 @@ use bevy::{
     tasks::{AsyncComputeTaskPool, IoTaskPool, Task, futures::check_ready},
 };
 use feathrise_editor_animation_model::host::{AnimationHost, AnimationProjectIdentity};
-use feathrise_editor_assets::files::{atomic_create, destination_hash, replace_confirmed};
+use feathrise_editor_assets::files::{
+    atomic_create, bytes_hash, destination_hash, edit_json_bytes, encode_json_bytes,
+    read_json_for_edit, replace_confirmed,
+};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
-    fs,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -108,13 +110,10 @@ fn destination(root: &Path) -> Result<PathBuf, String> {
 
 impl Catalog {
     fn load(path: &Path) -> Result<Self, String> {
-        if !path.try_exists().map_err(|e| e.to_string())? {
+        let Some((mut value, bytes)) = read_json_for_edit::<Value>(path, "姿势库")? else {
             return Ok(Self::default());
-        }
-        let baseline = destination_hash(path)?;
-        let bytes = fs::read(path).map_err(|e| e.to_string())?;
-        let mut value: Value =
-            serde_json::from_slice(&bytes).map_err(|e| format!("姿势库格式错误：{e}"))?;
+        };
+        let baseline = bytes_hash(&bytes);
         if value["version"] != 1 || baseline != destination_hash(path)? {
             return Err("姿势库版本不支持或内容已变化，请刷新".into());
         }
@@ -184,14 +183,28 @@ impl Catalog {
             .iter()
             .map(|(name, value)| (name, value.as_ref()))
             .collect();
-        let bytes =
-            serde_json::to_vec(&json!({"version":1, "poses":rows})).map_err(|e| e.to_string())?;
         let checked = || destination(root).map(|_| ());
-        match &self.baseline {
-            Some(baseline) => replace_confirmed(&path, &bytes, baseline, checked)?,
-            None => atomic_create(&path, &bytes, checked)?,
+        let bytes = if let Some(baseline) = &self.baseline {
+            // 仅替换姿势表。目录扩展和未触及的姿势词元仍来自点击时确认的那版文件。
+            let (mut data, original) = read_json_for_edit::<Value>(&path, "姿势库")?.ok_or("姿势库已移除，请刷新")?;
+            if bytes_hash(&original) != *baseline {
+                return Err("姿势库内容已变化，请刷新".into());
+            }
+            data["poses"] = json!(rows);
+            let bytes = edit_json_bytes(&path, &original, &data)?;
+            replace_confirmed(&path, &bytes, baseline, checked)?;
+            bytes
+        } else {
+            let bytes = encode_json_bytes(&path, &json!({"version":1, "poses":rows}))?;
+            atomic_create(&path, &bytes, checked)?;
+            bytes
+        };
+        // 不把提交之后别的作者刚写的版本登记成自己的下一次覆盖凭据。
+        let written = bytes_hash(&bytes);
+        if destination_hash(&path)? != written {
+            return Err("姿势库保存后已变化，请刷新".into());
         }
-        self.baseline = Some(destination_hash(&path)?);
+        self.baseline = Some(written);
         self.entries = entries;
         Ok(selected)
     }
@@ -696,6 +709,33 @@ mod tests {
                     &library.clipboard.as_ref().unwrap().1
                 ));
             }
+        }
+    }
+
+    #[test]
+    fn pose_rename_keeps_source_extensions_and_rejects_unknown_versions_or_duplicate_fields() {
+        let root = TemporaryDirectory::new();
+        let path = destination(&root.0).unwrap();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let source = concat!(
+            "\u{feff}", r#"{"version":1,"vendor":{"ticket":18446744073709551615999},"#,
+            r#""poses":[["原名",[{"extra":18446744073709551615999}]]]}"#,
+        );
+        std::fs::write(&path, source).unwrap();
+        let mut catalog = Catalog::load(&path).unwrap();
+        catalog.execute(&root.0, 0, Operation::Rename("新名".into())).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.starts_with('\u{feff}'));
+        assert_eq!(saved.matches("18446744073709551615999").count(), 2);
+        assert_eq!(Catalog::load(&path).unwrap().entries[0].0, "新名");
+        for invalid in [
+            source.replace("\"version\":1", "\"version\":2"),
+            source.replace("\"extra\":", r#""extra":1,"\u0065xtra":"#),
+        ] {
+            std::fs::write(&path, &invalid).unwrap();
+            assert!(Catalog::load(&path).is_err());
+            assert!(catalog.execute(&root.0, 0, Operation::Delete).is_err());
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), invalid);
         }
     }
 

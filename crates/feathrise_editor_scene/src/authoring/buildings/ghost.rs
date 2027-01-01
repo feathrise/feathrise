@@ -91,6 +91,10 @@ fn spawn_ghost_root(
             Visibility::Hidden,                                 // 所有渲染组件安全隔离前绝不显示。
         ))
         .id();
+    let Some(path) = feathrise_scene_content::gltf_source::placement_asset_path(&preset.asset_path) else {
+        commands.entity(root).try_despawn();
+        return (root, BuildingGhostPhase::Loading, None);
+    };
     match preset.asset_target {
         ScenePlacementAssetTarget::Cuboid { .. } | ScenePlacementAssetTarget::EditableCuboid { .. } | ScenePlacementAssetTarget::EditableMesh { .. } => {
             // 内置形状由专用添加入口管理；建筑目录校验拒绝此来源，守住意外热更新的失败边界。
@@ -100,10 +104,8 @@ fn spawn_ghost_root(
         ScenePlacementAssetTarget::Primitive {
             mesh, primitive, ..
         } => {
-            let mesh_reference = preset
-                .asset_target
-                .mesh_reference(&preset.asset_path)
-                .expect("primitive建筑目标必须生成精确Mesh引用"); // 目录已经完成目标格式校验。
+            let mesh_reference = GltfAssetLabel::Primitive { mesh: mesh as usize, primitive: primitive as usize }
+                .from_asset(path.into_owned());
             let load = BuildingGhostPrimitiveLoad {
                 mesh: asset_server.load::<Mesh>(mesh_reference), // 强句柄异步请求原始几何，不复制顶点。
                 mesh_index: mesh,                                // 完成时恢复精确父网格编号。
@@ -114,7 +116,7 @@ fn spawn_ghost_root(
         }
         _ => {
             let scene = asset_server.load(
-                GltfAssetLabel::Scene(0).from_asset(std::path::PathBuf::from(&preset.asset_path)), // 与正式placement完全相同的Scene0来源。
+                GltfAssetLabel::Scene(0).from_asset(path.into_owned()), // 与正式placement完全相同的Scene0来源。
             );
             commands.entity(root).insert(WorldAssetRoot(scene)); // World实例完成事件启动后代扫描。
             (root, BuildingGhostPhase::Loading, None) // 根保持隐藏直到完整层级隔离完成。

@@ -65,6 +65,16 @@ fn file_key(path: &Path) -> Result<identity::FileKey, String> {
     { identity::metadata_file_key(&file.metadata().map_err(error)?).ok_or("无法核对恢复副本身份".into()) }
 }
 
+/// 仅由验收父进程在两次独立作者退出后读盘。扫描同时核实副本校验码、工程归属与来源。
+#[cfg(feature = "validation")]
+pub fn stored_copies(paths: &EditorProjectPaths, id: &str) -> Result<Vec<serde_json::Value>, String> {
+    Store::open(paths, id)?.scan()?.into_iter().map(|row| {
+        let (record, available) = row?;
+        Ok(serde_json::json!({"kind":record.doc.kind,"key":record.doc.key,"available":available,"captured":record.captured,
+            "sha256":record.digest,"volume":record.identity.volume,"file_id":record.identity.id}))
+    }).collect()
+}
+
 impl Store {
     pub fn open(paths: &EditorProjectPaths, id: &str) -> Result<Self, String> {
         let home = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("XDG_STATE_HOME"))
