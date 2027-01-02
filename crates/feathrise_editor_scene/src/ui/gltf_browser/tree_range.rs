@@ -85,7 +85,7 @@ fn advance(editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, 
     let Some(rows) = &mut work.rows else {
         // 投影换代后从新目录找同一个锚点，不把旧行号套到当前树上。
         let until = browser.entries.len().min(work.scan + MAX_GLTF_ENTRY_ROWS_PER_FRAME);
-        if let Some(index) = (work.scan..until).find(|&i| browser.entries[i].placement_id(&browser) == Some(anchor.id.as_str())) {
+        if let Some(index) = (work.scan..until).find(|&i| browser.entries[i].kind.placement_id(&browser) == Some(anchor.id.as_str())) {
             work.rows = Some(visible_span(index, work.endpoint));
         } else if until == browser.entries.len() {
             browser.status = "起始对象已折叠，请重新指定连选起点".into();
@@ -94,7 +94,7 @@ fn advance(editor: Res<SceneEditorState>, session: Res<EditorAuthoringSession>, 
         return;
     };
     for index in rows.by_ref().take(MAX_GLTF_ENTRY_ROWS_PER_FRAME) {
-        let Some(id) = browser.entries[index].placement_id(&browser) else { continue; };
+        let Some(id) = browser.entries[index].kind.placement_id(&browser) else { continue; };
         let Some(record_index) = browser.placement_record_index(id, session.placement_structure_revision) else { continue; };
         let Some(record) = draft.placements.placements.get(record_index).filter(|record| record.id == id
             && record.building_preset_id.is_none()

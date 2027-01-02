@@ -756,10 +756,13 @@ fn drive(world: &mut World) {
                             proof.new_placement_id = Some(record.id.clone());
                             proof.translation = record.translation;
                             fixture.phase = Phase::SaveButton;
+                        } else if scene_tree::subdivision::enabled() {
+                            proof.final_save_sequence_before = proof.scene_tree.as_ref().unwrap()["startup"]["before"].as_u64().unwrap();
+                            fixture.phase = Phase::Saving;
                         } else if scene_tree::mesh_drag_save() {
                             // 只等松手后的快捷键回执。若请求丢失，禁止通过末尾保存按钮补写。
                             fixture.phase = Phase::Saving;
-                        } else if scene_tree::air_wall_only() || scene_tree::mesh_drag_only() || scene_tree::native_mesh_only()
+                        } else if scene_tree::air_wall_only() || scene_tree::cube_mesh_only() || scene_tree::native_mesh_only()
                             || scene_tree::blender_handoff_only() || scene_tree::materials_only() || scene_tree::placement_copy_only() || scene_tree::history_only() {
                             fixture.phase = Phase::SaveButton;
                         } else {
@@ -884,6 +887,16 @@ fn drive(world: &mut World) {
                 proof.draft_clean = clean;
                 proof.handoff_complete = !handoff;
                 if clean && !handoff {
+                    #[cfg(feature = "validation")]
+                    if scene_tree::subdivision::enabled() {
+                        let cube = proof.new_placement_id.as_deref().unwrap_or_default();
+                        let startup = &mut proof.scene_tree.as_mut().unwrap()["startup"];
+                        match scene_tree::subdivision::after_save(world, cube, startup) {
+                            Ok(true) => {}
+                            Ok(false) => { fixture.phase = Phase::Saving; return; }
+                            Err(error) => { fail(&mut fixture, error); return; }
+                        }
+                    }
                     #[cfg(feature = "validation")]
                     if scene_tree::placement_copy_only() || scene_tree::history_only() {
                         match super::save_receipts::scene_save_files(world, &proof.scene_id,

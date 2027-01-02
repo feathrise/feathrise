@@ -59,13 +59,7 @@ pub fn tree_view(world: &mut World, scene: &SceneId, placement: &str) -> Result<
         (Some(mesh), Some(primitive)) => tree_labels(world, [object, mesh, primitive])?,
         _ => None,
     };
-    let controls = TreeRowToggle::ALL.map(|kind| {
-        world.get::<Children>(object)?.iter().find(|&entity| {
-            world.get::<PlacementTreeToggle>(entity).is_some_and(|toggle| toggle.kind == kind)
-                && world.get::<bevy::ui::InteractionDisabled>(entity).is_none()
-                && ui_visible(world, entity)
-        })
-    });
+    let controls = row_controls(world, object);
     Ok(Some(CubeTreeView {
         controls, object_arrow, mesh, primitive, mesh_arrow: mesh.and_then(|row| tree_branch_arrow(world, row)),
         selected_primitive: browser.builtin_geometry_selected(placement) == Some("primitive"),
@@ -103,6 +97,16 @@ fn tree_labels(world: &World, rows: [Entity; 3]) -> Result<Option<[String; 3]>, 
         return Err(format!("普通立方体应有一个网格与一个图元，实际为 {mesh} / {primitive}"));
     }
     Ok(Some([object, mesh, primitive]))
+}
+
+pub(crate) fn row_controls(world: &World, object: Entity) -> [Option<Entity>; 3] {
+    TreeRowToggle::ALL.map(|kind| {
+        world.get::<Children>(object)?.iter().find(|&entity| {
+            world.get::<PlacementTreeToggle>(entity).is_some_and(|toggle| toggle.kind == kind)
+                && world.get::<bevy::ui::InteractionDisabled>(entity).is_none()
+                && ui_visible(world, entity)
+        })
+    })
 }
 
 pub fn placement_flags(record: &ScenePlacementRecord) -> [bool; 3] {

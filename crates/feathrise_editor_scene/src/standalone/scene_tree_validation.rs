@@ -212,9 +212,11 @@ fn wind_zone_only() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("wind-zone")
 }
 
-pub(super) fn mesh_drag_only() -> bool {
-    matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh-drag" | "mesh-drag-save"))
+pub(super) fn cube_mesh_only() -> bool {
+    matches!(std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref(), Ok("mesh-drag" | "mesh-drag-save" | "mesh-subdivision"))
 }
+
+pub(super) use air_wall::subdivision;
 
 pub(super) fn mesh_drag_save() -> bool {
     std::env::var("FEATHRISE_SCENE_TREE_STARTUP_VALIDATION").as_deref() == Ok("mesh-drag-save")
@@ -315,13 +317,20 @@ pub(super) fn reopened_source_position(world: &mut World) -> Option<Value> {
     if history_only() { return history::reopened(world); }
     if blender_handoff_only() { return blender_handoff::reopened(world); }
     if native_mesh_only() { return mesh_instances::reopened(world); }
-    if mesh_drag_only() {
+    if cube_mesh_only() {
         let draft = world.resource::<EditorAuthoringSession>().draft.as_ref()?;
         let cube = draft.placements.placements.iter().find(|record|
             record.translation == super::POSITION && record.asset_path == draft.placements_path()
                 && !record.asset_target.is_builtin_mesh())?;
         let node = draft.motion.main_file()?.scene_node(&cube.id)?;
-        return Some(json!({"cube":cube.id, "node":node.index}));
+        let mut proof = json!({"cube":cube.id, "node":node.index});
+        if subdivision::enabled() {
+            let id = cube.id.clone();
+            proof["visible"] = json!(subdivision::visible(world, &id)?);
+            if !open_scene_tree(world).ok()? || !subdivision::buttons_ready(world, &id) { return None; }
+            proof["row_controls"] = json!(id);
+        }
+        return Some(proof);
     }
     if air_wall_only() { return Some(json!({"air_walls": air_wall::walls(world)?})); }
     if environment::enabled() {
@@ -405,7 +414,7 @@ pub(super) fn advance(
                 return Ok(None);
             }
             if open_scene_tree(world)? {
-                *step = if air_wall_only() || mesh_drag_only() {
+                *step = if air_wall_only() || cube_mesh_only() {
                     Step::AirWall(air_wall::Step::SelectObject(0))
                 } else if lights_only() {
                     if !crate::authoring::local_lights::AVAILABLE { return Err("当前 SDK 不支持局部灯具验收".into()); }

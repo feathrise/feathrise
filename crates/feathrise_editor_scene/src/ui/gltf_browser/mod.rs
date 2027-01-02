@@ -125,10 +125,10 @@ pub(crate) struct EditorGltfBrowserEntry {
     pub(crate) selection: Option<EditorGltfMeshSelection>,
 }
 
-impl EditorGltfBrowserEntry {
-    /// 场景组合只将真实摆放行加入批量选集，主 GLB 原生节点用 SDK 识别的同一摆放 ID。
+impl EditorGltfBrowserEntryKind {
+    /// 网格编辑会把内置立方体转为主 GLB 图元。选中和行开关都认对象的摆放 ID，网格及图元子行不继承。
     fn placement_id<'a>(&'a self, browser: &'a EditorGltfBrowserState) -> Option<&'a str> {
-        match &self.kind {
+        match self {
             EditorGltfBrowserEntryKind::Placement { placement_id, .. } => Some(placement_id),
             EditorGltfBrowserEntryKind::FileContent(row) => row.main_placement_id(browser),
             _ => None,

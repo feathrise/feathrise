@@ -26,6 +26,8 @@ use serde_json::Value;
 
 #[path = "air_wall/grid_body.rs"]
 mod grid_body;
+#[path = "air_wall/subdivision.rs"]
+pub(in crate::standalone::validation_fixture) mod subdivision;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::standalone::validation_fixture) enum Step {
@@ -47,6 +49,7 @@ pub(in crate::standalone::validation_fixture) enum Step {
     UndoObject(u8),
     EndObject(u8),
     EnterGrid,
+    Subdivision(subdivision::Step),
     GridPoint(u8),
     GridFocus(u8),
     GridMarkersCaptured,
@@ -454,7 +457,8 @@ pub(super) fn advance(
         }
         Step::ObjectOutline(frame) => {
             if selected_outline(world).is_none() { return Ok(None); }
-            if super::mesh_drag_only() { Step::EnterGrid }
+            if subdivision::enabled() && !subdivision::buttons_ready(world, cube) { return Ok(None); }
+            if super::cube_mesh_only() { Step::EnterGrid }
             else if frame < 8 { Step::ObjectOutline(frame + 1) } else {
                 request_screenshot(world, "mesh-object-outline.png")?;
                 Step::ObjectCaptured
@@ -578,7 +582,12 @@ pub(super) fn advance(
             let (window, position, _) = canvas(world)?;
             move_cursor(world, window, position);
             super::key(world, KeyCode::Tab, Key::Tab, None)?;
-            Step::GridPoint(0)
+            if subdivision::enabled() { Step::Subdivision(subdivision::Step::Ready(0)) } else { Step::GridPoint(0) }
+        }
+        Step::Subdivision(mut current) => {
+            let proof = subdivision::advance(world, &mut current, cube, revision)?;
+            *step = Step::Subdivision(current);
+            return Ok(proof);
         }
         Step::GridPoint(frame) => {
             let edit = world.resource::<MeshEditState>();
@@ -593,7 +602,7 @@ pub(super) fn advance(
             let (window, position) = project(world, vertex)?;
             let mut action = Some((position, frame));
             pointer_click(world, &mut action, window, position, MouseButton::Left);
-            let next = if super::mesh_drag_only() { Step::GridMove(0) } else { Step::GridFocus(0) };
+            let next = if super::cube_mesh_only() { Step::GridMove(0) } else { Step::GridFocus(0) };
             action.map_or(next, |(_, f)| Step::GridPoint(f))
         }
         Step::GridFocus(frame) => {

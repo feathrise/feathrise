@@ -66,7 +66,7 @@ pub(crate) const SCENE_TREE_WIND_ZONE: &str = "wind-zone";
 
 pub(crate) fn scene_tree_validation_mode() -> Option<String> {
     std::env::var(SCENE_TREE_STARTUP).ok()
-        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | placement_copy::MODE | "history" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save")
+        .filter(|mode| matches!(mode.as_str(), "1" | "loose" | "materials" | "lights" | "environment" | "follow" | placement_copy::MODE | "history" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save" | "mesh-subdivision")
             || is_scene_tree_mesh_mode(mode) || is_scene_tree_glb_mode(mode))
 }
 
@@ -92,7 +92,7 @@ pub(crate) fn expects_saved_scene_reopened() -> bool {
         return std::env::var("NEW_EDITOR_NATIVE_SMOKE_SAVE").as_deref() != Ok("1");
     }
     scene_tree_validation_mode().is_some_and(|mode| is_scene_tree_glb_mode(&mode) || is_scene_tree_mesh_mode(&mode)
-        || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | placement_copy::MODE | "history" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save"))
+        || matches!(mode.as_str(), "loose" | "materials" | "environment" | "follow" | placement_copy::MODE | "history" | SCENE_TREE_RECT_LIGHT | SCENE_TREE_WIND_ZONE | "air-wall" | "mesh-drag" | "mesh-drag-save" | "mesh-subdivision"))
         && std::env::var(SCENE_TREE_REOPEN).as_deref() == Ok("1")
 }
 pub(crate) const ANIMATION_EDIT_VALIDATION: &str = "FEATHRISE_ANIMATION_EDIT_VALIDATION";
@@ -890,7 +890,6 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
     }
     let proof = &observed["author_save"];
     if matches!(mode, "mesh-drag" | "mesh-drag-save") {
-        let released = read_author_screenshot(&output.join("mesh-vertex-released.png"))?;
         let startup = &proof["scene_tree"]["startup"];
         let vertex = startup["history_vertex"].as_u64().ok_or("缺少立方体拖动选点")?;
         let frames = startup["wire_frames"].as_u64().ok_or("缺少松手后的逐帧线框记录")?;
@@ -929,9 +928,12 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
         {
             return Err("首次松手后 Ctrl+S 必须独立产生且只产生一次成功回执".into());
         }
+    }
+    if matches!(mode, "mesh-drag" | "mesh-drag-save" | "mesh-subdivision") {
+        let startup = &proof["scene_tree"]["startup"];
         let reopened = reopen_tree(&root, target, &work.join("editor-2"), control, Some(mode))?;
         let document = &reopened["current_author_document"];
-        // 对照角点穿过对端后的预览，分别检查实际 GLB 和新进程读取的网格。
+        // 立方体拖动与连续细分都须对照同一摆放的实际 GLB 和新进程读取的网格。
         let expected = &startup["vertex_preview"];
         let id = proof["new_placement_id"].as_str().ok_or("缺少本轮立方体身份")?;
         let scene = fixture::SAMPLE_SCENE_GLB;
@@ -951,8 +953,30 @@ fn run_scene_tree_startup(work: &Path, repository: &Path, target: &Path, control
             || !document["placements"].as_array().is_some_and(|rows| rows.iter().any(|row|
                 row["id"] == id && row["asset_target"] == json!(cube.asset_target)))
         {
-            return Err("保存或重开后立方体没有保留角点穿透后的落点".into());
+            return Err("保存或重开后立方体没有保留编辑后的顶点".into());
         }
+        if mode == "mesh-subdivision" {
+            if proof["original_save_sequence"] != 0 || startup["before"] != 1 || proof["successful_save_sequence"] != 2 {
+                return Err("立方体两次 Ctrl+S 没有各产生一次保存回执".into());
+            }
+            if startup["after_save"] != 150 || startup["reentered"] != true || positions.len() != 150
+                || document["reopened_source_node"]["visible"] != *expected
+            {
+                return Err("细分立方体按 Tab 前、同窗重入或新进程画面与保存结果不符".into());
+            }
+            if startup["row_controls"] != id || document["reopened_source_node"]["row_controls"] != id {
+                return Err("网格编辑或重开后场景树三开关未绑定原立方体".into());
+            }
+            let controls = crate::locale_validation::matrix_files("edited-cube").map(|name|
+                read_author_screenshot(&work.join("editor-2").join(name))).into_iter().collect::<Result<Vec<_>, _>>()?;
+            steps.push(json!({"stage":"edited_cube_tree_controls","passed":true,"placement_id":id,"screenshots":controls}));
+            let screenshot = read_author_screenshot(&output.join("mesh-subdivision-reentered.png"))?;
+            steps.push(json!({"stage":"subdivide_cube_save_reenter","passed":true,"placement_id":id,
+                "positions":positions.len(),"after_save":startup["after_save"],"screenshot":screenshot}));
+            return Ok(());
+        }
+        let vertex = startup["history_vertex"].as_u64().ok_or("缺少立方体拖动选点")?;
+        let released = read_author_screenshot(&output.join("mesh-vertex-released.png"))?;
         steps.push(json!({"stage":"retain_crossed_vertex_on_release","passed":true,"placement_id":id,
             "positions":positions,"screenshot":released}));
         if mode == "mesh-drag-save" {

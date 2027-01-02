@@ -136,11 +136,7 @@ impl PlacementTreeToggle {
 pub(crate) fn placement_toggle_record<'a>(
     browser: &EditorGltfBrowserState, session: &'a EditorAuthoringSession, kind: &EditorGltfBrowserEntryKind,
 ) -> Option<(usize, &'a ScenePlacementRecord)> {
-    let placement_id = match kind {
-        EditorGltfBrowserEntryKind::Placement { placement_id, .. } => placement_id.as_str(),
-        EditorGltfBrowserEntryKind::FileContent(row) if row.builtin.is_some() => row.main_placement_id(browser)?,
-        _ => return None,
-    };
+    let placement_id = kind.placement_id(browser)?;
     let index = browser.placement_record_index(placement_id, session.placement_structure_revision)?;
     let record = session.draft.as_ref()?.placements.placements.get(index)?;
     (record.id == placement_id).then_some((index, record))

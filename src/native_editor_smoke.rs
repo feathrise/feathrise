@@ -268,6 +268,15 @@ fn open_original_scene(world: &mut World) {
             .is_none())
     .then(|| feathrise_editor_scene::standalone::validation_fixture::current_author_runtime_snapshot(world))
     .flatten();
+    // 仅重开已编辑的立方体。上面的快照每帧都要在同一摆放行上找到三个可操作的按钮。
+    if current_document.as_ref().is_some_and(|doc| doc["reopened_source_node"]["row_controls"].is_string()) {
+        let directory = world.resource::<SmokePlan>().directory.clone();
+        match crate::locale_validation::capture_matrix(world, &directory, "edited-cube", |_, _| true) {
+            Ok(false) => return,
+            Err(error) => world.resource_mut::<SmokePlan>().scene_error = Some(error),
+            Ok(true) => {}
+        }
+    }
     let mut plan = world.resource_mut::<SmokePlan>();
     plan.preview_ready = preview_ready;
     plan.author_status = author_status;

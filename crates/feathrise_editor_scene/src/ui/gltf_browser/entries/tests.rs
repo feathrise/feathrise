@@ -331,10 +331,52 @@ fn builtin_geometry_keeps_its_rows_folds_and_selection_when_glb_indices_change()
     assert_eq!(rows.iter().map(|entry| (entry.depth, entry.display_name.as_str())).collect::<Vec<_>>(),
         [(0, "instance-0"), (1, "网格 (1 图元)"), (2, "图元 0")]);
     assert!(state.entries.iter().all(|entry| !entry.display_name.contains("OtherSceneOnly")
-        && entry.placement_id(&state) != Some("instance-2")));
+        && entry.kind.placement_id(&state) != Some("instance-2")));
     let EditorGltfBrowserEntryKind::FileContent(published) = &rows[2].kind else { unreachable!() };
     assert!(published.same_row(state.picked_file.as_ref().unwrap()));
     compact_roundtrip(&mut state);
+}
+
+#[test]
+fn edited_cube_tree_toggles_follow_the_object_not_its_name_or_mesh() {
+    use super::super::{main_file::MainFile, placement_toggle_record};
+    use crate::authoring::{EditorAuthoringSession, test_heightfield_draft};
+
+    let path = "scenes/test/scene.glb";
+    let file = CachedGltfAsset::test_file(path, serde_json::json!({
+        "scenes":[{"nodes":[0,1]}], "nodes":[{"name":"立方体","mesh":0},{"name":"立方体","mesh":1}],
+        "meshes":[{"primitives":[{}]},{"primitives":[{}]}]
+    })).file.unwrap();
+    // 两个同名立方体的树序与草稿相反，树中第一个已编辑为主文件图元。
+    let mut signature = vec![placement_signature(0), placement_signature(1)];
+    signature[0].asset_path.clear();
+    signature[0].asset_target = ScenePlacementAssetTarget::DEFAULT_CUBOID;
+    signature[1].asset_path = path.into();
+    signature[1].asset_target = ScenePlacementAssetTarget::Primitive {
+        mesh: 0, primitive: 0, material: None, collision: false,
+    };
+    let mut draft = test_heightfield_draft(vec![0; 121].into());
+    for item in &signature {
+        let mut record = crate::viewport::placement_move::interaction_tests::record();
+        record.id = item.placement_id.clone();
+        record.asset_path = item.asset_path.clone();
+        record.asset_target = item.asset_target.clone();
+        draft.placements.placements.push(record);
+    }
+    let session = EditorAuthoringSession { draft: Some(draft), ..Default::default() };
+    let main = MainFile::new(file, &[(0, "instance-1".into()), (1, "instance-0".into())].into());
+    let mut state = EditorGltfBrowserState {
+        main_glb_path: Some(path.into()), main_file: Some(main.clone()),
+        placement_record_indices: signature.iter().enumerate().map(|(i, p)| (p.placement_id.clone(), i)).collect(),
+        signature, ..Default::default()
+    };
+    let kind = |raw| EditorGltfBrowserEntryKind::FileContent(FileRow::at(&main.file, None, raw, &state));
+    let edited = main.raw_for_placement("instance-1").unwrap();
+    let rows = [main.raw_for_placement("instance-0").unwrap(), edited, edited + 1, edited + 2].map(kind);
+    let target = |state: &EditorGltfBrowserState, row| placement_toggle_record(state, &session, row).map(|(i, _)| i);
+    assert_eq!(rows.each_ref().map(|row| target(&state, row)), [Some(0), Some(1), None, None]);
+    state.main_file = None;
+    assert_eq!(target(&state, &rows[1]), None);
 }
 
 #[test]

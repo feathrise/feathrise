@@ -284,7 +284,7 @@ pub(crate) fn handle_gltf_browser_input(
     state.selected_group = None;
     if let Some(selection) = multi_selection.as_mut() {
         let additive = modifiers.toggle;
-        let id = entry.placement_id(&state);
+        let id = entry.kind.placement_id(&state);
         if let Some((index, record)) = id.and_then(|id| state.placement_record_index(id, session.placement_structure_revision))
             .and_then(|index| session.draft.as_ref()?.placements.placements.get(index).map(|record| (index, record))) {
             if record.building_preset_id.is_none() {

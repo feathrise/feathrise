@@ -504,6 +504,61 @@ fn source_glb_mesh_edit_uses_frozen_scene_draft_and_atomic_save() {
 }
 
 #[test]
+fn saved_scene_cube_refreshes_displayed_primitive_without_gltf_root() {
+    use bevy::{gltf::{Gltf, GltfAssetLabel, GltfPlugin}, mesh::VertexAttributeValues, world_serialization::WorldAsset};
+    use feathrise_scene_content_facade::SceneContentPlugin;
+    use std::time::{Duration, Instant};
+
+    let tmp = SaveTransactionTestDirectory::new();
+    let path = PathBuf::from("scene.glb");
+    let write = |size: u32| {
+        let scene: ScenePlacementsAsset = serde_json::from_value(serde_json::json!({
+            "schema_version": SCENE_SCHEMA_VERSION, "scene_id": "SCENE-cube",
+            "placements": [{"id":"box", "asset_target":{"kind":"cuboid", "size_mm":[size,1000,1000],
+                "color_srgb":[128,128,128], "roughness_milli":500, "collision":true},
+                "translation":[0,0,0], "yaw_degrees":0, "scale":[1,1,1]}]
+        })).unwrap();
+        let bytes = feathrise_scene_glb::write_scene_placements_glb(&scene, "scene.glb", None).unwrap();
+        std::fs::write(tmp.path.join(&path), bytes).unwrap();
+    };
+    write(1000);
+    let mut app = App::new();
+    app.add_plugins((MinimalPlugins, AssetPlugin {
+        file_path: tmp.path.to_string_lossy().into_owned(), watch_for_changes_override: Some(false), ..default()
+    }, GltfPlugin::default(), SceneContentPlugin))
+        .init_asset::<Mesh>().init_asset::<WorldAsset>().init_asset::<StandardMaterial>().init_asset::<AnimationClip>();
+    app.finish();
+    app.cleanup();
+    let server = app.world().resource::<AssetServer>().clone();
+    // 与正式直接摆放一样，只持有目录的摆放文件和显示用的子资产。
+    let placements: Handle<ScenePlacementsAsset> = server.load(path.clone());
+    let scene: Handle<WorldAsset> = server.load(GltfAssetLabel::Scene(0).from_asset(path.clone()));
+    let positions = |app: &App, mesh: &Handle<Mesh>| {
+        let asset = app.world().resource::<Assets<Mesh>>().get(mesh)?;
+        let VertexAttributeValues::Float32x3(p) = asset.try_attribute(Mesh::ATTRIBUTE_POSITION).ok()? else { return None };
+        Some(p[0][0].abs())
+    };
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mesh = loop {
+        app.update();
+        if server.is_loaded_with_dependencies(scene.id()) && server.is_loaded(placements.id())
+            && server.get_handle::<Gltf>(path.clone()).is_none()
+            && let Some(mesh) = server.get_handle::<Mesh>("scene.glb#Mesh0/Primitive0")
+            && positions(&app, &mesh) == Some(0.5)
+        { break mesh; }
+        assert!(Instant::now() < deadline, "未进入首次立方体图元仍在、Gltf 根已释放的状态");
+        std::thread::yield_now();
+    };
+    write(2000);
+    reload_source_glbs(&server, Some("scene.glb"), vec!["scene.glb".into()], true);
+    while positions(&app, &mesh) != Some(1.0) {
+        app.update();
+        assert!(Instant::now() < deadline, "立方体仍显示上次保存的图元 {:?}", positions(&app, &mesh));
+        std::thread::yield_now();
+    }
+}
+
+#[test]
 fn source_glb_mesh_transaction_preserves_valid_scene_author_recipes() {
     use crate::authoring::source_glbs::{
         SourceGlbEdits, SourceGlbOperation, SourceGlbSave, SourceGlbTarget, SourceNodeAddress,

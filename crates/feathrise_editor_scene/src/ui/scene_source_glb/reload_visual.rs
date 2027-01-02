@@ -265,6 +265,7 @@ fn visual_handoff_needs_the_same_primitive_full_geometry_and_live_versions() {
     let Some(bevy::mesh::VertexAttributeValues::Float32x3(data)) =
         original.attribute_mut(Mesh::ATTRIBUTE_POSITION) else { panic!() };
     data.last_mut().unwrap()[0] += 1.0;
+    drop(original); // 先释放图元写入，再让资产事件进入下一帧。
     app.update();
     assert!(part.current(app.world().resource::<MeshAssetVersions>()));
     assert!(!matches(&app, BYTES_PER_FRAME));

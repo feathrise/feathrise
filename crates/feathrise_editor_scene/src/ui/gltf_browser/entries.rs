@@ -22,7 +22,7 @@ impl CreatedItem {
     fn matches(&self, entry: &EditorGltfBrowserEntry, state: &EditorGltfBrowserState) -> bool {
         match self {
             Self::Folder(id) => matches!(&entry.kind, EditorGltfBrowserEntryKind::Group { name, .. } if id == name),
-            Self::Placement(id) => entry.placement_id(state) == Some(id.as_str()),
+            Self::Placement(id) => entry.kind.placement_id(state) == Some(id.as_str()),
             Self::Cinematic(path) => matches!(&entry.kind, EditorGltfBrowserEntryKind::Cinematic(index)
                 if state.cinematic_file(*index).is_some_and(|file| &file.path == path)),
         }

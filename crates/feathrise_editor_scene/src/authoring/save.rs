@@ -25,6 +25,29 @@ use super::water_handoff::WaterFileHandoff; // 保存完成路径只编排正式
 use crate::resources::SceneEditorState;
 use feathrise_editor_documents_model::project_search::SceneGlbWritten;
 
+/// 主场景的摆放、动画与标准 glTF 共用物理文件。每个改过的来源只发一次文件重载。
+fn reload_source_glbs(server: &AssetServer, scene: Option<&str>, sources: Vec<String>, motion_written: bool) {
+    use bevy::{gltf::{Gltf, GltfAssetLabel}, world_serialization::WorldAsset};
+
+    let mut mesh_written = false;
+    for source in sources {
+        if Some(source.as_str()) == scene {
+            mesh_written = true;
+        } else {
+            server.reload(PathBuf::from(source));
+        }
+    }
+    let Some(path) = scene.filter(|_| mesh_written || motion_written).map(PathBuf::from) else { return; };
+    // 直接网格持有 Scene0 和图元，未必持有 Gltf 根。摆放或动画重载成功时，Bevy
+    // 不再为子资产回退到标准加载器，须点名仍在使用的 Scene0，整组图元随它刷新。
+    let needs_scene = mesh_written && server.get_handle::<Gltf>(path.clone()).is_none();
+    server.reload(path.clone());
+    if needs_scene {
+        let scene = GltfAssetLabel::Scene(0).from_asset(path);
+        if server.get_handle::<WorldAsset>(&scene).is_some() { server.reload(scene); }
+    }
+}
+
 /// 三个保存入口都等到环境拖动提交或取消后才取快照。文字焦点和右键调速不改变草稿。
 #[derive(SystemParam)]
 pub(crate) struct EnvironmentSaveInputs<'w> {
@@ -597,13 +620,7 @@ pub(crate) fn poll_draft_save(
                     &io.publish,
                 )
             };
-            if motion_written && let Some(path) = placements_asset_path {
-                // 动画通道随主场景 GLB 加载，内存摆放快照不包含动画的缓冲数据。
-                asset_server.reload(PathBuf::from(path));
-            }
-            for source in source_glb_reload_paths {
-                asset_server.reload(PathBuf::from(source)); // 同一源的所有引用共享本次落盘版本。
-            }
+            reload_source_glbs(&asset_server, placements_asset_path.as_deref(), source_glb_reload_paths, motion_written);
             if let Some(retirement) = authoring_retirement.as_deref_mut()
                 && let Some(obsolete) = previous_placements.or(placements_snapshot)
             {

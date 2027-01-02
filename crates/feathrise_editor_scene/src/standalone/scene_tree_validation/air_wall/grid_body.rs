@@ -52,7 +52,7 @@ impl GridBody {
     }
 }
 
-fn visible_body(world: &World, cube: &str, original: Option<Entity>) -> Result<(Entity, Entity), String> {
+pub(super) fn visible_body(world: &World, cube: &str, original: Option<Entity>) -> Result<(Entity, Entity), String> {
     let scene = &world.resource::<EditorAuthoringSession>().draft.as_ref().ok_or("场景已关闭")?.scene_id;
     let camera = world.resource::<SceneEditorViewportState>().camera;
     if !world.get::<Camera>(camera).is_some_and(|camera| camera.is_active) { return Err("场景相机已停用".into()); }
