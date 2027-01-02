@@ -3,6 +3,8 @@
 #[path = "cube_save_validation.rs"]
 pub mod cube_save;
 
+pub use super::{save_receipts::scene_save_files, validation_fixture::type_numeric};
+
 use bevy::{
     prelude::*,
     text::{EditableText, TextEdit},
@@ -35,6 +37,7 @@ use crate::{
 struct OwnedSceneFixture {
     name_queued: bool,
     allows_copy: bool,
+    dense_children: Vec<Entity>,
 }
 
 /// 由宿主在验证本轮工程与报告目录的归属后安装。普通作者实例没有此端口。
@@ -59,6 +62,10 @@ pub struct Observation {
     pub subscenes: Vec<SceneId>,
     pub placement_count: usize,
     pub save_sequence: u64,
+    pub save_ticket: u64,
+    pub revision: u64,
+    pub undo_len: usize,
+    pub redo_len: usize,
     pub dirty: bool,
     pub dialog: bool,
     pub directory_visible: bool,
@@ -121,6 +128,11 @@ pub fn observe(world: &World) -> Result<Observation, String> {
     }
     if let Some(session) = world.get_resource::<EditorAuthoringSession>() {
         observation.save_sequence = session.successful_save_sequence;
+        observation.save_ticket = world.get_resource::<crate::authoring::DraftSaveTask>()
+            .map_or(0, |save| save.ticket);
+        observation.revision = session.revision;
+        observation.undo_len = session.undo.len();
+        observation.redo_len = session.redo.len();
         if let Some(draft) = &session.draft {
             if draft.manifest.subscenes.len() > 1 {
                 return Err("验收工程包含非本轮创建的子场景引用".into());
@@ -209,6 +221,10 @@ pub fn source_restored(world: &World, source: &SceneId, copy: &SceneId) -> bool 
 }
 
 pub fn delete_copy_button(world: &mut World, copy: &SceneId, confirm: bool) -> Result<Option<Entity>, String> {
+    deletion_button(world, copy, if confirm { EditorAction::ConfirmDeleteScenePermanently } else { EditorAction::DeleteScene })
+}
+
+fn deletion_button(world: &mut World, copy: &SceneId, action: EditorAction) -> Result<Option<Entity>, String> {
     require_owned(world)?;
     let deletion = world.resource::<SceneDeletionTask>();
     if world.resource::<SceneEditorState>().scene_list_selection_id.as_ref() != Some(copy)
@@ -216,14 +232,11 @@ pub fn delete_copy_button(world: &mut World, copy: &SceneId, confirm: bool) -> R
     {
         return Err("直接删除前目标已变化、重新打开或已有本轮删除票据".into());
     }
-    let action = if confirm {
+    if action != EditorAction::DeleteScene {
         let Some(target) = &deletion.confirmation else { return Ok(None) };
         if &target.scene_id != copy { return Err("确认框目标不是本轮副本".into()); }
-        EditorAction::ConfirmDeleteScenePermanently
-    } else {
-        EditorAction::DeleteScene
-    };
-    Ok(action_button(world, action))
+    }
+    Ok(action_button(world, action).filter(|&button| ui_visible(world, button)))
 }
 
 pub fn deletion_diagnostic(world: &World, copy: &SceneId) -> String {
@@ -234,8 +247,90 @@ pub fn deletion_diagnostic(world: &World, copy: &SceneId) -> String {
         deletion.ticket, deletion.task.is_some(), world.resource::<ResidentScenes>().retirement_diagnostic(world, copy))
 }
 
+/// 在操作当帧同时记录标签、正式驻留、确认对象和派发状态。关签和退出不是同一件事。
+pub fn deletion_progress(world: &World, copy: &SceneId) -> serde_json::Value {
+    let task = world.resource::<SceneDeletionTask>();
+    let scenes = world.resource::<ResidentScenes>();
+    let open = world.resource::<SceneDocuments>().contains(copy);
+    let active = world.resource::<EditorAuthoringSession>().draft.as_ref()
+        .map(|draft| &draft.scene_id).filter(|id| scenes.active_is(id));
+    let resident = scenes.contains(copy);
+    // 已切回原图且关闭的副本仍驻留，并非可恢复的后台标签。
+    let retiring = !open && resident && !scenes.sleeping(copy) && active.is_some_and(|id| id != copy);
+    serde_json::json!({
+        "copy_open": open, "resident": resident, "retiring": retiring, "active": active,
+        "confirmation": task.confirmation.as_ref().map(|target| &target.scene_id),
+        "pending": task.pending_start.is_some(), "ticket": task.ticket, "io": task.task.is_some(),
+        "status": world.resource::<SceneEditorState>().status,
+        "placement_phase": world.get_resource::<feathrise_scene::ScenePlacementRuntimeStatus>()
+            .map(|state| format!("{:?}", state.phase))
+    })
+}
+
+/// 只扩充本轮副本的真实实体树，子项由 SDK 的 ChildOf 观察器归属和退役。
+/// 固定预算下让副本退出跨越目录点击与确认，不暂停后台、不修改任何释放条件。
+pub fn prepare_dense_copy(world: &mut World, copy: &SceneId) -> Result<Option<serde_json::Value>, String> {
+    use feathrise_scene_core::residency::ResidentSceneEntity;
+    require_owned(world)?;
+    let fixture = world.resource::<OwnedSceneFixture>();
+    if !fixture.allows_copy || !world.resource::<ResidentScenes>().active_is(copy) {
+        return Err("稠密样本只能附加到当前验收副本".into());
+    }
+    let Some(record) = cube_save::draft_record(world, copy) else { return Ok(None) };
+    let Some((root, owner)) = world.query::<(Entity, &feathrise_scene::ScenePlacementInstance, &ResidentSceneEntity)>()
+        .iter(world).find_map(|(e, instance, owner)| (instance.scene_id() == copy && instance.is_active()
+            && instance.id() == record.id).then_some((e, *owner))) else { return Ok(None) };
+    let children = &world.resource::<OwnedSceneFixture>().dense_children;
+    // 64 个退役批次，每次添加两批，只施加实体生命周期压力，不占用额外 GPU 模型。
+    const COUNT: usize = 64 * 256;
+    if children.len() < COUNT {
+        let added: Vec<_> = (0..512).map(|_| world.spawn(ChildOf(root)).id()).collect();
+        world.resource_mut::<OwnedSceneFixture>().dense_children.extend(added);
+        return Ok(None);
+    }
+    if !children.iter().all(|&id| world.get::<ResidentSceneEntity>(id) == Some(&owner)
+        && world.get::<ChildOf>(id).is_some_and(|parent| parent.parent() == root)) {
+        return Err("副本压力样本未完整归属本轮正式摆放".into());
+    }
+    Ok(Some(serde_json::json!({"copy": copy, "root": format!("{root:?}"), "children": COUNT})))
+}
+
+/// 确认框改主意时只允许点该副本的取消按钮，不能发起第二次删除。
+pub fn cancel_delete_button(world: &mut World, copy: &SceneId) -> Result<Option<Entity>, String> {
+    deletion_button(world, copy, EditorAction::CancelDeleteScene)
+}
+
+pub fn translation_x_input(world: &mut World, scene: &SceneId, placement: &str) -> Result<Option<Entity>, String> {
+    use crate::ui::placement_transform::PlacementTransformField;
+    require_owned(world)?;
+    let session = world.resource::<EditorAuthoringSession>();
+    let browser = world.resource::<EditorGltfBrowserState>();
+    if world.resource::<SceneEditorState>().selected_scene_id.as_ref() != Some(scene)
+        || browser.selected_placement_id.as_deref() != Some(placement)
+        || !browser.placement_index_ready(session.placement_structure_revision)
+        || !cube_save::draft_record(world, scene).is_some_and(|record| record.id == placement) {
+        return Ok(None);
+    }
+    Ok(world.query_filtered::<(Entity, &PlacementTransformField), Without<feathrise_editor_ui::NumericInputDisabled>>()
+        .iter(world).find_map(|(entity, field)| (*field == PlacementTransformField::TranslationX
+            && ui_visible(world, entity)).then_some(entity)))
+}
+
+/// 重做发生在本帧顶栏绑定之后。记录真实换绑时序，绝不向旧修订投递保存。
+pub fn move_save_button(world: &mut World) -> Result<Option<(Entity, bool)>, String> {
+    require_owned(world)?;
+    Ok(super::save_list_scene::save_button_binding(world).filter(|&(button, _)| ui_visible(world, button)))
+}
+
+pub fn history_button(world: &mut World, redo: bool) -> Result<Option<Entity>, String> {
+    require_owned(world)?;
+    Ok(action_button(world, if redo { EditorAction::Redo } else { EditorAction::Undo })
+        .filter(|&button| ui_visible(world, button)
+            && crate::ui::asset_preview::documents::validation::bound_to_scene(world, button)))
+}
+
 /// 只认当前删除任务对应的业务回执，底栏上一次完成文字不能替代本轮结果。
-pub fn deletion_receipt(world: &World, copy: &SceneId) -> Result<Option<(u64, String)>, String> {
+pub fn deletion_receipt(world: &World, copy: &SceneId, referrer: Option<&SceneId>) -> Result<Option<(u64, String)>, String> {
     require_owned(world)?;
     let deletion = world.resource::<SceneDeletionTask>();
     if deletion.pending_start.as_ref().is_some_and(|plan| {
@@ -248,11 +343,25 @@ pub fn deletion_receipt(world: &World, copy: &SceneId) -> Result<Option<(u64, St
     let Some(result) = &editor.status_results[EditorStatusOperation::SceneDelete.slot()] else {
         return Ok(None);
     };
-    if deletion.ticket != 1 || result.target.id.as_ref() != copy.as_str()
-        || result.kind != EditorStatusKind::Success || !result.status_text.contains("已直接删除")
-        || world.resource::<ResidentScenes>().contains(copy)
-    {
+    if deletion.ticket != 1 || result.target.id.as_ref() != copy.as_str() {
+        return Err(format!("删除回执不属于本轮副本：{}", result.status_text));
+    }
+    if let Some(parent) = referrer {
+        // 打开标签、存在草稿、切换未完成等其他拒绝均不能证明入向引用保护生效。
+        if result.kind != EditorStatusKind::Error || !result.status_text.contains("子场景引用")
+            || !result.status_text.contains(parent.as_str()) || !result.status_text.contains(copy.as_str())
+        {
+            return Err(format!("引用保护没有指出本轮父图与副本：{}", result.status_text));
+        }
+        return Ok(Some((deletion.ticket, result.status_text.to_string())));
+    }
+    if result.kind != EditorStatusKind::Success || !result.status_text.contains("已直接删除")
+        || world.resource::<ResidentScenes>().contains(copy) {
         return Err(format!("副本未完整退出并直接删除：{}", result.status_text));
+    }
+    // 同一实体号可能已被原图重用，按带世代的原 Entity 核对，不能只看驻留表。
+    if world.resource::<OwnedSceneFixture>().dense_children.iter().any(|&id| world.get_entity(id).is_ok()) {
+        return Err("副本已从目录移除，但本轮附属实体仍未完全退出".into());
     }
     Ok(Some((deletion.ticket, result.status_text.to_string())))
 }

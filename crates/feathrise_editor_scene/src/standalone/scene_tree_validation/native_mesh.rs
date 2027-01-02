@@ -176,6 +176,10 @@ struct Witness {
     pick_press_sequence: u64,
     pick_scan: Option<ValidationPickScan>,
     reload_nodes: Vec<Entity>,
+    reload_verified_nodes: Vec<Entity>,
+    reload_waiting_for_proof: usize,
+    reload_saved: u64,
+    reload_history: Option<crate::authoring::domain_documents::HistoryRevision>,
     reload_draft: Option<crate::authoring::source_glbs::SourceGlbEdits>,
     reload_undo: usize,
     reload_redo: usize,
@@ -351,6 +355,26 @@ fn advance_inner(
         let session = world.resource::<EditorAuthoringSession>();
         return Err(format!("手柄或提交后等待重新编辑 {step:?} 超过 {seconds} 秒，撤销 {}/{}，按下 {:?}：{diagnostic}",
             session.undo.len(), witness.undo_len + witness.kind + 1, world.resource::<MeshEditState>().validation_pick_press()));
+    }
+    // 首帧可能只是借用原画面。逐帧核对到新节点正式接回、截图完成及交回保存前。
+    if let Some(expected) = witness.reload_draft.as_ref() {
+        let session = world.resource::<EditorAuthoringSession>();
+        if session.undo.len() != witness.reload_undo || session.redo.len() != witness.reload_redo
+            || witness.reload_history.as_ref().is_none_or(|history| !history.current(session))
+            || session.successful_save_sequence != witness.reload_saved
+            || session.draft.as_ref().is_none_or(|draft| draft.source_glb_edits.verify_current(expected).is_err())
+        { return Err("源文件重载改变了已确认草稿、历史或保存序号".into()); }
+        if *step != Step::ReloadWait && all_instances(world).is_none_or(|instances|
+            instances.iter().any(|(_, positions)| positions != &witness.after)) {
+            return Err("重载截图期间未持续显示完整草稿".into());
+        }
+        if !witness.reload_verified_nodes.is_empty() {
+            if instance_nodes(world, &INSTANCE_IDS, target().1).as_ref() != Some(&witness.reload_verified_nodes) {
+                return Err("重载截图期间已核实的实例节点再次变化".into());
+            }
+            if !world.resource::<crate::ui::scene_source_glb::SceneProjection>()
+                .validation_reload_ready(world, &witness.reload_verified_nodes, target().1) { return Ok(None); }
+        }
     }
     let check_quick_move = witness.kind == 1 && !dense_mesh_only() && !super::chosen_glb::skinned();
     *step = match *step {
@@ -1055,6 +1079,9 @@ fn advance_inner(
             if edits.version(target().1).is_none() { return Err("重载前缺少已确认的未保存源草稿".into()); }
             witness.reload_nodes = nodes;
             witness.reload_draft = Some(edits.clone());
+            witness.reload_saved = session.successful_save_sequence;
+            // 等长历史也可能被撤销和重做替换。沿用作者修订和两侧栈的 Arc 身份。
+            witness.reload_history = Some(session.domain_history_revision());
             witness.reload_undo = session.undo.len();
             witness.reload_redo = session.redo.len();
             // 通过实际 AssetServer 重载本轮私有夹具，不直接修改 Assets 或投影结果。
@@ -1062,11 +1089,6 @@ fn advance_inner(
             Step::ReloadWait
         }
         Step::ReloadWait => {
-            let session = world.resource::<EditorAuthoringSession>();
-            if session.undo.len() != witness.reload_undo || session.redo.len() != witness.reload_redo
-                || session.draft.as_ref().is_none_or(|draft| witness.reload_draft.as_ref()
-                    .is_none_or(|expected| draft.source_glb_edits.verify_current(expected).is_err()))
-            { return Err("源文件重载改变了已确认草稿或历史".into()); }
             witness.reload_frames += 1;
             let problems = reload_frame_problems(world, &witness.before, &witness.after);
             if !problems.is_empty() {
@@ -1079,25 +1101,30 @@ fn advance_inner(
             }
             let Some(nodes) = instance_nodes(world, &INSTANCE_IDS, target().1) else { return Ok(None); };
             if nodes.iter().zip(&witness.reload_nodes).any(|(current, old)| current == old) { return Ok(None); }
+            if witness.reload_changed_frames != 0 {
+                return Err(format!("来源重载期间有 {} 帧未持续显示草稿；实例帧分类 {:?}；首次样本 {:?}",
+                    witness.reload_changed_frames, witness.reload_mismatches, witness.reload_examples));
+            }
             let Some(instances) = all_instances(world) else { return Ok(None); };
             if instances.iter().any(|(_, positions)| positions != &witness.after) { return Ok(None); }
+            // recover 在外层逐帧记录追赶过程。两种重载都要等新节点交回正式图元。
+            if witness.reload_nodes.iter().any(|&old| world.get_entity(old).is_ok()) { return Ok(None); }
+            if !world.resource::<crate::ui::scene_source_glb::SceneProjection>()
+                .validation_reload_ready(world, &nodes, target().1)
+            {
+                witness.reload_waiting_for_proof += 1;
+                return Ok(None);
+            }
+            witness.reload_verified_nodes = nodes;
             let path = feathrise_editor_core::editor_project_paths().ok_or("缺少夹具资产根")?
                 .asset_root().join(target().1);
             if fs::read(path).map_err(|error| error.to_string())?.as_slice() != witness.original.as_slice() {
                 return Err("源文件重载提前改写了磁盘 GLB".into());
             }
-            if witness.reload_changed_frames != 0 {
-                return Err(format!("来源重载期间有 {} 帧未持续显示草稿；实例帧分类 {:?}；首次样本 {:?}",
-                    witness.reload_changed_frames, witness.reload_mismatches, witness.reload_examples));
-            }
             request_screenshot(world, "scene-glb-mesh-reload.png")?;
             Step::ReloadCapture
         }
         Step::ReloadCapture => {
-            if all_instances(world).is_none_or(|instances|
-                instances.iter().any(|(_, positions)| positions != &witness.after)) {
-                return Err("重载截图期间未持续显示完整草稿".into());
-            }
             if !screenshot_done(world)? { return Ok(None); }
             Step::Finished
         }
@@ -1132,6 +1159,10 @@ fn advance_inner(
                 })),
                 "source_reload":reload_fixture().then(|| json!({"instance_nodes_replaced":true,
                     "draft_and_history_preserved":true,"source_untouched":true,
+                    "frames":witness.reload_frames,"waiting_for_proof":witness.reload_waiting_for_proof,
+                    "instance_ids":INSTANCE_IDS,"before_nodes":witness.reload_nodes.iter().map(|n| n.to_bits()).collect::<Vec<_>>(),
+                    "verified_nodes":witness.reload_verified_nodes.iter().map(|n| n.to_bits()).collect::<Vec<_>>(),
+                    "undo":witness.reload_undo,"redo":witness.reload_redo,"save_sequence":witness.reload_saved,
                     "changed_frames":witness.reload_changed_frames})),
             }}})));
         }

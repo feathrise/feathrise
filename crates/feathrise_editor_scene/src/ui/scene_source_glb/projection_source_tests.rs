@@ -118,7 +118,7 @@ fn source_recheck_restarts_at_the_first_primitive_and_rejects_changed_geometry()
     job.phase = Phase::CompareSource;
     job.source_check = Some(SourceCheck {
         asset: MeshCandidateAsset::from_handles(0, vec![baseline, large.clone()]),
-        next: 0, version: None, comparison: None,
+        next: 0, visual_bytes: 0, version: None, comparison: None,
     });
     for _ in 0..2 { advance_source_check(app.world_mut(), &mut job).unwrap(); }
     let check = job.source_check.as_ref().unwrap();
@@ -303,7 +303,7 @@ fn world_reload_keeps_draft_recovery_and_scene_close_releases_source() {
         let mut source_mesh = SourceMesh::new(&mut versions, "baseline".into(), None);
         source_mesh.capture(&mut versions, 0, source).unwrap();
         versions.unwatch(source.id());
-        app.world_mut().entity_mut(node).insert(SceneDisplayedMesh { entry, primitive, mesh: source.clone(),
+        app.world_mut().entity_mut(node).insert(SceneDisplayedMesh { entry, primitive, mesh: source.clone(), visual: None,
             source_mesh,
             source: DisplayedSource::Draft(draft.version(&relative).unwrap().clone()),
             baseline_hash: "baseline".into(), saved: 0, primitives: 1 });

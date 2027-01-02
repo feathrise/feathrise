@@ -169,20 +169,28 @@ pub fn press_wireframe(world: &mut World) -> Result<Entity, String> {
 
 pub struct CubeCapture {
     pub edge_samples: Vec<(Vec2, Vec2)>,
+    pub bounds: Rect,
     pub viewport: [u32; 4],
     pub camera_current: bool,
 }
 
 pub fn wireframe_capture(world: &mut World, record: &ScenePlacementRecord) -> Option<CubeCapture> {
+    let camera = world.get_resource::<SceneEditorViewportState>()?.camera;
+    if world.get::<feathrise_scene::author_view::ShadingView>(camera)?.options.x != 0.0 {
+        return None;
+    }
+    cube_projection(world, record)
+}
+
+/// 实心续作和线框回归按同一相机和立方体配方取样，着色方式只影响像素判据。
+pub fn cube_projection(world: &mut World, record: &ScenePlacementRecord) -> Option<CubeCapture> {
     let (size, center) = world.query_filtered::<(&ComputedNode, &UiGlobalTransform, &InheritedVisibility), With<SceneEditorViewport>>()
         .iter(world).find_map(|(node, transform, visible)| {
             (visible.get() && node.size().min_element() > 128.0).then_some((node.size(), transform.translation))
         })?;
     let viewport = world.get_resource::<SceneEditorViewportState>()?;
     let target_size = viewport.render_size;
-    if target_size.min_element() < 128
-        || world.get::<feathrise_scene::author_view::ShadingView>(viewport.camera)?.options.x != 0.0
-    {
+    if target_size.min_element() < 128 {
         return None;
     }
     let camera = world.get::<Camera>(viewport.camera)?;
@@ -214,7 +222,8 @@ pub fn wireframe_capture(world: &mut World, record: &ScenePlacementRecord) -> Op
     }
     let [x, y] = origin.ceil().as_uvec2().to_array();
     let [end_x, end_y] = (origin + size).floor().as_uvec2().to_array();
-    Some(CubeCapture { viewport: [x, y, end_x, end_y], camera_current, edge_samples })
+    let bounds = points.iter().fold(Rect::EMPTY, |area, &point| area.union_point(point));
+    Some(CubeCapture { viewport: [x, y, end_x, end_y], camera_current, edge_samples, bounds })
 }
 
 #[derive(Default)]

@@ -37,7 +37,7 @@ pub(crate) fn asset_app() -> App {
 }
 
 pub(crate) fn ready_result<Output: Send + 'static>(output: Output) -> Task<Output> {
-    let task = IoTaskPool::get().spawn(async move { output });
+    let task = IoTaskPool::get_or_init(bevy::tasks::TaskPool::new).spawn(async move { output });
     for _ in 0..1_000 {
         if task.is_finished() {
             return task;
@@ -305,7 +305,7 @@ fn scene_failure_receipts_keep_objects_and_stale_tickets_do_not_publish() {
     app.insert_resource(State::new(feathrise_scene_core::state::ScenePhase::Active));
     app.insert_resource(SceneDeletionTask {
         ticket: 1,
-        feedback_target: Some(EditorStatusTarget::new("MAP-delete-a", "原删除对象")),
+        feedback_target: Some((crate::types::SceneDeletionMode::Permanent, EditorStatusTarget::new("MAP-delete-a", "原删除对象"))),
         task: Some(ready_result((1, Err("引用仍存在".into())))),
         ..default()
     });
@@ -326,7 +326,7 @@ fn scene_failure_receipts_keep_objects_and_stale_tickets_do_not_publish() {
     app.world_mut().resource_mut::<EditorAssetCatalog>().current_folder = "scenes/MAP-delete-a/terrain".into();
     app.insert_resource(SceneDeletionTask {
         ticket: 2,
-        feedback_target: Some(target),
+        feedback_target: Some((crate::types::SceneDeletionMode::Recycle, target)),
         task: Some(ready_result((
             2,
             Ok(DeletedScene {
@@ -360,7 +360,7 @@ fn scene_failure_receipts_keep_objects_and_stale_tickets_do_not_publish() {
     let previous_revision = app.world().resource::<EditorAssetCatalog>().requested_revision;
     app.insert_resource(SceneDeletionTask {
         ticket: 3,
-        feedback_target: Some(target),
+        feedback_target: Some((crate::types::SceneDeletionMode::Permanent, target)),
         task: Some(ready_result((3, Ok(DeletedScene {
             scene_id: feathrise_scene_content::SceneId::parse("MAP-delete-a").unwrap(),
             display_name: "原删除对象".into(),

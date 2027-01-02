@@ -8,6 +8,18 @@ fn placeholders(text: &str) -> BTreeSet<&str> {
 }
 
 #[test]
+fn scene_deletion_preserves_the_name_id_and_failure_reason() {
+    let en = EditorLocale::English;
+    for (mode, expected) in [("直接删除", "Permanent deletion"), ("放入回收站", "Move to Trash")] {
+        let status = format!("已确认{mode} · 场景“1 副本” [S-1] 正在等待安全校验");
+        assert_eq!(en.editor_notice(&status), format!("{expected} confirmed for “1 副本” [S-1]. Waiting for safety checks."));
+    }
+    assert_eq!(en.editor_notice("删除场景失败：assets/1 #2"), "Could not delete scene: assets/1 #2");
+    assert_eq!(en.editor_notice("场景“1” [S-1]的文件夹已不存在；已清理场景目录和归类记录"),
+        "The folder for “1” [S-1] was already missing. Removed its catalog and group entries.");
+}
+
+#[test]
 fn building_history_notices_keep_the_preset_name_and_point_count() {
     let en = EditorLocale::English;
     let source = "已完成“民居”单栋整平与建筑摆放 · 44个基础格点；可共同撤销";

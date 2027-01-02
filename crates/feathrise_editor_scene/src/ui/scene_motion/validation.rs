@@ -1176,21 +1176,44 @@ fn property_display(world: &mut World, field: PlacementTransformField, expected:
     property_field(world, field).is_some_and(|(_, value)| (value - expected).abs() < 0.05)
 }
 
+/// 单选摆放仍显示普通属性分组，源节点只显示变换。两条「多个值」提示也带 LOD 分组标记，单选时都应隐藏。
+fn object_sections_match(world: &mut World, source: bool) -> bool {
+    use crate::ui::placement_transform::{MixedMode, PlacementPropertiesSection as Section};
+    world.query::<(&Section, &Node, Has<MixedMode>)>().iter(world).all(|(section, node, mixed)| {
+        let shown = node.display != Display::None;
+        if mixed { return !shown; }
+        if source { return shown == matches!(section, Section::Transform); }
+        shown || !matches!(section, Section::Height | Section::Geometry | Section::Apply
+            | Section::DisplayLod | Section::CollisionLod)
+    })
+}
+
+#[test]
+fn single_object_distinguishes_lod_sections_from_mixed_labels() {
+    use crate::ui::placement_transform::{MixedMode, PlacementPropertiesSection as Section};
+    for section in [Section::DisplayLod, Section::CollisionLod] {
+        let mut world = World::new();
+        world.spawn((Section::Transform, Node::default()));
+        let panel = world.spawn((section, Node::default())).id();
+        let label = world.spawn((section, MixedMode, Node { display: Display::None, ..default() })).id();
+        assert!(object_sections_match(&mut world, false));
+        assert!(!object_sections_match(&mut world, true));
+        world.get_mut::<Node>(label).unwrap().display = Display::Flex;
+        assert!(!object_sections_match(&mut world, false));
+        world.get_mut::<Node>(label).unwrap().display = Display::None;
+        world.get_mut::<Node>(panel).unwrap().display = Display::None;
+        assert!(!object_sections_match(&mut world, false));
+        assert!(object_sections_match(&mut world, true));
+    }
+}
+
 /// 选中对象后核对右栏里实际可用的九轴。换文档只换数据，连输入框实体也必须复用。
 pub(crate) fn check_object_axes(world: &mut World, previous: &mut Option<[Entity; 9]>, editable: bool) -> Result<bool, String> {
     use crate::ui::scene_source_glb::SourceNodeInspector;
     use feathrise_editor_animation_model::resources::AnimationEditorState;
     use PlacementTransformField::*;
-    use crate::ui::placement_transform::PlacementPropertiesSection as Section;
-    // 摆放仍显示普通对象分组。切换到源节点后不能带入上一个摆放的属性。
     let source = world.resource::<SourceNodeInspector>().visible;
-    for (section, node) in world.query::<(&Section, &Node)>().iter(world) {
-        let shown = node.display != Display::None;
-        if source && shown != matches!(section, Section::Transform)
-            || !source && !shown && matches!(section, Section::Height | Section::Geometry | Section::Apply
-                | Section::DisplayLod | Section::CollisionLod)
-        { return Ok(false); }
-    }
+    if !object_sections_match(world, source) { return Ok(false); }
     let mut axes = [Entity::PLACEHOLDER; 9];
     for (axis, field) in axes.iter_mut().zip([
         TranslationX, TranslationY, TranslationZ, RotationX, RotationY, RotationZ, ScaleX, ScaleY, ScaleZ,

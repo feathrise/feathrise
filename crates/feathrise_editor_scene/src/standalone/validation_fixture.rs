@@ -139,7 +139,7 @@ pub fn numeric_displayed(world: &mut World, root: Entity, expected: f32) -> bool
 
 /// 等真实属性框获得焦点后，走窗口文本和回车提交，避免切帧时把数值投给旧姿势。
 #[cfg(feature = "validation")]
-pub(crate) fn type_numeric(world: &mut World, entity: Option<Entity>, text: &str) -> Result<bool, String> {
+pub fn type_numeric(world: &mut World, entity: Option<Entity>, text: &str) -> Result<bool, String> {
     if entity.is_none() || world.resource::<feathrise_editor_ui::ActiveNumericInput>().entity != entity {
         return Ok(false);
     }

@@ -678,8 +678,8 @@ pub(crate) struct SceneDeletionTask {
     /// 同一时间最多移动一个场景并改写一次目录。
     pub(crate) task: Option<Task<SceneDeletionTaskResult>>,
     pub(crate) references: Option<SceneDeletionReferences>,
-    /// 原事务移动请求前冻结的反馈对象，不参与安全回退或删除资格。
-    pub(crate) feedback_target: Option<crate::types::EditorStatusTarget>,
+    /// 进入文件阶段后仍显示确认时的方式与对象，不再根据当前选择推断。
+    pub(crate) feedback_target: Option<(crate::types::SceneDeletionMode, crate::types::EditorStatusTarget)>,
 }
 
 /// 每帧只冻结两份已打开文档的引用Arc；全部入向检查在既有删除IO席位内执行。

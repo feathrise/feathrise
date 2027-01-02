@@ -302,7 +302,14 @@ fn drive(world: &mut World) {
             let presentation = author::presentation_probe(world);
             let capture = world.resource::<EmbeddedSnapshotState>();
             let geometry = world.resource::<crate::viewport_mode::ViewportGeometry>();
+            // 等待进入试玩时只取一次前台证据，不抢焦点或替代原生门禁。
+            let focus = plan.region_evidence.as_ref().filter(|_| matches!(plan.phase, Phase::PreviewFocus))
+                .map(|proof| {
+                    let facts = window_evidence::describe_game_return_focus(proof, plan.pid);
+                    json!({"window":facts["window"],"focus":facts["focus"]})
+                });
             eprintln!("FEATHRISE_EMBEDDED_VALIDATION_WAIT {}", json!({
+                "preview_focus":focus,
                 "phase":format!("{:?}",plan.phase),"author":author::probe(world),"presentation":presentation,
                 "capture":{"revision":capture.revision,"pending":capture.pending,
                     "error":capture.error,"ready_revision":capture.ready.as_ref().map(|value|value.author_revision),

@@ -221,7 +221,7 @@ fn confirm_deletion(
     });
     {
         editor.status = format!(
-            "已确认{}场景“{}” [{}]；正在等待后台安全校验",
+            "已确认{} · 场景“{}” [{}] 正在等待安全校验",
             mode.label(),
             request.display_name, // 回显作者可读名称。
             request.scene_id        // 同名场景通过稳定ID区分。

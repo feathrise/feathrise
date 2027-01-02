@@ -36,6 +36,10 @@ pub struct EditorAssetCatalog {
     pub scroll_anchor: Option<super::types::AssetScrollAnchor>,
     /// 最新请求修订；现有上级与刷新按钮直接推进该值。
     pub requested_revision: u64,
+    /// 文件监听或场景事务引起的被动刷新，只更新快照，不用条目数覆盖用户操作的回执。
+    pub background_revision: Option<u64>,
+    /// 只跟踪当前目录的刷新失败，不能把显式定位失败当作已经找到文件。
+    pub failed_refresh: Option<u64>,
     /// 已完成或已取消的请求修订，防止失败后逐帧自动重试。
     pub applied_revision: u64,
     /// 独立目录反馈保留具体失败；其他工具更新底栏不能抹去该完成值。
@@ -55,6 +59,11 @@ pub struct EditorAssetCatalog {
 }
 
 impl EditorAssetCatalog {
+    pub fn refresh_in_background(&mut self) {
+        self.requested_revision = self.requested_revision.wrapping_add(1);
+        self.background_revision = Some(self.requested_revision);
+    }
+
     pub fn set_type_filter(&mut self, filter: AssetTypeFilter) {
         if self.type_filter != filter {
             self.cancel_pending_reveal();

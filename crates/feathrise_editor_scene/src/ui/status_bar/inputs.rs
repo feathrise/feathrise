@@ -206,7 +206,8 @@ impl StatusInputs<'_> {
             (plan.mode.label(), plan.request.display_name.as_str())
         } else {
             deletion.task.as_ref()?;
-            ("删除场景", deletion.feedback_target.as_ref()?.label.as_ref())
+            let (mode, target) = deletion.feedback_target.as_ref()?;
+            (mode.label(), target.label.as_ref())
         };
         Some(format!("{} · {name}", locale.editor_label(action)))
     }
@@ -248,7 +249,7 @@ impl StatusInputs<'_> {
                 .and_then(|state| state.feedback_target.as_ref())
                 .map_or_else(
                     || "正在处理场景删除请求".into(),
-                    |target| format!("删除场景“{}” [{}] · 后台处理中", target.label, target.id),
+                    |(mode, target)| format!("{} · 正在处理场景“{}” [{}]", mode.label(), target.label, target.id),
                 )
         } else if self.editor.save_requested {
             "等待保存".into() // 请求不是成功；预检仍在等待时使用明确的处理中阶段。

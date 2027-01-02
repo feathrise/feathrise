@@ -24,6 +24,7 @@ use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorColorTheme;
 use feathrise_editor_core::EditorKeyBinding;
 use feathrise_editor_core::EditorShortcutAction;
+use feathrise_editor_core::{EditorLocalePreference, PresetWorkspaceState, PresetWorkspaceTab};
 use std::time::Duration;
 
 #[derive(Resource)]
@@ -627,6 +628,25 @@ fn tooltip_gpu_actual_hover_clipping_three_themes_and_scaled_roots() {
             }
         }
     }
+    // 同一个正式按钮在干净文档与可保存预设之间切换，使用原指针拾取和离屏回读。
+    let surface = super::tests::save_tabs(&mut app);
+    for (lang, locale, title) in [
+        ("zh", EditorLocalePreference::Chinese, "保存当前 · Ctrl+S"),
+        ("en", EditorLocalePreference::English, "Save current · Ctrl+S"),
+    ] {
+        app.world_mut().resource_mut::<EditorSettings>().ui_locale = locale;
+        for width in [640, 1280] {
+            resize(&mut app, width, 720, 1.0, 1.0);
+            for (scope, tab) in [("document", PresetWorkspaceTab::Document), ("surface", surface)] {
+                app.world_mut().resource_mut::<PresetWorkspaceState>().activate(tab);
+                hover(&mut app, save);
+                assert_eq!(super::tests::text(&mut app, TooltipText::Title), title);
+                assert_eq!(app.world().get::<bevy::ui::InteractionDisabled>(save).is_some(), tab == PresetWorkspaceTab::Document);
+                snapshot(&mut app, &format!("editor-tooltip-save-{scope}-{lang}-{width}.png"));
+            }
+        }
+    }
+    app.world_mut().resource_mut::<PresetWorkspaceState>().activate(PresetWorkspaceTab::Scene);
     resize(&mut app, 1280, 720, 1.5, 2.0);
     {
         let mut root_node = app.world_mut().get_mut::<Node>(root).unwrap();

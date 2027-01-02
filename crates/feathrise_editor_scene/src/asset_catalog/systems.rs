@@ -46,7 +46,7 @@ pub(crate) fn start_asset_scan(
         && catalog.reveal.is_none() && catalog.worker.take_changed() && !catalog.is_loading()
     {
         // 多次原生事件只合并到现有待处理请求，文件读取仍在同一后台槽。
-        catalog.requested_revision = catalog.requested_revision.wrapping_add(1);
+        catalog.refresh_in_background();
     }
     let should_scan = editor.open
         && !editor.close_requested // 关闭联合门等待时不再增加资产工作。

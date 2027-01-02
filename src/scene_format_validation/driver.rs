@@ -1,6 +1,6 @@
 //! 在真实作者 App 中逐项驱动生产操作。帧内只观察小夹具，截图编码和报告写入由后台任务处理。
 
-use super::{CHILD, COPY, NATIVE_TIMEOUT, PARENT, WINDOW_REPORT, copy_only, cube, fixture::ScenePair, write_json_new};
+use super::{CHILD, COPY, DeleteCase, NATIVE_TIMEOUT, PARENT, WINDOW_REPORT, copy_only, cube, fixture::ScenePair, write_json_new};
 use crate::{
     embedded_viewport::{ConnectionState, EmbeddedStatus, connection_state},
     native_project_close::embedded_validation as close,
@@ -55,10 +55,21 @@ enum Step {
     DeleteContext,
     DeleteMenu,
     DeleteConfirm,
+    DeleteCancelled,
     DeleteAdopt,
     DeleteResult,
+    EditSource,
+    SelectPlacement,
+    FocusX,
+    EnterX(Entity),
+    UndoMove,
+    RedoMove,
+    SaveMove,
+    CheckMove { revision: u64, ticket: u64, runtime: u64 },
+    CheckReopened,
     CopyObject,
     CopySaved,
+    CopyClosed,
     Cube,
     CreateParent,
     CreateParentMenu,
@@ -69,6 +80,7 @@ enum Step {
     SaveParent,
     ParentSaved,
     StartupSaved,
+    ContinueParent,
     Reopen,
     ShowTree,
     Capture,
@@ -92,6 +104,7 @@ struct Plan {
     copy: Option<SceneId>,
     delete_before: Option<Task<Result<Value, String>>>,
     delete_log: Option<Instant>,
+    delete_start: Option<Instant>,
     pressed: Option<Entity>,
     creation_pointer: Option<(Entity, bool)>,
     save_before: u64,
@@ -100,12 +113,13 @@ struct Plan {
     native_failure_since: Option<Instant>,
     proof: Value,
     capture: Option<async_channel::Receiver<Result<Value, String>>>,
+    source_capture: cube::ViewCapture,
     writer: Option<Task<Result<(), String>>>,
     failed: bool,
 }
 
-pub(super) fn install(app: &mut App, directory: PathBuf, scenes: Option<ScenePair>, cube_probe: Option<cube::Probe>) {
-    let child = cube_probe.as_ref().and_then(|probe| probe.reopen.as_ref()).map(|saved| saved.scene.clone());
+pub(super) fn install(app: &mut App, directory: PathBuf, scenes: Option<ScenePair>, cube_probe: Option<cube::Probe>, reopened_source: Option<SceneId>) {
+    let child = reopened_source.or_else(|| cube_probe.as_ref().and_then(|probe| probe.reopen.as_ref()).map(|saved| saved.scene.clone()));
     let reopen = scenes.is_some() || child.is_some();
     app.insert_resource(Plan {
         step: if reopen {
@@ -122,6 +136,7 @@ pub(super) fn install(app: &mut App, directory: PathBuf, scenes: Option<ScenePai
         copy: None,
         delete_before: None,
         delete_log: None,
+        delete_start: None,
         pressed: None,
         creation_pointer: None,
         save_before: 0,
@@ -130,6 +145,7 @@ pub(super) fn install(app: &mut App, directory: PathBuf, scenes: Option<ScenePai
         native_failure_since: None,
         proof: json!({"os_input_verified":false,"pid":std::process::id()}),
         capture: None,
+        source_capture: cube::ViewCapture::default(),
         writer: None,
         failed: false,
     })
@@ -137,8 +153,15 @@ pub(super) fn install(app: &mut App, directory: PathBuf, scenes: Option<ScenePai
 }
 
 impl Plan {
+    fn start_deletion(&mut self, first: Step) {
+        self.delete_start = Some(Instant::now());
+        self.proof["events"] = json!([]);
+        self.proof["wait_observed"] = json!(false);
+        self.go(first);
+    }
+
     fn go(&mut self, next: Step) {
-        if super::delete_only() {
+        if super::delete_only() || super::reference_probe() {
             eprintln!("FEATHRISE_SCENE_DELETE_VALIDATION {:?} elapsed_ms={} -> {next:?}",
                 self.step, self.since.elapsed().as_millis());
             self.delete_log = None;
@@ -149,6 +172,10 @@ impl Plan {
 
     fn scenes(&self) -> &ScenePair {
         self.scenes.as_ref().expect("此阶段已冻结场景身份")
+    }
+
+    fn copy_pair(&self) -> Result<(&SceneId, &SceneId), String> {
+        self.child.as_ref().zip(self.copy.as_ref()).ok_or_else(|| "缺少本轮原图或副本身份".into())
     }
 
     fn finish(&mut self, error: Option<String>) {
@@ -312,6 +339,10 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
                 }
                 plan.proof["child_save_sequence"] = json!(observed.save_sequence);
                 plan.proof["copy"] = json!({"source": source, "destination": copy});
+                if super::delete_only() {
+                    plan.proof["source_before"] = edit_state(&observed, &author::cube_save::draft_record(world, source)
+                        .ok_or("保存并复制后原图立方体缺失")?);
+                }
                 standalone::request_open_scene(world, copy.as_str())?;
                 plan.copy = Some(copy);
                 plan.go(Step::CopyOpen);
@@ -332,8 +363,12 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             }
         }
         Step::DeleteCopy | Step::DeleteRestore | Step::DeleteSelect | Step::DeleteContext
-        | Step::DeleteMenu | Step::DeleteConfirm | Step::DeleteAdopt | Step::DeleteResult => {
+        | Step::DeleteMenu | Step::DeleteConfirm | Step::DeleteCancelled | Step::DeleteAdopt | Step::DeleteResult => {
             advance_deletion(world, plan, &observed)?;
+        }
+        Step::EditSource | Step::SelectPlacement | Step::FocusX | Step::EnterX(_) | Step::UndoMove
+        | Step::RedoMove | Step::SaveMove | Step::CheckMove { .. } | Step::CheckReopened => {
+            edit_source(world, plan, &observed)?;
         }
         Step::CopyObject if observed.placement_count == 2 && observed.dirty => {
             if standalone::project_close_snapshot(world).pending.is_none() {
@@ -344,7 +379,22 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
         }
         Step::CopySaved if saved(world, &observed, plan.save_before)? => {
             plan.proof["copy_save_sequence"] = json!(observed.save_sequence);
-            plan.go(Step::CreateParent);
+            if super::reference_probe() {
+                // 先关副本再建父图。标签占用与父图引用是两个不同的删除保护条件。
+                let (source, copy) = plan.copy_pair()?;
+                let close = author::close_copy_button(world, source, copy)?;
+                if click_creation(world, plan, close, MouseButton::Left) {
+                    plan.go(Step::CopyClosed);
+                }
+            } else {
+                plan.go(Step::CreateParent);
+            }
+        }
+        Step::CopyClosed => {
+            let (source, copy) = plan.copy_pair()?;
+            if current_is(source) && author::source_restored(world, source, copy) {
+                plan.go(Step::CreateParent);
+            }
         }
         Step::ParentReady => {
             if let Some(parent) =
@@ -393,19 +443,40 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
             }
             if !state.saving() {
                 plan.proof["startup_save_completed"] = json!(true);
-                plan.go(Step::ShowTree);
+                if super::reference_probe() {
+                    let ScenePair { parent, child } = plan.scenes();
+                    if !has_reference(&observed, plan.scenes()) || observed.dirty || observed.placement_count != 0 {
+                        return Err("请求删除前父图未保留唯一的已保存副本引用".into());
+                    }
+                    let (parent, child) = (parent.clone(), child.clone());
+                    if snapshot(plan, "before", &parent, Some(&child))? {
+                        plan.start_deletion(Step::DeleteSelect);
+                    }
+                } else {
+                    plan.go(Step::ShowTree);
+                }
             }
         }
-        Step::Reopen if plan.cube_probe.is_some() => {
+        Step::ContinueParent if observed.placement_count > 0 && observed.dirty => {
+            let parent = plan.scenes().parent.clone();
+            let record = author::cube_save::draft_record(world, &parent).ok_or("拒绝删除后父图摆放不唯一")?;
+            if !has_reference(&observed, plan.scenes()) || record.translation != [-3., 1., 0.]
+                || plan.proof["parent_save_sequence"] != observed.save_sequence {
+                return Err("引用保护后编辑了错误的场景，或原引用已丢失".into());
+            }
+            plan.save_before = observed.save_sequence;
+            save_edited_cube(world, plan, &observed, &parent, &record, "created")?;
+        }
+        Step::Reopen if plan.cube_probe.is_some() || super::delete_only() => {
             let scene = plan.child.as_ref().ok_or("没有本轮重开的立方体场景")?;
             if observed.open && lookup(CHILD).as_ref() == Some(scene) {
                 standalone::request_open_scene(world, scene.as_str())?;
-                plan.go(Step::Cube);
+                plan.go(if plan.cube_probe.is_some() { Step::Cube } else { Step::CheckReopened });
             }
         }
         Step::Reopen if observed.open && lookup(PARENT).as_ref() == Some(&plan.scenes().parent) => {
             standalone::request_open_scene(world, plan.scenes().parent.as_str())?;
-            plan.go(Step::ShowTree);
+            plan.go(if super::reference_probe() { Step::CheckReopened } else { Step::ShowTree });
         }
         Step::ShowTree
             if has_reference(&observed, plan.scenes())
@@ -422,7 +493,7 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
         Step::Capture if observed.tree_visible => {
             if let Some(proof) = capture(world, plan)? {
                 plan.proof["screenshot"] = proof;
-                if plan.reopen {
+                if plan.reopen && !super::reference_probe() {
                     let destination = plan
                         .directory
                         .parent()
@@ -581,8 +652,30 @@ fn advance(world: &mut World, plan: &mut Plan) -> Result<(), String> {
 
 /// 只在独占复制夹具里走真实标签、目录和二次确认。副本卸载由正式删除流程等待。
 fn advance_deletion(world: &mut World, plan: &mut Plan, observed: &author::Observation) -> Result<(), String> {
-    let source = plan.child.clone().ok_or("缺少删除专项原图")?;
-    let copy = plan.copy.clone().ok_or("缺少删除专项副本")?;
+    let (source, copy) = plan.copy_pair()?;
+    let (source, copy) = (source.clone(), copy.clone());
+    let case = DeleteCase::read()?;
+    if case.is_none() && !super::reference_probe() { return Err("缺少本轮删除选项".into()); }
+    let progress = author::deletion_progress(world, &copy);
+    // pending_start 也会等安全场景、历史和引用检查。只有原删除系统成功请求副本退役
+    // 才会给出这个状态；此刻副本必须仍在场、尚未发出首张文件任务票。
+    let waiting_for_retirement = plan.step == Step::DeleteAdopt && progress["pending"] == true
+        && progress["retiring"] == true && progress["ticket"] == 0 && progress["io"] == false
+        && progress["status"] == "正在等待场景资源退出";
+    // 第一次实际可用、按下、释放和业务等待分开计时。只记变化，静止等待沿用定时诊断。
+    if let Some(start) = plan.delete_start {
+        let state = json!({"step":format!("{:?}", plan.step), "progress":progress, "current":observed.current,
+            "selected":observed.selected_source,"directory_visible":observed.directory_visible,
+            "directory_ready":observed.directory_ready,"pressed":plan.creation_pointer.map(|(_, down)| down)});
+        let events = plan.proof["events"].as_array_mut().ok_or("缺少删除时序")?;
+        if events.last().is_none_or(|last| last["state"] != state) {
+            events.push(json!({"ms":start.elapsed().as_millis(), "state":state,
+                "diagnostic":author::deletion_diagnostic(world, &copy)}));
+        }
+        if waiting_for_retirement {
+            plan.proof["wait_observed"] = json!(true);
+        }
+    }
     let source_ready = observed.current.as_ref() == Some(&source) && !observed.dirty
         && observed.placement_count == 1 && author::source_restored(world, &source, &copy);
     if plan.delete_log.is_none_or(|time| time.elapsed() >= Duration::from_secs(3)) {
@@ -595,35 +688,42 @@ fn advance_deletion(world: &mut World, plan: &mut Plan, observed: &author::Obser
     match plan.step {
         Step::DeleteCopy => {
             if !standalone::preview_ready_for(world, copy.as_str()) { return Ok(()); }
-            if plan.proof["before"].is_null() {
-                if plan.delete_before.is_none() {
-                    let assets = plan.directory.parent().ok_or("缺少本轮独占工作根")?.join("project/assets");
-                    let (source, copy) = (source.clone(), copy.clone());
-                    plan.delete_before = Some(IoTaskPool::get().spawn(async move {
-                        super::fixture::deletion_snapshot(&assets, &source, Some(&copy))
-                    }));
-                }
-                let Some(result) = plan.delete_before.as_mut().and_then(check_ready) else { return Ok(()) };
-                plan.delete_before = None;
-                plan.proof["before"] = result?;
+            if !snapshot(plan, "before", &source, Some(&copy))? { return Ok(()); }
+            if plan.proof["before"]["record"] != plan.proof["source_before"]["record"]
+                || plan.proof["before"]["record"] != json!(author::cube_save::draft_record(world, &copy))
+            {
+                return Err("关闭前原图、副本与落盘立方体不一致".into());
+            }
+            if case == Some(DeleteCase::Dense) && plan.proof["dense"].is_null() {
+                let Some(dense) = author::prepare_dense_copy(world, &copy)? else { return Ok(()) };
+                plan.proof["dense"] = dense;
             }
             let close = author::close_copy_button(world, &source, &copy)?;
             if close.is_some() && deletion_capture(world, plan, "delete-copy")?
                 && click_creation(world, plan, close, MouseButton::Left)
             {
-                plan.go(Step::DeleteRestore);
+                plan.start_deletion(Step::DeleteRestore);
             }
         }
-        Step::DeleteRestore if source_ready => {
-            plan.proof["restored"] = json!({"source": observed.current, "placements": observed.placement_count,
-                "save_sequence": observed.save_sequence, "dirty": observed.dirty});
-            plan.go(Step::DeleteSelect);
-        }
-        Step::DeleteSelect | Step::DeleteContext => {
+        Step::DeleteRestore | Step::DeleteSelect | Step::DeleteContext => {
+            // 关签切回 A 后立即找正式目录行。不能先等相机、场景资源或目录索引全部就绪。
+            if plan.step == Step::DeleteRestore {
+                if progress["copy_open"] != false || observed.current.as_ref() != Some(&source) { return Ok(()); }
+                plan.go(Step::DeleteSelect);
+            }
+            if plan.proof["restored"].is_null() {
+                plan.proof["restored"] = json!({"source": observed.current, "placements": observed.placement_count,
+                    "save_sequence": observed.save_sequence, "dirty": observed.dirty});
+            }
             let selecting = plan.step == Step::DeleteSelect;
             if !observed.directory_visible {
-                plan.pressed = click_text(world, "场景");
-            } else if observed.directory_ready && (selecting || observed.selected_source.as_ref() == Some(&copy)) {
+                if plan.proof["open_directory"].is_null() {
+                    let tab = text_button(world, "场景");
+                    if click_creation(world, plan, tab, MouseButton::Left) {
+                        plan.proof["open_directory"] = json!(true);
+                    }
+                }
+            } else if selecting || observed.selected_source.as_ref() == Some(&copy) {
                 let row = author::source_row(world, &copy)?;
                 let button = if selecting { MouseButton::Left } else { MouseButton::Right };
                 if click_creation(world, plan, row, button) {
@@ -639,26 +739,73 @@ fn advance_deletion(world: &mut World, plan: &mut Plan, observed: &author::Obser
             }
         }
         Step::DeleteConfirm => {
-            let button = author::delete_copy_button(world, &copy, true)?;
-            if button.is_some() && deletion_capture(world, plan, "delete-confirm")?
-                && click_creation(world, plan, button, MouseButton::Left)
-            {
-                plan.go(Step::DeleteAdopt);
+            let cancel = case == Some(DeleteCase::Cancel) && plan.proof["cancelled"].is_null();
+            let button = if cancel { author::cancel_delete_button(world, &copy)? }
+                else { author::delete_copy_button(world, &copy, true)? };
+            let Some(button) = button else { return Ok(()) };
+            // 原指针移动、按下和松开跨帧完成。只发起截图，不把 GPU 回读或编码放在点击之前。
+            let name = if cancel { "delete-cancel" } else { "delete-confirm" };
+            if plan.creation_pointer.is_none() {
+                plan.proof[format!("{name}_available")] = json!({"ms":plan.delete_start.unwrap().elapsed().as_millis(), "progress":progress});
+                deletion_capture(world, plan, name)?;
+            }
+            if click_creation(world, plan, Some(button), MouseButton::Left) {
+                if !cancel {
+                    plan.proof["retirement_at_confirm"] = progress["retiring"].clone();
+                    plan.proof["confirmed"] = progress;
+                }
+                plan.go(if cancel { Step::DeleteCancelled } else { Step::DeleteAdopt });
             }
         }
+        Step::DeleteCancelled => {
+            if progress["ticket"] != 0 || progress["io"] != false || progress["pending"] != false {
+                return Err("取消确认却启动了删除任务".into());
+            }
+            if !deletion_capture(world, plan, "delete-cancel")? || !progress["confirmation"].is_null()
+                || !snapshot(plan, "cancelled", &source, Some(&copy))? { return Ok(()); }
+            if plan.proof["cancelled"] != plan.proof["before"] {
+                return Err("取消删除后原图、副本或共享文件已变化，停止重试".into());
+            }
+            if plan.capture.is_none() {
+                plan.proof["cancelled_progress"] = progress;
+            }
+            if !deletion_capture(world, plan, "delete-cancelled")? { return Ok(()); }
+            plan.go(if observed.selected_source.as_ref() == Some(&copy) { Step::DeleteContext } else { Step::DeleteSelect });
+        }
         Step::DeleteAdopt => {
-            let receipt = author::deletion_receipt(world, &copy)?;
-            if (plan.capture.is_some() || receipt.is_none() && plan.since.elapsed() >= Duration::from_secs(2))
+            let parent = plan.scenes.as_ref().map(|pair| pair.parent.clone());
+            let receipt = author::deletion_receipt(world, &copy, parent.as_ref())?;
+            if !deletion_capture(world, plan, "delete-confirm")? { return Ok(()); }
+            if parent.is_none()
+                && (plan.capture.is_some() || waiting_for_retirement || receipt.is_none() && plan.since.elapsed() >= Duration::from_secs(2))
                 && !deletion_capture(world, plan, "delete-waiting")?
             {
                 return Ok(());
             }
             let Some((ticket, status)) = receipt else { return Ok(()) };
+            if let Some(parent) = parent {
+                if !has_reference(observed, plan.scenes()) || observed.dirty || observed.placement_count != 0
+                    || progress["copy_open"] != false || plan.proof["parent_save_sequence"] != observed.save_sequence
+                {
+                    return Err("引用拒删后父图、标签或保存点发生变化".into());
+                }
+                if !deletion_capture(world, plan, "delete-refused")?
+                    || !snapshot(plan, "after_refusal", &parent, Some(&copy))? { return Ok(()); }
+                if plan.proof["before"] != plan.proof["after_refusal"] {
+                    return Err("引用拒删后工程资产有改写，停止后续编辑".into());
+                }
+                plan.proof["refused"] = json!({"ticket":ticket, "status":status, "parent":parent, "target":copy});
+                author::request_cuboid_at(world, &parent, Vec3::new(-3., 1., 0.))?;
+                plan.go(Step::ContinueParent);
+                return Ok(());
+            }
             if observed.directory_ready && observed.catalog.as_ref().is_some_and(|rows| rows.len() == 1 && rows[0].0 == source)
                 && author::source_row(world, &source)?.is_some() && author::source_row(world, &copy)?.is_none()
                 && source_ready
             {
                 if plan.proof["restored"]["save_sequence"] != observed.save_sequence
+                    || plan.proof["child_save_sequence"] != observed.save_sequence
+                    || plan.proof["before"]["record"] != json!(author::cube_save::draft_record(world, &source))
                 {
                     return Err("直接删除期间原图草稿或保存状态改变".into());
                 }
@@ -668,7 +815,189 @@ fn advance_deletion(world: &mut World, plan: &mut Plan, observed: &author::Obser
             }
         }
         Step::DeleteResult => {
-            if deletion_capture(world, plan, "delete-result")? {
+            if plan.capture.is_none() && plan.proof["delete-result"].is_null() {
+                plan.proof["result_progress"] = progress;
+            }
+            if !deletion_capture(world, plan, "delete-result")? { return Ok(()); }
+            if case == Some(DeleteCase::Short) { plan.finish(None); return Ok(()); }
+            if snapshot(plan, "after_delete", &source, None)? {
+                if ["files", "shared", "source", "record"].iter().any(|&key|
+                    plan.proof["before"][key] != plan.proof["after_delete"][key]) {
+                    return Err("删除后原图或共享文件已变，停止后续编辑".into());
+                }
+                plan.go(Step::EditSource);
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn snapshot(plan: &mut Plan, name: &str, source: &SceneId, copy: Option<&SceneId>) -> Result<bool, String> {
+    if !plan.proof[name].is_null() { return Ok(true); }
+    if plan.delete_before.is_none() {
+        let root = plan.directory.parent().ok_or("缺少本轮独占工作根")?.join("project");
+        let (source, copy) = (source.clone(), copy.cloned());
+        plan.delete_before = Some(IoTaskPool::get().spawn(async move {
+            // 引用保护涉及三张图。拒删前后整树应完全相同，包括场景索引和副本第二件摆放。
+            if super::reference_probe() {
+                return crate::embedded_viewport::validation::code_iteration_asset_hashes(&root).map(|hashes| json!(hashes));
+            }
+            super::fixture::deletion_snapshot(&root.join("assets"), &source, copy.as_ref())
+        }));
+    }
+    let Some(result) = plan.delete_before.as_mut().and_then(check_ready) else { return Ok(false) };
+    plan.delete_before = None;
+    plan.proof[name] = result?;
+    Ok(true)
+}
+
+fn edit_state(observed: &author::Observation, record: &feathrise_scene_content::ScenePlacementRecord) -> Value {
+    json!({"scene_id": observed.current, "record": record, "revision": observed.revision,
+        "save_sequence": observed.save_sequence, "undo": observed.undo_len, "redo": observed.redo_len,
+        "dirty": observed.dirty})
+}
+
+/// 重做或创建摆放后，顶栏可能仍绑定旧修订。两条续作路径都在真实换绑后只点一次。
+fn save_edited_cube(world: &mut World, plan: &mut Plan, observed: &author::Observation, scene: &SceneId,
+    record: &feathrise_scene_content::ScenePlacementRecord, key: &str) -> Result<(), String> {
+    let Some((button, bound)) = author::move_save_button(world)? else {
+        if plan.creation_pointer.is_some() { return Err("保存手势期间顶栏按钮失效".into()); }
+        return Ok(());
+    };
+    let binding = if bound { "save_bound" } else { "save_unbound" };
+    if plan.proof["edit"][binding].is_null() {
+        plan.proof["edit"][binding] = json!({"ms":plan.since.elapsed().as_millis(), "scene_id":scene,
+            "revision":observed.revision, "ticket_before":observed.save_ticket,
+            "button":format!("{button:?}"), "bound":bound});
+    }
+    if plan.creation_pointer.is_some_and(|(target, _)| target != button || !bound
+        || plan.proof["edit"]["save_bound"]["revision"] != observed.revision)
+    {
+        return Err("保存手势期间场景、顶栏目标或修订已变化".into());
+    }
+    if bound && click_creation(world, plan, Some(button), MouseButton::Left) {
+        plan.proof["edit"]["save_release_ms"] = json!(plan.since.elapsed().as_millis());
+        plan.proof["edit"][key] = edit_state(observed, record);
+        let runtime = author::cube_save::cube_state(world, scene, record).runtime_revision;
+        plan.go(Step::CheckMove { revision: observed.revision,
+            ticket: observed.save_ticket.wrapping_add(1), runtime });
+    }
+    Ok(())
+}
+
+/// 删完副本不重启，继续使用当前原图的树行、数值框和顶栏。每个手势只送一次，
+/// 先看到该对象和历史确已变化，再提交下一步。重开只核对，不能重放原作者输入。
+fn edit_source(world: &mut World, plan: &mut Plan, observed: &author::Observation) -> Result<(), String> {
+    let parent = plan.scenes.is_some();
+    let scene = plan.scenes.as_ref().map(|pair| &pair.parent).or(plan.child.as_ref())
+        .cloned().ok_or("缺少本轮续作场景身份")?;
+    if observed.current.as_ref() != Some(&scene) || !standalone::preview_ready_for(world, scene.as_str()) {
+        return Ok(());
+    }
+    let record = author::cube_save::draft_record(world, &scene).ok_or("原图不再只有本轮立方体")?;
+    let state = edit_state(observed, &record);
+    plan.proof["last_edit_state"] = state.clone();
+    match plan.step {
+        Step::EditSource => {
+            let before = &plan.proof["source_before"];
+            if record.translation != [0., 1., 0.] || observed.dirty || observed.redo_len != 0
+                || before["undo"] != observed.undo_len || before["record"] != state["record"]
+            {
+                return Err("原图未保留保存并复制时的摆放和历史".into());
+            }
+            let tab = text_button(world, "场景树");
+            if observed.tree_visible || click_creation(world, plan, tab, MouseButton::Left) {
+                plan.save_before = observed.save_sequence;
+                plan.proof["edit"]["start"] = state;
+                plan.go(Step::SelectPlacement);
+            }
+        }
+        Step::SelectPlacement if observed.tree_visible => {
+            let row = author::placement_tree_view(world, &scene, &record.id)?.map(|view| view.row);
+            if click_creation(world, plan, row, MouseButton::Left) {
+                plan.go(Step::FocusX);
+            }
+        }
+        Step::FocusX => {
+            let Some(field) = author::translation_x_input(world, &scene, &record.id)? else { return Ok(()) };
+            if standalone::validation_fixture::numeric_displayed(world, field, 0.)
+                && click_creation(world, plan, Some(field), MouseButton::Left)
+            {
+                plan.go(Step::EnterX(field));
+            }
+        }
+        Step::EnterX(field) => {
+            if author::translation_x_input(world, &scene, &record.id)? == Some(field)
+                && author::type_numeric(world, Some(field), "2")?
+            {
+                plan.go(Step::UndoMove);
+            }
+        }
+        Step::UndoMove | Step::RedoMove | Step::SaveMove => {
+            let redo = plan.step == Step::RedoMove;
+            let before = &plan.proof["edit"]["start"];
+            let mut expected = before["record"].clone();
+            if !redo { expected["translation"][0] = json!(2.0); }
+            if state["record"] != expected { return Ok(()); }
+            let history = before["undo"].as_u64().ok_or("缺少原图历史起点")? as usize;
+            if observed.undo_len != history + usize::from(!redo) || observed.redo_len != usize::from(redo)
+                || observed.save_sequence != plan.save_before || !redo && !observed.dirty
+            {
+                return Err(format!("移动、撤销或重做没有落成同一笔原图编辑：{state}"));
+            }
+            if plan.step == Step::SaveMove {
+                return save_edited_cube(world, plan, observed, &scene, &record, "redone");
+            }
+            let action = author::history_button(world, redo)?;
+            if click_creation(world, plan, action, MouseButton::Left) {
+                let (key, next) = if redo { ("undone", Step::SaveMove) } else { ("moved", Step::RedoMove) };
+                plan.proof["edit"][key] = state;
+                plan.go(next);
+            }
+        }
+        Step::CheckMove { .. } | Step::CheckReopened => {
+            let cube = author::cube_save::cube_state(world, &scene, &record);
+            plan.proof["last_cube"] = cube.details.clone();
+            if let Step::CheckMove { revision, ticket, runtime } = plan.step {
+                if observed.save_sequence == plan.save_before || observed.dirty { return Ok(()); }
+                let Some(files) = author::scene_save_files(world, scene.as_str(), revision, ticket, None)?
+                    else { return Ok(()) };
+                if observed.save_sequence != plan.save_before.wrapping_add(1) || files.is_empty()
+                    || files.iter().any(|file| file["state"] != "Written")
+                    || plan.proof["edit"][if parent { "created" } else { "redone" }]["record"] != state["record"]
+                {
+                    return Err(format!("原图本次保存序号、文件回执或摆放不符：{files:?}"));
+                }
+                plan.proof["edit"]["save_files"] = json!(files);
+                if cube.runtime_revision <= runtime { return Ok(()); }
+            } else if observed.undo_len != 0 || observed.redo_len != 0 || observed.save_sequence != 0 || observed.dirty {
+                return Err("新进程重开不应带入旧进程的历史、保存序号或草稿".into());
+            }
+            if !cube.runtime_ready || cube.placement_count != 1 || !cube.visible_formal || cube.visible_preview {
+                return Ok(());
+            }
+            let mut roots = world.query::<(&feathrise_scene::ScenePlacementInstance, &Transform)>();
+            let mut active = roots.iter(world).filter(|(instance, _)| instance.scene_id() == &scene && instance.is_active());
+            let Some((instance, transform)) = active.next() else { return Ok(()) };
+            if active.next().is_some() || !instance.matches_record(&scene, &record)
+                || record.translation != (if parent { [-3., 1., 0.] } else { [2., 1., 0.] })
+                || transform.translation.to_array() != record.translation
+            {
+                return Err("续作立方体的正式实例、实际姿态与保存的坐标不符".into());
+            }
+            if parent {
+                if !has_reference(observed, plan.scenes()) {
+                    return Err("父图续作后原有副本引用缺失".into());
+                }
+                plan.proof["parent_cube"] = cube.details;
+                plan.go(Step::ShowTree);
+                return Ok(());
+            }
+            let name = if plan.reopen { cube::SOURCE_REOPENED } else { cube::SOURCE_SAVED };
+            if plan.source_capture.poll(world, &record, &plan.directory, name, &mut plan.proof)? {
+                if plan.reopen { plan.proof["reopened"] = cube.details; }
+                else { plan.proof["edit"]["saved"] = cube.details; }
                 plan.finish(None);
             }
         }
@@ -878,7 +1207,9 @@ fn capture_named(world: &mut World, plan: &mut Plan, name: &str) -> Result<Optio
             Err(async_channel::TryRecvError::Closed) => Err("场景格式截图没有GPU回执".into()),
         };
     }
-    if plan.since.elapsed() < Duration::from_millis(300) {
+    if !matches!(name, "delete-cancel" | "delete-confirm" | "delete-waiting")
+        && plan.since.elapsed() < Duration::from_millis(300)
+    {
         return Ok(None);
     }
     let path = plan.directory.join(format!("{name}.png"));

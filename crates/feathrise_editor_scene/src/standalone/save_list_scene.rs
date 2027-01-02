@@ -16,12 +16,17 @@ const ID: &str = "f1-linked";
 const MAIN: &str = "scenes/M1-SAMPLE/scene.glb";
 const POSITION: [f32; 3] = [-4., 1., 0.];
 
+pub(super) fn save_button_binding(world: &mut World) -> Option<(Entity, bool)> {
+    let button = super::scene_format_validation::action_button(world, crate::types::EditorAction::Save)?;
+    Some((button, crate::ui::asset_preview::documents::validation::bound_to_scene(world, button)))
+}
+
 pub fn save_button(world: &mut World) -> Result<Option<Entity>, String> {
-    let button = super::scene_format_validation::action_button(world, crate::types::EditorAction::Save);
-    if button.is_some_and(|entity| !crate::ui::asset_preview::documents::validation::bound_to_scene(world, entity)) {
+    let Some((button, bound)) = save_button_binding(world) else { return Ok(None) };
+    if !bound {
         return Err("保存清单指向场景，但顶栏保存按钮没有绑定该场景的当前修订".into());
     }
-    Ok(button)
+    Ok(Some(button))
 }
 
 /// 宿主核验工程归属后，在后台装入一份具有单个网格的原标准 GLB。

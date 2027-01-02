@@ -223,12 +223,8 @@ fn check_root_fields(json: &Value) -> Result<(), String> {
         }
     }
     if let Some(extras) = json.get("extras") {
-        for key in extras.as_object().ok_or("无法核对 GLB 根 /extras 的资源引用")?.keys() {
-            match key.as_str() {
-                crate::data::bone_collections::KEY => GlbStructure::check_bone_collection_indices(json)?,
-                "feathriseRig" => { crate::data::RigDefinition::decode(json)?; }
-                _ => return Err(format!("无法核对 GLB 根 /extras/{key} 的资源引用")),
-            }
+        for (key, value) in extras.as_object().ok_or("无法核对 GLB 根 /extras 的资源引用")? {
+            check_root_extra(json, key, value)?;
         }
     }
     Ok(())

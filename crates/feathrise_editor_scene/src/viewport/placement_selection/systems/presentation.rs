@@ -4,6 +4,7 @@ use bevy::prelude::*; // ECS、Mesh3d、Transform、UI与Gizmo类型。
 use feathrise_scene::{MeshLodInspection, ScenePlacementRuntimePhase, ScenePlacementRuntimeStatus};
 
 use feathrise_editor_ui::localization::EditorLocale;
+use feathrise_editor_animation_model::preview::PreviewRuntime;
 use crate::ui::gltf_browser::{asset_file_name, content::localized};
 use super::super::{
     PlacementMeshResolution,
@@ -14,6 +15,7 @@ use crate::authoring::EditorAuthoringSession; // 当前草稿决定选择所属�
 use crate::resources::{SceneEditorState, SceneEditorViewportState}; // 双击只调整现有编辑相机会话态。
 use crate::types::EditorTool; // 候选悬停仅在选择模式影响辅助表现。
 use crate::ui::gltf_browser::EditorGltfBrowserState; // 读取右栏公开稳定网格选择。
+use crate::ui::asset_preview::{animation::AnimatedPlacement, gltf_tree::TreeView};
 use crate::viewport::selection_outline::{SelectionMeshes, Unavailable};
 use crate::viewport::content_selection::LayerCandidateState; // 预览身份来自统一候选，不回写Outliner。
 
@@ -31,6 +33,33 @@ fn placement_generation_settled(
         ) // 没有当前场景状态时，唯一活动根本身就是可采用的完整空间证据。
 }
 
+/// 只认当前场景实例已发布的动画表面。沿用描边预算，图元缺失、换代或被重挂时不展示半个节点。
+fn animated_surfaces<'a>(
+    identity: &SelectedPlacementMeshIdentity, browser: &EditorGltfBrowserState, tree: &TreeView,
+    animation: &'a AnimatedPlacement, runtime: &PreviewRuntime,
+    surfaces: &feathrise_editor_animation_model::surface::SurfaceIdentity,
+) -> Option<impl Iterator<Item = Entity> + 'a> {
+    let target = tree.media.as_ref()?.scene_animation.as_ref()?;
+    if target.scene != identity.scene_id || target.instance != identity.placement_id
+        || tree.workspace.as_ref()?.active_tab != feathrise_editor_core::PresetWorkspaceTab::Scene
+    { return None; }
+    let bank = animation.displayed_bank(target.root)?;
+    let editor = tree.animation.as_ref()?;
+    let preview = tree.preview.as_ref()?;
+    let binding = tree.binding.as_ref()?;
+    if binding.identity.as_ref()?.embedded_generation != Some(preview.model.as_ref()?.generation)
+        || !runtime.model_pose_published(editor, preview, binding) { return None; }
+    let (node, count) = browser.animated_node_outline(target, editor)?;
+    if !(1..=super::super::MAX_SELECTED_PRIMITIVES).contains(&count) { return None; }
+    let owner = bank.nodes.get(&node)?;
+    let entries = bank.primitives.range((node, 0)..=(node, usize::MAX));
+    let indices = entries.clone().map(|(&(_, index), &entity)| {
+        let source = surfaces.resolve(entity)?;
+        (source.node == *owner && source.node_index == node && source.index == index).then_some(index)
+    });
+    indices.eq((0..count).map(Some)).then_some(entries.map(|(_, &entity)| entity))
+}
+
 /// 选择诊断移入底栏，与取景请求共用同一份解析结论。路径和源 ID 在检查器查看。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn sync_selected_placement_viewport(
@@ -42,7 +71,9 @@ pub(crate) fn sync_selected_placement_viewport(
     mut selection: ResMut<SelectedPlacementViewportState>,
     viewport: Option<ResMut<SceneEditorViewportState>>,
     meshes: SelectionMeshes,
-    animation: crate::ui::asset_preview::animation::AnimatedPlacement,
+    animation: AnimatedPlacement,
+    tree: TreeView,
+    pose: Option<Res<PreviewRuntime>>,
     surfaces: feathrise_editor_animation_model::surface::SurfaceIdentity,
     lod_inspection: Option<Res<MeshLodInspection>>,
     locale: Option<Res<EditorLocale>>,
@@ -75,7 +106,8 @@ pub(crate) fn sync_selected_placement_viewport(
     // 取景回执与实际高亮共享同一次可见表面检查。LOD 检查时只画范围，避免叠在三角线上。
     let state = &mut *selection;
     state.outline_sources.clear();
-    let result = if state.resolved_identity.as_ref() == Some(&info.identity)
+    let frame_only = lod_inspection.is_some_and(|inspection| inspection.request.is_some());
+    let result = if info.valid && state.resolved_identity.as_ref() == Some(&info.identity)
         && state.resolution == PlacementMeshResolution::Ready && !state.source_entities.is_empty()
     {
         // 原图元仍是作者事务的身份。只有高亮和取景按节点、图元号换用当前帧的可见表面。
@@ -89,14 +121,23 @@ pub(crate) fn sync_selected_placement_viewport(
         meshes.project(
             visible,
             (!info.identity.whole_instance).then_some(info.identity.mesh_name.as_str()),
-            lod_inspection.is_some_and(|inspection| inspection.request.is_some()),
+            frame_only,
             &mut state.outline_sources,
         )
+    } else if !info.valid && !previewing && state.resolution == PlacementMeshResolution::Invalid
+        && state.resolved_identity.as_ref() == Some(&info.identity)
+        && let Some(pose) = pose.as_deref()
+        && let Some(visible) = animated_surfaces(&info.identity, &browser, &tree, &animation, pose, &surfaces)
+    {
+        // 只发布轮廓或包围框，不能把动画替身写进场景的原图元、定位或编辑凭据。
+        meshes.project(visible, Some(&info.identity.mesh_name), frame_only, &mut state.outline_sources)
     } else { Err(Unavailable::Invalid) };
     let frame = result.ok().flatten();
     state.frame = frame;
 
-    let status = if !info.valid {
+    let status = if !info.valid && (frame.is_some() || !state.outline_sources.is_empty()) {
+        label("已高亮", "Highlighted")
+    } else if !info.valid {
         label("引用无效，无法高亮", "Invalid reference, cannot highlight")
     } else {
         match &selection.resolution {

@@ -87,6 +87,24 @@ fn asset_controls_ready(world: &World, controls: Controls, values: (bool, bool))
         && [controls.smooth, controls.flat, controls.triangles].into_iter().all(|id| world.get::<InteractionDisabled>(id).is_none())
 }
 
+// 切回场景后标题先更新，数值框还要消费换绑消息。两框都属于当前片段且已显示原帧位才取图。
+fn scene_frames_ready(world: &mut World) -> bool {
+    use crate::standalone::validation_fixture::numeric_displayed;
+    use feathrise_editor_animation::{AnimationNumericField, AnimationNumericInput};
+    use feathrise_editor_animation_model::assembly::SceneTimelineHost;
+    let host = world.resource::<SceneTimelineHost>();
+    if !host.open || host.identity.is_none() || !current_scene_timeline(world) || !at_frame(world, PEAK_FRAME) {
+        return false;
+    }
+    let binding = host.button_binding();
+    [(SceneMotionField::Frame, PEAK_FRAME), (SceneMotionField::EndFrame, END_FRAME)].into_iter().all(|(slot, expected)| {
+        let Some(root) = field(world, slot) else { return false; };
+        world.get::<AnimationNumericInput>(root).is_some_and(|input|
+            input.field == AnimationNumericField::Range(slot) && input.binding == binding)
+            && numeric_displayed(world, root, expected)
+    })
+}
+
 fn asset_tab(world: &mut World) -> Option<Entity> {
     world.query_filtered::<(Entity, &GlbContentDropTarget, &ComputedNode, &InheritedVisibility), With<WorkspaceTabButton>>()
         .iter(world).find_map(|(entity, target, node, visible)|
@@ -238,7 +256,10 @@ impl Check {
                 if world.get::<InteractionDisabled>(found.collision).is_some() || !selected_colors(world, found, scene_before) { return Ok(false); }
                 self.step = CaptureScene;
             }
-            CaptureScene => if self.capture(world, run, "scene-config-preview.png")? { self.step = SceneInput; },
+            CaptureScene => {
+                if !self.screenshot_pending && !scene_frames_ready(world) { return Ok(false); }
+                if self.capture(world, run, "scene-config-preview.png")? { self.step = SceneInput; }
+            }
             SceneInput => {
                 if asset_values(world) != asset_changed { return Err("场景预览设置改变了 GLB 的显示设置".into()); }
                 let found = self.controls.ok_or("缺少公共预览控件")?;

@@ -27,6 +27,19 @@ pub(super) fn active(cancel: &AtomicBool) -> Result<(), String> {
     if cancel.load(Ordering::Acquire) { Err("GLB 资源操作已取消".into()) } else { Ok(()) }
 }
 
+/// 清理资源和蒙皮重分片共用根 extras 的引用检查。场景外层目录仅按名称关联，
+/// 不含 GLB 序号。只接受约定的两种字符串结构，不能按字段前缀放行私有引用。
+pub(super) fn check_root_extra(json: &Value, key: &str, value: &Value) -> Result<(), String> {
+    match key {
+        crate::data::bone_collections::KEY => GlbStructure::check_bone_collection_indices(json)?,
+        "feathriseRig" => { crate::data::RigDefinition::decode(json)?; }
+        "feathrise_object_folders" if value.as_array().is_some_and(|v| v.iter().all(Value::is_string)) => {}
+        "feathrise_object_folder_parents" if value.as_object().is_some_and(|v| v.values().all(Value::is_string)) => {}
+        _ => return Err(format!("无法核对 GLB 根 /extras/{key} 的资源引用")),
+    }
+    Ok(())
+}
+
 impl GlbStructure {
     fn private_chunks(&self) -> impl Iterator<Item = (usize, &Chunk)> {
         self.chunks.iter().enumerate().filter(|(_, c)| !matches!(c.kind, JSON_CHUNK | BIN_CHUNK))

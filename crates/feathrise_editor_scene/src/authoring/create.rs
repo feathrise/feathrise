@@ -199,7 +199,7 @@ pub(crate) fn poll_scene_creation(
             ); // 创建结果不能只停留在选中态，必须登记等待清单就绪的正式切换场景请求。
             form.close(&mut editor);
             assets.current_folder = created.folder;
-            assets.requested_revision = assets.requested_revision.wrapping_add(1);
+            assets.refresh_in_background();
             if let Some(target) = task.feedback_target.take() {
                 editor.record_operation_result(
                     EditorStatusOperation::SceneCreate,
@@ -214,7 +214,7 @@ pub(crate) fn poll_scene_creation(
                 &copied.scene_id, copied.folder_snapshot.as_ref());
             // 复制只登记并选中副本，当前作者文档、视口和草稿继续由原会话持有。
             form.close(&mut editor);
-            assets.requested_revision = assets.requested_revision.wrapping_add(1);
+            assets.refresh_in_background();
             editor.status = format!("场景“{}”已复制，可在场景列表打开副本", copied.display_name);
             if let Some(target) = task.feedback_target.take() {
                 editor.record_operation_result(EditorStatusOperation::SceneCopy, &target, EditorStatusKind::Success);

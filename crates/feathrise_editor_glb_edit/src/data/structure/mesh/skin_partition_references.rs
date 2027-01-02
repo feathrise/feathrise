@@ -1,7 +1,7 @@
 //! 核对外部扩展没有借用将被重新分片的节点或资源，不能只信任自身摘要。
 
-use super::{GlbSkinParts, GlbStructure, active, index_value, list};
-use crate::data::bone_collections::KEY as BONE_COLLECTIONS;
+use super::{GlbSkinParts, active, index_value, list};
+use crate::data::structure::transfer::check_root_extra;
 use feathrise_scene_content::{SCENE_MOTION_MATERIAL_TRACKS_EXTRA as TRACKS, SceneMotionMaterialTrack, humanoid::retarget, rig::RigDefinition};
 use serde::Deserialize;
 use serde_json::Value;
@@ -83,13 +83,10 @@ fn opaque_extra_field<'a>(extras: &'a Value, location: Location, json: &Value,
         Value::Object(fields) => fields.iter().find_map(|(key, value)| {
             // 上游已排除派生片兼作蒙皮关节或携带手工骨标记。仅有效顶层集合可证明只引用保留的关节。
             let safe = match (location, key.as_str()) {
-                (Location::Root, BONE_COLLECTIONS) => GlbStructure::check_bone_collection_indices(json).is_ok(),
+                (Location::Root, key) => check_root_extra(json, key, value).is_ok(),
                 // 方案只保存骨名。约束和碰撞体保存节点编号，另由 check_external_references 核对退役片引用。
                 (Location::Asset, retarget::MAPPINGS_KEY) => value.as_object().is_some_and(|entries|
                     entries.keys().all(|key| retarget::humanoid_profile(value, key).is_ok())),
-                (Location::Root, "feathriseRig") => RigDefinition::decode(json).is_ok(),
-                (Location::Root, "feathrise_object_folders") => value.as_array().is_some_and(|v| v.iter().all(Value::is_string)),
-                (Location::Root, "feathrise_object_folder_parents") => value.as_object().is_some_and(|v| v.values().all(Value::is_string)),
                 (Location::Owner("nodes"), "feathrise_id" | "feathrise_scene_id" | "feathrise_geometry_hash") => value.is_string(),
                 (Location::Owner("nodes"), "feathrise_scene_version") => value.as_u64().is_some(),
                 (Location::Owner("nodes"), "feathrise_folder") => value.is_boolean(),

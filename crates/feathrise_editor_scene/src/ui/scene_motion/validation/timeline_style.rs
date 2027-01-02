@@ -90,7 +90,6 @@ fn operation_gaps(world: &mut World, panel: Entity) -> Result<Vec<f32>, String> 
         let [a, b] = [pair[0], pair[1]];
         let gap = b.min.x - a.max.x;
         let spaced = match buttons[i + 1] {
-            PreviousKey => near(gap, 9.0),
             Fit => gap >= 8.0,
             _ => near(gap, 4.0),
         };

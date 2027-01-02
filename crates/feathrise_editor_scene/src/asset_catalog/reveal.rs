@@ -123,6 +123,9 @@ pub(super) fn adopt_asset_scan(
     let contents = match completed.result {
         Ok(contents) => contents, // 背景结果完整，仍需常数次验证目标索引。
         Err(error) => {
+            if catalog.reveal.is_none() && catalog.adopted_folder.as_ref().is_none_or(|path| path == &completed.request.folder) {
+                catalog.failed_refresh = Some(catalog.applied_revision);
+            }
             editor.status = if catalog.reveal.take().is_some() {
                 format!("资产定位失败：{error}") // 原选择、目录与预览继续保留。
             } else {
@@ -160,6 +163,11 @@ pub(super) fn adopt_asset_scan(
     } else {
         None // 普通浏览没有新的定位滚动意图。
     };
+    // 旧错误仍在底栏时才用本次成功结果替换它。不能恢复已经被用户新操作取代的提示。
+    let recovered = catalog.failed_refresh.take().is_some_and(|failed| {
+        catalog.feedback.as_ref().is_some_and(|last| last.revision == failed
+            && last.result.as_ref().is_err_and(|message| message == &editor.status))
+    });
     catalog.feedback = Some(super::types::AssetCatalogFeedback {
         revision: completed.request.revision,
         result: Ok(()),
@@ -195,7 +203,7 @@ pub(super) fn adopt_asset_scan(
             "已定位 assets/{}；已选中文件并在右侧显示属性与预览",
             reveal.reference
         ); // 子资产标签仍供作者核对。
-    } else {
+    } else if catalog.background_revision != Some(catalog.applied_revision) || recovered {
         editor.status = format!(
             "资产目录 assets/{}：{}项",
             catalog.current_folder,

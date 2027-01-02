@@ -15,6 +15,7 @@ use bevy::window::PrimaryWindow;
 use feathrise_editor_core::EditorSettings;
 use feathrise_editor_core::EditorKeyBinding;
 use feathrise_editor_core::EditorShortcutAction;
+use feathrise_editor_core::{PresetWorkspaceState, PresetWorkspaceTab};
 use feathrise_editor_ui::localization::EditorLocale;
 use std::time::Duration;
 
@@ -89,7 +90,7 @@ fn advance(app: &mut App, millis: u64) {
     app.update();
 }
 
-fn text(app: &mut App, kind: TooltipText) -> String {
+pub(super) fn text(app: &mut App, kind: TooltipText) -> String {
     let world = app.world_mut();
     world
         .query::<(&TooltipText, &Text)>()
@@ -306,6 +307,55 @@ fn tooltip_flips_above_and_keeps_actual_size_inside_narrow_scaled_roots() {
             }
         }
     }
+}
+
+/// 单测和离屏悬停共用真实的文档与预设资格，不直接填充提示内容。
+pub(super) fn save_tabs(app: &mut App) -> PresetWorkspaceTab {
+    use feathrise_editor_documents_model::session::{DocumentState, history::fixture_document, types::ViewMode};
+    use feathrise_editor_surface_model::{SurfacePresetEditorState, types::{SurfaceDraft, SurfaceDraftMode}};
+    let mut doc = fixture_document("{}");
+    doc.path = "test.animation_controller.json".into();
+    doc.disk.path = doc.path.clone().into();
+    doc.mode = ViewMode::Preview;
+    app.init_resource::<PresetWorkspaceState>().insert_resource(DocumentState {
+        active: Some(doc.path.clone()), documents: vec![doc], visible: true, central_active: true, ..default()
+    });
+    let descriptor = serde_json::from_value(serde_json::json!({
+        "id":"test-surface", "label":"地表", "base_color_srgba":[1.,1.,1.,1.],
+        "tile_meters":2., "normal_strength":1., "height_blend_strength":0.2,
+        "perceptual_roughness":0.7, "metallic":0.
+    })).unwrap();
+    let mut surface = SurfacePresetEditorState::default();
+    let id = surface.open_draft(SurfaceDraft::new(SurfaceDraftMode::Create, descriptor));
+    app.insert_resource(surface);
+    PresetWorkspaceTab::Surface(id)
+}
+
+#[test]
+fn save_tooltip_follows_the_current_tab_and_language() {
+    let (mut app, _, target) = app();
+    let surface = save_tabs(&mut app);
+    app.world_mut().entity_mut(target).insert(EditorTooltipTarget(TooltipAction::Editor(EditorAction::Save)));
+    advance(&mut app, 0);
+    advance(&mut app, 360);
+    assert_eq!(text(&mut app, TooltipText::Title), "保存场景 · Ctrl+S");
+    app.world_mut().resource_mut::<PresetWorkspaceState>().activate(PresetWorkspaceTab::Document);
+    advance(&mut app, 16);
+    assert_eq!(text(&mut app, TooltipText::Title), "保存当前 · Ctrl+S");
+    assert!(text(&mut app, TooltipText::Reason).contains("文档没有未保存改动"));
+    app.insert_resource(EditorLocale::English);
+    advance(&mut app, 16);
+    assert_eq!(text(&mut app, TooltipText::Title), "Save current · Ctrl+S");
+    assert_eq!(text(&mut app, TooltipText::Description), "Save changes to the current document.");
+    assert!(text(&mut app, TooltipText::Reason).contains("No unsaved changes in this document"));
+    app.world_mut().resource_mut::<PresetWorkspaceState>().activate(surface);
+    advance(&mut app, 16);
+    assert_eq!(text(&mut app, TooltipText::Title), "Save current · Ctrl+S");
+    assert!(text(&mut app, TooltipText::Description).contains("surface preset"));
+    assert!(text(&mut app, TooltipText::Reason).is_empty());
+    app.world_mut().resource_mut::<PresetWorkspaceState>().activate(PresetWorkspaceTab::Scene);
+    advance(&mut app, 16);
+    assert_eq!(text(&mut app, TooltipText::Title), "Save Scene · Ctrl+S");
 }
 
 #[test]

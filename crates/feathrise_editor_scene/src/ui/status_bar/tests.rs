@@ -90,6 +90,23 @@ fn pending_scene_deletion_shows_one_task_in_the_confirmed_mode() {
             assert_eq!(state.task, expected);
             assert_eq!(state.task_summary.as_deref(), Some(format!("{} · 1 副本", locale.editor_label(mode.label())).as_str()));
         }
+        // 正式任务接手后也必须保留确认时的删除方式与目标。
+        app.insert_resource(SceneDeletionTask {
+            feedback_target: Some((mode, crate::types::EditorStatusTarget::new(copy.as_str(), "1 副本"))),
+            task: Some(super::feedback_tests::ready_result((1, Err("仅核对任务投影".into())))),
+            ..default()
+        });
+        for locale in [Chinese, English] {
+            app.insert_resource(locale);
+            app.update();
+            let state = app.world().resource::<EditorStatusBarState>();
+            let expected = if locale == Chinese {
+                format!("{} · 正在处理场景“1 副本” [{copy}]", mode.label())
+            } else {
+                format!("{caption} · Processing “1 副本” [{copy}]")
+            };
+            assert_eq!(state.task, expected);
+        }
     }
     // 已受理的文件任务即使关闭浏览窗也会继续，删除短名不能挡住它的进度。
     use crate::ui::file_manager::FileManagerState;

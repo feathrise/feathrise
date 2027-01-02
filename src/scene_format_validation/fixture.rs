@@ -1,8 +1,8 @@
 //! 在独占工作根创建生产空模板，协调两次作者进程与一次真实交付包启动。
 
 use super::{
-    CHILD, COPY, COPY_ENV, CUBE_ENV, ENV, OWNER, PARENT, PURPOSE, WINDOW_REPORT, copy_only,
-    create_dir, cube, cube_only, read_json, write_json_new, write_new,
+    CHILD, COPY, COPY_ENV, CUBE_ENV, DeleteCase, ENV, OWNER, PARENT, PURPOSE, WINDOW_REPORT, copy_only,
+    create_dir, cube, cube_only, read_json, reference_probe, write_json_new, write_new,
 };
 use crate::{
     build_process::{self, BuildControl},
@@ -52,7 +52,8 @@ pub(crate) fn run(target: PathBuf, report: PathBuf) -> Result<(), String> {
 }
 
 fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String> {
-    if super::delete_only() && cube_only() {
+    let deletion = DeleteCase::read()?;
+    if deletion.is_some() && cube_only() {
         return Err("直接删除与立方体专项不能同时启动".into());
     }
     let root = crate::project_template::create_with_control(
@@ -70,7 +71,7 @@ fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String>
     if cube_only() {
         // 立方体和碰撞专项都要展开网格、点选图元，夹具从完整树开始。
         launch["scene_tree"] = json!({"compact":false});
-    } else if !super::delete_only() {
+    } else if !super::delete_only() && !reference_probe() {
         enable_runtime_validation(&project)?;
     }
     write_json_new(&project.context.ensure_launch_settings_file()?, &launch)?;
@@ -82,8 +83,39 @@ fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String>
     if cube_only() {
         return exercise_cube(work, target, &project, proof);
     }
-    if super::delete_only() {
-        proof["scope"] = json!("editor-3d-close-and-delete-copy");
+    if let Some(case) = deletion {
+        proof["scope"] = json!(match case {
+            DeleteCase::Short => "editor-3d-close-and-delete-copy",
+            DeleteCase::Journey => "editor-3d-continue-after-delete",
+            DeleteCase::Cancel => "editor-3d-cancel-and-retry-delete",
+            DeleteCase::Dense => "editor-3d-dense-copy-delete",
+        });
+        if case != DeleteCase::Short {
+            // 自有空模板没有共享模型、贴图或旧回收项。用已有小样本填充，避免空清单冒充保护。
+            let assets = work.join("project/assets");
+            let gltf = assets.join("gltf");
+            let trash = assets.join("scenes").join(".trash").join("SCENE-previous-1");
+            for dir in [&gltf, &trash] {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                if dir.canonicalize().map_err(|e| e.to_string())? != *dir {
+                    return Err("共享或回收夹具目录不在独占资产根内".into());
+                }
+            }
+            // 启动作者之前保留三件原样，不能把首次加载或复制后的现场当作初始依据。
+            let mut seeded = std::collections::BTreeMap::new();
+            for (file, bytes) in [
+                (gltf.join("probe.glb"), include_bytes!("../../tests/fixtures/scene/probe.glb").as_slice()),
+                (gltf.join("albedo.png"), include_bytes!("../../tests/fixtures/scene/albedo.png").as_slice()),
+                (trash.join("keep.txt"), project.id.as_bytes()),
+            ] {
+                write_new(&file, bytes)?;
+                let name = file.strip_prefix(&assets).map_err(|e| e.to_string())?;
+                seeded.insert(name.to_owned(), crate::build_artifacts::hash_file(&file, &BuildControl::default())?);
+            }
+            proof["seed_shared"] = json!(seeded);
+        }
+    } else if reference_probe() {
+        proof["scope"] = json!("editor-3d-protect-referenced-copy-and-continue");
     } else if copy_only() {
         proof["scope"] = json!("editor-3d-independent-scene-copy");
     }
@@ -93,22 +125,8 @@ fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String>
         }
         Err(error)
     })?;
-    if super::delete_only() {
-        // 本轮只验关闭副本与删除，退出后用磁盘实物复核目录，不启动导出和试玩。
-        let assets = &project.context.asset_roots[0];
-        let author = &proof["author"];
-        let source = serde_json::from_value(author["copy"]["source"].clone()).map_err(|e| e.to_string())?;
-        let after = deletion_snapshot(assets, &source, None)?;
-        let before = &author["before"];
-        let removed = assets.join(before["copy"]["folder"].as_str().ok_or("删除前缺少副本目录")?);
-        if before["copy"]["id"] != author["copy"]["destination"]
-            || before["source"] != after["source"] || before["files"] != after["files"]
-            || !matches!(fs::symlink_metadata(&removed), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
-        {
-            return Err("直接删除后源场景登记或文件改变，或副本目录仍在".into());
-        }
-        proof["disk"] = after;
-        return Ok(());
+    if let Some(case) = deletion {
+        return verify_deletion(work, target, &project, case, proof);
     }
     let (scenes, saved) = verify_saved(&project)?;
     if proof["author"]["startup_save_completed"] != true
@@ -122,23 +140,109 @@ fn exercise(work: &Path, target: &Path, proof: &mut Value) -> Result<(), String>
         return Err("真实作者窗口缺少创建后内容与启动场景的保存回执".into());
     }
     proof["disk"] = saved.clone();
+    // 在第二个进程启动前冻结全部资产，包括作者回执内已经允许写回的传送点等附属件。
+    if reference_probe() {
+        proof["before_reopen"] = json!(crate::embedded_viewport::validation::code_iteration_asset_hashes(&project.root)?);
+    }
     proof["reopen"] = run_editor(work, target, &project, "reopen", 3300)?;
-    let preview_result = &proof["reopen"]["preview"];
-    let preview_verified = if copy_only() {
-        preview_result["snapshot_adopted"] == true
-    } else {
-        preview_result["playing"] == true
-    };
     if proof["reopen"]["pid"] == proof["author"]["pid"]
         || proof["reopen"]["parent_scene_id"] != json!(scenes.parent)
         || proof["reopen"]["child_scene_id"] != json!(scenes.child)
-        || preview_result["scene_id"] != json!(scenes.parent)
-        || !preview_verified
         || verify_saved(&project)?.1 != saved
     {
-        return Err("重开或预览未核对同一份已保存的场景身份".into());
+        return Err("重开未核对同一份已保存的场景身份".into());
+    }
+    if reference_probe() {
+        return verify_refusal(&project, &scenes, proof);
+    }
+    let preview = &proof["reopen"]["preview"];
+    if preview["scene_id"] != json!(scenes.parent)
+        || preview[if copy_only() { "snapshot_adopted" } else { "playing" }] != true
+    {
+        return Err("预览未核对同一份已保存的场景身份".into());
     }
     proof["delivery"] = run_delivery(work, &project, &scenes, &proof["reopen"]["export"])?;
+    Ok(())
+}
+
+/// 逐项核对拒删前后的原盘。续作仅能改写父图本次回执列出的文件，随后独立重开。
+fn verify_refusal(project: &Project, scenes: &ScenePair, proof: &Value) -> Result<(), String> {
+    let author = &proof["author"];
+    let parent = json!(scenes.parent);
+    let copy = json!(scenes.child);
+    let record = &proof["disk"]["parent_record"];
+    if author["refused"]["ticket"] != 1 || author["refused"]["parent"] != parent
+        || author["refused"]["target"] != copy || author["copy"]["destination"] != copy
+        || author["selected"] != copy || author["confirmed"]["confirmation"] != copy
+        || author["confirmed"]["active"] != parent || author["confirmed"]["copy_open"] != false
+        || author["before"] != author["after_refusal"] || author["edit"]["created"]["record"] != *record
+        || author["parent_cube"]["draft_record"] != *record || proof["reopen"]["parent_cube"]["draft_record"] != *record
+    {
+        return Err("引用拒删的目标、父图续作或独立重开记录不一致".into());
+    }
+    let mut before: std::collections::BTreeMap<PathBuf, String> =
+        serde_json::from_value(author["before"].clone()).map_err(|e| e.to_string())?;
+    let mut after = crate::embedded_viewport::validation::code_iteration_asset_hashes(&project.root)?;
+    if proof["before_reopen"] != json!(after) { return Err("重开改变了已保存的工程资产".into()); }
+    for file in author["edit"]["save_files"].as_array().ok_or("缺少父图续作文件回执")? {
+        let relative = Path::new(file["target"].as_str().ok_or("父图回执没有目标文件")?)
+            .strip_prefix(&project.context.asset_roots[0]).map_err(|e| e.to_string())?;
+        if !relative.starts_with(Path::new("scenes").join(PARENT)) || after.remove(relative).is_none() {
+            return Err(format!("父图续作越界或回执未落盘：{}", relative.display()));
+        }
+        before.remove(relative);
+    }
+    if before != after { return Err("父图续作或重开改写了本次保存范围之外的资产".into()); }
+    Ok(())
+}
+
+fn verify_deletion(work: &Path, target: &Path, project: &Project, case: DeleteCase, proof: &mut Value) -> Result<(), String> {
+    let assets = &project.context.asset_roots[0];
+    let source: SceneId = serde_json::from_value(proof["author"]["copy"]["source"].clone()).map_err(|e| e.to_string())?;
+    proof["disk"] = deletion_snapshot(assets, &source, None)?;
+    let author = &proof["author"];
+    let before = &author["before"];
+    let disk = &proof["disk"];
+    let deleted = if case == DeleteCase::Short { disk } else { &author["after_delete"] };
+    if before["copy"]["id"] != author["copy"]["destination"]
+        || author["selected"] != before["copy"]["id"] || author["deleted"]["ticket"] != 1
+        || author["deleted"]["remaining"] != json!(source)
+        || before["source"] != deleted["source"] || before["files"] != deleted["files"]
+        || before["shared"] != deleted["shared"] || !deleted["copy"].is_null()
+        || case == DeleteCase::Cancel && author["cancelled"] != *before
+    {
+        return Err("本轮直接删除的选择、回执或文件范围与原图和副本不符".into());
+    }
+    if case == DeleteCase::Short { return Ok(()); }
+    let seeded = proof["seed_shared"].as_object().ok_or("缺少本轮共享和回收项原件清单")?;
+    if seeded.len() != 3 || seeded.iter().any(|(name, original)| before["shared"].get(name) != Some(original)) {
+        return Err("首次加载或复制时共享模型、贴图或旧回收项已改变".into());
+    }
+    // 修改 X 后只允许原图的正式 GLB 内容改变。目录、共享资产、旧回收项及所有旁文件继续逐件比较。
+    let mut expected = deleted.clone();
+    expected["files"]["scene.glb"] = disk["files"]["scene.glb"].clone();
+    expected["record"]["translation"][0] = json!(2.0);
+    if disk != &expected || deleted["files"]["scene.glb"] == disk["files"]["scene.glb"]
+        || author["edit"]["saved"]["draft_record"] != disk["record"]
+    {
+        return Err("原图保存未精确写入本次位置编辑，或误改了其他数据".into());
+    }
+    proof["reopen"] = run_editor(work, target, project, "reopen", 600).or_else(|error| {
+        if let Ok(window) = read_json(&work.join("reopen").join(WINDOW_REPORT)) {
+            proof["reopen"] = window;
+        }
+        Err(error)
+    })?;
+    if proof["reopen"]["pid"] == proof["author"]["pid"]
+        || proof["reopen"]["reopened"]["scene_id"] != json!(source)
+        || proof["reopen"]["reopened"]["draft_record"] != proof["disk"]["record"]
+        || deletion_snapshot(assets, &source, None)? != proof["disk"]
+    {
+        return Err("新进程未恢复已编辑原图，或重开改写了本轮资产".into());
+    }
+    if case == DeleteCase::Dense && (proof["author"]["retirement_at_confirm"] != true || proof["author"]["wait_observed"] != true) {
+        return Err("时机未命中：确认时副本未在退役或删除任务未进入真实等待".into());
+    }
     Ok(())
 }
 
@@ -223,7 +327,7 @@ fn read_asset<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, String> 
         .map_err(|error| format!("读取场景文件 {} 失败：{error}", path.display()))
 }
 
-/// 关闭前在后台冻结原图，作者退出后从磁盘重算。大场景也只逐文件流式读取。
+/// 关闭前、取消后、删除后及重开后采用同一份清单。共享目录和既有回收项不能随副本消失。
 pub(super) fn deletion_snapshot(assets: &Path, source: &SceneId, copy: Option<&SceneId>) -> Result<Value, String> {
     use std::os::windows::fs::MetadataExt;
 
@@ -248,8 +352,16 @@ pub(super) fn deletion_snapshot(assets: &Path, source: &SceneId, copy: Option<&S
         return Err("直接删除专项的原图、副本身份或目录范围不符".into());
     }
     let root = assets.join(&source.folder);
-    let mut pending = vec![root.clone()];
+    let copy_root = assets.join(format!("scenes/{COPY}"));
+    if source.folder != format!("scenes/{CHILD}") || copy.is_some_and(|c| assets.join(&c.folder) != copy_root)
+        || copy.is_none() && !matches!(fs::symlink_metadata(&copy_root), Err(e) if e.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Err("原图或副本目录归属不符，或已删除副本仍在磁盘".into());
+    }
+    let mut pending = vec![assets.to_owned()];
     let mut files = std::collections::BTreeMap::new();
+    let mut copy_files = std::collections::BTreeMap::new();
+    let mut shared = std::collections::BTreeMap::new();
     let control = BuildControl::default();
     while let Some(dir) = pending.pop() {
         for item in fs::read_dir(dir).map_err(|e| e.to_string())? {
@@ -257,16 +369,31 @@ pub(super) fn deletion_snapshot(assets: &Path, source: &SceneId, copy: Option<&S
             let meta = item.metadata().map_err(|e| e.to_string())?;
             let path = item.path();
             if meta.file_attributes() & 0x400 != 0 {
-                return Err("原图私有目录含重解析点".into());
+                return Err("副本验收资产树含重解析点".into());
             } else if meta.is_dir() {
                 pending.push(path);
             } else {
-                let name = path.strip_prefix(&root).map_err(|e| e.to_string())?.to_owned();
-                files.insert(name, crate::build_artifacts::hash_file(&path, &control)?);
+                if path == assets.join(SCENE_CATALOG_ASSET_PATH) { continue; }
+                let hash = crate::build_artifacts::hash_file(&path, &control)?;
+                if let Ok(name) = path.strip_prefix(&root) {
+                    files.insert(name.to_owned(), hash);
+                } else if let Ok(name) = path.strip_prefix(&copy_root) {
+                    copy_files.insert(name.to_owned(), hash);
+                } else {
+                    shared.insert(path.strip_prefix(assets).map_err(|e| e.to_string())?.to_owned(), hash);
+                }
             }
         }
     }
-    Ok(json!({"source":source, "copy":copy, "files":files}))
+    let record = read_cube(assets, source)?.record;
+    if let Some(copy) = copy {
+        if read_cube(assets, copy)?.record != record || !copy_files.keys().eq(files.keys()) {
+            return Err("副本没有继承同一件立方体或私有文件集不完整".into());
+        }
+    }
+    let catalog_hash = crate::build_artifacts::hash_file(&assets.join(SCENE_CATALOG_ASSET_PATH), &control)?;
+    Ok(json!({"source":source, "copy":copy, "files":files, "copy_files":copy_files,
+        "shared":shared, "catalog_hash":catalog_hash, "record":record}))
 }
 
 fn find_scene<'a>(
@@ -291,6 +418,21 @@ pub(super) fn verify_saved_cube(project: &Project) -> Result<SavedCube, String> 
         return Err("立方体保存验收必须只包含由真实表单创建的一个空场景".into());
     }
     let entry = find_scene(&catalog, CHILD)?;
+    let cube = read_cube(assets, entry)?;
+    let expected = if super::delete_only() { [2., 1., 0.] } else { [0.; 3] };
+    if cube.record.translation != expected {
+        return Err("落盘立方体的位置与本轮操作不符".into());
+    }
+    if super::collision_probe() {
+        let table: feathrise_scene_content::CollisionCatalog = read_asset(&assets.join(feathrise_scene_content::COLLISION_CATALOG_PATH))?;
+        if table.layer(cube.record.collision_layer).is_none_or(|l| l.name != super::collisions::NAME) || cube.record.collision_layer.is_world() {
+            return Err("落盘 GLB 的碰撞层未指向工程配置中的新名称".into());
+        }
+    }
+    Ok(cube)
+}
+
+fn read_cube(assets: &Path, entry: &SceneCatalogEntry) -> Result<SavedCube, String> {
     let file = assets.join(entry.placements_path());
     let bytes = fs::read(&file).map_err(|error| format!("读取 {} 失败：{error}", file.display()))?;
     let placements = feathrise_scene_content::read_scene_placements(&bytes, &entry.placements_path())?;
@@ -298,15 +440,8 @@ pub(super) fn verify_saved_cube(project: &Project) -> Result<SavedCube, String> 
         .map_err(|_| "落盘场景不是恰好一件立方体")?;
     if placements.scene_id != entry.id || placements.schema_version != SCENE_SCHEMA_VERSION
         || record.asset_target != ScenePlacementAssetTarget::DEFAULT_CUBOID || record.editor.hidden
-        || record.translation != [0.0; 3]
     {
         return Err("落盘场景没有同身份的可见普通未细分立方体".into());
-    }
-    if super::collision_probe() {
-        let table: feathrise_scene_content::CollisionCatalog = read_asset(&assets.join(feathrise_scene_content::COLLISION_CATALOG_PATH))?;
-        if table.layer(record.collision_layer).is_none_or(|l| l.name != super::collisions::NAME) || record.collision_layer.is_world() {
-            return Err("落盘 GLB 的碰撞层未指向工程配置中的新名称".into());
-        }
     }
     Ok(SavedCube { scene: entry.id.clone(), record, file })
 }
@@ -368,6 +503,9 @@ pub(super) fn verify_saved(project: &Project) -> Result<(ScenePair, Value), Stri
     };
     let copy_evidence = copied.then(|| verify_independent_copy(assets, source, child, &child_doc, &child_objects)).transpose()?;
     let mut proof = json!({"catalog":catalog,"parent":parent_doc,"child":child_doc,"child_placements":child_objects,"startup":startup});
+    if reference_probe() {
+        proof["parent_record"] = json!(read_cube(assets, parent)?.record);
+    }
     if let Some(evidence) = copy_evidence {
         proof["copy"] = evidence;
     }
@@ -439,9 +577,12 @@ fn run_editor(
     if cube_only() {
         command.env(CUBE_ENV, "1");
     } else if super::delete_only() {
-        command.env(super::DELETE_ENV, "1");
+        command.env(super::DELETE_ENV, std::env::var(super::DELETE_ENV).map_err(|e| e.to_string())?);
+        if DeleteCase::read()? == Some(DeleteCase::Dense) {
+            command.env(super::DENSE_ENV, "1");
+        }
     } else if copy_only() {
-        command.env(COPY_ENV, "1");
+        command.env(COPY_ENV, if reference_probe() { "reference" } else { "1" });
     }
     crate::native_validation::isolate_author_command(&mut command, &directory)?;
     println!(
@@ -470,8 +611,24 @@ fn run_editor(
         for &name in names {
             verify_png(&directory.join(format!("{name}.png")), &window["cuboid"][name])?;
         }
-    } else if super::delete_only() {
-        for name in ["delete-copy", "delete-confirm", "delete-result"] {
+    } else {
+        if !super::delete_only() {
+            verify_png(&directory.join("scene-tree.png"), &window["screenshot"])?;
+        }
+        let mut names = if reference_probe() && mode == "author" {
+            vec!["delete-confirm", "delete-refused"]
+        } else if !super::delete_only() {
+            vec![]
+        } else if mode == "reopen" {
+            vec![cube::SOURCE_REOPENED]
+        } else {
+            let mut names = vec!["delete-copy", "delete-confirm", "delete-result"];
+            if DeleteCase::read()? != Some(DeleteCase::Short) { names.push(cube::SOURCE_SAVED); }
+            if DeleteCase::read()? == Some(DeleteCase::Cancel) { names.extend(["delete-cancel", "delete-cancelled"]); }
+            names
+        };
+        if !window["delete-waiting"].is_null() { names.push("delete-waiting"); }
+        for name in names {
             let path = directory.join(format!("{name}.png"));
             let capture = &window[name];
             verify_png(&path, capture)?;
@@ -481,8 +638,6 @@ fn run_editor(
                 return Err(format!("本轮截图 {name} 路径或内容已改变"));
             }
         }
-    } else {
-        verify_png(&directory.join("scene-tree.png"), &window["screenshot"])?;
     }
     Ok(window)
 }

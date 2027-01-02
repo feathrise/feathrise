@@ -115,6 +115,7 @@ struct Run {
     mesh: Option<MeshSample>,
     object_axes: Option<[Entity; 9]>,
     object_sections: Option<Vec<Entity>>,
+    object_borders: Vec<Value>,
     mesh_fields: Vec<Vec<String>>,
     pose_targets: Vec<Value>,
     rest: Option<GlbNodeTransform>,
@@ -146,6 +147,7 @@ pub fn install(app: &mut App, output: PathBuf, path: PathBuf, save_from_scene: b
         mesh: None,
         object_axes: None,
         object_sections: None,
+        object_borders: Vec::new(),
         mesh_fields: Vec::new(),
         pose_targets: Vec::new(),
         rest: None,
@@ -199,6 +201,7 @@ fn drive(world: &mut World) {
                 "mesh":run.mesh.as_ref().map(|m| &m.name), "mesh_inspected_fields":run.mesh_fields,
                 "object_transform_axes":run.object_axes.map(|axes| axes.map(Entity::to_bits)),
                 "scene_object_sections":run.object_sections.as_ref().map(|ids| ids.iter().map(|e| e.to_bits()).collect::<Vec<_>>()),
+                "scene_object_borders":run.object_borders,
                 "pose_targets":run.pose_targets, "scene_preview_and_edit":true, "scene_restored":true,
                 "animated_placement_remove_delete_undo":!run.save_from_scene,
                 "saved_clip":run.saved_clip, "physical_input":false,
@@ -369,21 +372,7 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
                 }
             }
             if run.direct && !check_pose_target(world, run, None) { return Ok(false); }
-            // 蒙皮夹具走范围高亮。等到本帧只有选中实例的一份边框，再截取两个入口的实际结果。
-            let color = crate::viewport::selection_outline::selection_color(world.get_resource()).to_f32_array();
-            let frame = world.resource::<crate::viewport::tool_preview::AuthorToolFrame>();
-            let mut borders = frame.preview.items.iter().filter_map(|item| match item {
-                feathrise_author_tools::AuthorTool::Selection(border) => Some(border),
-                _ => None,
-            });
-            let border = borders.next();
-            if !border.is_some_and(|b| b.color == color && if run.direct {
-                b.target.starts_with("node:")
-            } else { b.target.starts_with(&format!("placement:{SCENE}/{PLACEMENT}/")) }) || borders.next().is_some() {
-                run.diagnostic = format!("当前选中网格未产生唯一高亮，第一处 {:?}，编辑器颜色 {color:?}",
-                    border.map(|b| (&b.target, b.color)));
-                return Ok(false);
-            }
+            if selected_border(world, run).is_none() { return Ok(false); }
             run.mesh_fields.push(fields);
             // 夹具角色 A、B 相隔三米，预置取景只改变镜头，不依赖资源数据行是否支持聚焦。
             if !run.direct && let Some(a) = placement_origin(world, PLACEMENT)
@@ -623,6 +612,32 @@ fn advance(world: &mut World, run: &mut Run) -> Result<bool, String> {
             if !run.direct && *run.object_sections.get_or_insert_with(|| groups.clone()) != groups {
                 return Err("打开动画后替换了场景引用的对象属性分组".into());
             }
+            if !run.direct {
+                let Some(border) = selected_border(world, run) else { return Ok(false); };
+                let browser = world.resource::<EditorGltfBrowserState>();
+                let mesh = run.mesh.as_ref().unwrap();
+                let Some(picked) = browser.transform_source_node() else { return Ok(false); };
+                let frame = world.resource::<crate::viewport::SelectedPlacementViewportState>().frame;
+                run.diagnostic = format!("等待 {view:?} 的节点 {node} 与当前选框一致，实际 {}", border.target);
+                if picked.placement_id != PLACEMENT || picked.node_index != Some(node)
+                    || picked.mesh_index.map(|id| id as usize) != Some(mesh.id)
+                    || border.target != format!("placement:{SCENE}/{PLACEMENT}/{}/{}", picked.node_path.join("/"), picked.mesh_name)
+                    || frame.is_none_or(|f| f.center.to_array() != border.center)
+                    || placement_origin(world, "second-model").is_none()
+                { return Ok(false); }
+                // 两个实例共享模型。动画中必须是角色 A 的可见替身，不能沿用普通视图的旧边框。
+                if view != ObjectView::Normal {
+                    let binding = world.resource::<BindingState>();
+                    let bank = &binding.banks[world.resource::<PreviewRuntime>().front];
+                    let target = world.resource::<AssetPreviewWorkspace>().scene_animation.as_ref();
+                    if !binding.active || target.is_none_or(|t| t.instance != PLACEMENT || t.scene.as_str() != SCENE
+                        || t.model_tool || world.get::<Visibility>(t.root) != Some(&Visibility::Hidden))
+                        || !bank.primitives.get(&(node, 0)).and_then(|&e| world.get::<InheritedVisibility>(e)).is_some_and(|v| v.get())
+                    { return Ok(false); }
+                }
+                run.object_borders.push(json!({"view":format!("{view:?}"),"node":node,
+                    "target":border.target,"center":border.center,"half_axes":border.half_axes}));
+            }
             let shot = match view {
                 ObjectView::Normal => "scene-glb-object-normal.png",
                 ObjectView::Preview => "scene-glb-object-preview.png",
@@ -832,6 +847,25 @@ fn save_scene(world: &mut World, run: &mut Run, migration: bool) {
 fn click_button(world: &mut World, run: &mut Run, button: Option<Entity>) -> bool {
     let point = button.and_then(|button| world.get::<UiGlobalTransform>(button)).map(|t| t.translation.as_dvec2());
     click(world, run, point)
+}
+
+/// 蒙皮夹具走范围高亮。网格行和对象行都等到本帧只有选中实例的一份边框再截图。
+fn selected_border<'a>(world: &'a World, run: &mut Run) -> Option<&'a feathrise_author_tools::SelectionPreview> {
+    let color = crate::viewport::selection_outline::selection_color(world.get_resource()).to_f32_array();
+    let frame = world.resource::<crate::viewport::tool_preview::AuthorToolFrame>();
+    let mut borders = frame.preview.items.iter().filter_map(|item| match item {
+        feathrise_author_tools::AuthorTool::Selection(border) => Some(border),
+        _ => None,
+    });
+    let border = borders.next();
+    if !border.is_some_and(|b| b.color == color && if run.direct {
+        b.target.starts_with("node:")
+    } else { b.target.starts_with(&format!("placement:{SCENE}/{PLACEMENT}/")) }) || borders.next().is_some() {
+        run.diagnostic = format!("当前选中网格未产生唯一高亮，第一处 {:?}，编辑器颜色 {color:?}",
+            border.map(|b| (&b.target, b.color)));
+        return None;
+    }
+    border
 }
 
 /// 保存后的热重载可以更换实体，按夹具摆放身份查找实际活动的根，不能让原根消失冒充恢复。

@@ -198,6 +198,31 @@ impl super::EditorGltfBrowserState {
         (self.mounted_mesh_index(&self.source_glb_edits, path, address.0, &mesh.node_path, &mesh.mesh_name)? == address.1).then_some(address)
     }
 
+    /// 只供当前场景动画描边。动画会话接管文件目录后，无名网格仍不能借该目录取得场景编辑权。
+    pub(crate) fn animated_node_outline(
+        &self, target: &feathrise_editor_animation_model::media::SceneAnimationTarget,
+        animation: &feathrise_editor_animation_model::resources::AnimationEditorState,
+    ) -> Option<(usize, usize)> {
+        let mesh = self.transform_source_node()?;
+        let node = mesh.node_index?;
+        let row = self.picked_file.as_ref()?;
+        let session = animation.current()?;
+        if target.model_tool || target.instance != mesh.placement_id || mesh.valid || !mesh.mesh_name.trim().is_empty()
+            || self.duplicate_placement_ids.contains(&target.instance) || self.source_glb_edits.version(&target.path).is_some()
+            || self.placement_asset_paths.get(&target.instance)? != &target.path
+            || animation.active.as_ref()? != &row.file.path
+            || row.file.path.strip_prefix(&target.asset_root).ok()? != Path::new(&target.path)
+            || !animation.timeline_shown() || animation.rig_preview.is_some() || session.selected_node != Some(node)
+            || session.source_changed || session.mesh_visual_conflict || session.mesh_visual_revalidation.is_some()
+        { return None; }
+        let index = self.ready_index(&target.path, Some(&session.document))?;
+        let binding = row.source_mesh()?;
+        let entry = index.get(index.scene_mesh_row(node)?)?;
+        let Kind::Mesh(count) = entry.kind else { return None; };
+        (Arc::ptr_eq(index, &row.file.index) && binding.node_path == mesh.node_path
+            && binding.mesh_name == mesh.mesh_name && mesh.mesh_index? as usize == entry.index).then_some((node, count))
+    }
+
     pub(in crate::ui) fn is_current_file_item(&self, path: &Path, item: Option<feathrise_editor_animation_model::data::ContentItem>) -> bool {
         self.picked_file.as_ref().is_some_and(|row|
             row.file.path.as_path() == path && row.content_item() == item && row.current(self))

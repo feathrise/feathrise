@@ -11,7 +11,7 @@ pub fn file(row: &SaveFile) -> Value {
 }
 
 /// 保存序号可能先于采用回执推进。等到该票主文件出现再验同批各项，不能借用上一笔成功记录。
-pub(crate) fn scene_save_files(world: &World, key: &str, revision: u64, ticket: u64, height_ticket: Option<u64>)
+pub fn scene_save_files(world: &World, key: &str, revision: u64, ticket: u64, height_ticket: Option<u64>)
     -> Result<Option<Vec<Value>>, String>
 {
     let report = world.get_resource::<ProjectSaveReport>().ok_or("缺少保存清单")?;

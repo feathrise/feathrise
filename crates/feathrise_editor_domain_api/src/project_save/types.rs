@@ -89,10 +89,14 @@ impl ProjectUnsavedDocuments {
     }
 
     pub fn outline(&self) -> String {
-        // 动画正文在分帧采集时已拼接，确认层保留原列表顺序和名称。
+        self.outline_with(|label| label.into())
+    }
+
+    /// 仅调整普通条目的呈现。保存诊断仍用原标签，动画直接复用分帧拼好的正文。
+    pub fn outline_with(&self, display: impl Fn(&str) -> std::borrow::Cow<'_, str>) -> String {
         let mut outline = self.other[..self.animation_at]
             .iter()
-            .map(|label| format!("• {label}"))
+            .map(|label| format!("• {}", display(label)))
             .collect::<Vec<_>>()
             .join("\n");
         if let Some(animation) = self.animation.as_ref() {
@@ -106,7 +110,7 @@ impl ProjectUnsavedDocuments {
                 outline.push('\n');
             }
             outline.push_str("• ");
-            outline.push_str(label);
+            outline.push_str(&display(label));
         }
         outline
     }
@@ -241,6 +245,18 @@ pub enum SaveStage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn close_outline_keeps_animation_snapshot_and_original_labels() {
+        let mut drafts = ProjectUnsavedDocuments::default();
+        drafts.push("甲".into());
+        let mut animation = AnimationCloseDrafts::default();
+        animation.outline = "• 动画".into();
+        drafts.include_animation(1, Some(Arc::new(animation)));
+        drafts.push("乙".into());
+        assert_eq!(drafts.outline_with(|name| format!("Preset: {name}").into()), "• Preset: 甲\n• 动画\n• Preset: 乙");
+        assert_eq!(drafts.outline(), "• 甲\n• 动画\n• 乙");
+    }
+
     #[test]
     fn embedded_play_preserves_isolated_document_drafts_without_claiming_their_preview_is_gameplay()
     {

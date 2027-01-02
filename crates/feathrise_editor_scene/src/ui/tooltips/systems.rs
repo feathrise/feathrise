@@ -271,22 +271,23 @@ pub(super) fn sync_tooltip(
         match action {
             EditorAction::Undo => copy.description = "撤销当前文档的上一次确认修改。",
             EditorAction::Redo => copy.description = "恢复当前文档刚撤销的修改。",
-            EditorAction::Save => copy.description = "将当前文档的修改保存到文件。",
             _ => {}
         }
     }
     if target.0 == TooltipAction::Editor(EditorAction::Save) {
-        match availability.preset_save_tab() {
-            Some(PresetWorkspaceTab::Water(_)) => {
-                copy.description = "保存当前水体预设。目录采用后，场景中引用它的水面随之更新。";
-            }
-            Some(PresetWorkspaceTab::Surface(_)) => {
-                copy.description = "保存当前地表预设。后台重建 PBR 纹理数组，完整就绪后应用到引用它的地表。";
-            }
-            Some(PresetWorkspaceTab::Vegetation(_)) => {
-                copy.description = "保存当前植被预设。目录写入后热采用，地图中引用该预设的植被随之更新。";
-            }
-            _ => {}
+        // 按钮位置和快捷键不变。禁用时也要按当前保存目标同时更新标题与说明。
+        let help = match availability.preset_save_tab() {
+            Some(PresetWorkspaceTab::Water(_)) => Some("保存当前水体预设。目录采用后，场景中引用它的水面随之更新。"),
+            Some(PresetWorkspaceTab::Surface(_)) => Some("保存当前地表预设。后台重建 PBR 纹理数组，完整就绪后应用到引用它的地表。"),
+            Some(PresetWorkspaceTab::Vegetation(_)) => Some("保存当前植被预设。目录写入后热采用，地图中引用该预设的植被随之更新。"),
+            // 权重与模型其他修改共用 GLB 文档、历史和实际保存路径。
+            _ if availability.uses_weight_context(EditorAction::Save)
+                || availability.uses_document_context(EditorAction::Save) => Some("将当前文档的修改保存到文件。"),
+            _ => None,
+        };
+        if let Some(help) = help {
+            copy.title = "保存当前";
+            copy.description = help;
         }
     }
     if let TooltipAction::Editor(action) = target.0
@@ -296,10 +297,6 @@ pub(super) fn sync_tooltip(
         match action {
             EditorAction::Undo => copy.description = "撤销当前 GLB 的上一次权重修改。",
             EditorAction::Redo => copy.description = "恢复当前 GLB 刚撤销的权重修改。",
-            EditorAction::Save => {
-                copy.title = "保存权重";
-                copy.description = "将当前权重草稿另存为 GLB 副本。";
-            }
             _ => {}
         }
     }

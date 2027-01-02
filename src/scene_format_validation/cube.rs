@@ -20,6 +20,8 @@ use std::{path::Path, time::{Duration, Instant}};
 pub(super) const BEFORE: &str = "cube-wire-before-save";
 pub(super) const AFTER: &str = "cube-wire-after-save";
 pub(super) const REOPENED: &str = "cube-wire-reopened";
+pub(super) const SOURCE_SAVED: &str = "source-saved";
+pub(super) const SOURCE_REOPENED: &str = "source-reopened";
 const TREE_FOCUSED: &str = "cube-tree-focused";
 
 #[derive(Clone, Copy, Debug)]
@@ -46,9 +48,7 @@ pub(super) struct Probe {
     pub reopen: Option<SavedCube>,
     phase: Phase,
     record: Option<ScenePlacementRecord>,
-    pending: Option<async_channel::Receiver<Result<(bool, Value), String>>>,
-    capture_attempt: usize,
-    stable_frames: u8,
+    capture: ViewCapture,
     rev_before: u64,
     save_before: u64,
     adopted_since: Option<Instant>,
@@ -62,7 +62,7 @@ impl Probe {
     pub(super) fn new(reopen: Option<SavedCube>) -> Self {
         Self {
             reopen, phase: Phase::Frame, record: None,
-            pending: None, capture_attempt: 0, stable_frames: 0,
+            capture: ViewCapture::default(),
             rev_before: 0, save_before: 0, adopted_since: None, after_framed: false,
             tree_click: None, tree_focus: TreeFocusProbe::default(), collision: Default::default(),
         }
@@ -144,7 +144,7 @@ impl Probe {
             }
             Phase::BeforeSave => {
                 if state.visible_preview
-                    && self.capture(world, &record, directory, BEFORE, proof)?
+                    && self.capture.poll(world, &record, directory, BEFORE, proof)?
                 {
                     proof["before"] = state.details;
                     self.phase = Phase::Controls(0);
@@ -238,7 +238,7 @@ impl Probe {
                 } else { false };
                 let clock = self.adopted_since.get_or_insert_with(Instant::now);
                 if adopted && tree_adopted || clock.elapsed() >= Duration::from_secs(9) {
-                    if self.capture(world, &record, directory, AFTER, proof)? {
+                    if self.capture.poll(world, &record, directory, AFTER, proof)? {
                         if !adopted {
                             return Err("原保存已完成，普通立方体未以同身份可见正式根接替作者预览".into());
                         }
@@ -254,7 +254,7 @@ impl Probe {
                     && state.visible_formal && !state.visible_preview && !observed.dirty;
                 let clock = self.adopted_since.get_or_insert_with(Instant::now);
                 if (adopted || clock.elapsed() >= Duration::from_secs(9))
-                    && self.capture(world, &record, directory, REOPENED, proof)?
+                    && self.capture.poll(world, &record, directory, REOPENED, proof)?
                 {
                     proof["reopened"] = state.details;
                     if !adopted {
@@ -266,7 +266,7 @@ impl Probe {
             }
             Phase::TreeFocus => {
                 if self.tree_focus.advance(world, scene, &record, &mut proof["tree_focus"])?
-                    && self.capture(world, &record, directory, TREE_FOCUSED, proof)?
+                    && self.capture.poll(world, &record, directory, TREE_FOCUSED, proof)?
                 {
                     self.phase = Phase::SelectObjectInfo;
                 }
@@ -300,7 +300,7 @@ impl Probe {
                 let Some((_, fields)) = author::object_transform_fields(world, false)? else { return Ok(false); };
                 proof["object_info_fields_after_click"] = json!(fields);
                 if fields.iter().any(|text| text == "对象") && fields.iter().any(|text| text == "复制路径") {
-                    if self.capture(world, &record, directory, "cube-object-info-expanded", proof)? {
+                    if self.capture.poll(world, &record, directory, "cube-object-info-expanded", proof)? {
                         proof["object_has_single_transform_editor"] = json!(fields);
                         self.phase = Phase::Controls(0);
                     }
@@ -309,8 +309,18 @@ impl Probe {
         }
         Ok(false)
     }
+}
 
-    fn capture(
+/// 同一组主窗口回读、稳定帧和重试条件。续作保留用户的默认实心视图，不改相机或选择。
+#[derive(Default)]
+pub(super) struct ViewCapture {
+    pending: Option<async_channel::Receiver<Result<(bool, Value), String>>>,
+    capture_attempt: usize,
+    stable_frames: u8,
+}
+
+impl ViewCapture {
+    pub(super) fn poll(
         &mut self, world: &mut World, record: &ScenePlacementRecord,
         directory: &Path, name: &'static str, proof: &mut Value,
     ) -> Result<bool, String> {
@@ -318,13 +328,16 @@ impl Probe {
             match receiver.try_recv() {
                 Ok(result) => {
                     let (passed, evidence) = result?;
+                    if !passed {
+                        proof[format!("{name}-attempt-{}", self.capture_attempt)] = evidence.clone();
+                    }
                     proof[name] = evidence;
                     self.pending = None;
                     self.stable_frames = 0;
                     if passed {
                         self.capture_attempt = 0;
                     } else if self.capture_attempt >= 5 {
-                        return Err(format!("实际 GPU 画面缺少普通立方体的投影边：{name}"));
+                        return Err(format!("实际 GPU 画面缺少普通立方体的投影：{name}"));
                     }
                     return Ok(passed);
                 }
@@ -332,7 +345,13 @@ impl Probe {
                 Err(async_channel::TryRecvError::Closed) => return Err("视口截图未返回 GPU 回读".into()),
             }
         }
-        let Some(capture) = author::wireframe_capture(world, record) else { return Ok(false); };
+        let solid = matches!(name, SOURCE_SAVED | SOURCE_REOPENED);
+        let projection = if solid { author::cube_projection(world, record) }
+            else { author::wireframe_capture(world, record) };
+        let Some(capture) = projection.filter(|view| !solid || view.camera_current) else {
+            self.stable_frames = 0;
+            return Ok(false);
+        };
         self.stable_frames = self.stable_frames.saturating_add(1);
         if self.stable_frames < 8 {
             return Ok(false);
@@ -343,6 +362,7 @@ impl Probe {
         let (sender, receiver) = async_channel::bounded(1);
         self.pending = Some(receiver);
         let probes = capture.edge_samples;
+        let bounds = capture.bounds;
         let viewport = capture.viewport;
         let camera_current = capture.camera_current;
         let previous_viewport = (name == AFTER).then(|| {
@@ -360,18 +380,32 @@ impl Probe {
                     let image = image.try_into_dynamic().map_err(|error| error.to_string())?.to_rgb8();
                     let viewport_sha256 = viewport_digest(image.as_raw(), image.width(), image.height(), viewport)?;
                     let fresh = camera_current && previous_viewport.as_ref().is_none_or(|previous| previous != &viewport_sha256);
-                    let visible = visible_edges(&probes, |point| {
+                    let sample = |point: Vec2| {
                         let point = point.round().as_uvec2();
                         image.get_pixel_checked(point.x, point.y).map(|pixel| pixel.0)
-                    });
-                    let passed = fresh && visible * 2 >= probes.len() && probes.len() == 36;
+                    };
+                    let mut evidence = json!({"source":"Bevy ScreenshotCaptured",
+                        "width":image.width(),"height":image.height(),"sha256":sha256,
+                        "viewport":viewport,"viewport_sha256":viewport_sha256,"camera_current":camera_current,"fresh_viewport":fresh});
+                    let rendered = if solid {
+                        let (visible, samples) = solid_faces(bounds, sample)?;
+                        evidence["solid"] = samples;
+                        visible
+                    } else {
+                        let visible = visible_edges(&probes, sample);
+                        evidence["visible_author_edge_samples"] = json!(visible);
+                        evidence["author_edge_samples"] = json!(probes.len());
+                        visible * 2 >= probes.len() && probes.len() == 36
+                    };
+                    let passed = fresh && rendered;
                     let filename = if passed { format!("{name}.png") } else { format!("{name}-attempt-{attempt}.png") };
                     let path = directory.join(filename);
                     image.save(&path).map_err(|error| error.to_string())?;
-                    Ok((passed, json!({"source":"Bevy ScreenshotCaptured","path":path,
-                        "width":image.width(),"height":image.height(),"sha256":sha256,
-                        "viewport":viewport,"viewport_sha256":viewport_sha256,"camera_current":camera_current,"fresh_viewport":fresh,
-                        "visible_author_edge_samples":visible,"author_edge_samples":probes.len()})))
+                    evidence["path"] = json!(path);
+                    if solid {
+                        evidence["png_sha256"] = json!(crate::build_artifacts::hash_file(&path, &Default::default())?.0);
+                    }
+                    Ok((passed, evidence))
                 })();
                 let _ = sender.try_send(result);
             }).detach();
@@ -531,6 +565,50 @@ fn viewport_digest(bytes: &[u8], width: u32, height: u32, [left, top, right, bot
         hasher.update(&bytes[(row + left as usize) * 3..(row + right as usize) * 3]);
     }
     Ok(hasher.finalize().iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// 本夹具实拍侧面亮度约 36～45，网格背景约 110～164，顶面约 175。
+/// 重开时模型可先出现全暗轮廓。每块取 5×5 像素，顶面和两侧背景都须明显亮于两个侧面。
+fn solid_faces(bounds: Rect, sample: impl Fn(Vec2) -> Option<[u8; 3]>) -> Result<(bool, Value), String> {
+    let y = bounds.min.y + bounds.height() * 0.62;
+    let xs = [bounds.min.x - 4., bounds.min.x + bounds.width() / 3.,
+        bounds.max.x - bounds.width() / 3., bounds.max.x + 4.];
+    let top = Vec2::new(bounds.center().x, bounds.min.y + bounds.height() * 0.25);
+    let mut levels = [0u16; 5];
+    for (index, center) in xs.map(|x| Vec2::new(x, y)).into_iter().chain([top]).enumerate() {
+        let mut patch = [0u16; 25];
+        for (i, level) in patch.iter_mut().enumerate() {
+            let point = center + Vec2::new((i % 5) as f32 - 2., (i / 5) as f32 - 2.);
+            let [r, g, b] = sample(point).ok_or("立方体投影采样越出窗口")?;
+            *level = (u16::from(r) + u16::from(g) + u16::from(b)) / 3;
+        }
+        patch.sort_unstable();
+        levels[index] = patch[if matches!(index, 1 | 2) { 18 } else { 6 }];
+    }
+    let visible = levels[1].max(levels[2]) + 48 <= levels[0].min(levels[3]).min(levels[4]);
+    Ok((visible, json!({"bounds":[bounds.min,bounds.max],"sample_x":xs,"sample_y":y,
+        "sample_top":top,"top_p25":levels[4],
+        "outside_p25":[levels[0],levels[3]],"faces_p75":[levels[1],levels[2]]})))
+}
+
+#[cfg(test)]
+#[test]
+fn solid_cube_rejects_empty_background_and_grid_without_faces() {
+    let bounds = Rect::new(919., 571., 967., 627.);
+    assert!(!solid_faces(bounds, |_| Some([163; 3])).unwrap().0);
+    assert!(!solid_faces(bounds, |point| {
+        let p = point.round().as_ivec2();
+        Some(if p.x % 5 == 0 || p.y % 5 == 0 { [36; 3] } else { [163; 3] })
+    }).unwrap().0);
+}
+
+#[cfg(test)]
+#[test]
+fn solid_cube_rejects_unshaded_silhouette() {
+    let bounds = Rect::new(603., 332., 1245., 992.);
+    assert!(!solid_faces(bounds, |point| {
+        Some(if bounds.contains(point) { [43, 48, 46] } else { [163; 3] })
+    }).unwrap().0);
 }
 
 fn visible_edges(probes: &[(Vec2, Vec2)], sample: impl Fn(Vec2) -> Option<[u8; 3]>) -> usize {

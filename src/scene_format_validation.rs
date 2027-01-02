@@ -24,6 +24,7 @@ const ENV: &str = "FEATHRISE_SCENE_FORMAT_VALIDATION";
 const CUBE_ENV: &str = "FEATHRISE_CUBE_SAVE_WIREFRAME_VALIDATION";
 const COPY_ENV: &str = "FEATHRISE_SCENE_COPY_VALIDATION";
 const DELETE_ENV: &str = "FEATHRISE_SCENE_DELETE_VALIDATION";
+const DENSE_ENV: &str = "FEATHRISE_VALIDATION_DENSE_COPY";
 const OWNER: &str = ".scene-format-validation-owner.json";
 const PURPOSE: &str = "owned-new-scene-format";
 const PARENT: &str = "验收父场景";
@@ -36,6 +37,7 @@ pub(crate) struct OwnedFixture {
     directory: PathBuf,
     saved: Option<fixture::ScenePair>,
     cube_probe: Option<cube::Probe>,
+    reopened_source: Option<feathrise_scene_content::SceneId>,
 }
 
 /// 必须早于作者偏好与插件库读取，避免错误环境把验收操作带入个人状态。
@@ -78,20 +80,29 @@ pub(crate) fn preflight(project: &crate::project::Project) -> Result<Option<Owne
     if mode == "author" {
         fixture::verify_empty(project)?;
     }
-    if delete_only() && (mode != "author" || cube_only()
+    let deletion = DeleteCase::read()?;
+    if reference_probe() && project.context.asset_roots.first() != Some(&project.root.join("assets")) {
+        return Err("引用保护专项只能使用本轮工程内资产根".into());
+    }
+    if deletion.is_some() && (mode != "author" && deletion == Some(DeleteCase::Short) || cube_only()
         || project.context.asset_roots.first() != Some(&project.root.join("assets")))
     {
         return Err("直接删除专项只允许本轮独占空模板的作者进程和工程内资产根".into());
     }
+    let mut reopened_source = None;
     let (saved, cube_probe) = if cube_only() {
         let disk = if mode == "reopen" { Some(fixture::verify_saved_cube(project)?) } else { None };
         (None, Some(cube::Probe::new(disk)))
+    } else if mode == "reopen" && deletion.is_some() {
+        // 独立进程从唯一保留的原图读身份。重开阶段不安装新建、复制或删除操作。
+        reopened_source = Some(fixture::verify_saved_cube(project)?.scene);
+        (None, None)
     } else if mode == "reopen" {
         (Some(fixture::verify_saved(project)?.0), None)
     } else {
         (None, None)
     };
-    Ok(Some(OwnedFixture { directory, saved, cube_probe }))
+    Ok(Some(OwnedFixture { directory, saved, cube_probe, reopened_source }))
 }
 
 fn cube_only() -> bool {
@@ -99,11 +110,42 @@ fn cube_only() -> bool {
 }
 
 fn copy_only() -> bool {
-    !cube_only() && (delete_only() || std::env::var(COPY_ENV).as_deref() == Ok("1"))
+    !cube_only() && (delete_only() || matches!(std::env::var(COPY_ENV).as_deref(), Ok("1" | "reference")))
+}
+
+/// 与普通复制的交付验证分开。本项只在两次真实作者进程中验证引用保护与父图续作。
+fn reference_probe() -> bool {
+    std::env::var(COPY_ENV).as_deref() == Ok("reference")
 }
 
 fn delete_only() -> bool {
-    std::env::var(DELETE_ENV).as_deref() == Ok("1")
+    matches!(std::env::var(DELETE_ENV).as_deref(), Ok("1" | "journey" | "cancel"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DeleteCase {
+    Short,
+    Journey,
+    Cancel,
+    Dense,
+}
+
+impl DeleteCase {
+    fn read() -> Result<Option<Self>, String> {
+        let choice = std::env::var(DELETE_ENV).unwrap_or_default();
+        let dense = std::env::var(DENSE_ENV).as_deref() == Ok("1");
+        if reference_probe() && (cube_only() || !matches!(choice.as_str(), "" | "0")) {
+            return Err("引用保护验收不能与直接删除、立方体或碰撞专项混用".into());
+        }
+        match (choice.as_str(), dense) {
+            ("" | "0", false) => Ok(None),
+            ("1", false) => Ok(Some(Self::Short)),
+            ("journey", false) => Ok(Some(Self::Journey)),
+            ("cancel", false) => Ok(Some(Self::Cancel)),
+            ("journey", true) => Ok(Some(Self::Dense)),
+            _ => Err("场景副本验收选项无效，稠密副本只用于 journey".into()),
+        }
+    }
 }
 
 impl OwnedFixture {
@@ -113,7 +155,7 @@ impl OwnedFixture {
             .resource_mut::<feathrise_editor_core::EditorSettings>()
             .ui_locale = feathrise_editor_core::EditorLocalePreference::Chinese;
         feathrise_editor_scene::standalone::scene_format_validation::install(app, copy_only());
-        driver::install(app, self.directory, self.saved, self.cube_probe);
+        driver::install(app, self.directory, self.saved, self.cube_probe, self.reopened_source);
     }
 }
 

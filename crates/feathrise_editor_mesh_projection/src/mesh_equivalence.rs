@@ -55,8 +55,9 @@ fn advance_budgeted(cursor: &mut MeshEquivalence, a: &Mesh, b: &Mesh, versions: 
                 let (left, right) = (a_values.get_bytes(), b_values.get_bytes());
                 if a_meta != b_meta || left.len() != right.len() { return Err("网格属性与来源不同".into()); }
                 let end = cursor.offset.saturating_add(*remaining).min(left.len());
+                // 同帧后续实例继续共用预算。末尾失配和空属性也要计入已查区间。
+                *remaining -= (end - cursor.offset).max(1);
                 if left[cursor.offset..end] != right[cursor.offset..end] { return Err("网格顶点与来源不同".into()); }
-                *remaining -= (end - cursor.offset).max(1); // 空属性也消耗本帧预算。
                 cursor.offset = end;
                 if cursor.offset == left.len() { cursor.attribute += 1; cursor.offset = 0; }
             }
@@ -68,8 +69,8 @@ fn advance_budgeted(cursor: &mut MeshEquivalence, a: &Mesh, b: &Mesh, versions: 
                         let (left, right) = ($left, $right);
                         if left.len() != right.len() { return Err("网格索引数量与来源不同".into()); }
                         let end = cursor.offset.saturating_add(*remaining / $size).min(left.len());
-                        if left[cursor.offset..end] != right[cursor.offset..end] { return Err("网格索引与来源不同".into()); }
                         *remaining -= (end - cursor.offset) * $size;
+                        if left[cursor.offset..end] != right[cursor.offset..end] { return Err("网格索引与来源不同".into()); }
                         cursor.offset = end;
                         end == left.len()
                     }};
@@ -240,7 +241,9 @@ mod tests {
         assert!(proof.advance(&a, &b, MeshVersions { candidate: 4, ..version }, 16).is_err());
         b.insert_indices(Indices::U32((0..100).map(|i| if i == 99 { 0 } else { i }).collect()));
         let mut proof = begin(&a, &b, version).unwrap();
-        loop { match proof.advance(&a, &b, version, 16) { Ok(false) => {}, Ok(true) => panic!("不同索引不能认领"), Err(_) => break } }
+        let mut remaining = 1700;
+        assert!(proof.advance_budgeted(&a, &b, version, &mut remaining).is_err());
+        assert_eq!(remaining, 100, "100 个顶点和末尾失配的索引都必须扣费");
     }
 
     #[test]

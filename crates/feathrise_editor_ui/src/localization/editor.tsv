@@ -191,6 +191,7 @@ settings.shortcuts	快捷键	Shortcuts
 common.done	完成	Done
 project.open	打开工程	Open Project
 project.close	关闭工程	Close Project
+project.close.unsaved_one	有 1 项未保存修改，是否保存后关闭？	Save 1 unsaved change before closing?
 project.close.unsaved	有 {count} 项未保存修改，是否保存后关闭？	Save {count} unsaved changes before closing?
 workspace.parent	父目录	Parent Directory
 workspace.open_path	工程目录或 feathrise.toml 清单	Project folder or feathrise.toml manifest
@@ -212,6 +213,7 @@ app.quit.waiting	{reason}。完成后继续检查退出编辑器，可取消。	
 app.quit.blocked	{reason}。请取消本次操作，回到原控件完成或取消当前操作。	{reason} Choose Cancel to go back.
 app.quit.queue	正在等待原保存队列收口：{current}。收到完整回执后继续退出编辑器，可取消。	Waiting for the current save to finish: {current}. You can cancel or wait to quit.
 app.quit.saving	正在保存：{current}。全部成功后退出编辑器，可取消后续保存。	Saving {current} before quitting. You can cancel the remaining saves.
+app.quit.unsaved_one	有 1 项未保存修改，是否保存后退出？	Save 1 unsaved change before quitting?
 app.quit.unsaved	有 {count} 项未保存修改，是否保存后退出？	Save {count} unsaved changes before quitting?
 app.quit.save	保存并退出	Save and Quit
 app.quit.discard	不保存并退出	Discard and Quit
@@ -1365,12 +1367,16 @@ tooltip.undo	撤销当前场景的上一次作者修改，不影响其他文档�
 tooltip.redo	恢复当前场景刚撤销的作者修改。	Redo the latest undone edit to the current scene.
 tooltip.save_scene	保存场景	Save Scene
 tooltip.save_scene_help	保存当前场景及联动文件。在底栏“详情”中查看保存清单。	Save the current scene and linked changes. Open Details in the status bar to see the file list.
-tooltip.save_weights	保存权重	Save Weights
+tooltip.save_document_help	将当前文档的修改保存到文件。	Save changes to the current document.
+tooltip.save_document_clean	文档没有未保存改动	No unsaved changes in this document
+tooltip.save_water_help	保存当前水体预设。目录采用后，场景中引用它的水面随之更新。	Save the current water preset. Water surfaces that use it update when the catalog reloads.
+tooltip.save_water_clean	当前水体预设没有未保存变更	No unsaved changes in this water preset
+tooltip.save_surface_help	保存当前地表预设。后台重建 PBR 纹理数组，完整就绪后应用到引用它的地表。	Save the current surface preset. Surfaces that use it update when the PBR texture arrays finish rebuilding in the background.
+tooltip.save_vegetation_help	保存当前植被预设。目录写入后热采用，地图中引用该预设的植被随之更新。	Save the current vegetation preset. Vegetation that uses it updates when the catalog reloads.
 tooltip.weight_select	选骨骼	Select Bone
 tooltip.weight_select_help	点击骨段或菱形起点，选中要调权的骨骼。	Click a bone segment or its diamond to select it for weight editing.
 tooltip.weight_edit	编辑权重	Edit Weights
 tooltip.weight_edit_help	打开当前骨骼的选区、画笔和权重编辑工具。	Open vertex selection, brushes, and weight tools for the selected bone.
-tooltip.save_weights_help	将当前权重草稿另存为 GLB 副本。	Save the current weight draft to a new GLB copy.
 tooltip.undo_weights	撤销当前 GLB 的上一次权重修改。	Undo the latest weight edit in the current GLB.
 tooltip.redo_weights	恢复当前 GLB 刚撤销的权重修改。	Redo the latest undone weight edit in the current GLB.
 tooltip.weights_stale	源 GLB 已更新，请重新打开权重	The source GLB has changed. Reopen the weight editor.
@@ -2047,8 +2053,13 @@ scene.remove.check	正在检查删除条件 · 尚未改动文件	Checking scene
 scene.remove.confirm	请核对场景和删除方式 · 尚未删除	Confirm the scene and removal method · Nothing deleted
 scene.remove.direct	直接删除 · 正在检查场景“{name}” [{id}]	Delete permanently · Checking “{name}” [{id}]
 scene.remove.recycle	放入回收站 · 正在检查场景“{name}” [{id}]	Move to Trash · Checking “{name}” [{id}]
-scene.remove.running	删除场景“{name}” [{id}] · 后台处理中	Removing “{name}” [{id}] in the background
+scene.remove.running	直接删除 · 正在处理场景“{name}” [{id}]	Delete permanently · Processing “{name}” [{id}]
+scene.remove.trashing	放入回收站 · 正在处理场景“{name}” [{id}]	Move to Trash · Processing “{name}” [{id}]
 scene.remove.wait	正在等待场景资源退出	Releasing scene resources
+scene.remove.confirmed_delete	已确认直接删除 · 场景“{name}” [{id}] 正在等待安全校验	Permanent deletion confirmed for “{name}” [{id}]. Waiting for safety checks.
+scene.remove.confirmed_trash	已确认放入回收站 · 场景“{name}” [{id}] 正在等待安全校验	Move to Trash confirmed for “{name}” [{id}]. Waiting for safety checks.
+scene.remove.missing	场景“{name}” [{id}]的文件夹已不存在；已清理场景目录和归类记录	The folder for “{name}” [{id}] was already missing. Removed its catalog and group entries.
+scene.remove.failure	删除场景失败：{error}	Could not delete scene: {error}
 scene.remove.changed	场景文档已变化，未删除文件。请核对并关闭目标标签后重试	Scene documents changed. No files deleted. Check and close the target tab before retrying.
 scene.remove.busy	目标场景仍在使用，未删除文件。请关闭目标场景后重试	Scene still in use. No files deleted. Close the scene and retry.
 scene.remove.dirty	当前场景有修改或正在保存，未删除文件。请处理完修改后重试	Changes or a save are pending. No files deleted. Finish editing or saving and try again.

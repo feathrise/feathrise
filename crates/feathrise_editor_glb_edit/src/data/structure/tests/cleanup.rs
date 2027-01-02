@@ -239,6 +239,46 @@ fn cleanup_rejects_broken_and_private_references_and_cancel_without_publishing()
 }
 
 #[test]
+fn cleanup_scene_folders_survive_material_remap_and_reopen() {
+    let mut glb = model();
+    // 与场景树夹具一样，0 号材质闲置，原图元都要从 1 改到 0。目录只记名称和父级。
+    glb.json["meshes"][0]["primitives"][0]["material"] = json!(1);
+    let folders = json!({
+        "feathrise_object_folders":["验收目标", "空目录"], "feathrise_object_folder_parents":{"空目录":"验收目标"}
+    });
+    glb.json["extras"] = folders.clone();
+    let original = document(&glb);
+    assert_eq!(glb.clean_unused_materials().unwrap(), 1);
+    let preview = original.preview_unused_resources(None, &RUN).unwrap().candidate.unwrap();
+    for bytes in [glb.encode().unwrap(), preview.encode().unwrap()] {
+        let saved = GlbStructure::from_bytes(&bytes).unwrap();
+        assert_eq!(saved.json["extras"], folders);
+        assert_eq!(saved.json["materials"].as_array().unwrap().len(), 1);
+        assert_eq!(saved.json["meshes"][0]["primitives"][0]["material"], 0);
+    }
+}
+
+#[test]
+fn cleanup_scene_folders_do_not_hide_opaque_references() {
+    let mut glb = model();
+    glb.json["meshes"][0]["primitives"][0]["material"] = json!(1);
+    for (key, value) in [
+        ("feathrise_object_folders", json!(["目录", 0])),
+        ("feathrise_object_folder_parents", json!({"目录":{"material":0}})),
+        ("feathrise_object_folder_unknown", json!([0])),
+    ] {
+        glb.json["extras"] = json!({"feathrise_object_folders":["目录"]});
+        glb.json["extras"][key] = value;
+        let before = glb.encode().unwrap();
+        let doc = document(&glb);
+        assert!(glb.clean_unused_materials().unwrap_err().contains(key));
+        assert!(doc.preview_unused_resources(None, &RUN).unwrap_err().contains(key));
+        assert_eq!(doc.encode().unwrap(), before);
+        assert_eq!(glb.encode().unwrap(), before);
+    }
+}
+
+#[test]
 fn cleanup_rejects_private_material_references_outside_extras_in_both_commands() {
     let mut source = model();
     // 旧菜单也统计未挂接网格。让两个网格都用 1 号材质，两个入口都会令 0 号改指。

@@ -24,10 +24,10 @@ fn start_scene_deletion(
     deletion.ticket = deletion.ticket.wrapping_add(1); // 每次真实文件事务使用新票据。
     let ticket = deletion.ticket; // 闭包只捕获Copy票据与拥有请求。
     let display_name = request.display_name.clone(); // 主线程状态不等待后台访问请求。
-    deletion.feedback_target = Some(crate::types::EditorStatusTarget::new(
+    deletion.feedback_target = Some((mode, crate::types::EditorStatusTarget::new(
         request.scene_id.as_str(),
         &display_name,
-    )); // 仅冻结表现对象，后台请求及安全检查完全沿用原事务。
+    ))); // 仅冻结表现对象，后台请求及安全检查完全沿用原事务。
     deletion.task = Some(IoTaskPool::get().spawn(async move {
         let result = if stale { Err("引用检查期间作者文档发生变化，请重新删除".to_owned()) }
             else { ensure_no_draft_referrers(&references, &request.scene_id).and_then(|()| (io.delete)(&workspace_asset_root(), &request, mode)) };
@@ -189,7 +189,7 @@ pub(crate) fn poll_scene_deletion(
                 assets.current_folder = "scenes".to_owned(); // 离开已经移动的私有目录。
                 assets.page = 0; // 新目录从第一页显示。
             }
-            assets.requested_revision = assets.requested_revision.wrapping_add(1); // 无论浏览到哪一层，都异步移除已回收目录的旧快照。
+            assets.refresh_in_background(); // 仍移除旧快照，不能让被动刷新覆盖本次回执。
             editor.status = if let Some(warning) = deleted.cleanup_warning.as_deref() {
                 format!("场景“{}” [{}]：{warning}", deleted.display_name, deleted.scene_id)
             } else if deleted.permanently_deleted {
@@ -206,7 +206,7 @@ pub(crate) fn poll_scene_deletion(
                 ) // 手动删除后只报告本次真正完成的元数据清理。
             };
             info!("{}", editor.status); // 开发日志保留同一可审计结果。
-            if let Some(target) = deletion.feedback_target.take() {
+            if let Some((_, target)) = deletion.feedback_target.take() {
                 editor.record_operation_result(
                     crate::types::EditorStatusOperation::SceneDelete,
                     &target,
@@ -217,7 +217,7 @@ pub(crate) fn poll_scene_deletion(
         }
         Err(error) => {
             editor.status = format!("删除场景失败：{error}"); // 双重失败时不笼统声称目录仍可见，具体恢复结果由事务错误说明。
-            if let Some(target) = deletion.feedback_target.take() {
+            if let Some((_, target)) = deletion.feedback_target.take() {
                 editor.record_operation_result(
                     crate::types::EditorStatusOperation::SceneDelete,
                     &target,

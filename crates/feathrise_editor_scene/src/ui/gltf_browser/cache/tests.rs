@@ -181,6 +181,47 @@ fn scene_mesh_binding_rejects_independent_drafts_and_pending_disk_reloads() {
 }
 
 #[test]
+fn animated_unnamed_node_outline_is_bound_to_the_instance_and_live_document_only() {
+    use feathrise_editor_animation_model::{
+        data::tests::test_document, media::SceneAnimationTarget, resources::{AnimationEditorState, Session},
+    };
+    let path = "model.glb";
+    let mut cached = CachedGltfAsset::test_file("assets/model.glb", serde_json::json!({
+        "scenes":[{"nodes":[0]}], "nodes":[{"name":"FixtureSurface","mesh":0}],
+        "meshes":[{"primitives":[{},{}]}]
+    }));
+    let mut session = Session::new(test_document());
+    session.timeline_open = true;
+    session.selected_node = Some(0);
+    cached.draft = Some(std::sync::Arc::downgrade(&session.document));
+    let file = cached.file.clone().unwrap();
+    let mut animation = AnimationEditorState::default();
+    animation.active = Some(file.path.clone());
+    animation.sessions.insert(file.path.clone(), session);
+    let mut browser = EditorGltfBrowserState::default();
+    browser.assets.insert(path.into(), cached);
+    browser.placement_asset_paths.insert("A".into(), path.into());
+    let row = super::super::mounted::FileRow::at(&file, Some("A".into()), file.index.node_row(0).unwrap(), &browser);
+    browser.select_file_row(&row, row.mesh_selection(false));
+    let mut target = SceneAnimationTarget {
+        id: 1, path: path.into(), scene: feathrise_scene_content::SceneId::parse("TEST").unwrap(),
+        instance: "A".into(), asset_root: "assets".into(), root: Entity::PLACEHOLDER,
+        index: 0, world: Mat4::IDENTITY, layer: 0, model_tool: false,
+    };
+    assert_eq!(browser.animated_node_outline(&target, &animation), Some((0, 2)));
+    assert!(browser.unnamed_mesh(browser.selection.as_ref().unwrap()).is_none(), "显示不能授予编辑权");
+    target.instance = "B".into();
+    assert!(browser.animated_node_outline(&target, &animation).is_none());
+    target.instance = "A".into();
+    browser.pending_asset_invalidations.insert(path.into());
+    assert!(browser.animated_node_outline(&target, &animation).is_none());
+    browser.pending_asset_invalidations.clear();
+    let other = std::sync::Arc::new(test_document());
+    browser.assets.get_mut(path).unwrap().draft = Some(std::sync::Arc::downgrade(&other));
+    assert!(browser.animated_node_outline(&target, &animation).is_none(), "同路径的另一份草稿不能接管高亮");
+}
+
+#[test]
 fn mounted_source_rename_undo_keeps_its_node_but_a_disk_replacement_cannot_claim_the_old_selection() {
     let path = "gltf/river.glb";
     let file = |name, x| CachedGltfAsset::test_file(path, serde_json::json!({

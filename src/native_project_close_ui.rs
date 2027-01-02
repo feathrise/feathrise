@@ -185,10 +185,10 @@ pub(super) fn present(
     mut documents: Query<&mut Text, (With<CloseDocuments>, Without<CloseStatus>)>,
     mut rendered_documents: Local<feathrise_editor_scene::standalone::ProjectUnsavedDocuments>,
     mounted_documents: Query<(), Added<CloseDocuments>>,
-    mut labels: Query<(&mut Text, Option<&CloseActionLabel>, &ChildOf),
+    mut labels: Query<(&mut Text, Option<&CloseActionLabel>, &ChildOf, &mut TextColor),
         (Or<(With<CloseTitle>, With<CloseActionLabel>)>, Without<CloseStatus>, Without<CloseDocuments>)>,
     mut scrolls: Query<&mut Node, (With<CloseScroll>, Without<CloseOverlay>, Without<ClosePanel>)>,
-    mut buttons: Query<(Entity, &CloseAction, &mut Node, Has<InteractionDisabled>, &mut feathrise_editor_ui::EditorButtonClick),
+    mut buttons: Query<(Entity, &CloseAction, &mut Node, Has<InteractionDisabled>, &Children, &mut feathrise_editor_ui::EditorButtonClick),
         (Without<CloseOverlay>, Without<ClosePanel>, Without<CloseScroll>)>,
 ) {
     let visible = state.active() && !state.confirming_force()
@@ -240,7 +240,7 @@ pub(super) fn present(
         }
     }
     let locale = locale.as_deref().copied().unwrap_or_default();
-    for (mut text, action, parent) in &mut labels {
+    for (mut text, action, parent, _) in &mut labels {
         let label = locale.editor_label(action.map_or_else(|| state.target().title(), |action| state.target().action_label(action.0)));
         if text.as_str() != label {
             // 同一按钮改为另一退出目标时作废原按下代次，旧按钮松开不能确认新的含义。
@@ -265,7 +265,14 @@ pub(super) fn present(
         let rows = if visible && files.request.is_some() {
             save_file_page(locale, files.plan.as_deref(), report, *files.page, true)
         } else if visible {
-            state.documents.outline()
+            // 只译系统加在条目开头的类别。名称、方括号中的 ID 和保存错误匹配使用的原文保持不变。
+            state.documents.outline_with(|label| {
+                if locale == feathrise_editor_ui::localization::EditorLocale::English
+                    && let Some(name) = label.strip_prefix("地表预设：")
+                {
+                    format!("{}: {name}", locale.text("status.source.surface_preset")).into()
+                } else { label.into() }
+            })
         } else { String::new() };
         for mut text in &mut documents {
             if text.0 != rows { text.0.clone_from(&rows); }
@@ -276,13 +283,21 @@ pub(super) fn present(
     for mut node in &mut scrolls {
         node.display = if visible && (!state.documents.is_empty() || count > 0) { Display::Flex } else { Display::None };
     }
-    for (entity, action, mut node, disabled, mut click) in &mut buttons {
+    for (entity, action, mut node, disabled, children, mut click) in &mut buttons {
         let display = if state.action_visible(*action) { Display::Flex } else { Display::None };
         let next = !state.action_enabled(*action);
         // 从等待进入二次确认时，原先的鼠标按下不得沿用到新动作。
         if node.display != display || next != disabled { click.invalidate(); }
         if node.display != display { node.display = display; }
         if next != disabled {
+            // 交互变动会重写背景。切换可用性时同步三态色与当前填充，避免等待时仍像可点击的主按钮。
+            let style = button_style(*action, next);
+            commands.entity(entity).insert((style.colors, BackgroundColor(style.colors.normal)));
+            for child in children.iter() {
+                if let Ok((_, Some(_), _, mut color)) = labels.get_mut(child) {
+                    color.set_if_neq(TextColor(style.text_color));
+                }
+            }
             if next {
                 commands.entity(entity).insert(InteractionDisabled);
             } else {
@@ -315,6 +330,12 @@ fn button(
     font: &Handle<Font>,
     action: CloseAction,
 ) {
+    feathrise_editor_ui::spawn_custom_text_button_with_text_marker(
+        parent, action, CloseActionLabel(action), font.clone(), CloseTarget::default().action_label(action), button_style(action, false),
+    );
+}
+
+fn button_style(action: CloseAction, disabled: bool) -> feathrise_editor_ui::TextButtonStyle {
     // 复用共享按钮实体树和配色，避免此弹窗继续维护一套全宽按钮及独立描边。
     let mut style = feathrise_editor_ui::confirmation_button_style(matches!(action, CloseAction::Close | CloseAction::Save));
     if matches!(action, CloseAction::Force | CloseAction::ConfirmForce) {
@@ -323,8 +344,10 @@ fn button(
         style.text_color = c::DANGER_TEXT;
         // 首次动作靠左，二次确认回到右侧。原位置连续点击不会直接强退。
         if action == CloseAction::Force { style.node.margin.right = Val::Auto; }
+    } else if disabled {
+        let muted = c::SLOT_BG_DISABLED;
+        style.colors = feathrise_editor_ui::ButtonColors::new(muted, muted, muted);
+        style.text_color = c::TEXT_MUTED;
     }
-    feathrise_editor_ui::spawn_custom_text_button_with_text_marker(
-        parent, action, CloseActionLabel(action), font.clone(), CloseTarget::default().action_label(action), style,
-    );
+    style
 }

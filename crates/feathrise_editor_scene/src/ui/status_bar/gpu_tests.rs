@@ -643,6 +643,21 @@ fn status_bar_gpu_pending_scene_deletion() {
             snapshot(&mut app, &format!("{language}-{width}-details.png"));
             let close = button(&mut app, StatusAction::Close);
             click(&mut app, close);
+            // 同一笔操作进入后台仍须辨明直接删除和放入回收站。此处仅投影任务，不操作文件。
+            let mut deletion = app.world_mut().resource_mut::<SceneDeletionTask>();
+            let plan = deletion.pending_start.take().unwrap();
+            deletion.feedback_target = Some((plan.mode, crate::types::EditorStatusTarget::new(
+                plan.request.scene_id.as_str(), &plan.request.display_name,
+            )));
+            deletion.task = Some(super::feedback_tests::ready_result((1, Err("仅测试任务投影".into()))));
+            app.world_mut().resource_mut::<SceneEditorState>().status = "正在后台执行直接删除：场景“1 副本”".into();
+            snapshot(&mut app, &format!("{language}-{width}-running.png"));
+            let state = app.world().resource::<EditorStatusBarState>();
+            let action = if language == "en" { "Delete permanently" } else { "直接删除" };
+            assert!(state.task.starts_with(action) && state.task.contains(target.as_str()), "{}", state.task);
+            assert!(state.task_summary.as_ref().unwrap().contains("1 副本"));
+            app.insert_resource(SceneDeletionTask { pending_start: Some(plan), ..default() });
+            app.world_mut().resource_mut::<SceneEditorState>().status = "正在等待场景资源退出".into();
         }
     }
 }
